@@ -16,6 +16,35 @@ public static partial class ContentLoaders
             : [ParseAnalyticRuleYaml(content, filePath)];
     }
 
+    /// <summary>
+    /// Loads analytic rules but drops Scheduled/NRT rules that carry no KQL query (e.g. Azure-Sentinel "retired" stubs that only
+    /// keep id/name/description/version). Each dropped rule is reported through <paramref name="onSkip"/> instead of failing the import.
+    /// </summary>
+    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip)
+    {
+        var rules = LoadAnalyticRules(filePath);
+        rules.RemoveAll(r =>
+        {
+            if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
+            onSkip($"Skipped analytic rule '{r.DisplayName}' ({filePath}): no KQL query - retired or placeholder rule.");
+            return true;
+        });
+        return rules;
+    }
+
+    /// <summary>Hunting-query counterpart of <see cref="LoadDeployableAnalyticRules"/>: drops queries with no KQL body and reports them.</summary>
+    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip)
+    {
+        var hunts = LoadHuntingQueries(filePath);
+        hunts.RemoveAll(h =>
+        {
+            if (!string.IsNullOrWhiteSpace(h.Query)) return false;
+            onSkip($"Skipped hunting query '{h.DisplayName}' ({filePath}): no KQL query - retired or placeholder query.");
+            return true;
+        });
+        return hunts;
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public static AnalyticRuleDefinition ParseAnalyticRuleYaml(string yaml, string? sourcePath = null)
     {

@@ -151,7 +151,8 @@
             <h3>YAML, ARM JSON &amp; Solution <code>mainTemplate.json</code></h3>
             <p>Ingest official Microsoft repositories, community detection packs, and Portal exports natively.</p>
             <ul class="guide-card__list">
-              <li><strong>Recursive &amp; multi-segment globs</strong>: <code>frameworks/*/sentinel/analytics/*.yaml</code> or <code>**/sentinel/analytics/*.yaml</code>.</li>
+              <li><strong>Recursive &amp; multi-segment globs</strong>: <code>frameworks/*/sentinel/analytics/*.yaml</code> or <code>**/sentinel/analytics/*.yaml</code>. Unreadable subfolders are skipped, and a path that matches nothing prints a warning.</li>
+              <li><strong>Retired rules skipped</strong>: Azure-Sentinel placeholder files with no <code>query</code> (e.g. <code>ForestBlizzardCredHarvesting.yaml</code>) are skipped with a <code>DR-LD-001</code> warning instead of failing the import. Imports list each matched file and what it loaded (<code>-Verbose</code> in PowerShell for per-file detail).</li>
               <li><strong>ARM template resolution</strong>: Resolves <code>[parameters('enableRules')]</code>, <code>[variables('obj').prop]</code>, and nested leaf resource IDs.</li>
               <li><strong>Content Hub <code>mainTemplate.json</code></strong>: Automatically extracts <code>AlertRuleTemplates</code> nested inside <code>contentTemplates</code> resources.</li>
               <li><strong>ATT&amp;CK resilience</strong>: Maps dotted sub-techniques (<code>T1059.004</code> → <code>T1059</code>) without false drift, and strips unsupported future IDs (e.g. <code>T1699</code>) on retry.</li>

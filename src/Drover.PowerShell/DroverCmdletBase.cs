@@ -17,9 +17,17 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
     {
         var cwd = SessionState.Path.CurrentFileSystemLocation.Path;
         foreach (var p in paths)
-            foreach (var f in BundleOrchestrator.ResolveFiles(cwd, GetUnresolvedProviderPathFromPSPath(p), extensions))
-                yield return f;
+        {
+            var resolved = GetUnresolvedProviderPathFromPSPath(p);
+            var files = BundleOrchestrator.ResolveFiles(cwd, resolved, extensions);
+            if (files.Count == 0) { WriteWarning($"No {string.Join("/", extensions)} files matched path '{p}' (resolved to '{resolved}')."); continue; }
+            WriteHostInfo($"Resolved '{p}' -> {files.Count} file(s).");
+            foreach (var f in files) { WriteVerbose($"  {f}"); yield return f; }
+        }
     }
+
+    /// <summary>Progress line shown by default (information stream, PSHOST tag); silence with -InformationAction Ignore.</summary>
+    protected void WriteHostInfo(string message) => WriteInformation(new HostInformationMessage { Message = message }, ["PSHOST"]);
 
     protected static void WriteFileEnsuringDir(string path, string content)
     {

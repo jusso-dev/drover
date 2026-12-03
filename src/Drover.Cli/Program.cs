@@ -189,12 +189,34 @@ public static class Program
         if (!TryParseConcurrency(opts, 4, out var conc)) return 1;
 
         var cwd = Directory.GetCurrentDirectory(); var bundle = new DroverBundle { Name = $"import-{kind}" };
-        if (kind is "analytic-rules" or "rules" or "analytics")
-            foreach (var f in specs.SelectMany(s => BundleOrchestrator.ResolveFiles(cwd, s, ".yaml", ".yml", ".json")))
-                foreach (var r in ContentLoaders.LoadAnalyticRules(f)) { if (opts.ContainsKey("enable")) r.Enabled = true; else if (opts.ContainsKey("disable")) r.Enabled = false; bundle.AnalyticRules.Add(r); }
-        else if (kind is "hunting-queries" or "hunting" or "hunts")
-            foreach (var f in specs.SelectMany(s => BundleOrchestrator.ResolveFiles(cwd, s, ".kql", ".yaml", ".yml", ".json"))) bundle.HuntingQueries.AddRange(ContentLoaders.LoadHuntingQueries(f));
-        else return Err($"Unknown import type '{kind}'. Expected: analytic-rules, hunting-queries.");
+        var isRules = kind is "analytic-rules" or "rules" or "analytics";
+        if (!isRules && kind is not ("hunting-queries" or "hunting" or "hunts")) return Err($"Unknown import type '{kind}'. Expected: analytic-rules, hunting-queries.");
+        string[] exts = isRules ? [".yaml", ".yml", ".json"] : [".kql", ".yaml", ".yml", ".json"];
+        var fileCount = 0;
+        foreach (var spec in specs)
+        {
+            var files = BundleOrchestrator.ResolveFiles(cwd, spec, exts);
+            Console.WriteLine($"Path '{spec}' matched {files.Count} file(s).");
+            if (files.Count == 0) Console.Error.WriteLine($"  warning: no {string.Join("/", exts)} files matched '{spec}' (relative to '{cwd}').");
+            foreach (var f in files)
+            {
+                fileCount++;
+                var rel = Path.GetRelativePath(cwd, f);
+                if (isRules)
+                {
+                    var rules = ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add);
+                    foreach (var r in rules) { if (opts.ContainsKey("enable")) r.Enabled = true; else if (opts.ContainsKey("disable")) r.Enabled = false; bundle.AnalyticRules.Add(r); }
+                    Console.WriteLine($"  {rel}: {rules.Count} analytic rule(s){(rules.Count == 1 ? $" - {rules[0].DisplayName}" : "")}");
+                }
+                else
+                {
+                    var hunts = ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add);
+                    bundle.HuntingQueries.AddRange(hunts);
+                    Console.WriteLine($"  {rel}: {hunts.Count} hunting query(s){(hunts.Count == 1 ? $" - {hunts[0].DisplayName}" : "")}");
+                }
+            }
+        }
+        Console.WriteLine($"Loaded {bundle.AnalyticRules.Count} analytic rule(s) and {bundle.HuntingQueries.Count} hunting query(s) from {fileCount} file(s); {bundle.LoadWarnings.Count} skipped/warning(s).");
         if (bundle.AnalyticRules.Count + bundle.HuntingQueries.Count == 0) return Err($"No {kind} matched path(s): {string.Join(", ", specs)}");
 
         return await ExecuteDeployPipelineAsync(bundle, null, string.Join(", ", specs), opts, new() { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled") }, ct);
@@ -212,6 +234,9 @@ public static class Program
             foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}");
             return 2;
         }
+        if (report.IsValid && adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+        var warnings = report.Issues.Where(x => x.Severity == ValidationSeverity.Warning).ToList();
+        if (warnings.Count > 0) { Console.Error.WriteLine($"{warnings.Count} warning(s):"); foreach (var i in warnings) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"); }
         var target = BuildTarget(wsCfg, opts);
         if (!deployOpts.DryRun && !target.IsConfigured) return Err("Workspace target is not configured. Provide --subscription, --rg, and --workspace (or configure workspace in drover.yaml).");
         if (opts.TryGetValue("plan-in", out var pi)) { var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(target) : null); deployOpts.ReviewedPlan = art.Plan; Console.WriteLine($"Verified signed plan artifact '{pi}' (SHA-256: {art.PayloadSha256[..12]}...)."); }

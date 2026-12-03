@@ -46,7 +46,7 @@ public sealed class BundleOrchestrator
     public DroverBundle LoadBundle(DroverManifest manifest, string baseDir, WorkspaceOverlayConfig? overlay = null)
     {
         var bundle = new DroverBundle { Name = manifest.Name, ContentHubSolutions = [.. manifest.ContentHub] };
-        foreach (var p in manifest.AnalyticRules) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json")) bundle.AnalyticRules.AddRange(ContentLoaders.LoadAnalyticRules(f));
+        foreach (var p in manifest.AnalyticRules) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json")) bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add));
         foreach (var src in manifest.Sigma)
         {
             var opts = new SigmaConversionOptions { Profile = overlay?.SigmaProfile ?? src.Profile ?? manifest.Defaults.SigmaProfile, CustomMappingYaml = !string.IsNullOrWhiteSpace(src.MappingFile) ? File.ReadAllText(Path.IsPathRooted(src.MappingFile) ? src.MappingFile : Path.Combine(baseDir, src.MappingFile)) : null, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
@@ -57,7 +57,7 @@ public sealed class BundleOrchestrator
             var opts = new YaraConversionOptions { TargetMode = src.TargetMode ?? manifest.Defaults.YaraTargetMode, OutputKind = src.OutputKind, ExtractThreatIntel = src.ExtractThreatIntel, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
             foreach (var f in ResolveFiles(baseDir, src.Path, ".yar", ".yara")) { var res = _yara.ConvertFile(f, opts); bundle.AnalyticRules.AddRange(res.AnalyticRules); bundle.HuntingQueries.AddRange(res.HuntingQueries); if (src.ExtractThreatIntel) bundle.ThreatIntelIndicators.AddRange(res.ExtractedIndicators); }
         }
-        foreach (var p in manifest.HuntingQueries) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json", ".kql")) bundle.HuntingQueries.AddRange(ContentLoaders.LoadHuntingQueries(f));
+        foreach (var p in manifest.HuntingQueries) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json", ".kql")) bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add));
         foreach (var src in manifest.ThreatIntel)
         {
             var opts = new ThreatIntelParseOptions { Format = src.Format, Source = src.Source ?? manifest.Defaults.ThreatIntelSource, TlpLevel = src.TlpLevel ?? manifest.Defaults.ThreatIntelTlp, DefaultConfidence = src.Confidence ?? manifest.Defaults.ThreatIntelConfidence, DefaultValidDays = src.ValidDays ?? manifest.Defaults.ThreatIntelValidDays, DefaultLabels = [.. src.Labels], FeedName = src.FeedName ?? src.Source ?? src.CollectionUrl ?? src.Path };
@@ -395,16 +395,18 @@ public sealed class BundleOrchestrator
     public static List<string> ResolveFiles(string baseDir, string pathSpec, params string[] extensions)
     {
         if (string.IsNullOrWhiteSpace(pathSpec)) return [];
-        if (pathSpec.IndexOfAny(['*', '?']) < 0)
+        // Skip the '?' in Win32 device prefixes (\\?\C:\..., \\.\...) so it is not treated as a wildcard.
+        var devPrefix = pathSpec.StartsWith(@"\\?\", StringComparison.Ordinal) || pathSpec.StartsWith(@"\\.\", StringComparison.Ordinal) || pathSpec.StartsWith("//?/", StringComparison.Ordinal) ? 4 : 0;
+        if (pathSpec.IndexOfAny(['*', '?'], devPrefix) < 0)
         {
             var full = Path.GetFullPath(Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec));
             if (File.Exists(full)) return [full];
             if (!Directory.Exists(full)) return [];
             var extSet = new HashSet<string>(extensions, StringComparer.OrdinalIgnoreCase);
-            return Directory.EnumerateFiles(full, "*.*", SearchOption.AllDirectories).Where(f => extSet.Count == 0 || extSet.Contains(Path.GetExtension(f))).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+            return Directory.EnumerateFiles(full, "*", EnumOpts(true)).Where(f => extSet.Count == 0 || extSet.Contains(Path.GetExtension(f))).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
         }
         var normalized = (Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec)).Replace('\\', '/');
-        var prefixEnd = normalized.LastIndexOf('/', normalized.IndexOfAny(['*', '?']));
+        var prefixEnd = normalized.LastIndexOf('/', normalized.IndexOfAny(['*', '?'], devPrefix));
         string searchRoot, relGlob;
         if (prefixEnd < 0) { searchRoot = Path.GetFullPath(baseDir); relGlob = normalized; }
         else if (prefixEnd == 0) { searchRoot = "/"; relGlob = normalized[1..]; }
@@ -414,10 +416,14 @@ public sealed class BundleOrchestrator
         var isSingleSeg = !relGlob.Contains('/');
         var regex = GlobToRegex(relGlob);
         var results = new List<string>();
-        foreach (var file in Directory.EnumerateFiles(searchRoot, "*.*", isSingleSeg && !relGlob.Contains("**", StringComparison.Ordinal) ? SearchOption.TopDirectoryOnly : SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(searchRoot, "*", EnumOpts(!(isSingleSeg && !relGlob.Contains("**", StringComparison.Ordinal)))))
             if (regex.IsMatch(isSingleSeg ? Path.GetFileName(file) : Path.GetRelativePath(searchRoot, file).Replace('\\', '/'))) results.Add(Path.GetFullPath(file));
         return results.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
     }
+
+    // IgnoreInaccessible: one unreadable subfolder (common on Windows, e.g. legacy junctions) must not abort the whole glob.
+    // AttributesToSkip = 0 keeps hidden/system files, matching the previous SearchOption behaviour.
+    private static EnumerationOptions EnumOpts(bool recurse) => new() { RecurseSubdirectories = recurse, IgnoreInaccessible = true, AttributesToSkip = 0 };
 
     private static Regex GlobToRegex(string glob)
     {

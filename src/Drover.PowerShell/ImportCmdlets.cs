@@ -25,19 +25,28 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)] public AnalyticRuleDefinition[] InputObject { get; set; } = [];
     [Parameter] public SwitchParameter Enable { get; set; } [Parameter] public SwitchParameter Disable { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; }
     private readonly List<AnalyticRuleDefinition> _rules = [];
+    private int _skipped;
 
     protected override void BeginProcessing() { if (Enable.IsPresent && Disable.IsPresent) ThrowTerminatingError(new ErrorRecord(new ArgumentException("Specify either -Enable or -Disable, not both."), "ConflictingEnableFlags", ErrorCategory.InvalidArgument, null)); }
     protected override void ProcessRecord()
     {
-        foreach (var r in ParameterSetName == "Object" ? InputObject : ResolveInputFiles(Path, ".yaml", ".yml", ".json").SelectMany(ContentLoaders.LoadAnalyticRules))
+        foreach (var r in ParameterSetName == "Object" ? InputObject : ResolveInputFiles(Path, ".yaml", ".yml", ".json").SelectMany(LoadFile))
         {
             if (r is null || string.IsNullOrWhiteSpace(r.DisplayName)) { WriteError(new ErrorRecord(new ArgumentException("AnalyticRuleDefinition input object is null or missing DisplayName."), "MalformedAnalyticRule", ErrorCategory.InvalidData, r)); continue; }
             if (Enable.IsPresent) r.Enabled = true; else if (Disable.IsPresent) r.Enabled = false;
             _rules.Add(r);
         }
     }
+    private List<AnalyticRuleDefinition> LoadFile(string f)
+    {
+        var rules = ContentLoaders.LoadDeployableAnalyticRules(f, w => { _skipped++; WriteWarning(w); });
+        WriteVerbose($"Loaded {rules.Count} analytic rule(s) from '{f}'.");
+        return rules;
+    }
+
     protected override void EndProcessing()
     {
+        WriteHostInfo($"Importing {_rules.Count} analytic rule(s){(_skipped > 0 ? $", skipped {_skipped} with no KQL query" : "")}.");
         HashSet<string>? enabledIds = null, enabledNames = null;
         if (SkipExistingEnabled.IsPresent && DroverSession.Client is { } existingClient)
         {
@@ -63,11 +72,11 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
     private readonly List<HuntingQueryDefinition> _hunts = [];
     protected override void ProcessRecord()
     {
-        foreach (var h in ParameterSetName == "Object" ? InputObject : ResolveInputFiles(Path, ".kql", ".yaml", ".yml", ".json").SelectMany(ContentLoaders.LoadHuntingQueries))
+        foreach (var h in ParameterSetName == "Object" ? InputObject : ResolveInputFiles(Path, ".kql", ".yaml", ".yml", ".json").SelectMany(f => { var hs = ContentLoaders.LoadDeployableHuntingQueries(f, WriteWarning); WriteVerbose($"Loaded {hs.Count} hunting query(s) from '{f}'."); return hs; }))
             if (h is null || string.IsNullOrWhiteSpace(h.DisplayName)) WriteError(new ErrorRecord(new ArgumentException("HuntingQueryDefinition input object is null or missing DisplayName."), "MalformedHuntingQuery", ErrorCategory.InvalidData, h));
             else _hunts.Add(h);
     }
-    protected override void EndProcessing() { foreach (var h in _hunts) { var id = h.ResolveSearchId(); ExecuteUpsert("HuntingQuery", id, h.DisplayName, $"{h.DisplayName} ({id})", "Upsert Sentinel Hunting Query", "UpsertHuntingQueryFailed", h, async () => { await DroverSession.RequireClient().UpsertHuntingQueryAsync(h, CancellationToken); return "Upserted"; }); } }
+    protected override void EndProcessing() { WriteHostInfo($"Importing {_hunts.Count} hunting query(s)."); foreach (var h in _hunts) { var id = h.ResolveSearchId(); ExecuteUpsert("HuntingQuery", id, h.DisplayName, $"{h.DisplayName} ({id})", "Upsert Sentinel Hunting Query", "UpsertHuntingQueryFailed", h, async () => { await DroverSession.RequireClient().UpsertHuntingQueryAsync(h, CancellationToken); return "Upserted"; }); } }
 }
 
 [Cmdlet(VerbsData.Import, "DroverThreatIntel", SupportsShouldProcess = true), OutputType(typeof(ItemDeploymentResult))]
