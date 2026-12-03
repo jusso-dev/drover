@@ -171,11 +171,20 @@ public sealed partial class ContentValidator
                 $"DisplayName exceeds Sentinel's 256-character limit ({rule.DisplayName.Length} chars).", rule.SourcePath));
         }
 
-        if (!ValidSeverities.Contains(rule.Severity))
+        var isMsic = rule.Kind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase);
+
+        if (!isMsic && !ValidSeverities.Contains(rule.Severity))
         {
             report.Issues.Add(new ValidationIssue(
                 ValidationSeverity.Error, "DR-AR-003", "AnalyticRule", name,
                 $"Invalid severity '{rule.Severity}'. Must be Informational, Low, Medium, or High.", rule.SourcePath));
+        }
+
+        if (isMsic && string.IsNullOrWhiteSpace(rule.ProductFilter))
+        {
+            report.Issues.Add(new ValidationIssue(
+                ValidationSeverity.Error, "DR-AR-020", "AnalyticRule", name,
+                "productFilter is required for MicrosoftSecurityIncidentCreation analytic rules.", rule.SourcePath));
         }
 
         if (rule.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) ||

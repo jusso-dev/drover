@@ -8,17 +8,22 @@ public static class SentinelPayloadBuilder
 {
     public static JsonObject BuildAnalyticRulePayload(AnalyticRuleDefinition rule)
     {
+        var kind = string.IsNullOrWhiteSpace(rule.Kind) ? "Scheduled" : rule.Kind;
+        var isMsic = kind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase);
+
         var props = new JsonObject
         {
             ["displayName"] = rule.DisplayName,
             ["description"] = rule.Description ?? string.Empty,
-            ["severity"] = NormalizeSeverity(rule.Severity),
-            ["enabled"] = rule.Enabled,
-            ["suppressionDuration"] = string.IsNullOrWhiteSpace(rule.SuppressionDuration) ? "PT5H" : rule.SuppressionDuration,
-            ["suppressionEnabled"] = rule.SuppressionEnabled
+            ["enabled"] = rule.Enabled
         };
 
-        var kind = string.IsNullOrWhiteSpace(rule.Kind) ? "Scheduled" : rule.Kind;
+        if (!isMsic)
+        {
+            props["severity"] = NormalizeSeverity(rule.Severity);
+            props["suppressionDuration"] = string.IsNullOrWhiteSpace(rule.SuppressionDuration) ? "PT5H" : rule.SuppressionDuration;
+            props["suppressionEnabled"] = rule.SuppressionEnabled;
+        }
 
         if (kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase))
         {
@@ -44,11 +49,23 @@ public static class SentinelPayloadBuilder
                     : rule.EventGroupingAggregationKind
             };
         }
-        else if (kind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase))
+        else if (isMsic)
         {
             if (!string.IsNullOrWhiteSpace(rule.ProductFilter))
             {
                 props["productFilter"] = rule.ProductFilter;
+            }
+            if (rule.SeveritiesFilter.Count > 0)
+            {
+                props["severitiesFilter"] = new JsonArray(rule.SeveritiesFilter.Select(s => JsonValue.Create(NormalizeSeverity(s))).ToArray());
+            }
+            if (rule.DisplayNamesFilter.Count > 0)
+            {
+                props["displayNamesFilter"] = new JsonArray(rule.DisplayNamesFilter.Select(s => JsonValue.Create(s)).ToArray());
+            }
+            if (rule.DisplayNamesExcludeFilter.Count > 0)
+            {
+                props["displayNamesExcludeFilter"] = new JsonArray(rule.DisplayNamesExcludeFilter.Select(s => JsonValue.Create(s)).ToArray());
             }
         }
 

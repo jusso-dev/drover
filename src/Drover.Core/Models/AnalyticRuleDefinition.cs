@@ -28,6 +28,9 @@ public sealed class AnalyticRuleDefinition
     public string? AlertRuleTemplateName { get; set; }
     public string? TemplateVersion { get; set; }
     public string? ProductFilter { get; set; } // For MicrosoftSecurityIncidentCreation
+    public List<string> SeveritiesFilter { get; set; } = []; // For MicrosoftSecurityIncidentCreation
+    public List<string> DisplayNamesFilter { get; set; } = []; // For MicrosoftSecurityIncidentCreation
+    public List<string> DisplayNamesExcludeFilter { get; set; } = []; // For MicrosoftSecurityIncidentCreation
     public string? Etag { get; set; }
     public string? SourceFormat { get; set; } // NativeYaml, Sigma, Yara, ContentHub, Json
     public string? SourcePath { get; set; }

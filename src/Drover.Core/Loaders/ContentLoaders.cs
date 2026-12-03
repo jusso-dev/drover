@@ -123,6 +123,9 @@ public static partial class ContentLoaders
         }
 
         rule.ProductFilter = GetStr(dict, "productFilter");
+        rule.SeveritiesFilter = GetStrList(dict, "severitiesFilter");
+        rule.DisplayNamesFilter = GetStrList(dict, "displayNamesFilter");
+        rule.DisplayNamesExcludeFilter = GetStrList(dict, "displayNamesExcludeFilter");
 
         return rule;
     }
@@ -141,18 +144,12 @@ public static partial class ContentLoaders
         }
         else if (node is JsonObject obj)
         {
-            // Support ARM template with resources[] containing alertRules / alertRuleTemplates
+            // Support ARM template with resources[] containing alertRules, alertRuleTemplates,
+            // or nested Content Hub contentTemplates (properties.mainTemplate.resources[])
             if (obj["resources"] is JsonArray resources)
             {
                 var (armParams, armVars) = ExtractArmTemplateContext(obj);
-                foreach (var res in resources.OfType<JsonObject>())
-                {
-                    var type = res["type"]?.GetValue<string>() ?? string.Empty;
-                    if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase))
-                    {
-                        results.Add(ParseAnalyticRuleJsonObject(res, sourcePath, armParams, armVars));
-                    }
-                }
+                ExtractAnalyticRulesFromArmResources(resources, sourcePath, armParams, armVars, results);
             }
             else
             {
@@ -161,6 +158,36 @@ public static partial class ContentLoaders
         }
 
         return results;
+    }
+
+    private static void ExtractAnalyticRulesFromArmResources(
+        JsonArray resources,
+        string? sourcePath,
+        Dictionary<string, JsonNode?> armParams,
+        Dictionary<string, JsonNode?> armVars,
+        List<AnalyticRuleDefinition> results)
+    {
+        foreach (var res in resources.OfType<JsonObject>())
+        {
+            var type = res["type"]?.GetValue<string>() ?? string.Empty;
+            if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase))
+            {
+                results.Add(ParseAnalyticRuleJsonObject(res, sourcePath, armParams, armVars));
+            }
+            else if (type.Contains("contentTemplates", StringComparison.OrdinalIgnoreCase) &&
+                     res["properties"] is JsonObject ctProps &&
+                     ctProps["mainTemplate"] is JsonObject mainTemplate &&
+                     mainTemplate["resources"] is JsonArray innerResources)
+            {
+                var (innerParams, innerVars) = ExtractArmTemplateContext(mainTemplate);
+                var mergedParams = new Dictionary<string, JsonNode?>(armParams, StringComparer.OrdinalIgnoreCase);
+                foreach (var kvp in innerParams) mergedParams[kvp.Key] = kvp.Value;
+                var mergedVars = new Dictionary<string, JsonNode?>(armVars, StringComparer.OrdinalIgnoreCase);
+                foreach (var kvp in innerVars) mergedVars[kvp.Key] = kvp.Value;
+
+                ExtractAnalyticRulesFromArmResources(innerResources, sourcePath, mergedParams, mergedVars, results);
+            }
+        }
     }
 
     public static AnalyticRuleDefinition ParseAnalyticRuleJsonObject(JsonObject obj, string? sourcePath = null) =>
@@ -205,6 +232,12 @@ public static partial class ContentLoaders
             rule.Techniques.AddRange(techArr.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
         if (props["subTechniques"] is JsonArray subArr)
             rule.SubTechniques.AddRange(subArr.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
+        if (props["severitiesFilter"] is JsonArray sevFilterArr)
+            rule.SeveritiesFilter.AddRange(sevFilterArr.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
+        if (props["displayNamesFilter"] is JsonArray dnFilterArr)
+            rule.DisplayNamesFilter.AddRange(dnFilterArr.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
+        if (props["displayNamesExcludeFilter"] is JsonArray dnExclArr)
+            rule.DisplayNamesExcludeFilter.AddRange(dnExclArr.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
 
         if (props["entityMappings"] is JsonArray emArr)
         {
@@ -680,7 +713,7 @@ public static partial class ContentLoaders
     private static string NormalizeKind(string? kind) =>
         (kind?.Trim().ToLowerInvariant()) switch
         {
-            "nrt" => "NRT",
+            "nrt" or "nearrealtime" => "NRT",
             "fusion" => "Fusion",
             "threatintelligence" => "ThreatIntelligence",
             "microsoftsecurityincidentcreation" => "MicrosoftSecurityIncidentCreation",
@@ -767,6 +800,27 @@ public static partial class ContentLoaders
         if (varMatch.Success && armVars is not null &&
             armVars.TryGetValue(varMatch.Groups["name"].Value, out var resolvedVar))
         {
+            var propPath = varMatch.Groups["prop"].Value;
+            if (!string.IsNullOrWhiteSpace(propPath) && resolvedVar is JsonObject varObj)
+            {
+                JsonNode? current = varObj;
+                foreach (var segment in propPath.Split('.', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (current is JsonObject curObj && curObj.TryGetPropertyValue(segment, out var next))
+                    {
+                        current = next;
+                    }
+                    else
+                    {
+                        current = null;
+                        break;
+                    }
+                }
+                if (current is not null)
+                {
+                    return ResolveArmNode(current, armParams, armVars);
+                }
+            }
             return resolvedVar;
         }
 
@@ -828,11 +882,13 @@ public static partial class ContentLoaders
         var trimmed = rawName.Trim();
         if (trimmed.StartsWith('[') && trimmed.EndsWith(']'))
         {
-            // E.g. "[concat(parameters('workspace'), '/61e4719c-845e-5608-a9e7-7cc538da360b')]" -> "61e4719c-..."
+            // E.g. "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/61e4719c-...')] " -> "61e4719c-..."
             var m = ArmConcatTailRegex().Match(trimmed);
             if (m.Success)
             {
-                return m.Groups["tail"].Value.Trim('/');
+                var tail = m.Groups["tail"].Value.Trim('/');
+                var lastSlash = tail.LastIndexOf('/');
+                return lastSlash >= 0 && lastSlash < tail.Length - 1 ? tail[(lastSlash + 1)..] : tail;
             }
             return null;
         }
@@ -855,7 +911,7 @@ public static partial class ContentLoaders
     [GeneratedRegex(@"^\[\s*parameters\(\s*'?(?<name>[^')]+)'?\s*\)\s*\]$", RegexOptions.IgnoreCase)]
     private static partial Regex ArmParameterExprRegex();
 
-    [GeneratedRegex(@"^\[\s*variables\(\s*'?(?<name>[^')]+)'?\s*\)\s*\]$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^\[\s*variables\(\s*'?(?<name>[^')]+)'?\s*\)(?:\.(?<prop>[A-Za-z0-9_.]+))?\s*\]$", RegexOptions.IgnoreCase)]
     private static partial Regex ArmVariableExprRegex();
 
     [GeneratedRegex(@"'/(?<tail>[^']+)'\s*\)\s*\]$", RegexOptions.IgnoreCase)]

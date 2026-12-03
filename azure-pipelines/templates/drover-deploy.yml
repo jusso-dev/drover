@@ -1,5 +1,6 @@
-# Reusable Azure Pipelines template: Deploy a Drover bundle to Microsoft Sentinel
+# Reusable Azure Pipelines template: Deploy a Drover bundle or direct analytic rules to Microsoft Sentinel
 # Authenticates using Azure Resource Manager Service Connection (Workload Identity Federation / OIDC — no secrets).
+# Supports both C# CLI (default) and PowerShell module (`usePowerShell: true`), as well as direct `rulesPath` imports.
 
 parameters:
   - name: environmentName
@@ -7,12 +8,25 @@ parameters:
     default: sentinel-production
   - name: vmImage
     type: string
-    default: windows-latest
+    default: ubuntu-latest
   - name: azureServiceConnection
     type: string
   - name: manifestPath
     type: string
     default: drover.yaml
+  - name: rulesPath
+    type: string
+    default: ''
+  - name: enableRules
+    type: string
+    default: keep
+    values:
+      - keep
+      - 'true'
+      - 'false'
+  - name: usePowerShell
+    type: boolean
+    default: false
   - name: subscriptionId
     type: string
   - name: resourceGroupName
@@ -25,6 +39,21 @@ parameters:
   - name: dryRun
     type: boolean
     default: false
+  - name: force
+    type: boolean
+    default: false
+  - name: checkRbac
+    type: boolean
+    default: false
+  - name: prune
+    type: boolean
+    default: false
+  - name: statePath
+    type: string
+    default: ''
+  - name: maxChanges
+    type: string
+    default: ''
 
 jobs:
   - deployment: DeploySentinelBundle
@@ -48,24 +77,80 @@ jobs:
               displayName: Build Drover
 
             - task: AzureCLI@2
-              displayName: Apply Drover Bundle to Microsoft Sentinel
+              displayName: Apply Drover Content to Microsoft Sentinel
               inputs:
                 azureSubscription: ${{ parameters.azureServiceConnection }}
                 scriptType: pscore
                 scriptLocation: inlineScript
                 addSpnToEnvironment: true
                 inlineScript: |
-                  $token = az account get-access-token --resource https://management.azure.com/ --query accessToken -o tsv
+                  $tokenArgs = @('account', 'get-access-token', '--resource', 'https://management.azure.com/', '--query', 'accessToken', '-o', 'tsv')
+                  if (-not [string]::IsNullOrWhiteSpace($env:DROVER_SUBSCRIPTION_ID)) {
+                    $tokenArgs += @('--subscription', $env:DROVER_SUBSCRIPTION_ID)
+                  }
+                  $token = & az @tokenArgs
                   if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($token)) {
                     throw "Failed to acquire ARM access token from AzureCLI@2 service connection."
                   }
+                  Write-Host "##vso[task.setsecret]$token"
                   $env:AZURE_ACCESS_TOKEN = $token
+
                   $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-deploy-summary.md'
                   $htmlReport = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-deploy-report.html'
 
-                  $cliArgs = @(
-                    'run', '--project', 'src/Drover.Cli/Drover.Cli.csproj', '-c', 'Release', '--no-build', '--',
-                    'apply', $env:DROVER_MANIFEST_PATH,
+                  if ($env:DROVER_USE_POWERSHELL -eq 'True') {
+                    Import-Module ./module/Drover/Drover.psd1 -Force
+                    Connect-DroverSentinel `
+                      -SubscriptionId $env:DROVER_SUBSCRIPTION_ID `
+                      -ResourceGroupName $env:DROVER_RESOURCE_GROUP `
+                      -WorkspaceName $env:DROVER_WORKSPACE_NAME `
+                      -AccessToken $token | Out-Null
+
+                    $isWhatIf = ($env:DROVER_DRY_RUN -eq 'True')
+                    if (-not [string]::IsNullOrWhiteSpace($env:DROVER_RULES_PATH)) {
+                      $specs = $env:DROVER_RULES_PATH -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+                      $importParams = @{ Path = $specs; WhatIf = $isWhatIf }
+                      if ($env:DROVER_ENABLE_RULES -eq 'true') { $importParams['Enable'] = $true }
+                      elseif ($env:DROVER_ENABLE_RULES -eq 'false') { $importParams['Disable'] = $true }
+                      $results = Import-DroverAnalyticRule @importParams
+                      $failed = @($results | Where-Object { -not $_.Succeeded })
+                      Write-Host "PowerShell Import-DroverAnalyticRule completed: $($results.Count - $failed.Count) succeeded, $($failed.Count) failed."
+                      if ($failed.Count -gt 0) { exit 1 }
+                    } else {
+                      $bundleParams = @{
+                        ManifestPath   = $env:DROVER_MANIFEST_PATH
+                        MaxConcurrency = [int]$env:DROVER_CONCURRENCY
+                        WhatIf         = $isWhatIf
+                        Force          = ($env:DROVER_FORCE -eq 'True')
+                        Prune          = ($env:DROVER_PRUNE -eq 'True')
+                      }
+                      if (-not [string]::IsNullOrWhiteSpace($env:DROVER_STATE_PATH)) { $bundleParams['StatePath'] = $env:DROVER_STATE_PATH }
+                      if (-not [string]::IsNullOrWhiteSpace($env:DROVER_MAX_CHANGES)) { $bundleParams['MaxChanges'] = [int]$env:DROVER_MAX_CHANGES }
+                      $deploySummary = Import-DroverBundle @bundleParams
+                      $deploySummary | Publish-DroverAdoSummary -SummaryMarkdownPath $summary
+                      if (-not $deploySummary.AllSucceeded) { exit 1 }
+                    }
+                    Disconnect-DroverSentinel
+                    exit 0
+                  }
+
+                  $cliDll = 'src/Drover.Cli/bin/Release/net10.0/drover.dll'
+                  $cliArgs = @($cliDll)
+
+                  if (-not [string]::IsNullOrWhiteSpace($env:DROVER_RULES_PATH)) {
+                    $specs = $env:DROVER_RULES_PATH -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+                    $cliArgs += @('import', 'analytic-rules')
+                    $cliArgs += $specs
+                    if ($env:DROVER_ENABLE_RULES -eq 'true') { $cliArgs += '--enable' }
+                    elseif ($env:DROVER_ENABLE_RULES -eq 'false') { $cliArgs += '--disable' }
+                  } else {
+                    $cliArgs += @('apply', $env:DROVER_MANIFEST_PATH)
+                    if ($env:DROVER_PRUNE -eq 'True') { $cliArgs += '--prune' }
+                    if (-not [string]::IsNullOrWhiteSpace($env:DROVER_STATE_PATH)) { $cliArgs += @('--state', $env:DROVER_STATE_PATH) }
+                    if (-not [string]::IsNullOrWhiteSpace($env:DROVER_MAX_CHANGES)) { $cliArgs += @('--max-changes', $env:DROVER_MAX_CHANGES) }
+                  }
+
+                  $cliArgs += @(
                     '--ado',
                     '--summary', $summary,
                     '--html', $htmlReport,
@@ -74,16 +159,31 @@ jobs:
                     '--rg', $env:DROVER_RESOURCE_GROUP,
                     '--workspace', $env:DROVER_WORKSPACE_NAME
                   )
-                  if ($env:DROVER_DRY_RUN -eq 'True') {
-                    $cliArgs += '--dry-run'
-                  }
+                  if ($env:DROVER_DRY_RUN -eq 'True') { $cliArgs += '--dry-run' }
+                  if ($env:DROVER_FORCE -eq 'True') { $cliArgs += '--force' }
+                  if ($env:DROVER_CHECK_RBAC -eq 'True') { $cliArgs += '--check-rbac' }
 
                   & dotnet @cliArgs
                   exit $LASTEXITCODE
               env:
                 DROVER_MANIFEST_PATH: ${{ parameters.manifestPath }}
+                DROVER_RULES_PATH: ${{ parameters.rulesPath }}
+                DROVER_ENABLE_RULES: ${{ parameters.enableRules }}
+                DROVER_USE_POWERSHELL: ${{ parameters.usePowerShell }}
                 DROVER_CONCURRENCY: ${{ parameters.concurrency }}
                 DROVER_SUBSCRIPTION_ID: ${{ parameters.subscriptionId }}
                 DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
                 DROVER_WORKSPACE_NAME: ${{ parameters.workspaceName }}
                 DROVER_DRY_RUN: ${{ parameters.dryRun }}
+                DROVER_FORCE: ${{ parameters.force }}
+                DROVER_CHECK_RBAC: ${{ parameters.checkRbac }}
+                DROVER_PRUNE: ${{ parameters.prune }}
+                DROVER_STATE_PATH: ${{ parameters.statePath }}
+                DROVER_MAX_CHANGES: ${{ parameters.maxChanges }}
+
+            - task: PublishPipelineArtifact@1
+              displayName: Publish Drover HTML Deployment Report
+              condition: and(always(), eq('${{ parameters.usePowerShell }}', 'False'))
+              inputs:
+                targetPath: '$(Build.ArtifactStagingDirectory)/drover-deploy-report.html'
+                artifact: 'drover-deploy-report'

@@ -173,7 +173,7 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
 
     public async Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default)
     {
-        var url = BuildUrl($"{Target.SecurityInsightsBasePath}/alertRules", Target.SecurityInsightsApiVersion);
+        var url = BuildUrl($"{Target.SecurityInsightsBasePath}/alertRules", Target.SecurityInsightsPreviewApiVersion);
         var items = await GetPagedArrayAsync(url, ct);
         var rules = new List<AnalyticRuleDefinition>();
 
@@ -227,6 +227,15 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
 
         if (props["subTechniques"] is JsonArray subTechniques)
             rule.SubTechniques.AddRange(subTechniques.Select(x => x?.GetValue<string>()).Where(x => !string.IsNullOrWhiteSpace(x))!);
+
+        if (props["severitiesFilter"] is JsonArray sevFilter)
+            rule.SeveritiesFilter.AddRange(sevFilter.Select(x => x?.GetValue<string>()).Where(x => !string.IsNullOrWhiteSpace(x))!);
+
+        if (props["displayNamesFilter"] is JsonArray dnFilter)
+            rule.DisplayNamesFilter.AddRange(dnFilter.Select(x => x?.GetValue<string>()).Where(x => !string.IsNullOrWhiteSpace(x))!);
+
+        if (props["displayNamesExcludeFilter"] is JsonArray dnExcl)
+            rule.DisplayNamesExcludeFilter.AddRange(dnExcl.Select(x => x?.GetValue<string>()).Where(x => !string.IsNullOrWhiteSpace(x))!);
 
         if (props["entityMappings"] is JsonArray entityMappings)
         {
@@ -295,14 +304,19 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
     public async Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default)
     {
         var ruleId = rule.ResolveRuleId();
-        var url = BuildUrl($"{Target.SecurityInsightsBasePath}/alertRules/{ruleId}", Target.SecurityInsightsApiVersion);
+        var desiredKind = string.IsNullOrWhiteSpace(rule.Kind) ? "Scheduled" : rule.Kind;
+        // Microsoft Sentinel requires a preview API version for kind: NRT (and some newer rule kinds)
+        var apiVersion = desiredKind.Equals("NRT", StringComparison.OrdinalIgnoreCase)
+            ? Target.SecurityInsightsPreviewApiVersion
+            : Target.SecurityInsightsApiVersion;
+        var url = BuildUrl($"{Target.SecurityInsightsBasePath}/alertRules/{ruleId}", apiVersion);
 
         // GET -> merge -> PUT with ETag; if existing rule has a different `kind`, replace via DELETE + PUT.
-        var existing = await TryGetJsonObjectAsync(url, ct);
+        var existing = await TryGetJsonObjectAsync(
+            BuildUrl($"{Target.SecurityInsightsBasePath}/alertRules/{ruleId}", Target.SecurityInsightsPreviewApiVersion), ct);
         if (existing is not null)
         {
             var existingKind = existing["kind"]?.GetValue<string>();
-            var desiredKind = string.IsNullOrWhiteSpace(rule.Kind) ? "Scheduled" : rule.Kind;
             if (!string.IsNullOrWhiteSpace(existingKind) &&
                 !existingKind.Equals(desiredKind, StringComparison.OrdinalIgnoreCase))
             {
@@ -318,6 +332,13 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
         try
         {
             await SendJsonAsync(HttpMethod.Put, url, payload, ct);
+        }
+        catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.BadRequest &&
+            ex.ResponseBody.Contains("Unsupported api-version", StringComparison.OrdinalIgnoreCase) &&
+            !apiVersion.Equals(Target.SecurityInsightsPreviewApiVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            var previewUrl = BuildUrl($"{Target.SecurityInsightsBasePath}/alertRules/{ruleId}", Target.SecurityInsightsPreviewApiVersion);
+            await SendJsonAsync(HttpMethod.Put, previewUrl, payload, ct);
         }
         catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.BadRequest &&
             ex.ResponseBody.Contains("No valid tactic corresponding to the technique", StringComparison.OrdinalIgnoreCase))
@@ -339,7 +360,7 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
 
     public async Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default)
     {
-        var url = BuildUrl($"{Target.SecurityInsightsBasePath}/alertRules/{Uri.EscapeDataString(ruleId)}", Target.SecurityInsightsApiVersion);
+        var url = BuildUrl($"{Target.SecurityInsightsBasePath}/alertRules/{Uri.EscapeDataString(ruleId)}", Target.SecurityInsightsPreviewApiVersion);
         await SendDeleteIgnoreNotFoundAsync(url, ct);
     }
 
@@ -369,7 +390,10 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
             EventGroupingAggregationKind = rule.EventGroupingAggregationKind,
             AlertRuleTemplateName = rule.AlertRuleTemplateName,
             TemplateVersion = rule.TemplateVersion,
-            ProductFilter = rule.ProductFilter
+            ProductFilter = rule.ProductFilter,
+            SeveritiesFilter = [.. rule.SeveritiesFilter],
+            DisplayNamesFilter = [.. rule.DisplayNamesFilter],
+            DisplayNamesExcludeFilter = [.. rule.DisplayNamesExcludeFilter]
         };
 
     private static bool IsRejectedTechnique(string technique, HashSet<string> rejected)

@@ -288,6 +288,171 @@ public sealed class AgenticDetectionsCompatTests
         Assert.Contains("T1059", putBodies[1]);
     }
 
+    [Fact]
+    public void ContentHubMainTemplateAndPortalExportArm_LoadAnalyticRulesCleanly()
+    {
+        const string solutionTemplate = """
+            {
+              "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+              "contentVersion": "1.0.0.0",
+              "parameters": {
+                "workspace": { "type": "string", "defaultValue": "ws-prod" }
+              },
+              "variables": {
+                "analyticRuleObject1": {
+                  "_analyticRulecontentId1": "aaaa1111-bbbb-2222-cccc-333333333333"
+                }
+              },
+              "resources": [
+                {
+                  "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+                  "apiVersion": "2023-04-01-preview",
+                  "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/tmpl-1')]",
+                  "properties": {
+                    "contentKind": "AnalyticsRule",
+                    "mainTemplate": {
+                      "resources": [
+                        {
+                          "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+                          "kind": "Scheduled",
+                          "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                          "properties": {
+                            "displayName": "GitHub - Payment Method Removed",
+                            "description": "Detects removal of GitHub billing method.",
+                            "severity": "Medium",
+                            "enabled": true,
+                            "query": "GitHubAuditLogPolling_CL | where Action == \"billing.remove_payment_method\"",
+                            "queryFrequency": "PT1H",
+                            "queryPeriod": "PT1H",
+                            "triggerOperator": "GreaterThan",
+                            "triggerThreshold": 0,
+                            "tactics": ["Impact"],
+                            "techniques": ["T1496"]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+                  "apiVersion": "2024-03-01",
+                  "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/bbbb1111-cccc-2222-dddd-444444444444')]",
+                  "kind": "NRT",
+                  "properties": {
+                    "displayName": "NRT Security Log Cleared",
+                    "description": "Near real-time detection of Security log clearing.",
+                    "severity": "High",
+                    "enabled": true,
+                    "query": "SecurityEvent | where EventID == 1102",
+                    "tactics": ["DefenseEvasion"],
+                    "techniques": ["T1070"]
+                  }
+                }
+              ]
+            }
+            """;
+
+        var rules = ContentLoaders.ParseAnalyticRuleJson(solutionTemplate, "mainTemplate.json");
+        Assert.Equal(2, rules.Count);
+
+        var scheduled = rules[0];
+        Assert.Equal("aaaa1111-bbbb-2222-cccc-333333333333", scheduled.Id);
+        Assert.Equal("Scheduled", scheduled.Kind);
+        Assert.Equal("GitHub - Payment Method Removed", scheduled.DisplayName);
+
+        var nrt = rules[1];
+        Assert.Equal("bbbb1111-cccc-2222-dddd-444444444444", nrt.Id);
+        Assert.Equal("NRT", nrt.Kind);
+        var nrtProps = (JsonObject)SentinelPayloadBuilder.BuildAnalyticRulePayload(nrt)["properties"]!;
+        Assert.Null(nrtProps["queryFrequency"]);
+        Assert.Null(nrtProps["triggerOperator"]);
+        Assert.Equal("SecurityEvent | where EventID == 1102", nrtProps["query"]!.GetValue<string>());
+
+        var report = new ContentValidator().ValidateBundle(new DroverBundle { Name = "arm-multi", AnalyticRules = rules });
+        Assert.True(report.IsValid, string.Join("; ", report.Issues.Select(i => i.Message)));
+    }
+
+    [Fact]
+    public void MicrosoftSecurityIncidentCreationRule_LoadsValidatesAndBuildsCleanPayload()
+    {
+        const string msicYaml = """
+            id: cccc1111-dddd-2222-eeee-555555555555
+            name: Create Incidents from Defender for Cloud High Alerts
+            description: Automatically creates incidents for high severity Defender for Cloud alerts.
+            kind: MicrosoftSecurityIncidentCreation
+            enabled: true
+            productFilter: Azure Security Center
+            severitiesFilter:
+              - High
+              - Medium
+            displayNamesFilter:
+              - Suspicious
+            displayNamesExcludeFilter:
+              - TestAlert
+            """;
+
+        var rule = ContentLoaders.ParseAnalyticRuleYaml(msicYaml, "msic.yaml");
+        Assert.Equal("MicrosoftSecurityIncidentCreation", rule.Kind);
+        Assert.Equal("Azure Security Center", rule.ProductFilter);
+        Assert.Equal(["High", "Medium"], rule.SeveritiesFilter);
+        Assert.Equal(["Suspicious"], rule.DisplayNamesFilter);
+        Assert.Equal(["TestAlert"], rule.DisplayNamesExcludeFilter);
+
+        var report = new ContentValidator().ValidateAnalyticRule(rule);
+        Assert.True(report.IsValid, string.Join("; ", report.Issues.Select(i => i.Message)));
+
+        var payload = SentinelPayloadBuilder.BuildAnalyticRulePayload(rule);
+        Assert.Equal("MicrosoftSecurityIncidentCreation", payload["kind"]!.GetValue<string>());
+        var props = (JsonObject)payload["properties"]!;
+        Assert.Equal("Azure Security Center", props["productFilter"]!.GetValue<string>());
+        Assert.Null(props["severity"]);
+        Assert.Null(props["suppressionDuration"]);
+        Assert.Null(props["incidentConfiguration"]);
+        Assert.Equal(2, props["severitiesFilter"]!.AsArray().Count);
+
+        // Missing productFilter must fail validation with DR-AR-020
+        rule.ProductFilter = null;
+        var invalidReport = new ContentValidator().ValidateAnalyticRule(rule);
+        Assert.Contains(invalidReport.Issues, i => i.Code == "DR-AR-020" && i.Severity == ValidationSeverity.Error);
+    }
+
+    [Fact]
+    public async Task SentinelRestClient_UsesPreviewApiVersionForNrtAnalyticRules()
+    {
+        var requestUris = new List<string>();
+        var handler = new StubHandler((req, _) =>
+        {
+            requestUris.Add($"{req.Method} {req.RequestUri!.PathAndQuery}");
+            if (req.Method == HttpMethod.Get) return new HttpResponseMessage(HttpStatusCode.NotFound);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        var target = new SentinelWorkspaceTarget
+        {
+            SubscriptionId = "sub-1",
+            ResourceGroupName = "rg-1",
+            WorkspaceName = "ws-1"
+        };
+        using var client = new SentinelRestClient(target, new StaticAccessTokenProvider("tok"), http);
+
+        var nrtRule = new AnalyticRuleDefinition
+        {
+            Id = "dddd1111-eeee-2222-ffff-666666666666",
+            DisplayName = "NRT Test Rule",
+            Kind = "NRT",
+            Severity = "High",
+            Query = "SecurityEvent | where EventID == 1102"
+        };
+
+        await client.UpsertAnalyticRuleAsync(nrtRule);
+        Assert.Contains(requestUris, u => u.StartsWith("PUT ") && u.Contains($"api-version={target.SecurityInsightsPreviewApiVersion}"));
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

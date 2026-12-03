@@ -12,6 +12,7 @@ public sealed class SentinelWorkspaceTarget
     public string? Location { get; set; }
     public string ManagementEndpoint { get; set; } = "https://management.azure.com";
     public string SecurityInsightsApiVersion { get; set; } = "2024-09-01";
+    public string SecurityInsightsPreviewApiVersion { get; set; } = "2024-10-01-preview";
     public string OperationalInsightsApiVersion { get; set; } = "2023-09-01";
     public string ThreatIntelApiVersion { get; set; } = "2024-03-01";
     public string WorkbooksApiVersion { get; set; } = "2023-06-01";

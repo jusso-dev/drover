@@ -66,6 +66,15 @@ switch ($command.ToLowerInvariant()) {
         $summary | Publish-DroverAdoSummary -SummaryMarkdownPath $summaryPath
         if (-not $summary.AllSucceeded) { exit 1 }
     }
+    'import-rules' {
+        $specs = ($env:INPUT_RULESPATH ? $env:INPUT_RULESPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        $importParams = @{ Path = $specs; WhatIf = $dryRun }
+        if ($env:INPUT_ENABLERULES -eq 'true') { $importParams['Enable'] = $true }
+        elseif ($env:INPUT_ENABLERULES -eq 'false') { $importParams['Disable'] = $true }
+        $results = Import-DroverAnalyticRule @importParams
+        $failed = @($results | Where-Object { -not $_.Succeeded })
+        if ($failed.Count -gt 0) { exit 1 }
+    }
     'export' {
         $exported = Export-DroverBundle -OutputDirectory $outputDirectory
         Write-Host "##vso[task.setvariable variable=DROVER_EXPORTED_MANIFEST;isOutput=true]$exported"
