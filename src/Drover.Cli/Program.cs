@@ -5,6 +5,7 @@ using Drover.Core.Converters.Sigma;
 using Drover.Core.Converters.Yara;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
+using Drover.Core.Reporting;
 using Drover.Core.Services;
 using Drover.Core.Validation;
 using YamlDotNet.Serialization;
@@ -269,6 +270,14 @@ public static class Program
             Console.WriteLine($"Wrote JUnit validation report -> {full}");
         }
 
+        if (opts.TryGetValue("html", out var htmlPath))
+        {
+            var full = Path.GetFullPath(htmlPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, HtmlReportRenderer.RenderValidationReport(bundle, report, args[0]));
+            Console.WriteLine($"Wrote HTML validation report -> {full}");
+        }
+
         if (adoMode)
         {
             AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
@@ -326,6 +335,14 @@ public static class Program
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
             File.WriteAllText(full, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation));
             Console.WriteLine($"Wrote JUnit validation report -> {full}");
+        }
+
+        if (opts.TryGetValue("html", out var htmlPath))
+        {
+            var full = Path.GetFullPath(htmlPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath));
+            Console.WriteLine($"Wrote HTML plan report -> {full}");
         }
 
         var summaryPath = opts.GetValueOrDefault("summary");
@@ -400,6 +417,14 @@ public static class Program
         }
 
         var summaryPath = opts.GetValueOrDefault("summary");
+        if (opts.TryGetValue("html", out var htmlPath))
+        {
+            var full = Path.GetFullPath(htmlPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, manifestPath));
+            Console.WriteLine($"Wrote HTML deployment report -> {full}");
+        }
+
         if (adoMode)
         {
             AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
@@ -571,9 +596,9 @@ public static class Program
               drover convert sigma <path> [--profile SentinelNative|DefenderXDR|ASIM] [--mapping <file>] [--out <dir>] [--format yaml|json]
               drover convert yara  <path> [--mode DefenderXDR|SentinelNative] [--kind AnalyticRule|HuntingQuery] [--extract-ti] [--out <dir>]
               drover convert ti    <path> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--tlp TLP:AMBER] [--out <file>]
-              drover validate <drover.yaml>
-              drover plan     <drover.yaml> [--offline] [--subscription <id> --rg <rg> --workspace <ws>]
-              drover apply    <drover.yaml> [--dry-run] [--concurrency 4] [--subscription <id> --rg <rg> --workspace <ws>]
+              drover validate <drover.yaml> [--junit <file.xml>] [--html <report.html>] [--ado]
+              drover plan     <drover.yaml> [--offline] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment]
+              drover apply    <drover.yaml> [--dry-run] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4]
               drover export   <out-dir>     --subscription <id> --rg <rg> --workspace <ws>
               drover hub list [--filter <q>] [--installed] --subscription <id> --rg <rg> --workspace <ws>
               drover hub install <content-id> [--deploy-rules] [--enable-rules] --subscription <id> --rg <rg> --workspace <ws>

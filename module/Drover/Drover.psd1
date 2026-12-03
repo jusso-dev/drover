@@ -29,6 +29,7 @@
         'Get-DroverPlan'
         'Import-DroverBundle'
         'Export-DroverBundle'
+        'Export-DroverHtmlReport'
         'Export-DroverJUnitReport'
         'Publish-DroverAdoSummary'
         'Publish-DroverAdoPrComment'

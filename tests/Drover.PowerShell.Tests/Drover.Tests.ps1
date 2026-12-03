@@ -17,6 +17,7 @@ Describe 'Drover PowerShell Module' {
         $exported | Should -Contain 'Get-DroverPlan'
         $exported | Should -Contain 'Install-DroverContentHubSolution'
         $exported | Should -Contain 'New-DroverBundleScaffold'
+        $exported | Should -Contain 'Export-DroverHtmlReport'
         $exported | Should -Contain 'Export-DroverJUnitReport'
         $exported | Should -Contain 'Publish-DroverAdoSummary'
         $exported | Should -Contain 'Publish-DroverAdoPrComment'
@@ -87,14 +88,21 @@ Describe 'Drover PowerShell Module' {
         }
     }
 
-    It 'Exports JUnit XML and handles Azure DevOps PR comment with -WhatIf' {
+    It 'Exports JUnit XML, standalone HTML report, and handles Azure DevOps PR comment with -WhatIf' {
         $manifest = Join-Path $script:ExamplesDir 'drover.yaml'
         $junitPath = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-junit-" + [guid]::NewGuid().ToString('N') + '.xml')
+        $htmlPath = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-report-" + [guid]::NewGuid().ToString('N') + '.html')
         try {
             $written = Export-DroverJUnitReport -ManifestPath $manifest -OutputPath $junitPath
             Test-Path $written | Should -BeTrue
             [xml]$xml = Get-Content $written -Raw
             [int]$xml.testsuites.testsuite.failures | Should -Be 0
+
+            $htmlWritten = Export-DroverHtmlReport -ManifestPath $manifest -OutputPath $htmlPath -Offline
+            Test-Path $htmlWritten | Should -BeTrue
+            $htmlText = Get-Content $htmlWritten -Raw
+            $htmlText | Should -Match 'Hallmark'
+            $htmlText | Should -Match 'contoso-sentinel-pack'
 
             $plan = Get-DroverPlan -ManifestPath $manifest -Offline
             $prMsg = $plan | Publish-DroverAdoPrComment -WhatIf
@@ -102,6 +110,7 @@ Describe 'Drover PowerShell Module' {
         }
         finally {
             if (Test-Path $junitPath) { Remove-Item -Force $junitPath }
+            if (Test-Path $htmlPath) { Remove-Item -Force $htmlPath }
         }
     }
 }

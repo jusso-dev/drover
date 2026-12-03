@@ -41,12 +41,14 @@ jobs:
       - pwsh: |
           $junit = Join-Path '$(Agent.TempDirectory)' 'drover-validation.xml'
           $summary = Join-Path '$(Agent.TempDirectory)' 'drover-plan-summary.md'
+          $htmlReport = Join-Path '$(Build.ArtifactStagingDirectory)' 'drover-plan-report.html'
           $argsList = @(
             'run', '--project', 'src/Drover.Cli/Drover.Cli.csproj', '-c', 'Release', '--no-build', '--',
             'plan', '${{ parameters.manifestPath }}',
             '--offline',
             '--ado',
             '--junit', $junit,
+            '--html', $htmlReport,
             '--summary', $summary
           )
           if ('${{ parameters.postPrComment }}' -eq 'True' -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID) {
@@ -58,6 +60,13 @@ jobs:
         name: droverPlan
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+      - task: PublishPipelineArtifact@1
+        displayName: Publish Drover HTML Plan Report
+        condition: always()
+        inputs:
+          targetPath: '$(Build.ArtifactStagingDirectory)/drover-plan-report.html'
+          artifact: 'drover-html-report'
 
       - task: PublishTestResults@2
         displayName: Publish Drover Validation Results (JUnit)

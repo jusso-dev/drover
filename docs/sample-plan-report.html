@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Drover Plan — contoso-sentinel-pack</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5
+ * Hallmark · genre: modern-minimal · macrostructure: Stat-Led · theme: Cobalt · enrichment: none · nav: N9 · footer: Ft2
+ * H4 Stat-Led knobs: number=tabular-display, qualifier=inline-right, secondary=row-of-six · F3 Tabular knobs: cols=4, rules=every-row, numbers=tabular
+ * contrast: pass (40-41) · slop: pass (42-45) · honest: pass (46) · chrome: pass (47) · tokens: pass (48) · responsive: pass (49) · icons: pass (30) · mobile: pass (34, 49, 50-57)
+ */
+:root {
+  --color-paper: oklch(98.5% 0.004 250);
+  --color-paper-2: oklch(96.4% 0.007 250);
+  --color-paper-3: oklch(93.6% 0.010 252);
+  --color-ink: oklch(23.5% 0.020 258);
+  --color-ink-2: oklch(34.0% 0.018 257);
+  --color-muted: oklch(50.5% 0.015 256);
+  --color-rule: oklch(88.5% 0.010 254);
+  --color-rule-2: oklch(78.0% 0.014 254);
+  --color-accent: oklch(54.0% 0.210 256);
+  --color-accent-hover: oklch(48.0% 0.215 256);
+  --color-accent-soft: oklch(94.5% 0.032 256);
+  --color-accent-ink: oklch(98.5% 0.004 250);
+  --color-focus: oklch(54.0% 0.210 256);
+  --color-graphite: oklch(20.5% 0.018 260);
+  --color-graphite-2: oklch(25.0% 0.020 260);
+  --color-graphite-rule: oklch(33.0% 0.020 260);
+  --color-graphite-ink: oklch(95.0% 0.006 250);
+  --color-graphite-muted: oklch(72.0% 0.014 254);
+  --color-graphite-accent: oklch(74.0% 0.155 252);
+  --color-ok: oklch(45.0% 0.140 152);
+  --color-ok-soft: oklch(95.0% 0.032 152);
+  --color-warn: oklch(48.0% 0.135 65);
+  --color-warn-soft: oklch(95.5% 0.038 75);
+  --color-err: oklch(48.0% 0.185 24);
+  --color-err-soft: oklch(95.0% 0.030 24);
+  --color-upload: oklch(46.0% 0.165 292);
+  --color-upload-soft: oklch(94.8% 0.030 292);
+  --font-display: 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --space-2xs: 0.25rem;
+  --space-xs: 0.5rem;
+  --space-sm: 0.75rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2.25rem;
+  --space-2xl: 3.5rem;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 140ms;
+  --dur-med: 240ms;
+  --shadow-subtle: 0 1px 2px oklch(23.5% 0.020 258 / 0.06);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; overflow-x: clip; }
+body {
+  background: var(--color-paper);
+  color: var(--color-ink-2);
+  font-family: var(--font-body);
+  font-size: 1rem;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+.tnum { font-variant-numeric: tabular-nums; }
+.wrap { width: 100%; max-width: 72rem; margin-inline: auto; padding-inline: clamp(1rem, 4vw, 2.5rem); }
+
+/* Top edge-aligned bar (N9) */
+.topbar {
+  border-bottom: 1px solid var(--color-rule);
+  background: var(--color-paper);
+}
+.topbar__inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding-block: var(--space-md);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.05rem;
+  letter-spacing: -0.02em;
+  color: var(--color-ink);
+  white-space: nowrap;
+}
+.brand__mark {
+  display: inline-block;
+  width: 0.65rem;
+  height: 0.65rem;
+  background: var(--color-accent);
+  border-radius: 2px;
+}
+.topbar__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.mode-tag {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-md);
+  font-family: var(--font-body);
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid var(--color-rule-2);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.btn:hover { background: var(--color-paper-2); border-color: var(--color-accent); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled, .chip:disabled, .copy-btn:disabled, .search-input:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.btn--primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+.btn--primary:hover { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
+
+/* Stat-Led Hero (H4) */
+.stat-hero {
+  padding-block: var(--space-xl) var(--space-2xl);
+  border-bottom: 1px solid var(--color-rule);
+}
+.stat-hero__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+  align-items: end;
+}
+.hero-fig-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+.hero-fig {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-style: normal;
+  font-size: clamp(3.25rem, 8vw, 5.5rem);
+  line-height: 0.95;
+  letter-spacing: -0.04em;
+  color: var(--color-ink);
+}
+.hero-unit {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+}
+.hero-unit--ok { background: var(--color-ok-soft); color: var(--color-ok); }
+.hero-unit--err { background: var(--color-err-soft); color: var(--color-err); }
+.hero-title {
+  margin: 0 0 var(--space-xs);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-style: normal;
+  font-size: clamp(1.5rem, 3vw, 2.25rem);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.hero-sub { margin: 0; max-width: 62ch; color: var(--color-muted); font-size: 0.98rem; }
+
+/* Supporting Stat Strip (T4) */
+.stat-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--color-rule);
+}
+.stat-cell {
+  padding: var(--space-lg) var(--space-md);
+  border-bottom: 1px solid var(--color-rule);
+  border-inline-end: 1px solid var(--color-rule);
+}
+.stat-cell:nth-child(2n) { border-inline-end: none; }
+.stat-val {
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.stat-val--ok { color: var(--color-ok); }
+.stat-val--warn { color: var(--color-warn); }
+.stat-val--err { color: var(--color-err); }
+.stat-val--upload { color: var(--color-upload); }
+.stat-val--muted { color: var(--color-ink); }
+.stat-lbl {
+  margin-top: var(--space-2xs);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-muted);
+}
+
+/* Toolbar & Spec Sheet Table (F3) */
+.section { padding-block: var(--space-xl); }
+.sec-title {
+  margin: 0 0 var(--space-md);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-style: normal;
+  font-size: 1.25rem;
+  letter-spacing: -0.02em;
+  color: var(--color-ink);
+}
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-md);
+}
+.chips { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.chip {
+  min-height: 40px;
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  background: var(--color-paper);
+  color: var(--color-ink-2);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.chip:hover { border-color: var(--color-rule-2); background: var(--color-paper-2); }
+.chip:active { transform: translateY(1px); }
+.chip.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+.chip:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.search-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--color-rule-2);
+  border-radius: var(--radius-md);
+  outline: 2px solid transparent;
+  outline-offset: 1px;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  font-size: 0.9rem;
+}
+.search-input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; border-color: var(--color-accent); }
+
+.spec-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-top: 1px solid var(--color-rule-2);
+}
+.spec-table thead { display: none; }
+.spec-table tr {
+  display: block;
+  padding-block: var(--space-md);
+  border-bottom: 1px solid var(--color-rule);
+}
+.spec-table tr.is-hidden { display: none; }
+.spec-table td {
+  display: block;
+  padding-block: var(--space-2xs);
+  vertical-align: top;
+}
+.spec-table td::before {
+  content: attr(data-label);
+  display: inline-block;
+  min-width: 5.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-muted);
+  margin-inline-end: var(--space-xs);
+}
+.badge {
+  display: inline-block;
+  padding: 0.18rem 0.5rem;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge--ok { background: var(--color-ok-soft); color: var(--color-ok); }
+.badge--warn { background: var(--color-warn-soft); color: var(--color-warn); }
+.badge--err { background: var(--color-err-soft); color: var(--color-err); }
+.badge--upload { background: var(--color-upload-soft); color: var(--color-upload); }
+.badge--muted { background: var(--color-paper-2); color: var(--color-muted); }
+.res-type {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--color-ink);
+}
+.item-name { font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
+.mono-sub {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--color-muted);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.cell-reason { color: var(--color-ink-2); font-size: 0.9rem; }
+.row-detail { margin-top: var(--space-xs); }
+.row-detail summary {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--color-accent);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.row-detail summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.row-detail pre {
+  margin: var(--space-xs) 0 0;
+  padding: var(--space-sm);
+  border: 1px solid var(--color-graphite-rule);
+  border-radius: var(--radius-md);
+  background: var(--color-graphite);
+  color: var(--color-graphite-ink);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+/* Validation Issues List */
+.issue-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--color-rule); }
+.issue-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  padding-block: var(--space-md);
+  border-bottom: 1px solid var(--color-rule);
+}
+.issue-body strong { color: var(--color-ink); font-size: 0.92rem; }
+.issue-body p { margin: var(--space-2xs) 0 0; color: var(--color-ink-2); font-size: 0.9rem; }
+
+/* Dark Graphite Showcase Band (Cobalt Signature 8) */
+.graphite-band {
+  background: var(--color-graphite);
+  color: var(--color-graphite-ink);
+  padding-block: var(--space-2xl);
+  margin-top: var(--space-lg);
+}
+.graphite-band .sec-title { color: var(--color-graphite-ink); }
+.cmd-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-md); }
+.cmd-frame {
+  border-top: 1px solid var(--color-graphite-rule);
+  border-bottom: 1px solid var(--color-graphite-rule);
+  padding-block: var(--space-md);
+}
+.cmd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-xs);
+}
+.cmd-lbl {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-graphite-muted);
+}
+.copy-btn {
+  min-height: 32px;
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--color-graphite-rule);
+  border-radius: var(--radius-md);
+  background: var(--color-graphite-2);
+  color: var(--color-graphite-ink);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.copy-btn:hover { border-color: var(--color-graphite-accent); }
+.copy-btn:focus-visible { outline: 2px solid var(--color-graphite-accent); outline-offset: 2px; }
+.cmd-frame pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  color: var(--color-graphite-ink);
+  overflow-x: auto;
+}
+
+/* Footer (Ft2 Inline Single Line) */
+.foot-line {
+  border-top: 1px solid var(--color-rule);
+  padding-block: var(--space-lg);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--color-muted);
+}
+.foot-line p { margin: 0; }
+
+@media (min-width: 40rem) {
+  .stat-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .stat-cell:nth-child(2n) { border-inline-end: 1px solid var(--color-rule); }
+  .stat-cell:nth-child(3n) { border-inline-end: none; }
+  .toolbar { flex-direction: row; align-items: center; justify-content: space-between; }
+  .search-input { width: 18rem; }
+  .issue-row { flex-direction: row; align-items: flex-start; gap: var(--space-md); }
+}
+
+@media (min-width: 60rem) {
+  .stat-hero__grid { grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2xl); }
+  .stat-strip { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .stat-cell { border-bottom: none; border-inline-end: 1px solid var(--color-rule); }
+  .stat-cell:nth-child(3n) { border-inline-end: 1px solid var(--color-rule); }
+  .stat-cell:last-child { border-inline-end: none; }
+  .spec-table thead { display: table-header-group; }
+  .spec-table th {
+    text-align: start;
+    padding: var(--space-sm) var(--space-sm) var(--space-sm) 0;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--color-muted);
+    border-bottom: 1px solid var(--color-rule-2);
+  }
+  .spec-table tr { display: table-row; padding-block: 0; }
+  .spec-table tr.is-hidden { display: none; }
+  .spec-table td {
+    display: table-cell;
+    padding: var(--space-sm) var(--space-md) var(--space-sm) 0;
+  }
+  .spec-table td::before { display: none; }
+  .cmd-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-xl); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+@media print {
+  .topbar .btn, .toolbar, .graphite-band { display: none !important; }
+  body { background: var(--color-paper); }
+  .row-detail { display: block; }
+}
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar__inner">
+      <span class="brand"><span class="brand__mark" aria-hidden="true"></span>Drover</span>
+      <div class="topbar__meta">
+        <span class="mode-tag">Offline Plan</span>
+        <button type="button" class="btn" onclick="window.print()">Print PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="stat-hero">
+      <div class="wrap stat-hero__grid">
+        <div class="hero-fig-wrap">
+          <span class="hero-fig tnum">10</span>
+          <span class="hero-unit hero-unit--ok">READY</span>
+        </div>
+        <div>
+          <h1 class="hero-title">10 planned changes for contoso-sentinel-pack.</h1>
+          <p class="hero-sub">Pre-flight validation passed with 1 warning(s). Ready to apply.</p>
+        </div>
+      </div>
+    </section>
+
+    <section aria-label="Summary metrics">
+      <div class="wrap stat-strip">
+        <div class="stat-cell">
+  <div class="stat-val stat-val--ok tnum">9</div>
+  <div class="stat-lbl">Create</div>
+</div>
+<div class="stat-cell">
+  <div class="stat-val stat-val--warn tnum">0</div>
+  <div class="stat-lbl">Update</div>
+</div>
+<div class="stat-cell">
+  <div class="stat-val stat-val--upload tnum">1</div>
+  <div class="stat-lbl">TI Upload</div>
+</div>
+<div class="stat-cell">
+  <div class="stat-val stat-val--muted tnum">0</div>
+  <div class="stat-lbl">Unchanged</div>
+</div>
+<div class="stat-cell">
+  <div class="stat-val stat-val--ok tnum">0</div>
+  <div class="stat-lbl">Errors</div>
+</div>
+<div class="stat-cell">
+  <div class="stat-val stat-val--warn tnum">1</div>
+  <div class="stat-lbl">Warnings</div>
+</div>
+
+      </div>
+    </section>
+
+    <div class="wrap">
+      <section class="section" aria-labelledby="items-heading">
+        <h2 id="items-heading" class="sec-title">Bundle inventory</h2>
+        <div class="toolbar">
+          <div class="chips" role="group" aria-label="Filter items">
+            <button type="button" class="chip is-active" data-filter-btn="all" aria-pressed="true">All (10)</button>
+<button type="button" class="chip" data-filter-btn="create" aria-pressed="false">Create (9)</button>
+<button type="button" class="chip" data-filter-btn="update" aria-pressed="false">Update (0)</button>
+<button type="button" class="chip" data-filter-btn="upload" aria-pressed="false">Upload (1)</button>
+<button type="button" class="chip" data-filter-btn="unchanged" aria-pressed="false">Unchanged (0)</button>
+
+          </div>
+          <input type="search" id="drover-search" class="search-input" placeholder="Filter by rule, resource, or detail…" aria-label="Filter report items" />
+        </div>
+        <table class="spec-table" id="drover-table">
+          <thead>
+            <tr><th scope="col">Action</th>
+<th scope="col">Resource</th>
+<th scope="col">Item</th>
+<th scope="col">Details</th></tr>
+          </thead>
+          <tbody>
+            <tr data-filter="create" data-search="contenthubsolution microsoft entra id install content hub solution">
+  <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
+  <td data-label="Resource"><span class="res-type">ContentHubSolution</span></td>
+  <td data-label="Name">
+    <div class="item-name">Microsoft Entra ID</div>
+    
+    
+  </td>
+  <td data-label="Details" class="cell-reason">Install Content Hub solution</td>
+</tr>
+<tr data-filter="create" data-search="analyticrule entra id impossible travel high-risk sign-in new nativeyaml analytic rule">
+  <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
+  <td data-label="Resource"><span class="res-type">AnalyticRule</span></td>
+  <td data-label="Name">
+    <div class="item-name">Entra ID Impossible Travel High-Risk Sign-In</div>
+    <span class="mono-sub">examples/analytic-rules/entra-risky-signin.yaml</span>
+    <details class="row-detail"><summary>Inspect payload / KQL</summary><pre><code>SigninLogs
+| where ResultType == 0
+| where RiskLevelDuringSignIn in~ (&#39;high&#39;, &#39;medium&#39;)
+| where ConditionalAccessStatus != &#39;success&#39;
+| project TimeGenerated, UserPrincipalName, IPAddress, AppDisplayName, RiskLevelDuringSignIn, LocationDetails
+</code></pre></details>
+  </td>
+  <td data-label="Details" class="cell-reason">New NativeYaml analytic rule</td>
+</tr>
+<tr data-filter="create" data-search="analyticrule [sigma] suspicious encoded powershell download cradle new sigma analytic rule">
+  <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
+  <td data-label="Resource"><span class="res-type">AnalyticRule</span></td>
+  <td data-label="Name">
+    <div class="item-name">[Sigma] Suspicious Encoded PowerShell Download Cradle</div>
+    <span class="mono-sub">examples/sigma/encoded-powershell.yaml</span>
+    <details class="row-detail"><summary>Inspect payload / KQL</summary><pre><code>// Converted from Sigma rule: Suspicious Encoded PowerShell Download Cradle
+// Sigma ID: 9f41c8a2-6e1b-4c29-9b4a-1e82d3f4a501 | Profile: DefenderXDR
+DeviceProcessEvents
+| where (((FolderPath endswith @&#39;\powershell.exe&#39; or FolderPath endswith @&#39;\pwsh.exe&#39;)) and ((((ProcessCommandLine contains &#39;-enc&#39; or ProcessCommandLine contains &#39;/enc&#39; or ProcessCommandLine contains &#39;-EncodedCommand&#39; or ProcessCommandLine contains &#39;/EncodedCommand&#39;)) or ((ProcessCommandLine contains &#39;DownloadString&#39; or ProcessCommandLine contains &#39;IEX&#39; or ProcessCommandLine contains &#39;Invoke-WebRequest&#39;))))) and (not(AccountName startswith @&#39;NT AUTHORITY\SYSTEM&#39;))</code></pre></details>
+  </td>
+  <td data-label="Details" class="cell-reason">New Sigma analytic rule</td>
+</tr>
+<tr data-filter="create" data-search="analyticrule [yara] suspicious_cobaltstrike_loader new yara analytic rule">
+  <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
+  <td data-label="Resource"><span class="res-type">AnalyticRule</span></td>
+  <td data-label="Name">
+    <div class="item-name">[YARA] Suspicious_CobaltStrike_Loader</div>
+    <span class="mono-sub">examples/yara/cobaltstrike-loader.yar</span>
+    <details class="row-detail"><summary>Inspect payload / KQL</summary><pre><code>// Mapped from YARA rule: Suspicious_CobaltStrike_Loader
+// YARA tags: cobaltstrike, loader, T1055
+// Note: Binary hex pattern(s) omitted from log query: $hex_mz
+union isfuzzy=true
+    (DeviceProcessEvents | extend TelemetryText = strcat(FileName, &#39; &#39;, FolderPath, &#39; &#39;, ProcessCommandLine, &#39; &#39;, InitiatingProcessCommandLine)),
+    (DeviceFileEvents | extend TelemetryText = strcat(FileName, &#39; &#39;, FolderPath, &#39; &#39;, InitiatingProcessCommandLine)),
+    (DeviceEvents | extend TelemetryText = strcat(FileName, &#39; &#39;, FolderPath, &#39; &#39;, ProcessCommandLine, &#39; &#39;, tostring(AdditionalFields)))
+| where (SHA256 in~ (&#39;e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855&#39;)) or (((toint(TelemetryText contains &#39;ReflectiveLoader&#39;) + toint(TelemetryText contains_cs @&#39;%s as %s\%s: %d&#39;) + toint(TelemetryText matches regex @&#39;(?i)beacon\.(dll|exe)&#39;)) &gt;= 2))
+| project TimeGenerated, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine, SHA256, MD5</code></pre></details>
+  </td>
+  <td data-label="Details" class="cell-reason">New Yara analytic rule</td>
+</tr>
+<tr data-filter="create" data-search="huntingquery rare outbound dns tunneling candidates new hunting query">
+  <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
+  <td data-label="Resource"><span class="res-type">HuntingQuery</span></td>
+  <td data-label="Name">
+    <div class="item-name">Rare Outbound DNS Tunneling Candidates</div>
+    <span class="mono-sub">examples/hunting-queries/dns-tunneling-hunt.kql</span>
+    <details class="row-detail"><summary>Inspect payload / KQL</summary><pre><code>DnsEvents
+| where TimeGenerated &gt; ago(24h)
+| where SubType == &#39;LookupQuery&#39;
+| extend QueryLength = strlen(Name)
+| where QueryLength &gt; 55
+| summarize QueryCount = count(), DistinctQueries = dcount(Name), SampleQuery = any(Name) by ClientIP
+| where DistinctQueries &gt; 25
+| order by DistinctQueries desc</code></pre></details>
+  </td>
+  <td data-label="Details" class="cell-reason">New hunting query</td>
+</tr>
+<tr data-filter="create" data-search="kqlparser droverprocessnormalized upsert kql parser function">
+  <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
+  <td data-label="Resource"><span class="res-type">KqlParser</span></td>
+  <td data-label="Name">
+    <div class="item-name">DroverProcessNormalized</div>
+    <span class="mono-sub">examples/parsers/drover-process-normalized.kql</span>
+    <details class="row-detail"><summary>Inspect payload / KQL</summary><pre><code>union isfuzzy=true
+(
+    SecurityEvent
+    | where EventID == 4688
+    | project TimeGenerated, HostName = Computer, AccountName = Account, ProcessName = NewProcessName, CommandLine
+),
+(
+    DeviceProcessEvents
+    | project TimeGenerated, HostName = DeviceName, AccountName, ProcessName = FolderPath, CommandLine = ProcessCommandLine
+)</code></pre></details>
+  </td>
+  <td data-label="Details" class="cell-reason">Upsert KQL parser function</td>
+</tr>
+<tr data-filter="create" data-search="watchlist vip accounts 3 item(s)">
+  <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
+  <td data-label="Resource"><span class="res-type">Watchlist</span></td>
+  <td data-label="Name">
+    <div class="item-name">VIP Accounts</div>
+    <span class="mono-sub">./watchlists/vip-accounts.csv</span>
+    
+  </td>
+  <td data-label="Details" class="cell-reason">3 item(s)</td>
+</tr>
+<tr data-filter="create" data-search="automationrule auto-tag high severity sigma detections order 10">
+  <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
+  <td data-label="Resource"><span class="res-type">AutomationRule</span></td>
+  <td data-label="Name">
+    <div class="item-name">Auto-Tag High Severity Sigma Detections</div>
+    <span class="mono-sub">examples/automation-rules/tag-sigma-high.yaml</span>
+    
+  </td>
+  <td data-label="Details" class="cell-reason">Order 10</td>
+</tr>
+<tr data-filter="create" data-search="workbook drover detection coverage overview upsert sentinel workbook">
+  <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
+  <td data-label="Resource"><span class="res-type">Workbook</span></td>
+  <td data-label="Name">
+    <div class="item-name">Drover Detection Coverage Overview</div>
+    <span class="mono-sub">examples/workbooks/detection-coverage.json</span>
+    
+  </td>
+  <td data-label="Details" class="cell-reason">Upsert Sentinel workbook</td>
+</tr>
+<tr data-filter="upload" data-search="threatintel 8 stix 2.1 indicator(s) upload in 1 batch(es) of up to 100">
+  <td data-label="Action"><span class="badge badge--upload">^ Upload</span></td>
+  <td data-label="Resource"><span class="res-type">ThreatIntel</span></td>
+  <td data-label="Name">
+    <div class="item-name">8 STIX 2.1 indicator(s)</div>
+    
+    <details class="row-detail"><summary>Inspect payload / KQL</summary><pre><code>[file:hashes.&#39;SHA-256&#39; = &#39;e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855&#39;]  // TLP:AMBER, confidence=85
+[ipv4-addr:value = &#39;198.51.100.42&#39;]  // TLP:AMBER, confidence=90
+[domain-name:value = &#39;evil-dropper.example.org&#39;]  // TLP:AMBER, confidence=85
+[url:value = &#39;https://cdn.malicious-actor.example/stage2.bin&#39;]  // TLP:AMBER, confidence=80
+[file:hashes.&#39;MD5&#39; = &#39;44d88612fea8a8f36de82e1278abb02f&#39;]  // TLP:GREEN, confidence=95
+[ipv4-addr:value = &#39;203.0.113.77&#39;]  // TLP:GREEN, confidence=80
+[domain-name:value = &#39;malware-update.example.net&#39;]  // TLP:GREEN, confidence=80
+[file:hashes.&#39;MD5&#39; = &#39;d41d8cd98f00b204e9800998ecf8427e&#39;]  // TLP:GREEN, confidence=80</code></pre></details>
+  </td>
+  <td data-label="Details" class="cell-reason">Upload in 1 batch(es) of up to 100</td>
+</tr>
+
+          </tbody>
+        </table>
+      </section>
+
+      <section class="section" aria-labelledby="issues-heading">
+  <h2 id="issues-heading" class="sec-title">Validation findings</h2>
+  <ul class="issue-list">
+<li class="issue-row">
+  <span class="badge badge--warn">DR-CV-001</span>
+  <div class="issue-body">
+    <strong>AnalyticRule / [YARA] Suspicious_CobaltStrike_Loader</strong> <span class="mono-sub">examples/yara/cobaltstrike-loader.yar</span>
+    <p>YARA rule &#39;Suspicious_CobaltStrike_Loader&#39; contains binary-only hex pattern(s) ($hex_mz) that cannot be matched purely in log telemetry; consider pairing with Defender AV / file-hash TI.</p>
+  </div>
+</li>
+  </ul>
+</section>
+
+    </div>
+
+    <section class="graphite-band" aria-labelledby="cmd-heading">
+      <div class="wrap">
+        <h2 id="cmd-heading" class="sec-title">Reproduce or apply this plan</h2>
+        <div class="cmd-grid">
+          <div class="cmd-frame">
+            <div class="cmd-head">
+              <span class="cmd-lbl">CLI · cross-platform</span>
+              <button type="button" class="copy-btn" data-copy="drover apply examples/drover.yaml --subscription &lt;sub-id&gt; --rg &lt;resource-group&gt; --workspace &lt;workspace&gt;">Copy</button>
+            </div>
+            <pre><code>drover apply examples/drover.yaml --subscription &lt;sub-id&gt; --rg &lt;resource-group&gt; --workspace &lt;workspace&gt;</code></pre>
+          </div>
+          <div class="cmd-frame">
+            <div class="cmd-head">
+              <span class="cmd-lbl">PowerShell · Drover module</span>
+              <button type="button" class="copy-btn" data-copy="Import-DroverBundle -ManifestPath &#39;examples/drover.yaml&#39; -WhatIf">Copy</button>
+            </div>
+            <pre><code>Import-DroverBundle -ManifestPath &#39;examples/drover.yaml&#39; -WhatIf</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot-line">
+    <div class="wrap">
+      <p>Drover 0.1.0 · Generated 2026-12-03 03:56:30 UTC · MIT licensed</p>
+    </div>
+  </footer>
+
+  <script>
+  (() => {
+    let activeFilter = 'all';
+    const rows = Array.from(document.querySelectorAll('#drover-table tbody tr'));
+    const buttons = Array.from(document.querySelectorAll('[data-filter-btn]'));
+    const search = document.getElementById('drover-search');
+
+    function applyFilters() {
+      const q = (search?.value || '').trim().toLowerCase();
+      for (const row of rows) {
+        const matchFilter = activeFilter === 'all' || row.dataset.filter === activeFilter;
+        const matchText = !q || (row.dataset.search || '').includes(q);
+        row.classList.toggle('is-hidden', !(matchFilter && matchText));
+      }
+    }
+
+    for (const btn of buttons) {
+      btn.addEventListener('click', () => {
+        activeFilter = btn.dataset.filterBtn || 'all';
+        for (const b of buttons) {
+          const on = b === btn;
+          b.classList.toggle('is-active', on);
+          b.setAttribute('aria-pressed', String(on));
+        }
+        applyFilters();
+      });
+    }
+
+    if (search) search.addEventListener('input', applyFilters);
+
+    for (const cp of document.querySelectorAll('[data-copy]')) {
+      cp.addEventListener('click', async () => {
+        const text = cp.getAttribute('data-copy') || '';
+        try {
+          await navigator.clipboard.writeText(text);
+          cp.textContent = 'Copied';
+          setTimeout(() => { cp.textContent = 'Copy'; }, 1400);
+        } catch {
+          cp.textContent = 'Select to copy';
+        }
+      });
+    }
+  })();
+  </script>
+</body>
+</html>

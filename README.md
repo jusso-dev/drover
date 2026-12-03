@@ -1,3 +1,14 @@
+<p align="center">
+  <img src="assets/drover-banner.svg" alt="Drover — Bulk Microsoft Sentinel content management in C# and PowerShell" width="100%" />
+</p>
+
+<p align="center">
+  <a href="https://jusso-dev.github.io/drover/"><strong>Documentation Site</strong></a> ·
+  <a href="https://jusso-dev.github.io/drover/sample-plan-report.html"><strong>Sample HTML Plan Report</strong></a> ·
+  <a href="examples/drover.yaml"><strong>Example Manifest</strong></a> ·
+  <a href="azure-pipelines.yml"><strong>Azure Pipelines</strong></a>
+</p>
+
 # Drover
 
 **Bulk Microsoft Sentinel content management in PowerShell & C#.**
@@ -23,6 +34,7 @@ Move entire detection packs, Content Hub solutions, Sigma & YARA rules, custom t
 | **Workbooks & KQL/ASIM Parsers** | Bulk import Sentinel Workbook gallery/ARM JSON templates and saved KQL/ASIM function parsers. |
 | **Static Validator & KQL Linter** | Pre-flight validation catching Sentinel API limits (query length, `queryFrequency <= queryPeriod`, valid ISO-8601 durations, entity mapping caps, duplicate IDs) plus a KQL lexer linting unbalanced quotes/parentheses/brackets and `search *` anti-patterns. |
 | **Drift Plan & Workspace Export** | Terraform-style `Get-DroverPlan` / `drover plan` (`+ create`, `~ update`, `^ upload`, `= unchanged`), `-WhatIf` / `--dry-run`, resilient `429`/`5xx` exponential backoff, and `Export-DroverBundle` to snapshot an existing workspace into GitOps YAML. |
+| **Standalone HTML Reports** | Print-ready, filterable standalone HTML reports (`Export-DroverHtmlReport` / `--html <path>`) for Validation, Drift Plans, and Deployments with expandable KQL/STIX previews and one-click CLI/PowerShell reproduction commands. |
 | **Native Azure DevOps Integration** | Auto-detects Azure Pipelines (`TF_BUILD=True`), emits `##vso[task.logissue]`, `##vso[task.setvariable]`, and `##vso[task.uploadsummary]`, supports Workload Identity Federation (OIDC) without secrets, exports JUnit XML for `PublishTestResults@2`, posts/updates Azure Repos PR plan comments, and includes reusable YAML templates + a custom `DroverSentinel@1` pipeline task extension. |
 
 ---

@@ -1,10 +1,69 @@
 using System.Management.Automation;
 using Drover.Core.AzureDevOps;
 using Drover.Core.Models;
+using Drover.Core.Reporting;
 using Drover.Core.Services;
 using Drover.Core.Validation;
 
 namespace Drover.PowerShell;
+
+[Cmdlet(VerbsData.Export, "DroverHtmlReport")]
+[OutputType(typeof(string))]
+public sealed class ExportDroverHtmlReportCmdlet : PSCmdlet
+{
+    [Parameter(Position = 0, ParameterSetName = "Manifest", Mandatory = true)]
+    public string ManifestPath { get; set; } = string.Empty;
+
+    [Parameter(ParameterSetName = "Manifest")]
+    [ValidateSet("Plan", "Validation")]
+    public string ReportType { get; set; } = "Plan";
+
+    [Parameter(ParameterSetName = "Manifest")]
+    public SwitchParameter Offline { get; set; }
+
+    [Parameter(ParameterSetName = "Deployment", Mandatory = true, ValueFromPipeline = true)]
+    public DeploymentSummary? Deployment { get; set; }
+
+    [Parameter(ParameterSetName = "Deployment")]
+    public string BundleName { get; set; } = "sentinel-bundle";
+
+    [Parameter(Position = 1, Mandatory = true)]
+    public string OutputPath { get; set; } = string.Empty;
+
+    protected override void EndProcessing()
+    {
+        var output = GetUnresolvedProviderPathFromPSPath(OutputPath);
+        var dir = Path.GetDirectoryName(output);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+
+        string html;
+        if (ParameterSetName == "Deployment" && Deployment is not null)
+        {
+            html = HtmlReportRenderer.RenderDeploymentReport(Deployment, BundleName);
+        }
+        else
+        {
+            var manifest = GetUnresolvedProviderPathFromPSPath(ManifestPath);
+            var orchestrator = new BundleOrchestrator();
+            var bundle = orchestrator.LoadBundleFromManifest(manifest);
+
+            if (ReportType.Equals("Validation", StringComparison.OrdinalIgnoreCase))
+            {
+                var report = new ContentValidator().ValidateBundle(bundle);
+                html = HtmlReportRenderer.RenderValidationReport(bundle, report, ManifestPath);
+            }
+            else
+            {
+                var client = Offline.IsPresent ? null : DroverSession.Client;
+                var plan = orchestrator.BuildPlanAsync(bundle, client).GetAwaiter().GetResult();
+                html = HtmlReportRenderer.RenderPlanReport(bundle, plan, ManifestPath);
+            }
+        }
+
+        File.WriteAllText(output, html);
+        WriteObject(output);
+    }
+}
 
 [Cmdlet(VerbsData.Export, "DroverJUnitReport")]
 [OutputType(typeof(string))]

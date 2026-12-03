@@ -3,6 +3,7 @@ using System.Text;
 using System.Xml.Linq;
 using Drover.Core.AzureDevOps;
 using Drover.Core.Models;
+using Drover.Core.Reporting;
 using Drover.Core.Services;
 using Drover.Core.Validation;
 using Xunit;
@@ -181,6 +182,35 @@ public sealed class AzureDevOpsTests
         Assert.Equal("Updated PR thread #77", result);
         Assert.Equal(HttpMethod.Patch, writeMethod);
         Assert.Contains("/threads/77/comments/1", writeUri);
+    }
+
+    [Fact]
+    public async Task RendersStandaloneHallmarkHtmlReportsForPlanValidationAndDeployment()
+    {
+        var manifest = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "examples", "drover.yaml"));
+        var orchestrator = new BundleOrchestrator();
+        var bundle = orchestrator.LoadBundleFromManifest(manifest);
+        var plan = await orchestrator.BuildPlanAsync(bundle, null);
+        var validation = new ContentValidator().ValidateBundle(bundle);
+
+        var planHtml = HtmlReportRenderer.RenderPlanReport(bundle, plan, "examples/drover.yaml");
+        var valHtml = HtmlReportRenderer.RenderValidationReport(bundle, validation, "examples/drover.yaml");
+        var deployHtml = HtmlReportRenderer.RenderDeploymentReport(new DeploymentSummary
+        {
+            DryRun = true,
+            Results = [new ItemDeploymentResult("AnalyticRule", "r-1", "Sample Rule", true, "WouldUpsert")]
+        }, bundle.Name);
+
+        Assert.Contains("Hallmark · genre: modern-minimal · macrostructure: Stat-Led · theme: Cobalt", planHtml);
+        Assert.Contains("contoso-sentinel-pack", planHtml);
+        Assert.Contains("DeviceProcessEvents", planHtml);
+        Assert.Contains("overflow-x: clip", planHtml);
+
+        Assert.Contains("Static Validation", valHtml);
+        Assert.Contains("DR-CV-001", valHtml);
+
+        Assert.Contains("DRY-RUN OK", deployHtml);
+        Assert.Contains("Sample Rule", deployHtml);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler
