@@ -1,0 +1,27 @@
+# Build outputs
+bin/
+obj/
+out/
+dist/
+artifacts/
+TestResults/
+*.nupkg
+*.snupkg
+
+# Module staging output
+module/Drover/bin/
+
+# IDE & OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# Local secrets / env
+.env
+.env.local
+*.local.yaml
+*.local.json

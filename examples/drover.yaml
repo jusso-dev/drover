@@ -1,0 +1,72 @@
+apiVersion: drover/v1
+name: contoso-sentinel-pack
+description: Example end-to-end Microsoft Sentinel bulk content bundle managed by Drover.
+
+defaults:
+  sigmaProfile: DefenderXDR
+  yaraTargetMode: DefenderXDR
+  enableImportedRules: true
+  queryFrequency: PT1H
+  queryPeriod: PT1H
+  threatIntelSource: Contoso-CTI
+  threatIntelTlp: TLP:AMBER
+  threatIntelConfidence: 80
+  threatIntelValidDays: 90
+  maxConcurrency: 4
+
+contentHub:
+  - contentId: azuresentinel.azure-sentinel-solution-microsoftentra
+    displayName: Microsoft Entra ID
+    deployAnalyticRuleTemplates: true
+    enableDeployedRules: false
+    includeTemplates:
+      - Brute force
+      - Password spray
+
+analyticRules:
+  - ./analytic-rules
+
+sigma:
+  - path: ./sigma
+    profile: DefenderXDR
+    namePrefix: "[Sigma] "
+
+yara:
+  - path: ./yara
+    targetMode: DefenderXDR
+    outputKind: AnalyticRule
+    extractThreatIntel: true
+
+huntingQueries:
+  - ./hunting-queries
+
+threatIntel:
+  - path: ./threat-intel/c2-feed.csv
+    format: Csv
+    labels:
+      - c2
+      - drover-example
+  - path: ./threat-intel/iocs.txt
+    format: Txt
+    tlpLevel: TLP:GREEN
+    labels:
+      - osint
+
+watchlists:
+  - path: ./watchlists/vip-accounts.csv
+    alias: VipAccounts
+    displayName: VIP Accounts
+    description: High-value executive and admin accounts for alert prioritization.
+    itemsSearchKey: UserPrincipalName
+    labels:
+      - identity
+      - vip
+
+automationRules:
+  - ./automation-rules
+
+workbooks:
+  - ./workbooks
+
+parsers:
+  - ./parsers

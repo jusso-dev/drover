@@ -1,0 +1,4 @@
+UserPrincipalName,Department,RiskTier,Owner
+ceo@contoso.com,Executive,Critical,SecOps
+ciso@contoso.com,Security,Critical,SecOps
+breakglass01@contoso.com,Identity,Critical,IAM

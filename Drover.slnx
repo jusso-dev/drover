@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Drover.Core/Drover.Core.csproj" />
+    <Project Path="src/Drover.PowerShell/Drover.PowerShell.csproj" />
+    <Project Path="src/Drover.Cli/Drover.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Drover.Core.Tests/Drover.Core.Tests.csproj" />
+  </Folder>
+</Solution>

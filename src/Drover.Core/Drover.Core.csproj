@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Drover.Core</RootNamespace>
+    <AssemblyName>Drover.Core</AssemblyName>
+    <Description>Core engine for bulk Microsoft Sentinel content management, Sigma/YARA compilation, Threat Intel ingestion, Content Hub orchestration, and validation.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Azure.Core" Version="1.45.0" />
+    <PackageReference Include="Azure.Identity" Version="1.13.2" />
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,24 @@
+displayName: Auto-Tag High Severity Sigma Detections
+order: 10
+enabled: true
+triggersOn: Incidents
+triggersWhen: Created
+conditions:
+  - propertyName: IncidentTitle
+    operator: Contains
+    propertyValues:
+      - "[Sigma]"
+  - propertyName: IncidentSeverity
+    operator: Equals
+    propertyValues:
+      - High
+actions:
+  - order: 1
+    actionType: ModifyProperties
+    labels:
+      - sigma-sourced
+      - priority-triage
+  - order: 2
+    actionType: AddIncidentTask
+    taskTitle: Validate process tree and host isolation readiness
+    taskDescription: Review initiating process lineage in Defender XDR and verify host containment posture.

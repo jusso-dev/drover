@@ -1,0 +1,24 @@
+{
+  "displayName": "Drover Detection Coverage Overview",
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "## Drover Sentinel Detection Coverage\nTracks alert volume by tactic and severity across deployed analytic rules."
+      },
+      "name": "header"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SecurityAlert | where TimeGenerated > ago(7d) | summarize Alerts = count() by AlertSeverity, Tactics | order by Alerts desc",
+        "size": 0,
+        "queryType": 0,
+        "visualization": "table"
+      },
+      "name": "alerts-by-severity"
+    }
+  ]
+}

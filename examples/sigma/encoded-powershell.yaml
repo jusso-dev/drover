@@ -1,0 +1,32 @@
+title: Suspicious Encoded PowerShell Download Cradle
+id: 9f41c8a2-6e1b-4c29-9b4a-1e82d3f4a501
+status: stable
+description: Detects PowerShell execution using encoded commands combined with common download cradle patterns.
+author: Drover Community
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_img:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+  selection_cli:
+    CommandLine|contains|windash:
+      - '-enc'
+      - '-EncodedCommand'
+  selection_download:
+    CommandLine|contains:
+      - 'DownloadString'
+      - 'IEX'
+      - 'Invoke-WebRequest'
+  filter_admin:
+    User|startswith:
+      - 'NT AUTHORITY\SYSTEM'
+  condition: selection_img and (selection_cli or selection_download) and not filter_admin
+level: high
+tags:
+  - attack.execution
+  - attack.t1059.001
+  - attack.defense_evasion
+  - attack.t1027

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Drover.Cli</RootNamespace>
+    <AssemblyName>drover</AssemblyName>
+    <Description>Cross-platform CLI for Drover Microsoft Sentinel bulk content management.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Drover.Core\Drover.Core.csproj" />
+  </ItemGroup>
+</Project>

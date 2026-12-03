@@ -1,0 +1,30 @@
+id: 7a11b2c3-4d5e-4f6a-8b9c-0d1e2f3a4b5c
+name: Entra ID Impossible Travel High-Risk Sign-In
+description: Detects high-risk interactive Entra ID sign-ins that bypassed Conditional Access or originated from anonymous IP addresses.
+severity: High
+kind: Scheduled
+enabled: true
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - CredentialAccess
+relevantTechniques:
+  - T1078
+query: |
+  SigninLogs
+  | where ResultType == 0
+  | where RiskLevelDuringSignIn in~ ('high', 'medium')
+  | where ConditionalAccessStatus != 'success'
+  | project TimeGenerated, UserPrincipalName, IPAddress, AppDisplayName, RiskLevelDuringSignIn, LocationDetails
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress

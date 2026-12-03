@@ -1,0 +1,175 @@
+namespace Drover.Core.Models;
+
+public sealed class DroverManifest
+{
+    public string ApiVersion { get; set; } = "drover/v1";
+    public string Name { get; set; } = "sentinel-content-bundle";
+    public string? Description { get; set; }
+    public ManifestWorkspaceConfig? Workspace { get; set; }
+    public ManifestDefaults Defaults { get; set; } = new();
+    public List<ContentHubSolutionSpec> ContentHub { get; set; } = [];
+    public List<string> AnalyticRules { get; set; } = [];
+    public List<SigmaSourceConfig> Sigma { get; set; } = [];
+    public List<YaraSourceConfig> Yara { get; set; } = [];
+    public List<string> HuntingQueries { get; set; } = [];
+    public List<ThreatIntelSourceConfig> ThreatIntel { get; set; } = [];
+    public List<WatchlistSourceConfig> Watchlists { get; set; } = [];
+    public List<string> AutomationRules { get; set; } = [];
+    public List<string> Workbooks { get; set; } = [];
+    public List<string> Parsers { get; set; } = [];
+}
+
+public sealed class ManifestWorkspaceConfig
+{
+    public string? SubscriptionId { get; set; }
+    public string? ResourceGroupName { get; set; }
+    public string? WorkspaceName { get; set; }
+    public string? Location { get; set; }
+}
+
+public sealed class ManifestDefaults
+{
+    public string SigmaProfile { get; set; } = "SentinelNative"; // SentinelNative, DefenderXDR, ASIM
+    public string YaraTargetMode { get; set; } = "DefenderXDR"; // DefenderXDR, SentinelNative
+    public bool EnableImportedRules { get; set; } = true;
+    public string QueryFrequency { get; set; } = "PT1H";
+    public string QueryPeriod { get; set; } = "PT1H";
+    public string ThreatIntelSource { get; set; } = "Drover";
+    public string ThreatIntelTlp { get; set; } = "TLP:AMBER";
+    public int ThreatIntelConfidence { get; set; } = 75;
+    public int ThreatIntelValidDays { get; set; } = 90;
+    public int MaxConcurrency { get; set; } = 4;
+}
+
+public sealed class SigmaSourceConfig
+{
+    public string Path { get; set; } = string.Empty;
+    public string? Profile { get; set; }
+    public string? MappingFile { get; set; }
+    public bool? Enabled { get; set; }
+    public string? QueryFrequency { get; set; }
+    public string? QueryPeriod { get; set; }
+    public string? NamePrefix { get; set; }
+}
+
+public sealed class YaraSourceConfig
+{
+    public string Path { get; set; } = string.Empty;
+    public string? TargetMode { get; set; }
+    public string OutputKind { get; set; } = "AnalyticRule"; // AnalyticRule, HuntingQuery
+    public bool ExtractThreatIntel { get; set; } = false;
+    public bool? Enabled { get; set; }
+    public string? QueryFrequency { get; set; }
+    public string? QueryPeriod { get; set; }
+    public string? NamePrefix { get; set; }
+}
+
+public sealed class ThreatIntelSourceConfig
+{
+    public string Path { get; set; } = string.Empty;
+    public string Format { get; set; } = "Auto"; // Auto, Stix, Csv, Txt, Misp
+    public string? Source { get; set; }
+    public string? TlpLevel { get; set; }
+    public int? Confidence { get; set; }
+    public int? ValidDays { get; set; }
+    public List<string> Labels { get; set; } = [];
+}
+
+public sealed class WatchlistSourceConfig
+{
+    public string Path { get; set; } = string.Empty;
+    public string Alias { get; set; } = string.Empty;
+    public string? DisplayName { get; set; }
+    public string? Description { get; set; }
+    public string ItemsSearchKey { get; set; } = string.Empty;
+    public string? Provider { get; set; }
+    public List<string> Labels { get; set; } = [];
+}
+
+public sealed class DroverBundle
+{
+    public string Name { get; set; } = "drover-bundle";
+    public List<ContentHubSolutionSpec> ContentHubSolutions { get; set; } = [];
+    public List<AnalyticRuleDefinition> AnalyticRules { get; set; } = [];
+    public List<HuntingQueryDefinition> HuntingQueries { get; set; } = [];
+    public List<ThreatIntelIndicator> ThreatIntelIndicators { get; set; } = [];
+    public List<WatchlistDefinition> Watchlists { get; set; } = [];
+    public List<AutomationRuleDefinition> AutomationRules { get; set; } = [];
+    public List<WorkbookDefinition> Workbooks { get; set; } = [];
+    public List<KqlParserDefinition> Parsers { get; set; } = [];
+    public List<string> LoadWarnings { get; set; } = [];
+}
+
+public enum ValidationSeverity
+{
+    Info,
+    Warning,
+    Error
+}
+
+public sealed record ValidationIssue(
+    ValidationSeverity Severity,
+    string Code,
+    string ResourceType,
+    string ResourceName,
+    string Message,
+    string? SourcePath = null);
+
+public sealed class ValidationReport
+{
+    public List<ValidationIssue> Issues { get; } = [];
+    public int ErrorCount => Issues.Count(i => i.Severity == ValidationSeverity.Error);
+    public int WarningCount => Issues.Count(i => i.Severity == ValidationSeverity.Warning);
+    public bool IsValid => ErrorCount == 0;
+}
+
+public enum PlanOperation
+{
+    Create,
+    Update,
+    Unchanged,
+    Upload,
+    Skip
+}
+
+public sealed record PlanItem(
+    string ResourceType,
+    string ResourceId,
+    string DisplayName,
+    PlanOperation Operation,
+    string Reason,
+    string? SourcePath = null);
+
+public sealed class DeploymentPlan
+{
+    public DateTimeOffset GeneratedAt { get; set; } = DateTimeOffset.UtcNow;
+    public string? WorkspaceName { get; set; }
+    public bool OfflineMode { get; set; }
+    public List<PlanItem> Items { get; set; } = [];
+    public ValidationReport Validation { get; set; } = new();
+
+    public int CreateCount => Items.Count(i => i.Operation == PlanOperation.Create);
+    public int UpdateCount => Items.Count(i => i.Operation == PlanOperation.Update);
+    public int UploadCount => Items.Count(i => i.Operation == PlanOperation.Upload);
+    public int UnchangedCount => Items.Count(i => i.Operation == PlanOperation.Unchanged);
+}
+
+public sealed record ItemDeploymentResult(
+    string ResourceType,
+    string ResourceId,
+    string DisplayName,
+    bool Succeeded,
+    string Action,
+    string? Message = null,
+    TimeSpan Duration = default);
+
+public sealed class DeploymentSummary
+{
+    public bool DryRun { get; set; }
+    public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset CompletedAt { get; set; } = DateTimeOffset.UtcNow;
+    public List<ItemDeploymentResult> Results { get; set; } = [];
+    public int SucceededCount => Results.Count(r => r.Succeeded);
+    public int FailedCount => Results.Count(r => !r.Succeeded);
+    public bool AllSucceeded => FailedCount == 0;
+}

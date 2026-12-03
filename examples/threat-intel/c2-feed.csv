@@ -1,0 +1,5 @@
+indicator,type,confidence,tlp,description,tags
+198.51.100.42,ipv4,90,TLP:AMBER,Observed Cobalt Strike C2 egress node,c2;cobaltstrike
+evil-dropper[.]example[.]org,domain,85,TLP:AMBER,Phishing payload delivery domain,phishing;dropper
+hxxps://cdn[.]malicious-actor[.]example/stage2.bin,url,80,TLP:AMBER,Stage 2 loader URL,malware;loader
+44d88612fea8a8f36de82e1278abb02f,md5,95,TLP:GREEN,EICAR test hash example,test

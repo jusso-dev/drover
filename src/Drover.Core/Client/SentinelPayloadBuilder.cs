@@ -1,0 +1,469 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Drover.Core.Models;
+
+namespace Drover.Core.Client;
+
+public static class SentinelPayloadBuilder
+{
+    public static JsonObject BuildAnalyticRulePayload(AnalyticRuleDefinition rule)
+    {
+        var props = new JsonObject
+        {
+            ["displayName"] = rule.DisplayName,
+            ["description"] = rule.Description ?? string.Empty,
+            ["severity"] = NormalizeSeverity(rule.Severity),
+            ["enabled"] = rule.Enabled,
+            ["suppressionDuration"] = string.IsNullOrWhiteSpace(rule.SuppressionDuration) ? "PT5H" : rule.SuppressionDuration,
+            ["suppressionEnabled"] = rule.SuppressionEnabled
+        };
+
+        var kind = string.IsNullOrWhiteSpace(rule.Kind) ? "Scheduled" : rule.Kind;
+
+        if (kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase))
+        {
+            props["query"] = rule.Query;
+            props["queryFrequency"] = string.IsNullOrWhiteSpace(rule.QueryFrequency) ? "PT1H" : rule.QueryFrequency;
+            props["queryPeriod"] = string.IsNullOrWhiteSpace(rule.QueryPeriod) ? "PT1H" : rule.QueryPeriod;
+            props["triggerOperator"] = string.IsNullOrWhiteSpace(rule.TriggerOperator) ? "GreaterThan" : rule.TriggerOperator;
+            props["triggerThreshold"] = rule.TriggerThreshold;
+            props["eventGroupingSettings"] = new JsonObject
+            {
+                ["aggregationKind"] = string.IsNullOrWhiteSpace(rule.EventGroupingAggregationKind)
+                    ? "SingleAlert"
+                    : rule.EventGroupingAggregationKind
+            };
+        }
+        else if (kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))
+        {
+            props["query"] = rule.Query;
+            props["eventGroupingSettings"] = new JsonObject
+            {
+                ["aggregationKind"] = string.IsNullOrWhiteSpace(rule.EventGroupingAggregationKind)
+                    ? "SingleAlert"
+                    : rule.EventGroupingAggregationKind
+            };
+        }
+        else if (kind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrWhiteSpace(rule.ProductFilter))
+            {
+                props["productFilter"] = rule.ProductFilter;
+            }
+        }
+
+        if (rule.Tactics.Count > 0)
+        {
+            props["tactics"] = new JsonArray(rule.Tactics.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
+        }
+
+        if (rule.Techniques.Count > 0)
+        {
+            props["techniques"] = new JsonArray(rule.Techniques.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
+        }
+
+        if (rule.SubTechniques.Count > 0)
+        {
+            props["subTechniques"] = new JsonArray(rule.SubTechniques.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
+        }
+
+        if (rule.EntityMappings.Count > 0)
+        {
+            var mappings = new JsonArray();
+            foreach (var em in rule.EntityMappings)
+            {
+                var fields = new JsonArray();
+                foreach (var fm in em.FieldMappings)
+                {
+                    fields.Add(new JsonObject
+                    {
+                        ["identifier"] = fm.Identifier,
+                        ["columnName"] = fm.ColumnName
+                    });
+                }
+
+                mappings.Add(new JsonObject
+                {
+                    ["entityType"] = em.EntityType,
+                    ["fieldMappings"] = fields
+                });
+            }
+            props["entityMappings"] = mappings;
+        }
+
+        if (rule.CustomDetails.Count > 0)
+        {
+            var custom = new JsonObject();
+            foreach (var kvp in rule.CustomDetails)
+            {
+                custom[kvp.Key] = kvp.Value;
+            }
+            props["customDetails"] = custom;
+        }
+
+        if (rule.AlertDetailsOverride is not null)
+        {
+            var ado = new JsonObject();
+            if (!string.IsNullOrWhiteSpace(rule.AlertDetailsOverride.AlertDisplayNameFormat))
+                ado["alertDisplayNameFormat"] = rule.AlertDetailsOverride.AlertDisplayNameFormat;
+            if (!string.IsNullOrWhiteSpace(rule.AlertDetailsOverride.AlertDescriptionFormat))
+                ado["alertDescriptionFormat"] = rule.AlertDetailsOverride.AlertDescriptionFormat;
+            if (!string.IsNullOrWhiteSpace(rule.AlertDetailsOverride.AlertTacticsColumnName))
+                ado["alertTacticsColumnName"] = rule.AlertDetailsOverride.AlertTacticsColumnName;
+            if (!string.IsNullOrWhiteSpace(rule.AlertDetailsOverride.AlertSeverityColumnName))
+                ado["alertSeverityColumnName"] = rule.AlertDetailsOverride.AlertSeverityColumnName;
+            if (ado.Count > 0)
+            {
+                props["alertDetailsOverride"] = ado;
+            }
+        }
+
+        if (!kind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase))
+        {
+            var grp = rule.IncidentConfiguration.GroupingConfiguration;
+            var grpObj = new JsonObject
+            {
+                ["enabled"] = grp.Enabled,
+                ["reopenClosedIncident"] = grp.ReopenClosedIncident,
+                ["lookbackDuration"] = string.IsNullOrWhiteSpace(grp.LookbackDuration) ? "PT5H" : grp.LookbackDuration,
+                ["matchingMethod"] = string.IsNullOrWhiteSpace(grp.MatchingMethod) ? "AllEntities" : grp.MatchingMethod
+            };
+            if (grp.GroupByEntities.Count > 0)
+                grpObj["groupByEntities"] = new JsonArray(grp.GroupByEntities.Select(x => JsonValue.Create(x)).ToArray());
+            if (grp.GroupByAlertDetails.Count > 0)
+                grpObj["groupByAlertDetails"] = new JsonArray(grp.GroupByAlertDetails.Select(x => JsonValue.Create(x)).ToArray());
+            if (grp.GroupByCustomDetails.Count > 0)
+                grpObj["groupByCustomDetails"] = new JsonArray(grp.GroupByCustomDetails.Select(x => JsonValue.Create(x)).ToArray());
+
+            props["incidentConfiguration"] = new JsonObject
+            {
+                ["createIncident"] = rule.IncidentConfiguration.CreateIncident,
+                ["groupingConfiguration"] = grpObj
+            };
+        }
+
+        if (!string.IsNullOrWhiteSpace(rule.AlertRuleTemplateName))
+        {
+            props["alertRuleTemplateName"] = rule.AlertRuleTemplateName;
+        }
+
+        if (!string.IsNullOrWhiteSpace(rule.TemplateVersion))
+        {
+            props["templateVersion"] = rule.TemplateVersion;
+        }
+
+        return new JsonObject
+        {
+            ["kind"] = kind,
+            ["properties"] = props
+        };
+    }
+
+    public static JsonObject BuildHuntingQueryPayload(HuntingQueryDefinition hunt)
+    {
+        var tags = new JsonArray
+        {
+            new JsonObject { ["name"] = "description", ["value"] = hunt.Description ?? string.Empty }
+        };
+
+        if (hunt.Tactics.Count > 0)
+        {
+            tags.Add(new JsonObject { ["name"] = "tactics", ["value"] = string.Join(",", hunt.Tactics) });
+        }
+
+        if (hunt.Techniques.Count > 0)
+        {
+            tags.Add(new JsonObject { ["name"] = "techniques", ["value"] = string.Join(",", hunt.Techniques) });
+        }
+
+        if (!string.IsNullOrWhiteSpace(hunt.Author))
+        {
+            tags.Add(new JsonObject { ["name"] = "createdBy", ["value"] = hunt.Author });
+        }
+
+        foreach (var kvp in hunt.Tags)
+        {
+            tags.Add(new JsonObject { ["name"] = kvp.Key, ["value"] = kvp.Value });
+        }
+
+        return new JsonObject
+        {
+            ["properties"] = new JsonObject
+            {
+                ["category"] = string.IsNullOrWhiteSpace(hunt.Category) ? "Hunting Queries" : hunt.Category,
+                ["displayName"] = hunt.DisplayName,
+                ["query"] = hunt.Query,
+                ["version"] = 2,
+                ["tags"] = tags
+            }
+        };
+    }
+
+    public static JsonObject BuildKqlParserPayload(KqlParserDefinition parser)
+    {
+        var props = new JsonObject
+        {
+            ["category"] = string.IsNullOrWhiteSpace(parser.Category) ? "ASIM Parsers" : parser.Category,
+            ["displayName"] = string.IsNullOrWhiteSpace(parser.DisplayName) ? parser.FunctionAlias : parser.DisplayName,
+            ["functionAlias"] = parser.FunctionAlias,
+            ["query"] = parser.Query,
+            ["version"] = 2
+        };
+
+        if (!string.IsNullOrWhiteSpace(parser.FunctionParameters))
+        {
+            props["functionParameters"] = parser.FunctionParameters;
+        }
+
+        if (!string.IsNullOrWhiteSpace(parser.Description))
+        {
+            props["tags"] = new JsonArray
+            {
+                new JsonObject { ["name"] = "description", ["value"] = parser.Description }
+            };
+        }
+
+        return new JsonObject { ["properties"] = props };
+    }
+
+    public static JsonObject BuildThreatIntelUploadPayload(IEnumerable<ThreatIntelIndicator> indicators, string? sourceSystem = null)
+    {
+        var indicatorArray = new JsonArray();
+        string? resolvedSource = sourceSystem;
+
+        foreach (var ind in indicators)
+        {
+            resolvedSource ??= ind.Source;
+
+            var labels = ind.Labels
+                .Concat(string.IsNullOrWhiteSpace(ind.TlpLevel) ? [] : [ind.TlpLevel])
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var obj = new JsonObject
+            {
+                ["id"] = ind.ResolveStixId(),
+                ["type"] = "indicator",
+                ["spec_version"] = string.IsNullOrWhiteSpace(ind.SpecVersion) ? "2.1" : ind.SpecVersion,
+                ["created"] = ind.Created.UtcDateTime.ToString("O"),
+                ["modified"] = ind.Modified.UtcDateTime.ToString("O"),
+                ["name"] = string.IsNullOrWhiteSpace(ind.Name) ? ind.RawValue : ind.Name,
+                ["description"] = ind.Description ?? string.Empty,
+                ["pattern"] = ind.Pattern,
+                ["pattern_type"] = string.IsNullOrWhiteSpace(ind.PatternType) ? "stix" : ind.PatternType,
+                ["valid_from"] = ind.ValidFrom.UtcDateTime.ToString("O"),
+                ["confidence"] = Math.Clamp(ind.Confidence, 0, 100),
+                ["revoked"] = ind.Revoked,
+                ["indicator_types"] = new JsonArray(
+                    (ind.IndicatorTypes.Count > 0 ? ind.IndicatorTypes : ["malicious-activity"])
+                    .Select(x => JsonValue.Create(x)).ToArray()),
+                ["labels"] = new JsonArray(labels.Select(x => JsonValue.Create(x)).ToArray())
+            };
+
+            if (ind.ValidUntil.HasValue)
+            {
+                obj["valid_until"] = ind.ValidUntil.Value.UtcDateTime.ToString("O");
+            }
+
+            if (ind.ExternalReferences.Count > 0)
+            {
+                var refs = new JsonArray();
+                foreach (var url in ind.ExternalReferences)
+                {
+                    refs.Add(new JsonObject
+                    {
+                        ["source_name"] = ind.Source,
+                        ["url"] = url
+                    });
+                }
+                obj["external_references"] = refs;
+            }
+
+            indicatorArray.Add(obj);
+        }
+
+        return new JsonObject
+        {
+            ["sourcesystem"] = string.IsNullOrWhiteSpace(resolvedSource) ? "Drover" : resolvedSource,
+            ["indicators"] = indicatorArray
+        };
+    }
+
+    public static JsonObject BuildWatchlistPayload(WatchlistDefinition watchlist)
+    {
+        var props = new JsonObject
+        {
+            ["displayName"] = string.IsNullOrWhiteSpace(watchlist.DisplayName) ? watchlist.Alias : watchlist.DisplayName,
+            ["description"] = watchlist.Description ?? string.Empty,
+            ["provider"] = string.IsNullOrWhiteSpace(watchlist.Provider) ? "Drover" : watchlist.Provider,
+            ["source"] = string.IsNullOrWhiteSpace(watchlist.Source) ? "Local file" : watchlist.Source,
+            ["itemsSearchKey"] = watchlist.ItemsSearchKey,
+            ["defaultDuration"] = string.IsNullOrWhiteSpace(watchlist.DefaultDuration) ? "P14D" : watchlist.DefaultDuration
+        };
+
+        if (watchlist.Labels.Count > 0)
+        {
+            props["labels"] = new JsonArray(watchlist.Labels.Select(l => JsonValue.Create(l)).ToArray());
+        }
+
+        return new JsonObject { ["properties"] = props };
+    }
+
+    public static JsonObject BuildWatchlistItemPayload(Dictionary<string, object?> item)
+    {
+        var kvpObj = new JsonObject();
+        foreach (var kvp in item)
+        {
+            kvpObj[kvp.Key] = kvp.Value is null ? null : JsonSerializer.SerializeToNode(kvp.Value);
+        }
+
+        return new JsonObject
+        {
+            ["properties"] = new JsonObject
+            {
+                ["itemsKeyValue"] = kvpObj
+            }
+        };
+    }
+
+    public static JsonObject BuildAutomationRulePayload(AutomationRuleDefinition rule)
+    {
+        var conditions = new JsonArray();
+        foreach (var cond in rule.Conditions)
+        {
+            conditions.Add(new JsonObject
+            {
+                ["conditionType"] = "Property",
+                ["conditionProperties"] = new JsonObject
+                {
+                    ["propertyName"] = cond.PropertyName,
+                    ["operator"] = cond.Operator,
+                    ["propertyValues"] = new JsonArray(cond.PropertyValues.Select(v => JsonValue.Create(v)).ToArray())
+                }
+            });
+        }
+
+        var actions = new JsonArray();
+        foreach (var act in rule.Actions.OrderBy(a => a.Order))
+        {
+            var actObj = new JsonObject
+            {
+                ["order"] = act.Order,
+                ["actionType"] = act.ActionType
+            };
+
+            if (act.ActionType.Equals("ModifyProperties", StringComparison.OrdinalIgnoreCase))
+            {
+                var cfg = new JsonObject();
+                if (!string.IsNullOrWhiteSpace(act.Severity)) cfg["severity"] = act.Severity;
+                if (!string.IsNullOrWhiteSpace(act.Status)) cfg["status"] = act.Status;
+                if (!string.IsNullOrWhiteSpace(act.Classification)) cfg["classification"] = act.Classification;
+                if (!string.IsNullOrWhiteSpace(act.ClassificationReason)) cfg["classificationReason"] = act.ClassificationReason;
+                if (!string.IsNullOrWhiteSpace(act.ClassificationComment)) cfg["classificationComment"] = act.ClassificationComment;
+                if (act.Labels.Count > 0)
+                {
+                    cfg["labels"] = new JsonArray(act.Labels.Select(l => new JsonObject
+                    {
+                        ["labelName"] = l,
+                        ["labelType"] = "User"
+                    }).ToArray());
+                }
+                if (!string.IsNullOrWhiteSpace(act.OwnerObjectId))
+                {
+                    cfg["owner"] = new JsonObject { ["objectId"] = act.OwnerObjectId };
+                }
+                actObj["actionConfiguration"] = cfg;
+            }
+            else if (act.ActionType.Equals("RunPlaybook", StringComparison.OrdinalIgnoreCase))
+            {
+                var cfg = new JsonObject
+                {
+                    ["logicAppResourceId"] = act.LogicAppResourceId
+                };
+                if (!string.IsNullOrWhiteSpace(act.TenantId))
+                {
+                    cfg["tenantId"] = act.TenantId;
+                }
+                actObj["actionConfiguration"] = cfg;
+            }
+            else if (act.ActionType.Equals("AddIncidentTask", StringComparison.OrdinalIgnoreCase))
+            {
+                actObj["actionConfiguration"] = new JsonObject
+                {
+                    ["title"] = act.TaskTitle ?? "Automated Task",
+                    ["description"] = act.TaskDescription ?? string.Empty
+                };
+            }
+
+            actions.Add(actObj);
+        }
+
+        var triggeringLogic = new JsonObject
+        {
+            ["isEnabled"] = rule.Enabled,
+            ["triggersOn"] = rule.TriggersOn,
+            ["triggersWhen"] = rule.TriggersWhen,
+            ["conditions"] = conditions
+        };
+
+        if (rule.ExpirationTimeUtc.HasValue)
+        {
+            triggeringLogic["expirationTimeUtc"] = rule.ExpirationTimeUtc.Value.UtcDateTime.ToString("O");
+        }
+
+        return new JsonObject
+        {
+            ["properties"] = new JsonObject
+            {
+                ["displayName"] = rule.DisplayName,
+                ["order"] = rule.Order,
+                ["triggeringLogic"] = triggeringLogic,
+                ["actions"] = actions
+            }
+        };
+    }
+
+    public static JsonObject BuildWorkbookPayload(WorkbookDefinition workbook, SentinelWorkspaceTarget target)
+    {
+        var location = !string.IsNullOrWhiteSpace(workbook.Location)
+            ? workbook.Location
+            : (target.Location ?? "australiaeast");
+
+        var tagsObj = new JsonObject();
+        foreach (var kvp in workbook.Tags)
+        {
+            tagsObj[kvp.Key] = kvp.Value;
+        }
+
+        var payload = new JsonObject
+        {
+            ["location"] = location,
+            ["kind"] = "shared",
+            ["properties"] = new JsonObject
+            {
+                ["displayName"] = workbook.DisplayName,
+                ["serializedData"] = workbook.SerializedData,
+                ["version"] = string.IsNullOrWhiteSpace(workbook.Version) ? "Notebook/1.0" : workbook.Version,
+                ["sourceId"] = target.WorkspaceResourcePath,
+                ["category"] = string.IsNullOrWhiteSpace(workbook.Category) ? "sentinel" : workbook.Category
+            }
+        };
+
+        if (tagsObj.Count > 0)
+        {
+            payload["tags"] = tagsObj;
+        }
+
+        return payload;
+    }
+
+    public static string NormalizeSeverity(string? severity) =>
+        (severity?.Trim().ToLowerInvariant()) switch
+        {
+            "informational" or "info" => "Informational",
+            "low" => "Low",
+            "medium" or "med" => "Medium",
+            "high" or "critical" => "High",
+            _ => "Medium"
+        };
+}

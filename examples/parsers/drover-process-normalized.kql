@@ -1,0 +1,14 @@
+// name: Drover Normalized Process Events
+// alias: DroverProcessNormalized
+// description: Lightweight KQL parser unifying SecurityEvent 4688 and DeviceProcessEvents.
+
+union isfuzzy=true
+(
+    SecurityEvent
+    | where EventID == 4688
+    | project TimeGenerated, HostName = Computer, AccountName = Account, ProcessName = NewProcessName, CommandLine
+),
+(
+    DeviceProcessEvents
+    | project TimeGenerated, HostName = DeviceName, AccountName, ProcessName = FolderPath, CommandLine = ProcessCommandLine
+)

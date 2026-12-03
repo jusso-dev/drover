@@ -1,0 +1,14 @@
+// name: Rare Outbound DNS Tunneling Candidates
+// description: Hunts for hosts generating high-entropy or unusually long DNS queries to uncommon base domains.
+// author: Drover Community
+// tactics: CommandAndControl, Exfiltration
+// techniques: T1071, T1048
+
+DnsEvents
+| where TimeGenerated > ago(24h)
+| where SubType == 'LookupQuery'
+| extend QueryLength = strlen(Name)
+| where QueryLength > 55
+| summarize QueryCount = count(), DistinctQueries = dcount(Name), SampleQuery = any(Name) by ClientIP
+| where DistinctQueries > 25
+| order by DistinctQueries desc
