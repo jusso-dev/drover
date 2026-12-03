@@ -323,7 +323,13 @@ public static class AzureDevOpsReporter
             new XAttribute("errors", 0),
             testCases);
 
-        var doc = new XDocument(new XDeclaration("1.0", "utf-8", "yes"), new XElement("testsuites", suite));
+        var doc = new XDocument(
+            new XDeclaration("1.0", "utf-8", "yes"),
+            new XElement("testsuites",
+                new XAttribute("tests", testCases.Count),
+                new XAttribute("failures", failureCount),
+                new XAttribute("errors", 0),
+                suite));
         return doc.ToString();
     }
 

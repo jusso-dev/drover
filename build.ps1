@@ -39,6 +39,11 @@ if (-not $SkipTests) {
     $pesterPath = Join-Path $root 'tests/Drover.PowerShell.Tests'
     if (Test-Path $pesterPath) {
         Write-Host "==> Running PowerShell Pester tests..." -ForegroundColor Cyan
+        $pesterMod = Get-Module -ListAvailable Pester | Where-Object { $_.Version.Major -ge 5 } | Sort-Object Version -Descending | Select-Object -First 1
+        if (-not $pesterMod) {
+            throw "Pester v5+ is required to run PowerShell tests (only older Pester 3.x or none found). Install with: Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser"
+        }
+        Import-Module $pesterMod -Force
         $pesterConfig = New-PesterConfiguration
         $pesterConfig.Run.Path = $pesterPath
         $pesterConfig.Run.Exit = $false
