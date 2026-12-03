@@ -2,212 +2,107 @@ namespace Drover.Core.Models;
 
 public sealed class HuntingQueryDefinition
 {
-    public string Id { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = string.Empty;
-    public string Description { get; set; } = string.Empty;
-    public string Query { get; set; } = string.Empty;
-    public string Category { get; set; } = "Hunting Queries";
-    public List<string> Tactics { get; set; } = [];
-    public List<string> Techniques { get; set; } = [];
-    public string Version { get; set; } = "1.0.0";
-    public string? Author { get; set; }
-    public Dictionary<string, string> Tags { get; set; } = [];
-    public string? SourcePath { get; set; }
-
-    public string ResolveSearchId()
-    {
-        if (!string.IsNullOrWhiteSpace(Id))
-        {
-            return Id.Trim();
-        }
-
-        return $"drover-hunt-{DeterministicGuid.FromString($"hunting:{DisplayName}"):N}";
-    }
+    public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public string Description { get; set; } = "";
+    public string Query { get; set; } = ""; public string Category { get; set; } = "Hunting Queries";
+    public List<string> Tactics { get; set; } = []; public List<string> Techniques { get; set; } = [];
+    public string Version { get; set; } = "1.0.0"; public string? Author { get; set; } public Dictionary<string, string> Tags { get; set; } = []; public string? SourcePath { get; set; }
+    public string ResolveSearchId() => !string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-hunt-{DeterministicGuid.FromString($"hunting:{DisplayName}"):N}";
 }
 
 public sealed class KqlParserDefinition
 {
-    public string Id { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = string.Empty;
-    public string FunctionAlias { get; set; } = string.Empty;
-    public string? FunctionParameters { get; set; }
-    public string Category { get; set; } = "ASIM Parsers";
-    public string Description { get; set; } = string.Empty;
-    public string Query { get; set; } = string.Empty;
-    public string Version { get; set; } = "1.0.0";
-    public string? SourcePath { get; set; }
-
-    public string ResolveSearchId()
-    {
-        if (!string.IsNullOrWhiteSpace(Id))
-        {
-            return Id.Trim();
-        }
-
-        return $"drover-parser-{DeterministicGuid.FromString($"parser:{FunctionAlias}"):N}";
-    }
+    public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public string FunctionAlias { get; set; } = "";
+    public string? FunctionParameters { get; set; } public string Category { get; set; } = "ASIM Parsers";
+    public string Description { get; set; } = ""; public string Query { get; set; } = ""; public string Version { get; set; } = "1.0.0"; public string? SourcePath { get; set; }
+    public string ResolveSearchId() => !string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-parser-{DeterministicGuid.FromString($"parser:{FunctionAlias}"):N}";
 }
 
 public sealed class ThreatIntelIndicator
 {
-    public string Id { get; set; } = string.Empty;
-    public string SpecVersion { get; set; } = "2.1";
-    public string Type { get; set; } = "indicator";
-    public string IndicatorKind { get; set; } = "unknown"; // ipv4, ipv6, cidr, domain, url, email, md5, sha1, sha256, filename
-    public string RawValue { get; set; } = string.Empty;
-    public string Pattern { get; set; } = string.Empty;
-    public string PatternType { get; set; } = "stix";
-    public string Name { get; set; } = string.Empty;
-    public string Description { get; set; } = string.Empty;
-    public int Confidence { get; set; } = 75;
-    public DateTimeOffset Created { get; set; } = DateTimeOffset.UtcNow;
-    public DateTimeOffset Modified { get; set; } = DateTimeOffset.UtcNow;
-    public DateTimeOffset ValidFrom { get; set; } = DateTimeOffset.UtcNow;
-    public DateTimeOffset? ValidUntil { get; set; } = DateTimeOffset.UtcNow.AddDays(90);
-    public bool Revoked { get; set; } = false;
-    public List<string> Labels { get; set; } = [];
-    public List<string> IndicatorTypes { get; set; } = ["malicious-activity"];
+    private List<string>? _labels, _indicatorTypes, _objectMarkingRefs, _externalRefs;
+    public ThreatIntelIndicator() { var now = DateTimeOffset.UtcNow; Created = now; Modified = now; ValidFrom = now; ValidUntil = now.AddDays(90); }
+    internal ThreatIntelIndicator(DateTimeOffset now, DateTimeOffset validUntil) { Created = now; Modified = now; ValidFrom = now; ValidUntil = validUntil; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal ThreatIntelIndicator(DateTimeOffset now, DateTimeOffset validFrom, DateTimeOffset validUntil, string kind, string rawValue, string pattern, string name, string desc, int confidence, string source, string? feedName, string tlpLevel)
+    {
+        Created = now; Modified = now; ValidFrom = validFrom; ValidUntil = validUntil;
+        IndicatorKind = kind; RawValue = rawValue; Pattern = pattern; Name = name; Description = desc;
+        Confidence = confidence; Source = source; FeedName = feedName; TlpLevel = tlpLevel;
+    }
+
+    public string Id { get; set; } = ""; public string SpecVersion { get; set; } = "2.1"; public string Type { get; set; } = "indicator";
+    public string IndicatorKind { get; set; } = "unknown"; public string RawValue { get; set; } = ""; public string Pattern { get; set; } = "";
+    public string PatternType { get; set; } = "stix"; public string Name { get; set; } = ""; public string Description { get; set; } = "";
+    public int Confidence { get; set; } = 75; public DateTimeOffset Created { get; set; } public DateTimeOffset Modified { get; set; }
+    public DateTimeOffset ValidFrom { get; set; } public DateTimeOffset? ValidUntil { get; set; } public bool Revoked { get; set; }
+    public List<string> Labels { get => _labels ??= []; set => _labels = value; }
+    public List<string> IndicatorTypes { get => _indicatorTypes ??= ["malicious-activity"]; set => _indicatorTypes = value; }
     public string TlpLevel { get; set; } = "TLP:AMBER";
-    public List<string> ObjectMarkingRefs { get; set; } = [];
-    public string Source { get; set; } = "Drover";
-    public string? FeedName { get; set; }
-    public List<string> ExternalReferences { get; set; } = [];
+    public List<string> ObjectMarkingRefs { get => _objectMarkingRefs ??= []; set => _objectMarkingRefs = value; }
+    public string Source { get; set; } = "Drover"; public string? FeedName { get; set; }
+    public List<string> ExternalReferences { get => _externalRefs ??= []; set => _externalRefs = value; }
 
     public string ResolveStixId()
     {
-        if (!string.IsNullOrWhiteSpace(Id) && Id.StartsWith("indicator--", StringComparison.OrdinalIgnoreCase))
-        {
-            return Id;
-        }
-
-        var guid = DeterministicGuid.FromString($"stix:{Pattern}");
-        return $"indicator--{guid}";
+        var trimmed = Id?.Trim();
+        if (!string.IsNullOrEmpty(trimmed) && trimmed.StartsWith("indicator--", StringComparison.OrdinalIgnoreCase) && Guid.TryParse(trimmed.AsSpan(11), out var parsed))
+            return $"indicator--{parsed}";
+        return $"indicator--{DeterministicGuid.FromString($"stix:{Pattern.Trim()}")}";
     }
 }
 
 public sealed class WatchlistDefinition
 {
-    public string Alias { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = string.Empty;
-    public string Description { get; set; } = string.Empty;
-    public string Provider { get; set; } = "Drover";
-    public string Source { get; set; } = "Local file";
-    public string ItemsSearchKey { get; set; } = string.Empty;
-    public string DefaultDuration { get; set; } = "P14D";
-    public List<string> Labels { get; set; } = [];
-    public List<Dictionary<string, object?>> Items { get; set; } = [];
-    public string? SourcePath { get; set; }
+    public string Alias { get; set; } = ""; public string DisplayName { get; set; } = ""; public string Description { get; set; } = "";
+    public string Provider { get; set; } = "Drover"; public string Source { get; set; } = "Local file"; public string ItemsSearchKey { get; set; } = "";
+    public string DefaultDuration { get; set; } = "P14D"; public List<string> Labels { get; set; } = [];
+    public List<Dictionary<string, object?>> Items { get; set; } = []; public string? SourcePath { get; set; }
 }
 
 public sealed class AutomationRuleDefinition
 {
-    public string Id { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = string.Empty;
-    public int Order { get; set; } = 1;
-    public bool Enabled { get; set; } = true;
-    public string TriggersOn { get; set; } = "Incidents"; // Incidents, Alerts
-    public string TriggersWhen { get; set; } = "Created"; // Created, Updated
-    public DateTimeOffset? ExpirationTimeUtc { get; set; }
-    public List<AutomationRuleCondition> Conditions { get; set; } = [];
-    public List<AutomationRuleAction> Actions { get; set; } = [];
-    public string? Etag { get; set; }
-    public string? SourcePath { get; set; }
-
-    public string ResolveRuleId()
-    {
-        if (Guid.TryParse(Id, out var parsed))
-        {
-            return parsed.ToString();
-        }
-
-        var seed = !string.IsNullOrWhiteSpace(Id) ? Id : DisplayName;
-        return DeterministicGuid.FromString($"automation-rule:{seed}").ToString();
-    }
+    public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public int Order { get; set; } = 1; public bool Enabled { get; set; } = true;
+    public string TriggersOn { get; set; } = "Incidents"; public string TriggersWhen { get; set; } = "Created"; public DateTimeOffset? ExpirationTimeUtc { get; set; }
+    public List<AutomationRuleCondition> Conditions { get; set; } = []; public List<AutomationRuleAction> Actions { get; set; } = [];
+    public string? Etag { get; set; } public string? SourcePath { get; set; }
+    public string ResolveRuleId() => AnalyticRuleDefinition.IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var p) ? p.ToString() : DeterministicGuid.FromString($"automation-rule:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString();
 }
 
-public sealed class AutomationRuleCondition
-{
-    public string PropertyName { get; set; } = string.Empty; // IncidentTitle, IncidentSeverity, IncidentProviderName, AnalyticRuleIds, etc.
-    public string Operator { get; set; } = "Contains"; // Equals, NotEquals, Contains, NotContains, StartsWith, EndsWith
-    public List<string> PropertyValues { get; set; } = [];
-}
+public sealed class AutomationRuleCondition { public string PropertyName { get; set; } = ""; public string Operator { get; set; } = "Contains"; public List<string> PropertyValues { get; set; } = []; }
 
 public sealed class AutomationRuleAction
 {
-    public int Order { get; set; } = 1;
-    public string ActionType { get; set; } = "ModifyProperties"; // ModifyProperties, RunPlaybook, AddIncidentTask
-    public string? Severity { get; set; }
-    public string? Status { get; set; }
-    public string? Classification { get; set; }
-    public string? ClassificationReason { get; set; }
-    public string? ClassificationComment { get; set; }
-    public List<string> Labels { get; set; } = [];
-    public string? OwnerObjectId { get; set; }
-    public string? LogicAppResourceId { get; set; }
-    public string? TenantId { get; set; }
-    public string? TaskTitle { get; set; }
-    public string? TaskDescription { get; set; }
+    public int Order { get; set; } = 1; public string ActionType { get; set; } = "ModifyProperties"; public string? Severity { get; set; } public string? Status { get; set; }
+    public string? Classification { get; set; } public string? ClassificationReason { get; set; } public string? ClassificationComment { get; set; }
+    public List<string> Labels { get; set; } = []; public string? OwnerObjectId { get; set; } public string? LogicAppResourceId { get; set; }
+    public string? TenantId { get; set; } public string? TaskTitle { get; set; } public string? TaskDescription { get; set; }
 }
 
 public sealed class WorkbookDefinition
 {
-    public string Id { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = string.Empty;
-    public string Category { get; set; } = "sentinel";
-    public string Location { get; set; } = string.Empty;
-    public string SerializedData { get; set; } = "{}";
-    public string Version { get; set; } = "Notebook/1.0";
-    public Dictionary<string, string> Tags { get; set; } = [];
-    public string? Etag { get; set; }
-    public string? SourcePath { get; set; }
-
-    public string ResolveWorkbookId()
-    {
-        if (Guid.TryParse(Id, out var parsed))
-        {
-            return parsed.ToString();
-        }
-
-        var seed = !string.IsNullOrWhiteSpace(Id) ? Id : DisplayName;
-        return DeterministicGuid.FromString($"workbook:{seed}").ToString();
-    }
+    public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public string Category { get; set; } = "sentinel";
+    public string Location { get; set; } = ""; public string SerializedData { get; set; } = "{}"; public string Version { get; set; } = "Notebook/1.0";
+    public Dictionary<string, string> Tags { get; set; } = []; public string? Etag { get; set; } public string? SourcePath { get; set; }
+    public string ResolveWorkbookId() => AnalyticRuleDefinition.IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var p) ? p.ToString() : DeterministicGuid.FromString($"workbook:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString();
 }
 
 public sealed class ContentHubSolutionSpec
 {
-    public string ContentId { get; set; } = string.Empty;
-    public string? DisplayName { get; set; }
-    public string? Version { get; set; }
-    public bool DeployAnalyticRuleTemplates { get; set; } = false;
-    public bool EnableDeployedRules { get; set; } = false;
-    public List<string> IncludeTemplates { get; set; } = [];
-    public List<string> ExcludeTemplates { get; set; } = [];
-    public string? SeverityOverride { get; set; }
+    public string ContentId { get; set; } = ""; public string? DisplayName { get; set; } public string? Version { get; set; }
+    public bool DeployAnalyticRuleTemplates { get; set; } public bool EnableDeployedRules { get; set; }
+    public List<string> IncludeTemplates { get; set; } = []; public List<string> ExcludeTemplates { get; set; } = []; public string? SeverityOverride { get; set; }
 }
 
 public sealed class ContentHubPackageInfo
 {
-    public string ContentId { get; set; } = string.Empty;
-    public string PackageId { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = string.Empty;
-    public string Version { get; set; } = string.Empty;
-    public string ContentKind { get; set; } = "Solution";
-    public string? Author { get; set; }
-    public string? Publisher { get; set; }
-    public string? Description { get; set; }
-    public bool IsInstalled { get; set; }
-    public string? InstalledVersion { get; set; }
-    public List<string> Categories { get; set; } = [];
+    public string ContentId { get; set; } = ""; public string PackageId { get; set; } = ""; public string DisplayName { get; set; } = "";
+    public string Version { get; set; } = ""; public string ContentKind { get; set; } = "Solution"; public string? Author { get; set; }
+    public string? Publisher { get; set; } public string? Description { get; set; } public bool IsInstalled { get; set; } public string? InstalledVersion { get; set; } public List<string> Categories { get; set; } = [];
 }
 
 public sealed class ContentTemplateInfo
 {
-    public string Name { get; set; } = string.Empty;
-    public string ContentId { get; set; } = string.Empty;
-    public string DisplayName { get; set; } = string.Empty;
-    public string ContentKind { get; set; } = string.Empty; // AnalyticsRule, HuntingQuery, Workbook, Parser, Playbook, Watchlist
-    public string Version { get; set; } = string.Empty;
-    public string PackageId { get; set; } = string.Empty;
-    public string? Severity { get; set; }
-    public string? RawMainTemplateJson { get; set; }
+    public string Name { get; set; } = ""; public string ContentId { get; set; } = ""; public string DisplayName { get; set; } = "";
+    public string ContentKind { get; set; } = ""; public string Version { get; set; } = ""; public string PackageId { get; set; } = "";
+    public string? Severity { get; set; } public string? RawMainTemplateJson { get; set; }
 }

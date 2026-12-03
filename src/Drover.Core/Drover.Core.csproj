@@ -2,10 +2,12 @@
   <PropertyGroup>
     <RootNamespace>Drover.Core</RootNamespace>
     <AssemblyName>Drover.Core</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Description>Core engine for bulk Microsoft Sentinel content management, Sigma/YARA compilation, Threat Intel ingestion, Content Hub orchestration, and validation.</Description>
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Drover.Core.Tests" />
     <PackageReference Include="Azure.Core" Version="1.45.0" />
     <PackageReference Include="Azure.Identity" Version="1.13.2" />
     <PackageReference Include="Microsoft.Azure.Kusto.Language" Version="12.4.1" />

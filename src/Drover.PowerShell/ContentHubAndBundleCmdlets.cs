@@ -1,421 +1,144 @@
-using System.Diagnostics;
 using System.Management.Automation;
+using Drover.Core.Converters.Yara;
 using Drover.Core.Models;
 using Drover.Core.Services;
 using Drover.Core.Validation;
 
 namespace Drover.PowerShell;
 
-[Cmdlet(VerbsCommon.Get, "DroverContentHubSolution")]
-[OutputType(typeof(ContentHubPackageInfo))]
+[Cmdlet(VerbsCommon.Get, "DroverContentHubSolution"), OutputType(typeof(ContentHubPackageInfo))]
 public sealed class GetDroverContentHubSolutionCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0)]
-    public string? Filter { get; set; }
-
-    [Parameter]
-    public SwitchParameter InstalledOnly { get; set; }
-
+    [Parameter(Position = 0)] public string? Filter { get; set; }
+    [Parameter] public SwitchParameter InstalledOnly { get; set; }
     protected override void EndProcessing()
     {
-        var client = DroverSession.RequireClient();
-        var packages = InstalledOnly.IsPresent
-            ? client.ListInstalledContentHubPackagesAsync(CancellationToken).GetAwaiter().GetResult()
-            : client.ListContentHubCatalogAsync(Filter, CancellationToken).GetAwaiter().GetResult();
-
-        foreach (var pkg in packages)
-        {
-            if (InstalledOnly.IsPresent && !string.IsNullOrWhiteSpace(Filter) &&
-                !pkg.DisplayName.Contains(Filter, StringComparison.OrdinalIgnoreCase) &&
-                !pkg.ContentId.Contains(Filter, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-            WriteObject(pkg);
-        }
+        var c = DroverSession.RequireClient();
+        foreach (var pkg in InstalledOnly.IsPresent ? c.ListInstalledContentHubPackagesAsync(CancellationToken).GetAwaiter().GetResult() : c.ListContentHubCatalogAsync(Filter, CancellationToken).GetAwaiter().GetResult())
+            if (!InstalledOnly.IsPresent || string.IsNullOrWhiteSpace(Filter) || pkg.DisplayName.Contains(Filter, StringComparison.OrdinalIgnoreCase) || pkg.ContentId.Contains(Filter, StringComparison.OrdinalIgnoreCase)) WriteObject(pkg);
     }
 }
 
-[Cmdlet(VerbsLifecycle.Install, "DroverContentHubSolution", SupportsShouldProcess = true)]
-[OutputType(typeof(ItemDeploymentResult))]
+[Cmdlet(VerbsLifecycle.Install, "DroverContentHubSolution", SupportsShouldProcess = true), OutputType(typeof(ItemDeploymentResult))]
 public sealed class InstallDroverContentHubSolutionCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0, Mandatory = true, ValueFromPipeline = true, ValueFromPipelineByPropertyName = true)]
-    public string[] ContentId { get; set; } = [];
-
-    [Parameter]
-    public string? Version { get; set; }
-
-    [Parameter]
-    public SwitchParameter DeployAnalyticRules { get; set; }
-
-    [Parameter]
-    public SwitchParameter EnableRules { get; set; }
-
-    [Parameter]
-    public string[] IncludeTemplate { get; set; } = [];
-
-    [Parameter]
-    public string[] ExcludeTemplate { get; set; } = [];
-
-    [Parameter]
-    public string? SeverityOverride { get; set; }
-
+    [Parameter(Position = 0, Mandatory = true, ValueFromPipeline = true, ValueFromPipelineByPropertyName = true)] public string[] ContentId { get; set; } = [];
+    [Parameter] public string? Version { get; set; } [Parameter] public SwitchParameter DeployAnalyticRules { get; set; } [Parameter] public SwitchParameter EnableRules { get; set; }
+    [Parameter] public string[] IncludeTemplate { get; set; } = []; [Parameter] public string[] ExcludeTemplate { get; set; } = []; [Parameter] public string? SeverityOverride { get; set; }
     protected override void ProcessRecord()
     {
         foreach (var id in ContentId)
-        {
-            CancellationToken.ThrowIfCancellationRequested();
-            if (!ShouldProcess(id, "Install Sentinel Content Hub Solution"))
+            ExecuteUpsert("ContentHubSolution", id, id, id, "Install Sentinel Content Hub Solution", "InstallContentHubFailed", id, async () =>
             {
-                WriteObject(new ItemDeploymentResult("ContentHubSolution", id, id, true, "WhatIf"));
-                continue;
-            }
-
-            var client = DroverSession.RequireClient();
-            var sw = Stopwatch.StartNew();
-            try
-            {
-                client.InstallContentHubSolutionAsync(id, Version, CancellationToken).GetAwaiter().GetResult();
-                WriteObject(new ItemDeploymentResult("ContentHubSolution", id, id, true, "Installed", null, sw.Elapsed));
-
+                var c = DroverSession.RequireClient(); await c.InstallContentHubSolutionAsync(id, Version, CancellationToken);
                 if (DeployAnalyticRules.IsPresent)
-                {
-                    var hub = new ContentHubService(client);
-                    var spec = new ContentHubSolutionSpec
-                    {
-                        ContentId = id,
-                        Version = Version,
-                        DeployAnalyticRuleTemplates = true,
-                        EnableDeployedRules = EnableRules.IsPresent,
-                        IncludeTemplates = [.. IncludeTemplate],
-                        ExcludeTemplates = [.. ExcludeTemplate],
-                        SeverityOverride = SeverityOverride
-                    };
-                    var rules = hub.ExtractAnalyticRulesFromTemplatesAsync(spec, CancellationToken).GetAwaiter().GetResult();
-                    foreach (var r in rules)
-                    {
-                        client.UpsertAnalyticRuleAsync(r, CancellationToken).GetAwaiter().GetResult();
-                        WriteObject(new ItemDeploymentResult("ContentHubAnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Upserted"));
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                WriteObject(new ItemDeploymentResult("ContentHubSolution", id, id, false, "Failed", ex.Message, sw.Elapsed));
-                WriteError(new ErrorRecord(ex, "InstallContentHubFailed", ErrorCategory.WriteError, id));
-            }
-        }
+                    foreach (var r in await new ContentHubService(c).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = id, Version = Version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = EnableRules.IsPresent, IncludeTemplates = [.. IncludeTemplate], ExcludeTemplates = [.. ExcludeTemplate], SeverityOverride = SeverityOverride }, CancellationToken))
+                    { await c.UpsertAnalyticRuleAsync(r, CancellationToken); WriteObject(new ItemDeploymentResult("ContentHubAnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Upserted")); }
+                return "Installed";
+            });
     }
 }
 
-[Cmdlet(VerbsData.Export, "DroverSchema")]
-[OutputType(typeof(string))]
+[Cmdlet(VerbsData.Export, "DroverSchema"), OutputType(typeof(string))]
 public sealed class ExportDroverSchemaCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0, Mandatory = true)]
-    public string OutputPath { get; set; } = string.Empty;
-
-    protected override void EndProcessing()
-    {
-        var client = DroverSession.RequireClient();
-        var cache = client.ExportWorkspaceSchemaAsync(CancellationToken).GetAwaiter().GetResult();
-        var resolved = GetUnresolvedProviderPathFromPSPath(OutputPath);
-        KustoSchemaValidator.SaveSchemaCache(cache, resolved);
-        WriteObject(resolved);
-    }
+    [Parameter(Position = 0, Mandatory = true)] public string OutputPath { get; set; } = "";
+    protected override void EndProcessing() { var r = ResolvePsPath(OutputPath); KustoSchemaValidator.SaveSchemaCache(DroverSession.RequireClient().ExportWorkspaceSchemaAsync(CancellationToken).GetAwaiter().GetResult(), r); WriteObject(r); }
 }
 
-[Cmdlet(VerbsDiagnostic.Test, "DroverContent")]
-[OutputType(typeof(ValidationReport))]
+[Cmdlet(VerbsDiagnostic.Test, "DroverContent"), OutputType(typeof(ValidationReport))]
 public sealed class TestDroverContentCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0, ParameterSetName = "Manifest", Mandatory = true)]
-    public string ManifestPath { get; set; } = string.Empty;
-
-    [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)]
-    public object[] InputObject { get; set; } = [];
-
-    [Parameter]
-    public string? SchemaPath { get; set; }
-
-    [Parameter]
-    public SwitchParameter TestQuery { get; set; }
-
-    private readonly DroverBundle _pipedBundle = new() { Name = "piped-content" };
-    private readonly BundleOrchestrator _orchestrator = new();
+    [Parameter(Position = 0, ParameterSetName = "Manifest", Mandatory = true)] public string ManifestPath { get; set; } = "";
+    [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)] public object[] InputObject { get; set; } = [];
+    [Parameter] public string? SchemaPath { get; set; } [Parameter] public SwitchParameter TestQuery { get; set; }
+    private readonly DroverBundle _piped = new() { Name = "piped-content" };
 
     protected override void ProcessRecord()
     {
         if (ParameterSetName != "Object") return;
-
         foreach (var raw in InputObject)
         {
             var obj = raw is PSObject pso ? pso.BaseObject : raw;
             switch (obj)
             {
-                case AnalyticRuleDefinition r: _pipedBundle.AnalyticRules.Add(r); break;
-                case HuntingQueryDefinition h: _pipedBundle.HuntingQueries.Add(h); break;
-                case ThreatIntelIndicator ti: _pipedBundle.ThreatIntelIndicators.Add(ti); break;
-                case WatchlistDefinition wl: _pipedBundle.Watchlists.Add(wl); break;
-                case AutomationRuleDefinition ar: _pipedBundle.AutomationRules.Add(ar); break;
-                case WorkbookDefinition wb: _pipedBundle.Workbooks.Add(wb); break;
-                case KqlParserDefinition kp: _pipedBundle.Parsers.Add(kp); break;
-                case Drover.Core.Converters.Yara.YaraConversionResult yaraRes:
-                    _pipedBundle.AnalyticRules.AddRange(yaraRes.AnalyticRules);
-                    _pipedBundle.HuntingQueries.AddRange(yaraRes.HuntingQueries);
-                    _pipedBundle.ThreatIntelIndicators.AddRange(yaraRes.ExtractedIndicators);
-                    break;
-                case DroverBundle b:
-                    _pipedBundle.AnalyticRules.AddRange(b.AnalyticRules);
-                    _pipedBundle.HuntingQueries.AddRange(b.HuntingQueries);
-                    _pipedBundle.ThreatIntelIndicators.AddRange(b.ThreatIntelIndicators);
-                    _pipedBundle.Watchlists.AddRange(b.Watchlists);
-                    _pipedBundle.AutomationRules.AddRange(b.AutomationRules);
-                    _pipedBundle.Workbooks.AddRange(b.Workbooks);
-                    _pipedBundle.Parsers.AddRange(b.Parsers);
-                    break;
-                default:
-                    WriteError(new ErrorRecord(
-                        new ArgumentException($"Unsupported input type '{obj?.GetType().FullName ?? "null"}' passed to Test-DroverContent."),
-                        "UnsupportedContentType",
-                        ErrorCategory.InvalidData,
-                        raw));
-                    break;
+                case AnalyticRuleDefinition r: _piped.AnalyticRules.Add(r); break; case HuntingQueryDefinition h: _piped.HuntingQueries.Add(h); break;
+                case ThreatIntelIndicator ti: _piped.ThreatIntelIndicators.Add(ti); break; case WatchlistDefinition wl: _piped.Watchlists.Add(wl); break;
+                case AutomationRuleDefinition ar: _piped.AutomationRules.Add(ar); break; case WorkbookDefinition wb: _piped.Workbooks.Add(wb); break;
+                case KqlParserDefinition kp: _piped.Parsers.Add(kp); break;
+                case YaraConversionResult y: _piped.AnalyticRules.AddRange(y.AnalyticRules); _piped.HuntingQueries.AddRange(y.HuntingQueries); _piped.ThreatIntelIndicators.AddRange(y.ExtractedIndicators); break;
+                case DroverBundle b: _piped.AnalyticRules.AddRange(b.AnalyticRules); _piped.HuntingQueries.AddRange(b.HuntingQueries); _piped.ThreatIntelIndicators.AddRange(b.ThreatIntelIndicators); _piped.Watchlists.AddRange(b.Watchlists); _piped.AutomationRules.AddRange(b.AutomationRules); _piped.Workbooks.AddRange(b.Workbooks); _piped.Parsers.AddRange(b.Parsers); break;
+                default: WriteError(new ErrorRecord(new ArgumentException($"Unsupported input type '{obj?.GetType().FullName ?? "null"}' passed to Test-DroverContent."), "UnsupportedContentType", ErrorCategory.InvalidData, raw)); break;
             }
         }
     }
 
     protected override void EndProcessing()
     {
-        var bundle = ParameterSetName == "Manifest"
-            ? _orchestrator.LoadBundleFromManifest(GetUnresolvedProviderPathFromPSPath(ManifestPath))
-            : _pipedBundle;
-
-        var validator = new ContentValidator();
-        if (!string.IsNullOrWhiteSpace(SchemaPath))
-        {
-            validator.SchemaCache = KustoSchemaValidator.LoadSchemaCache(GetUnresolvedProviderPathFromPSPath(SchemaPath));
-        }
-
-        var report = TestQuery.IsPresent
-            ? validator.ValidateBundleAsync(bundle, DroverSession.RequireClient(), testQueries: true, CancellationToken).GetAwaiter().GetResult()
-            : validator.ValidateBundle(bundle);
-        WriteObject(report);
+        var bundle = ParameterSetName == "Manifest" ? new BundleOrchestrator().LoadBundleFromManifest(ResolvePsPath(ManifestPath)) : _piped;
+        var validator = new ContentValidator { SchemaCache = string.IsNullOrWhiteSpace(SchemaPath) ? null : KustoSchemaValidator.LoadSchemaCache(ResolvePsPath(SchemaPath)) };
+        WriteObject(TestQuery.IsPresent ? validator.ValidateBundleAsync(bundle, DroverSession.RequireClient(), true, CancellationToken).GetAwaiter().GetResult() : validator.ValidateBundle(bundle));
     }
 }
 
-[Cmdlet(VerbsCommon.Get, "DroverPlan")]
-[OutputType(typeof(DeploymentPlan))]
+[Cmdlet(VerbsCommon.Get, "DroverPlan"), OutputType(typeof(DeploymentPlan))]
 public sealed class GetDroverPlanCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0, Mandatory = true)]
-    public string ManifestPath { get; set; } = string.Empty;
-
-    [Parameter]
-    public SwitchParameter Offline { get; set; }
-
-    [Parameter]
-    public string? StatePath { get; set; }
-
-    [Parameter]
-    public SwitchParameter Prune { get; set; }
-
-    [Parameter]
-    public SwitchParameter SkipExistingEnabled { get; set; }
-
-    [Parameter]
-    public string? PlanOut { get; set; }
-
+    [Parameter(Position = 0, Mandatory = true)] public string ManifestPath { get; set; } = "";
+    [Parameter] public SwitchParameter Offline { get; set; } [Parameter] public string? StatePath { get; set; }
+    [Parameter] public SwitchParameter Prune { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; } [Parameter] public string? PlanOut { get; set; }
     protected override void EndProcessing()
     {
-        var orchestrator = new BundleOrchestrator();
-        var resolved = GetUnresolvedProviderPathFromPSPath(ManifestPath);
-        var bundle = orchestrator.LoadBundleFromManifest(resolved);
+        var orch = new BundleOrchestrator(); var bundle = orch.LoadBundleFromManifest(ResolvePsPath(ManifestPath));
         var client = Offline.IsPresent ? null : DroverSession.Client;
-        var state = string.IsNullOrWhiteSpace(StatePath)
-            ? null
-            : ReconciliationEngine.LoadState(GetUnresolvedProviderPathFromPSPath(StatePath));
-
-        var plan = orchestrator.BuildPlanAsync(
-            bundle, client, state,
-            includeOrphans: Prune.IsPresent,
-            skipExistingEnabledAnalyticRules: SkipExistingEnabled.IsPresent,
-            CancellationToken).GetAwaiter().GetResult();
-
-        if (!string.IsNullOrWhiteSpace(PlanOut))
-        {
-            var wsKey = client is not null ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null;
-            ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, wsKey, GetUnresolvedProviderPathFromPSPath(PlanOut));
-        }
-
+        var plan = orch.BuildPlanAsync(bundle, client, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, SkipExistingEnabled.IsPresent, CancellationToken).GetAwaiter().GetResult();
+        if (!string.IsNullOrWhiteSpace(PlanOut)) ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, client is not null ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null, ResolvePsPath(PlanOut));
         WriteObject(plan);
     }
 }
 
-[Cmdlet(VerbsData.Import, "DroverBundle", SupportsShouldProcess = true)]
-[OutputType(typeof(DeploymentSummary))]
+[Cmdlet(VerbsData.Import, "DroverBundle", SupportsShouldProcess = true), OutputType(typeof(DeploymentSummary))]
 public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0, Mandatory = true)]
-    public string ManifestPath { get; set; } = string.Empty;
-
-    [Parameter]
-    [ValidateRange(1, 16)]
-    public int MaxConcurrency { get; set; } = 4;
-
-    [Parameter]
-    public SwitchParameter SkipValidation { get; set; }
-
-    [Parameter]
-    public SwitchParameter Force { get; set; }
-
-    [Parameter]
-    public SwitchParameter Prune { get; set; }
-
-    [Parameter]
-    public SwitchParameter ForceTarget { get; set; }
-
-    [Parameter]
-    public string? StatePath { get; set; }
-
-    [Parameter]
-    public string? PlanIn { get; set; }
-
-    [Parameter]
-    public int? MaxChanges { get; set; }
-
-    [Parameter]
-    public SwitchParameter SyncRevocations { get; set; }
-
-    [Parameter]
-    public SwitchParameter SkipExistingEnabled { get; set; }
+    [Parameter(Position = 0, Mandatory = true)] public string ManifestPath { get; set; } = "";
+    [Parameter, ValidateRange(1, 16)] public int MaxConcurrency { get; set; } = 4;
+    [Parameter] public SwitchParameter SkipValidation { get; set; } [Parameter] public SwitchParameter Force { get; set; } [Parameter] public SwitchParameter Prune { get; set; }
+    [Parameter] public SwitchParameter ForceTarget { get; set; } [Parameter] public string? StatePath { get; set; } [Parameter] public string? PlanIn { get; set; }
+    [Parameter] public int? MaxChanges { get; set; } [Parameter] public SwitchParameter SyncRevocations { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; }
 
     protected override void EndProcessing()
     {
-        var orchestrator = new BundleOrchestrator();
-        var resolved = GetUnresolvedProviderPathFromPSPath(ManifestPath);
-        var manifest = orchestrator.LoadManifest(resolved);
-        var bundle = orchestrator.LoadBundleFromManifest(resolved);
-
-        // Session / manifest target mismatch protection (Issue #2)
-        if (!ForceTarget.IsPresent && DroverSession.Target is not null && manifest.Workspace is not null)
+        var orch = new BundleOrchestrator(); var resolved = ResolvePsPath(ManifestPath);
+        var manifest = orch.LoadManifest(resolved); var bundle = orch.LoadBundle(manifest, Path.GetDirectoryName(resolved) ?? Directory.GetCurrentDirectory());
+        if (!ForceTarget.IsPresent && DroverSession.Target is { } st && manifest.Workspace is { } mw &&
+            ((!string.IsNullOrWhiteSpace(mw.WorkspaceName) && !mw.WorkspaceName.Equals(st.WorkspaceName, StringComparison.OrdinalIgnoreCase)) ||
+             (!string.IsNullOrWhiteSpace(mw.SubscriptionId) && !mw.SubscriptionId.Equals(st.SubscriptionId, StringComparison.OrdinalIgnoreCase)) ||
+             (!string.IsNullOrWhiteSpace(mw.ResourceGroupName) && !mw.ResourceGroupName.Equals(st.ResourceGroupName, StringComparison.OrdinalIgnoreCase))))
         {
-            var sessionTarget = DroverSession.Target;
-            var wsMismatch =
-                (!string.IsNullOrWhiteSpace(manifest.Workspace.WorkspaceName) &&
-                 !manifest.Workspace.WorkspaceName.Equals(sessionTarget.WorkspaceName, StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrWhiteSpace(manifest.Workspace.SubscriptionId) &&
-                 !manifest.Workspace.SubscriptionId.Equals(sessionTarget.SubscriptionId, StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrWhiteSpace(manifest.Workspace.ResourceGroupName) &&
-                 !manifest.Workspace.ResourceGroupName.Equals(sessionTarget.ResourceGroupName, StringComparison.OrdinalIgnoreCase));
-
-            if (wsMismatch)
-            {
-                ThrowTerminatingError(new ErrorRecord(
-                    new InvalidOperationException(
-                        $"Target mismatch: manifest '{ManifestPath}' targets workspace '{manifest.Workspace.SubscriptionId}/{manifest.Workspace.ResourceGroupName}/{manifest.Workspace.WorkspaceName}', " +
-                        $"but active Drover session is connected to '{sessionTarget.SubscriptionId}/{sessionTarget.ResourceGroupName}/{sessionTarget.WorkspaceName}'. Pass -ForceTarget to override."),
-                    "WorkspaceTargetMismatch",
-                    ErrorCategory.InvalidOperation,
-                    manifest.Workspace));
-                return;
-            }
+            ThrowTerminatingError(new ErrorRecord(new InvalidOperationException($"Target mismatch: manifest '{ManifestPath}' targets workspace '{mw.SubscriptionId}/{mw.ResourceGroupName}/{mw.WorkspaceName}', but active Drover session is connected to '{st.SubscriptionId}/{st.ResourceGroupName}/{st.WorkspaceName}'. Pass -ForceTarget to override."), "WorkspaceTargetMismatch", ErrorCategory.InvalidOperation, mw));
+            return;
         }
-
         if (!SkipValidation.IsPresent)
         {
             var report = new ContentValidator().ValidateBundle(bundle);
-            if (!report.IsValid)
-            {
-                foreach (var issue in report.Issues.Where(i => i.Severity == ValidationSeverity.Error))
-                {
-                    WriteError(new ErrorRecord(
-                        new InvalidOperationException($"[{issue.Code}] {issue.ResourceType}/{issue.ResourceName}: {issue.Message}"),
-                        issue.Code,
-                        ErrorCategory.InvalidData,
-                        issue));
-                }
-                return;
-            }
+            if (!report.IsValid) { foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) WriteError(new ErrorRecord(new InvalidOperationException($"[{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"), i.Code, ErrorCategory.InvalidData, i)); return; }
         }
-
-        var isWhatIf = !ShouldProcess(bundle.Name, "Deploy Drover Bundle to Microsoft Sentinel");
-        if (isWhatIf)
+        if (!ShouldProcess(bundle.Name, "Deploy Drover Bundle to Microsoft Sentinel"))
         {
-            var state = string.IsNullOrWhiteSpace(StatePath)
-                ? null
-                : ReconciliationEngine.LoadState(GetUnresolvedProviderPathFromPSPath(StatePath));
-            var offlinePlan = orchestrator.BuildPlanAsync(
-                bundle, DroverSession.Client, state,
-                includeOrphans: Prune.IsPresent,
-                skipExistingEnabledAnalyticRules: SkipExistingEnabled.IsPresent,
-                CancellationToken).GetAwaiter().GetResult();
-            var drySummary = new DeploymentSummary
-            {
-                DryRun = true,
-                Results = offlinePlan.Items.Select(i => new ItemDeploymentResult(
-                    i.ResourceType, i.ResourceId, i.DisplayName, true, $"Would{i.Operation}", i.Reason)).ToList()
-            };
-            WriteObject(drySummary);
+            var p = orch.BuildPlanAsync(bundle, DroverSession.Client, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, SkipExistingEnabled.IsPresent, CancellationToken).GetAwaiter().GetResult();
+            WriteObject(new DeploymentSummary { DryRun = true, Results = p.Items.Select(i => new ItemDeploymentResult(i.ResourceType, i.ResourceId, i.DisplayName, true, $"Would{i.Operation}", i.Reason)).ToList() });
             return;
         }
-
         var client = DroverSession.RequireClient();
-        DeploymentPlan? reviewedPlan = null;
-        if (!string.IsNullOrWhiteSpace(PlanIn))
-        {
-            var expectedKey = ReconciliationEngine.BuildWorkspaceKey(client.Target);
-            reviewedPlan = ReconciliationEngine.LoadAndVerifySignedPlan(
-                GetUnresolvedProviderPathFromPSPath(PlanIn), expectedKey).Plan;
-        }
-
-        var deployOpts = new DeployOptions
-        {
-            DryRun = false,
-            MaxConcurrency = MaxConcurrency,
-            Force = Force.IsPresent,
-            Prune = Prune.IsPresent,
-            StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : GetUnresolvedProviderPathFromPSPath(StatePath),
-            ReviewedPlan = reviewedPlan,
-            MaxChanges = MaxChanges,
-            SyncThreatIntelRevocations = SyncRevocations.IsPresent,
-            SkipExistingEnabledAnalyticRules = SkipExistingEnabled.IsPresent
-        };
-
-        var summary = orchestrator.DeployBundleAsync(bundle, client, deployOpts, CancellationToken)
-            .GetAwaiter()
-            .GetResult();
-        WriteObject(summary);
+        var reviewed = string.IsNullOrWhiteSpace(PlanIn) ? null : ReconciliationEngine.LoadAndVerifySignedPlan(ResolvePsPath(PlanIn), ReconciliationEngine.BuildWorkspaceKey(client.Target)).Plan;
+        WriteObject(orch.DeployBundleAsync(bundle, client, new DeployOptions { MaxConcurrency = MaxConcurrency, Force = Force.IsPresent, Prune = Prune.IsPresent, StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath), ReviewedPlan = reviewed, MaxChanges = MaxChanges, SyncThreatIntelRevocations = SyncRevocations.IsPresent, SkipExistingEnabledAnalyticRules = SkipExistingEnabled.IsPresent }, CancellationToken).GetAwaiter().GetResult());
     }
 }
 
-[Cmdlet(VerbsData.Export, "DroverBundle")]
-[OutputType(typeof(string))]
+[Cmdlet(VerbsData.Export, "DroverBundle"), OutputType(typeof(string))]
 public sealed class ExportDroverBundleCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0, Mandatory = true)]
-    public string OutputDirectory { get; set; } = string.Empty;
-
-    [Parameter]
-    public SwitchParameter EnabledOnly { get; set; }
-
-    [Parameter]
-    public SwitchParameter AnalyticRulesOnly { get; set; }
-
-    protected override void EndProcessing()
-    {
-        var client = DroverSession.RequireClient();
-        var resolved = GetUnresolvedProviderPathFromPSPath(OutputDirectory);
-        var exportOpts = new ExportOptions
-        {
-            EnabledOnly = EnabledOnly.IsPresent,
-            AnalyticRulesOnly = AnalyticRulesOnly.IsPresent
-        };
-        var manifestPath = new BundleOrchestrator()
-            .ExportWorkspaceBundleAsync(client, resolved, exportOpts, CancellationToken)
-            .GetAwaiter()
-            .GetResult();
-        WriteObject(manifestPath);
-    }
+    [Parameter(Position = 0, Mandatory = true)] public string OutputDirectory { get; set; } = "";
+    [Parameter] public SwitchParameter EnabledOnly { get; set; } [Parameter] public SwitchParameter AnalyticRulesOnly { get; set; }
+    protected override void EndProcessing() => WriteObject(new BundleOrchestrator().ExportWorkspaceBundleAsync(DroverSession.RequireClient(), ResolvePsPath(OutputDirectory), new ExportOptions { EnabledOnly = EnabledOnly.IsPresent, AnalyticRulesOnly = AnalyticRulesOnly.IsPresent }, CancellationToken).GetAwaiter().GetResult());
 }

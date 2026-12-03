@@ -1,266 +1,174 @@
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 namespace Drover.Core.Converters.Sigma;
 
-public sealed record SigmaAggregation(
-    string Function,
-    string? TargetField,
-    string? GroupByField,
-    string ComparisonOperator,
-    int Threshold);
-
-public sealed record SigmaConditionResult(
-    string WhereExpression,
-    SigmaAggregation? Aggregation);
+public sealed record SigmaAggregation(string Function, string? TargetField, string? GroupByField, string ComparisonOperator, int Threshold);
+public sealed record SigmaConditionResult(string WhereExpression, SigmaAggregation? Aggregation);
 
 public static partial class SigmaConditionCompiler
 {
-    private enum TokKind { Ident, LParen, RParen, And, Or, Not, Of, Eof }
-    private sealed record Tok(TokKind Kind, string Value);
+    private enum TokKind : byte { Ident, LParen, RParen, And, Or, Not, Of, Eof }
+    private readonly record struct Tok(TokKind Kind, int Start, int Len);
 
-    public static SigmaConditionResult Compile(
-        string condition,
-        IReadOnlyDictionary<string, string> selectionExpressions)
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static SigmaConditionResult Compile(string condition, IReadOnlyDictionary<string, string> selectionExpressions)
     {
         if (string.IsNullOrWhiteSpace(condition))
-        {
-            var allExpr = selectionExpressions.Count > 0
-                ? string.Join(" and ", selectionExpressions.Values.Select(v => $"({v})"))
-                : "true";
-            return new SigmaConditionResult(allExpr, null);
-        }
+            return new(selectionExpressions.Count > 0 ? string.Join(" and ", selectionExpressions.Values.Select(v => $"({v})")) : "true", null);
 
-        // Split optional pipe aggregation: "<bool expr> | count(Field) by Group > 5"
         var pipeIdx = condition.IndexOf('|');
-        string boolPart;
+        ReadOnlySpan<char> boolPart;
         SigmaAggregation? agg = null;
-
         if (pipeIdx >= 0)
         {
-            boolPart = condition[..pipeIdx].Trim();
+            boolPart = condition.AsSpan(0, pipeIdx).Trim();
             var aggPart = condition[(pipeIdx + 1)..].Trim();
-            agg = ParseAggregation(aggPart)
-                ?? throw new InvalidOperationException($"Unsupported or malformed Sigma aggregation expression: '| {aggPart}'.");
+            agg = ParseAggregation(aggPart) ?? throw new InvalidOperationException($"Unsupported or malformed Sigma aggregation expression: '| {aggPart}'.");
         }
-        else
-        {
-            boolPart = condition.Trim();
-        }
+        else boolPart = condition.AsSpan().Trim();
 
-        var tokens = Tokenize(boolPart);
-        var parser = new Parser(tokens, selectionExpressions);
-        var kql = parser.ParseOr();
-        parser.ExpectEnd();
-        return new SigmaConditionResult(kql, agg);
+        Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanDict = selectionExpressions is Dictionary<string, string> d && d.TryGetAlternateLookup<ReadOnlySpan<char>>(out var alt) ? alt : null;
+        Span<Tok> stackToks = stackalloc Tok[64];
+        var tokCount = Tokenize(boolPart, stackToks, out var overflowToks);
+        ReadOnlySpan<Tok> toks = overflowToks is not null ? overflowToks : stackToks[..tokCount];
+        var pos = 0;
+        var kql = ParseOr(boolPart, toks, ref pos, selectionExpressions, spanDict);
+        if (toks[pos].Kind != TokKind.Eof)
+            throw new InvalidOperationException($"Unexpected trailing token '{boolPart.Slice(toks[pos].Start, toks[pos].Len)}' in Sigma condition.");
+        return new(kql, agg);
     }
 
     private static SigmaAggregation? ParseAggregation(string aggExpr)
     {
         var m = AggregationRegex().Match(aggExpr);
         if (!m.Success) return null;
-
-        var func = m.Groups["func"].Value.ToLowerInvariant();
-        var target = m.Groups["target"].Success && !string.IsNullOrWhiteSpace(m.Groups["target"].Value)
-            ? m.Groups["target"].Value.Trim()
-            : null;
-        var groupBy = m.Groups["groupby"].Success && !string.IsNullOrWhiteSpace(m.Groups["groupby"].Value)
-            ? m.Groups["groupby"].Value.Trim()
-            : null;
         var op = m.Groups["op"].Value.Trim();
-        if (op == "=") op = "==";
-        var threshold = int.Parse(m.Groups["num"].Value);
-
-        return new SigmaAggregation(func, target, groupBy, op, threshold);
+        return new(m.Groups["func"].Value.ToLowerInvariant(),
+            m.Groups["target"].Success && !string.IsNullOrWhiteSpace(m.Groups["target"].Value) ? m.Groups["target"].Value.Trim() : null,
+            m.Groups["groupby"].Success && !string.IsNullOrWhiteSpace(m.Groups["groupby"].Value) ? m.Groups["groupby"].Value.Trim() : null,
+            op == "=" ? "==" : op, int.Parse(m.Groups["num"].Value));
     }
 
-    private static List<Tok> Tokenize(string input)
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static int Tokenize(ReadOnlySpan<char> input, Span<Tok> dst, out Tok[]? overflow)
     {
-        var tokens = new List<Tok>();
-        var i = 0;
-
-        while (i < input.Length)
+        overflow = null;
+        List<Tok>? list = null;
+        var count = 0;
+        static void Add(Tok t, Span<Tok> buf, ref int cnt, ref List<Tok>? lst)
         {
-            if (char.IsWhiteSpace(input[i]))
-            {
-                i++;
-                continue;
-            }
-
-            if (input[i] == '(')
-            {
-                tokens.Add(new Tok(TokKind.LParen, "("));
-                i++;
-                continue;
-            }
-
-            if (input[i] == ')')
-            {
-                tokens.Add(new Tok(TokKind.RParen, ")"));
-                i++;
-                continue;
-            }
-
+            if (lst is not null) { lst.Add(t); return; }
+            if (cnt < buf.Length) { buf[cnt++] = t; return; }
+            lst = new List<Tok>(buf.Length * 2);
+            for (var k = 0; k < cnt; k++) lst.Add(buf[k]);
+            lst.Add(t);
+        }
+        for (var i = 0; i < input.Length;)
+        {
+            if (char.IsWhiteSpace(input[i])) { i++; continue; }
+            if (input[i] == '(') { Add(new(TokKind.LParen, i, 1), dst, ref count, ref list); i++; continue; }
+            if (input[i] == ')') { Add(new(TokKind.RParen, i, 1), dst, ref count, ref list); i++; continue; }
             var start = i;
-            while (i < input.Length && !char.IsWhiteSpace(input[i]) && input[i] != '(' && input[i] != ')')
-            {
-                i++;
-            }
-
-            var word = input[start..i];
-            var kind = word.ToLowerInvariant() switch
-            {
-                "and" => TokKind.And,
-                "or" => TokKind.Or,
-                "not" => TokKind.Not,
-                "of" => TokKind.Of,
-                _ => TokKind.Ident
-            };
-            tokens.Add(new Tok(kind, word));
+            while (i < input.Length && !char.IsWhiteSpace(input[i]) && input[i] is not ('(' or ')')) i++;
+            var len = i - start;
+            var w = input.Slice(start, len);
+            var kind = len == 3 && w.Equals("and", StringComparison.OrdinalIgnoreCase) ? TokKind.And
+                : len == 2 && w.Equals("or", StringComparison.OrdinalIgnoreCase) ? TokKind.Or
+                : len == 3 && w.Equals("not", StringComparison.OrdinalIgnoreCase) ? TokKind.Not
+                : len == 2 && w.Equals("of", StringComparison.OrdinalIgnoreCase) ? TokKind.Of
+                : TokKind.Ident;
+            Add(new(kind, start, len), dst, ref count, ref list);
         }
-
-        tokens.Add(new Tok(TokKind.Eof, string.Empty));
-        return tokens;
+        Add(new(TokKind.Eof, input.Length, 0), dst, ref count, ref list);
+        if (list is not null) { overflow = list.ToArray(); return overflow.Length; }
+        return count;
     }
 
-    private sealed class Parser(List<Tok> tokens, IReadOnlyDictionary<string, string> selections)
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static bool WildcardMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text)
     {
-        private int _pos;
-
-        private Tok Current => tokens[_pos];
-        private Tok Peek(int offset) => _pos + offset < tokens.Count ? tokens[_pos + offset] : tokens[^1];
-
-        public string ParseOr()
+        int p = 0, t = 0, star = -1, match = 0;
+        while (t < text.Length)
         {
-            var left = ParseAnd();
-            while (Current.Kind == TokKind.Or)
-            {
-                _pos++;
-                var right = ParseAnd();
-                left = $"({left}) or ({right})";
-            }
-            return left;
+            if (p < pattern.Length && (pattern[p] == '?' || char.ToLowerInvariant(pattern[p]) == char.ToLowerInvariant(text[t]))) { p++; t++; }
+            else if (p < pattern.Length && pattern[p] == '*') { star = p++; match = t; }
+            else if (star >= 0) { p = star + 1; t = ++match; }
+            else return false;
         }
+        while (p < pattern.Length && pattern[p] == '*') p++;
+        return p == pattern.Length;
+    }
 
-        private string ParseAnd()
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string ParseOr(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel)
+    {
+        var l = ParseAnd(src, t, ref pos, sel, spanSel);
+        while (t[pos].Kind == TokKind.Or) { pos++; l = string.Concat("(", l, ") or (", ParseAnd(src, t, ref pos, sel, spanSel), ")"); }
+        return l;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string ParseAnd(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel)
+    {
+        var l = ParseUnary(src, t, ref pos, sel, spanSel);
+        while (t[pos].Kind == TokKind.And) { pos++; l = string.Concat("(", l, ") and (", ParseUnary(src, t, ref pos, sel, spanSel), ")"); }
+        return l;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string ParseUnary(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel)
+        => t[pos].Kind == TokKind.Not ? (++pos, string.Concat("not(", ParseUnary(src, t, ref pos, sel, spanSel), ")")).Item2 : ParsePrimary(src, t, ref pos, sel, spanSel);
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string ParsePrimary(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel)
+    {
+        var cur = t[pos];
+        if (cur.Kind == TokKind.LParen)
         {
-            var left = ParseUnary();
-            while (Current.Kind == TokKind.And)
-            {
-                _pos++;
-                var right = ParseUnary();
-                left = $"({left}) and ({right})";
-            }
-            return left;
+            pos++; var expr = ParseOr(src, t, ref pos, sel, spanSel);
+            if (t[pos].Kind != TokKind.RParen) throw new InvalidOperationException($"Missing closing ')' in Sigma condition near '{src.Slice(t[pos].Start, t[pos].Len)}'.");
+            pos++; return string.Concat("(", expr, ")");
         }
-
-        private string ParseUnary()
+        var curSpan = src.Slice(cur.Start, cur.Len);
+        if (cur.Kind == TokKind.Ident && pos + 1 < t.Length && t[pos + 1].Kind == TokKind.Of)
         {
-            if (Current.Kind == TokKind.Not)
-            {
-                _pos++;
-                var inner = ParseUnary();
-                return $"not({inner})";
-            }
-            return ParsePrimary();
+            var quant = curSpan.ToString().ToLowerInvariant(); pos += 2;
+            var pat = src.Slice(t[pos].Start, t[pos].Len); if (t[pos].Kind != TokKind.Eof) pos++;
+            return ExpandQuantifier(quant, pat, sel);
         }
-
-        public void ExpectEnd()
+        if (cur.Kind == TokKind.Ident)
         {
-            if (Current.Kind != TokKind.Eof)
-            {
-                throw new InvalidOperationException($"Unexpected trailing token '{Current.Value}' in Sigma condition.");
-            }
+            pos++;
+            if (spanSel.HasValue && spanSel.Value.TryGetValue(curSpan, out var expr)) return expr;
+            if (!spanSel.HasValue && sel.TryGetValue(curSpan.ToString(), out expr)) return expr;
+            var matches = MatchSelectionPattern(curSpan, sel);
+            if (matches.Count > 0) return string.Join(" or ", matches.Select(m => $"({m})"));
+            throw new InvalidOperationException($"Sigma condition references unknown selection '{curSpan}'.");
         }
+        throw new InvalidOperationException($"Unexpected token '{curSpan}' in Sigma condition.");
+    }
 
-        private string ParsePrimary()
-        {
-            if (Current.Kind == TokKind.LParen)
-            {
-                _pos++;
-                var expr = ParseOr();
-                if (Current.Kind != TokKind.RParen)
-                {
-                    throw new InvalidOperationException($"Missing closing ')' in Sigma condition near '{Current.Value}'.");
-                }
-                _pos++;
-                return $"({expr})";
-            }
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string ExpandQuantifier(string quant, ReadOnlySpan<char> pattern, IReadOnlyDictionary<string, string> sel)
+    {
+        var matched = pattern.Equals("them", StringComparison.OrdinalIgnoreCase)
+            ? sel.Where(kvp => !kvp.Key.StartsWith('_')).Select(kvp => kvp.Value).ToList()
+            : MatchSelectionPattern(pattern, sel);
+        if (matched.Count == 0) throw new InvalidOperationException($"Sigma quantifier '{quant} of {pattern}' matched no selections.");
+        if (quant == "all") return matched.Count == 1 ? matched[0] : "(" + string.Join(" and ", matched.Select(m => $"({m})")) + ")";
+        if (quant is "1" or "any") return matched.Count == 1 ? matched[0] : "(" + string.Join(" or ", matched.Select(m => $"({m})")) + ")";
+        if (quant == "0") return matched.Count == 1 ? $"not({matched[0]})" : $"not(({string.Join(" or ", matched.Select(m => $"({m})"))}))";
+        if (int.TryParse(quant, out var n) && n > 1) return $"(({string.Join(" + ", matched.Select(m => $"toint({m})"))}) >= {n})";
+        throw new InvalidOperationException($"Unsupported Sigma quantifier '{quant} of {pattern}'.");
+    }
 
-            // Quantifier form: <1|all|N> of <them|pattern*>
-            if (Current.Kind == TokKind.Ident && Peek(1).Kind == TokKind.Of)
-            {
-                var quant = Current.Value.ToLowerInvariant();
-                _pos += 2; // consume quant + 'of'
-                var pattern = Current.Value;
-                if (Current.Kind != TokKind.Eof) _pos++;
-                return ExpandQuantifier(quant, pattern);
-            }
-
-            if (Current.Kind == TokKind.Ident)
-            {
-                var name = Current.Value;
-                _pos++;
-                if (selections.TryGetValue(name, out var expr))
-                {
-                    return expr;
-                }
-
-                // Try matching wildcard pattern directly
-                var matches = MatchSelectionPattern(name);
-                if (matches.Count > 0)
-                {
-                    return string.Join(" or ", matches.Select(m => $"({m})"));
-                }
-
-                throw new InvalidOperationException($"Sigma condition references unknown selection '{name}'.");
-            }
-
-            throw new InvalidOperationException($"Unexpected token '{Current.Value}' in Sigma condition.");
-        }
-
-        private string ExpandQuantifier(string quant, string pattern)
-        {
-            var matched = pattern.Equals("them", StringComparison.OrdinalIgnoreCase)
-                ? selections.Where(kvp => !kvp.Key.StartsWith('_')).Select(kvp => kvp.Value).ToList()
-                : MatchSelectionPattern(pattern);
-
-            if (matched.Count == 0)
-            {
-                throw new InvalidOperationException($"Sigma quantifier '{quant} of {pattern}' matched no selections.");
-            }
-
-            if (quant == "all")
-            {
-                return matched.Count == 1
-                    ? matched[0]
-                    : "(" + string.Join(" and ", matched.Select(m => $"({m})")) + ")";
-            }
-
-            if (quant == "1" || quant == "any")
-            {
-                return matched.Count == 1
-                    ? matched[0]
-                    : "(" + string.Join(" or ", matched.Select(m => $"({m})")) + ")";
-            }
-
-            if (int.TryParse(quant, out var n) && n > 1)
-            {
-                var sum = string.Join(" + ", matched.Select(m => $"toint({m})"));
-                return $"(({sum}) >= {n})";
-            }
-
-            return "(" + string.Join(" or ", matched.Select(m => $"({m})")) + ")";
-        }
-
-        private List<string> MatchSelectionPattern(string pattern)
-        {
-            var regexStr = "^" + Regex.Escape(pattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
-            var rx = new Regex(regexStr, RegexOptions.IgnoreCase);
-            return selections
-                .Where(kvp => rx.IsMatch(kvp.Key))
-                .Select(kvp => kvp.Value)
-                .ToList();
-        }
+    private static List<string> MatchSelectionPattern(ReadOnlySpan<char> pattern, IReadOnlyDictionary<string, string> sel)
+    {
+        var res = new List<string>();
+        foreach (var (k, v) in sel) if (WildcardMatch(pattern, k)) res.Add(v);
+        return res;
     }
 
     [GeneratedRegex(@"^(?<func>count|min|max|avg|sum)\s*\(\s*(?<target>[^)]*)\s*\)\s*(?:by\s+(?<groupby>[A-Za-z0-9_.\-]+)\s*)?(?<op>>=|<=|==|!=|=|>|<)\s*(?<num>\d+)$", RegexOptions.IgnoreCase)]

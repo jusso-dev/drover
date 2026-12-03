@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Drover.Core.Models;
@@ -6,653 +9,346 @@ namespace Drover.Core.Client;
 
 public static class SentinelPayloadBuilder
 {
+    private const int MaxSavedSearchTagValueLength = 256;
+    public const int WatchlistInlineRawContentLimitBytes = 3_800_000;
+    private static readonly SearchValues<char> CsvSpecialChars = SearchValues.Create(",\"\r\n");
+
     public static JsonObject BuildAnalyticRulePayload(AnalyticRuleDefinition rule)
     {
         var kind = string.IsNullOrWhiteSpace(rule.Kind) ? "Scheduled" : rule.Kind;
         var isMsic = kind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase);
-
-        var props = new JsonObject
-        {
-            ["displayName"] = rule.DisplayName,
-            ["description"] = rule.Description ?? string.Empty,
-            ["enabled"] = rule.Enabled
-        };
-
-        if (!isMsic)
-        {
-            props["severity"] = NormalizeSeverity(rule.Severity);
-            props["suppressionDuration"] = string.IsNullOrWhiteSpace(rule.SuppressionDuration) ? "PT5H" : rule.SuppressionDuration;
-            props["suppressionEnabled"] = rule.SuppressionEnabled;
-        }
-
+        var props = new JsonObject { ["displayName"] = rule.DisplayName, ["description"] = rule.Description ?? "", ["enabled"] = rule.Enabled };
+        if (!isMsic) { props["severity"] = NormalizeSeverity(rule.Severity); props["suppressionDuration"] = string.IsNullOrWhiteSpace(rule.SuppressionDuration) ? "PT5H" : rule.SuppressionDuration; props["suppressionEnabled"] = rule.SuppressionEnabled; }
         if (kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase))
         {
-            props["query"] = rule.Query;
-            props["queryFrequency"] = string.IsNullOrWhiteSpace(rule.QueryFrequency) ? "PT1H" : rule.QueryFrequency;
-            props["queryPeriod"] = string.IsNullOrWhiteSpace(rule.QueryPeriod) ? "PT1H" : rule.QueryPeriod;
-            props["triggerOperator"] = string.IsNullOrWhiteSpace(rule.TriggerOperator) ? "GreaterThan" : rule.TriggerOperator;
-            props["triggerThreshold"] = rule.TriggerThreshold;
-            props["eventGroupingSettings"] = new JsonObject
-            {
-                ["aggregationKind"] = string.IsNullOrWhiteSpace(rule.EventGroupingAggregationKind)
-                    ? "SingleAlert"
-                    : rule.EventGroupingAggregationKind
-            };
+            props["query"] = rule.Query; props["queryFrequency"] = string.IsNullOrWhiteSpace(rule.QueryFrequency) ? "PT1H" : rule.QueryFrequency; props["queryPeriod"] = string.IsNullOrWhiteSpace(rule.QueryPeriod) ? "PT1H" : rule.QueryPeriod;
+            props["triggerOperator"] = string.IsNullOrWhiteSpace(rule.TriggerOperator) ? "GreaterThan" : rule.TriggerOperator; props["triggerThreshold"] = rule.TriggerThreshold;
+            props["eventGroupingSettings"] = new JsonObject { ["aggregationKind"] = string.IsNullOrWhiteSpace(rule.EventGroupingAggregationKind) ? "SingleAlert" : rule.EventGroupingAggregationKind };
         }
-        else if (kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))
-        {
-            props["query"] = rule.Query;
-            props["eventGroupingSettings"] = new JsonObject
-            {
-                ["aggregationKind"] = string.IsNullOrWhiteSpace(rule.EventGroupingAggregationKind)
-                    ? "SingleAlert"
-                    : rule.EventGroupingAggregationKind
-            };
-        }
+        else if (kind.Equals("NRT", StringComparison.OrdinalIgnoreCase)) { props["query"] = rule.Query; props["eventGroupingSettings"] = new JsonObject { ["aggregationKind"] = string.IsNullOrWhiteSpace(rule.EventGroupingAggregationKind) ? "SingleAlert" : rule.EventGroupingAggregationKind }; }
         else if (isMsic)
         {
-            if (!string.IsNullOrWhiteSpace(rule.ProductFilter))
-            {
-                props["productFilter"] = rule.ProductFilter;
-            }
-            if (rule.SeveritiesFilter.Count > 0)
-            {
-                props["severitiesFilter"] = new JsonArray(rule.SeveritiesFilter.Select(s => JsonValue.Create(NormalizeSeverity(s))).ToArray());
-            }
-            if (rule.DisplayNamesFilter.Count > 0)
-            {
-                props["displayNamesFilter"] = new JsonArray(rule.DisplayNamesFilter.Select(s => JsonValue.Create(s)).ToArray());
-            }
-            if (rule.DisplayNamesExcludeFilter.Count > 0)
-            {
-                props["displayNamesExcludeFilter"] = new JsonArray(rule.DisplayNamesExcludeFilter.Select(s => JsonValue.Create(s)).ToArray());
-            }
+            DroverInternal.SetIf(props, "productFilter", rule.ProductFilter);
+            if (rule.SeveritiesFilter.Count > 0) props["severitiesFilter"] = DroverInternal.ToJsonArray(rule.SeveritiesFilter.Select(NormalizeSeverity));
+            DroverInternal.SetArrIf(props, "displayNamesFilter", rule.DisplayNamesFilter); DroverInternal.SetArrIf(props, "displayNamesExcludeFilter", rule.DisplayNamesExcludeFilter);
         }
-
-        if (rule.Tactics.Count > 0)
-        {
-            props["tactics"] = new JsonArray(rule.Tactics.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
-        }
-
-        var techniques = new List<string>();
-        var subTechniques = new List<string>();
-
-        foreach (var st in rule.SubTechniques)
-        {
-            var trimmed = st.Trim().ToUpperInvariant();
-            if (string.IsNullOrWhiteSpace(trimmed)) continue;
-            subTechniques.Add(trimmed);
-            techniques.Add(trimmed.Split('.')[0]);
-        }
-
-        foreach (var t in rule.Techniques)
-        {
-            var trimmed = t.Trim().ToUpperInvariant();
-            if (string.IsNullOrWhiteSpace(trimmed)) continue;
-            if (trimmed.Contains('.'))
-            {
-                subTechniques.Add(trimmed);
-                techniques.Add(trimmed.Split('.')[0]);
-            }
-            else
-            {
-                techniques.Add(trimmed);
-            }
-        }
-
-        if (techniques.Count > 0)
-        {
-            props["techniques"] = new JsonArray(techniques.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
-        }
-
-        if (subTechniques.Count > 0)
-        {
-            props["subTechniques"] = new JsonArray(subTechniques.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
-        }
-
-        if (rule.EntityMappings.Count > 0)
+        if (rule.HasTactics) props["tactics"] = DroverInternal.ToJsonArray(rule.Tactics.Distinct(StringComparer.OrdinalIgnoreCase));
+        if (rule.HasTechniques || rule.HasSubTechniques) { var (t, s) = SplitTechniques(rule.HasTechniques ? rule.Techniques : [], rule.HasSubTechniques ? rule.SubTechniques : []); if (t.Count > 0) props["techniques"] = DroverInternal.ToJsonArray(t); if (s.Count > 0) props["subTechniques"] = DroverInternal.ToJsonArray(s); }
+        if (rule.HasEntityMappings)
         {
             var mappings = new JsonArray();
-            foreach (var em in rule.EntityMappings)
-            {
-                var fields = new JsonArray();
-                foreach (var fm in em.FieldMappings)
-                {
-                    fields.Add(new JsonObject
-                    {
-                        ["identifier"] = fm.Identifier,
-                        ["columnName"] = fm.ColumnName
-                    });
-                }
-
-                mappings.Add(new JsonObject
-                {
-                    ["entityType"] = em.EntityType,
-                    ["fieldMappings"] = fields
-                });
-            }
+            foreach (var em in rule.EntityMappings) { var fields = new JsonArray(); foreach (var fm in em.FieldMappings) fields.Add(new JsonObject { ["identifier"] = fm.Identifier, ["columnName"] = fm.ColumnName }); mappings.Add(new JsonObject { ["entityType"] = em.EntityType, ["fieldMappings"] = fields }); }
             props["entityMappings"] = mappings;
         }
-
-        if (rule.CustomDetails.Count > 0)
-        {
-            var custom = new JsonObject();
-            foreach (var kvp in rule.CustomDetails)
-            {
-                custom[kvp.Key] = kvp.Value;
-            }
-            props["customDetails"] = custom;
-        }
-
-        if (rule.AlertDetailsOverride is not null)
-        {
-            var ado = new JsonObject();
-            if (!string.IsNullOrWhiteSpace(rule.AlertDetailsOverride.AlertDisplayNameFormat))
-                ado["alertDisplayNameFormat"] = rule.AlertDetailsOverride.AlertDisplayNameFormat;
-            if (!string.IsNullOrWhiteSpace(rule.AlertDetailsOverride.AlertDescriptionFormat))
-                ado["alertDescriptionFormat"] = rule.AlertDetailsOverride.AlertDescriptionFormat;
-            if (!string.IsNullOrWhiteSpace(rule.AlertDetailsOverride.AlertTacticsColumnName))
-                ado["alertTacticsColumnName"] = rule.AlertDetailsOverride.AlertTacticsColumnName;
-            if (!string.IsNullOrWhiteSpace(rule.AlertDetailsOverride.AlertSeverityColumnName))
-                ado["alertSeverityColumnName"] = rule.AlertDetailsOverride.AlertSeverityColumnName;
-            if (ado.Count > 0)
-            {
-                props["alertDetailsOverride"] = ado;
-            }
-        }
-
-        if (!kind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase))
+        if (rule.HasCustomDetails) DroverInternal.SetDictIf(props, "customDetails", rule.CustomDetails);
+        if (rule.AlertDetailsOverride is { } a) { var ado = new JsonObject(); DroverInternal.SetIf(ado, "alertDisplayNameFormat", a.AlertDisplayNameFormat); DroverInternal.SetIf(ado, "alertDescriptionFormat", a.AlertDescriptionFormat); DroverInternal.SetIf(ado, "alertTacticsColumnName", a.AlertTacticsColumnName); DroverInternal.SetIf(ado, "alertSeverityColumnName", a.AlertSeverityColumnName); if (ado.Count > 0) props["alertDetailsOverride"] = ado; }
+        if (!isMsic)
         {
             var grp = rule.IncidentConfiguration.GroupingConfiguration;
-            var grpObj = new JsonObject
-            {
-                ["enabled"] = grp.Enabled,
-                ["reopenClosedIncident"] = grp.ReopenClosedIncident,
-                ["lookbackDuration"] = string.IsNullOrWhiteSpace(grp.LookbackDuration) ? "PT5H" : grp.LookbackDuration,
-                ["matchingMethod"] = string.IsNullOrWhiteSpace(grp.MatchingMethod) ? "AllEntities" : grp.MatchingMethod
-            };
-            if (grp.GroupByEntities.Count > 0)
-                grpObj["groupByEntities"] = new JsonArray(grp.GroupByEntities.Select(x => JsonValue.Create(x)).ToArray());
-            if (grp.GroupByAlertDetails.Count > 0)
-                grpObj["groupByAlertDetails"] = new JsonArray(grp.GroupByAlertDetails.Select(x => JsonValue.Create(x)).ToArray());
-            if (grp.GroupByCustomDetails.Count > 0)
-                grpObj["groupByCustomDetails"] = new JsonArray(grp.GroupByCustomDetails.Select(x => JsonValue.Create(x)).ToArray());
-
-            props["incidentConfiguration"] = new JsonObject
-            {
-                ["createIncident"] = rule.IncidentConfiguration.CreateIncident,
-                ["groupingConfiguration"] = grpObj
-            };
+            var grpObj = new JsonObject { ["enabled"] = grp.Enabled, ["reopenClosedIncident"] = grp.ReopenClosedIncident, ["lookbackDuration"] = string.IsNullOrWhiteSpace(grp.LookbackDuration) ? "PT5H" : grp.LookbackDuration, ["matchingMethod"] = string.IsNullOrWhiteSpace(grp.MatchingMethod) ? "AllEntities" : grp.MatchingMethod };
+            if (grp.HasGroupLists) { DroverInternal.SetArrIf(grpObj, "groupByEntities", grp.GroupByEntities); DroverInternal.SetArrIf(grpObj, "groupByAlertDetails", grp.GroupByAlertDetails); DroverInternal.SetArrIf(grpObj, "groupByCustomDetails", grp.GroupByCustomDetails); }
+            props["incidentConfiguration"] = new JsonObject { ["createIncident"] = rule.IncidentConfiguration.CreateIncident, ["groupingConfiguration"] = grpObj };
         }
-
-        // Sentinel only accepts templateVersion alongside alertRuleTemplateName (Content Hub template);
-        // sending templateVersion alone causes the portal to block editing/enabling the saved rule.
-        if (!string.IsNullOrWhiteSpace(rule.AlertRuleTemplateName))
-        {
-            props["alertRuleTemplateName"] = rule.AlertRuleTemplateName;
-            if (!string.IsNullOrWhiteSpace(rule.TemplateVersion))
-            {
-                props["templateVersion"] = rule.TemplateVersion;
-            }
-        }
-
-        return new JsonObject
-        {
-            ["kind"] = kind,
-            ["properties"] = props
-        };
+        if (!string.IsNullOrWhiteSpace(rule.AlertRuleTemplateName)) { props["alertRuleTemplateName"] = rule.AlertRuleTemplateName; DroverInternal.SetIf(props, "templateVersion", rule.TemplateVersion); }
+        return new JsonObject { ["kind"] = kind, ["properties"] = props };
     }
 
-    private const int MaxSavedSearchTagValueLength = 256;
+    internal static (List<string> Techniques, List<string> SubTechniques) SplitTechniques(IReadOnlyList<string> rawTechs, IReadOnlyList<string> rawSubs)
+    {
+        var techSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var subSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var techs = new List<string>(); var subs = new List<string>();
+        foreach (var st in rawSubs) { var t = st.Trim().ToUpperInvariant(); if (t.Length == 0) continue; if (subSet.Add(t)) subs.Add(t); var p = t.Contains('.') ? t[..t.IndexOf('.')] : t; if (techSet.Add(p)) techs.Add(p); }
+        foreach (var rt in rawTechs) { var t = rt.Trim().ToUpperInvariant(); if (t.Length == 0) continue; var dot = t.IndexOf('.'); if (dot > 0) { if (subSet.Add(t)) subs.Add(t); var p = t[..dot]; if (techSet.Add(p)) techs.Add(p); } else if (techSet.Add(t)) techs.Add(t); }
+        return (techs, subs);
+    }
 
     public static JsonObject BuildHuntingQueryPayload(HuntingQueryDefinition hunt)
     {
-        var tags = new JsonArray
-        {
-            new JsonObject { ["name"] = "description", ["value"] = TruncateTagValue(hunt.Description ?? string.Empty) }
-        };
-
-        if (hunt.Tactics.Count > 0)
-        {
-            tags.Add(new JsonObject { ["name"] = "tactics", ["value"] = TruncateTagValue(string.Join(",", hunt.Tactics)) });
-        }
-
-        if (hunt.Techniques.Count > 0)
-        {
-            var parentTechs = hunt.Techniques
-                .Where(t => !string.IsNullOrWhiteSpace(t))
-                .Select(t => t.Trim().ToUpperInvariant().Split('.')[0])
-                .Distinct(StringComparer.OrdinalIgnoreCase);
-            tags.Add(new JsonObject { ["name"] = "techniques", ["value"] = TruncateTagValue(string.Join(",", parentTechs)) });
-        }
-
-        if (!string.IsNullOrWhiteSpace(hunt.Author))
-        {
-            tags.Add(new JsonObject { ["name"] = "createdBy", ["value"] = TruncateTagValue(hunt.Author) });
-        }
-
-        foreach (var kvp in hunt.Tags)
-        {
-            tags.Add(new JsonObject { ["name"] = kvp.Key, ["value"] = TruncateTagValue(kvp.Value) });
-        }
-
-        return new JsonObject
-        {
-            ["etag"] = "*",
-            ["properties"] = new JsonObject
-            {
-                ["category"] = string.IsNullOrWhiteSpace(hunt.Category) ? "Hunting Queries" : hunt.Category,
-                ["displayName"] = hunt.DisplayName,
-                ["query"] = hunt.Query,
-                ["version"] = 2,
-                ["tags"] = tags
-            }
-        };
+        var tags = new JsonArray { new JsonObject { ["name"] = "description", ["value"] = TruncateTagValue(hunt.Description ?? "") } };
+        if (hunt.Tactics.Count > 0) tags.Add(new JsonObject { ["name"] = "tactics", ["value"] = TruncateTagValue(string.Join(",", hunt.Tactics)) });
+        if (hunt.Techniques.Count > 0) tags.Add(new JsonObject { ["name"] = "techniques", ["value"] = TruncateTagValue(string.Join(",", hunt.Techniques.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim().ToUpperInvariant().Split('.')[0]).Distinct(StringComparer.OrdinalIgnoreCase))) });
+        if (!string.IsNullOrWhiteSpace(hunt.Author)) tags.Add(new JsonObject { ["name"] = "createdBy", ["value"] = TruncateTagValue(hunt.Author) });
+        foreach (var (k, v) in hunt.Tags) tags.Add(new JsonObject { ["name"] = k, ["value"] = TruncateTagValue(v) });
+        return new JsonObject { ["etag"] = "*", ["properties"] = new JsonObject { ["category"] = string.IsNullOrWhiteSpace(hunt.Category) ? "Hunting Queries" : hunt.Category, ["displayName"] = hunt.DisplayName, ["query"] = hunt.Query, ["version"] = 2, ["tags"] = tags } };
     }
 
     internal static string TruncateTagValue(string value, int maxLength = MaxSavedSearchTagValueLength)
     {
         if (string.IsNullOrEmpty(value) || value.Length <= maxLength) return value;
-        var limit = Math.Max(1, maxLength - 1);
-        var slice = value[..limit];
-        var lastSpace = slice.LastIndexOf(' ');
-        if (lastSpace > limit / 2)
-        {
-            slice = slice[..lastSpace].TrimEnd(' ', ',', ';', ':', '(');
-        }
+        var limit = Math.Max(1, maxLength - 1); var slice = value[..limit]; var lastSpace = slice.LastIndexOf(' ');
+        if (lastSpace > limit / 2) slice = slice[..lastSpace].TrimEnd(' ', ',', ';', ':', '(');
         return slice + "…";
     }
 
     public static JsonObject BuildKqlParserPayload(KqlParserDefinition parser)
     {
-        var props = new JsonObject
-        {
-            ["category"] = string.IsNullOrWhiteSpace(parser.Category) ? "ASIM Parsers" : parser.Category,
-            ["displayName"] = string.IsNullOrWhiteSpace(parser.DisplayName) ? parser.FunctionAlias : parser.DisplayName,
-            ["functionAlias"] = parser.FunctionAlias,
-            ["query"] = parser.Query,
-            ["version"] = 2
-        };
-
-        if (!string.IsNullOrWhiteSpace(parser.FunctionParameters))
-        {
-            props["functionParameters"] = parser.FunctionParameters;
-        }
-
-        if (!string.IsNullOrWhiteSpace(parser.Description))
-        {
-            props["tags"] = new JsonArray
-            {
-                new JsonObject { ["name"] = "description", ["value"] = parser.Description }
-            };
-        }
-
-        return new JsonObject
-        {
-            ["etag"] = "*",
-            ["properties"] = props
-        };
+        var props = new JsonObject { ["category"] = string.IsNullOrWhiteSpace(parser.Category) ? "ASIM Parsers" : parser.Category, ["displayName"] = string.IsNullOrWhiteSpace(parser.DisplayName) ? parser.FunctionAlias : parser.DisplayName, ["functionAlias"] = parser.FunctionAlias, ["query"] = parser.Query, ["version"] = 2 };
+        DroverInternal.SetIf(props, "functionParameters", parser.FunctionParameters);
+        if (!string.IsNullOrWhiteSpace(parser.Description)) props["tags"] = new JsonArray { new JsonObject { ["name"] = "description", ["value"] = TruncateTagValue(parser.Description) } };
+        return new JsonObject { ["etag"] = "*", ["properties"] = props };
     }
 
     public static JsonObject BuildThreatIntelUploadPayload(IEnumerable<ThreatIntelIndicator> indicators, string? sourceSystem = null)
     {
-        var indicatorArray = new JsonArray();
-        string? resolvedSource = sourceSystem;
-
+        var arr = new JsonArray(); string? resolvedSource = sourceSystem;
         foreach (var ind in indicators)
         {
             resolvedSource ??= ind.Source;
-
-            var labels = ind.Labels
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
             var obj = new JsonObject
             {
-                ["id"] = ind.ResolveStixId(),
-                ["type"] = "indicator",
-                ["spec_version"] = string.IsNullOrWhiteSpace(ind.SpecVersion) ? "2.1" : ind.SpecVersion,
-                ["created"] = ind.Created.UtcDateTime.ToString("O"),
-                ["modified"] = ind.Modified.UtcDateTime.ToString("O"),
-                ["name"] = string.IsNullOrWhiteSpace(ind.Name) ? ind.RawValue : ind.Name,
-                ["description"] = ind.Description ?? string.Empty,
-                ["pattern"] = ind.Pattern,
-                ["pattern_type"] = string.IsNullOrWhiteSpace(ind.PatternType) ? "stix" : ind.PatternType,
-                ["valid_from"] = ind.ValidFrom.UtcDateTime.ToString("O"),
-                ["confidence"] = Math.Clamp(ind.Confidence, 0, 100),
-                ["revoked"] = ind.Revoked,
-                ["indicator_types"] = new JsonArray(
-                    (ind.IndicatorTypes.Count > 0 ? ind.IndicatorTypes : ["malicious-activity"])
-                    .Select(x => JsonValue.Create(x)).ToArray()),
-                ["labels"] = new JsonArray(labels.Select(x => JsonValue.Create(x)).ToArray())
+                ["id"] = ind.ResolveStixId(), ["type"] = "indicator", ["spec_version"] = string.IsNullOrWhiteSpace(ind.SpecVersion) ? "2.1" : ind.SpecVersion,
+                ["created"] = ind.Created.UtcDateTime.ToString("O"), ["modified"] = ind.Modified.UtcDateTime.ToString("O"),
+                ["name"] = string.IsNullOrWhiteSpace(ind.Name) ? ind.RawValue : ind.Name, ["description"] = ind.Description ?? "", ["pattern"] = ind.Pattern,
+                ["pattern_type"] = string.IsNullOrWhiteSpace(ind.PatternType) ? "stix" : ind.PatternType, ["valid_from"] = ind.ValidFrom.UtcDateTime.ToString("O"),
+                ["confidence"] = Math.Clamp(ind.Confidence, 0, 100), ["revoked"] = ind.Revoked,
+                ["indicator_types"] = DroverInternal.ToJsonArray(ind.IndicatorTypes.Count > 0 ? ind.IndicatorTypes : ["malicious-activity"]),
+                ["labels"] = DroverInternal.ToJsonArray(ind.Labels.Distinct(StringComparer.OrdinalIgnoreCase))
             };
-
-            var markingRefs = new List<string>(ind.ObjectMarkingRefs);
-            var tlpMarking = ResolveTlpMarkingRef(ind.TlpLevel);
-            if (!string.IsNullOrWhiteSpace(tlpMarking) &&
-                !markingRefs.Contains(tlpMarking, StringComparer.OrdinalIgnoreCase))
-            {
-                markingRefs.Add(tlpMarking);
-            }
-            if (markingRefs.Count > 0)
-            {
-                obj["object_marking_refs"] = new JsonArray(markingRefs.Select(m => JsonValue.Create(m)).ToArray());
-            }
-
-            if (ind.ValidUntil.HasValue)
-            {
-                obj["valid_until"] = ind.ValidUntil.Value.UtcDateTime.ToString("O");
-            }
-
-            if (ind.ExternalReferences.Count > 0)
-            {
-                var refs = new JsonArray();
-                foreach (var url in ind.ExternalReferences)
-                {
-                    refs.Add(new JsonObject
-                    {
-                        ["source_name"] = ind.Source,
-                        ["url"] = url
-                    });
-                }
-                obj["external_references"] = refs;
-            }
-
-            indicatorArray.Add(obj);
+            var markings = new List<string>(ind.ObjectMarkingRefs);
+            if (ResolveTlpMarkingRef(ind.TlpLevel) is { } tm && !markings.Contains(tm, StringComparer.OrdinalIgnoreCase)) markings.Add(tm);
+            DroverInternal.SetArrIf(obj, "object_marking_refs", markings);
+            if (ind.ValidUntil.HasValue) obj["valid_until"] = ind.ValidUntil.Value.UtcDateTime.ToString("O");
+            if (ind.ExternalReferences.Count > 0) { var refs = new JsonArray(); foreach (var url in ind.ExternalReferences) refs.Add(new JsonObject { ["source_name"] = ind.Source, ["url"] = url }); obj["external_references"] = refs; }
+            arr.Add(obj);
         }
-
-        return new JsonObject
-        {
-            ["sourcesystem"] = string.IsNullOrWhiteSpace(resolvedSource) ? "Drover" : resolvedSource,
-            ["stixobjects"] = indicatorArray
-        };
+        return new JsonObject { ["sourcesystem"] = string.IsNullOrWhiteSpace(resolvedSource) ? "Drover" : resolvedSource, ["stixobjects"] = arr };
     }
 
-    public static string? ResolveTlpMarkingRef(string? tlpLevel) =>
-        (tlpLevel?.Trim().ToUpperInvariant()) switch
-        {
-            "TLP:CLEAR" or "TLP:WHITE" => "marking-definition--94868c89-83c2-464b-929b-a1a8aa3c8487",
-            "TLP:GREEN" => "marking-definition--bab4a63c-aed9-4cf5-a766-dfca5abac2bb",
-            "TLP:AMBER" => "marking-definition--55d920b0-5e8b-4f79-9ee9-91f868d9b421",
-            "TLP:AMBER+STRICT" => "marking-definition--939a9414-2ddd-4d32-a0cd-375ea402b003",
-            "TLP:RED" => "marking-definition--e828b379-4e03-4974-9ac4-e53a884c97c8",
-            _ => null
-        };
+    public static string? ResolveTlpMarkingRef(string? tlpLevel) => DroverInternal.ResolveTlpMarkingRef(tlpLevel);
 
-    /// <summary>
-    /// Sentinel's inline rawContent CSV upload limit (~3.8 MB). Larger watchlists fall back to item PUTs.
-    /// </summary>
-    public const int WatchlistInlineRawContentLimitBytes = 3_800_000;
-
-    public static JsonObject BuildWatchlistPayload(WatchlistDefinition watchlist, bool includeRawContent = false)
+    public static JsonObject BuildWatchlistPayload(WatchlistDefinition wl, bool includeRawContent = false)
     {
-        var props = new JsonObject
-        {
-            ["displayName"] = string.IsNullOrWhiteSpace(watchlist.DisplayName) ? watchlist.Alias : watchlist.DisplayName,
-            ["description"] = watchlist.Description ?? string.Empty,
-            ["provider"] = string.IsNullOrWhiteSpace(watchlist.Provider) ? "Drover" : watchlist.Provider,
-            ["source"] = string.IsNullOrWhiteSpace(watchlist.Source) ? "Local file" : watchlist.Source,
-            ["itemsSearchKey"] = watchlist.ItemsSearchKey,
-            ["defaultDuration"] = string.IsNullOrWhiteSpace(watchlist.DefaultDuration) ? "P14D" : watchlist.DefaultDuration
-        };
-
-        if (watchlist.Labels.Count > 0)
-        {
-            props["labels"] = new JsonArray(watchlist.Labels.Select(l => JsonValue.Create(l)).ToArray());
-        }
-
-        if (includeRawContent && watchlist.Items.Count > 0)
-        {
-            var csv = SerializeWatchlistToCsv(watchlist);
-            if (System.Text.Encoding.UTF8.GetByteCount(csv) <= WatchlistInlineRawContentLimitBytes)
-            {
-                props["contentType"] = "text/csv";
-                props["numberOfLinesToSkip"] = 0;
-                props["rawContent"] = csv;
-            }
-        }
-
+        var props = new JsonObject { ["displayName"] = string.IsNullOrWhiteSpace(wl.DisplayName) ? wl.Alias : wl.DisplayName, ["description"] = wl.Description ?? "", ["provider"] = string.IsNullOrWhiteSpace(wl.Provider) ? "Drover" : wl.Provider, ["source"] = string.IsNullOrWhiteSpace(wl.Source) ? "Local file" : wl.Source, ["itemsSearchKey"] = wl.ItemsSearchKey, ["defaultDuration"] = string.IsNullOrWhiteSpace(wl.DefaultDuration) ? "P14D" : wl.DefaultDuration };
+        DroverInternal.SetArrIf(props, "labels", wl.Labels);
+        if (includeRawContent && wl.Items.Count > 0) { var csv = SerializeWatchlistToCsv(wl); if (Encoding.UTF8.GetByteCount(csv) <= WatchlistInlineRawContentLimitBytes) { props["contentType"] = "text/csv"; props["numberOfLinesToSkip"] = 0; props["rawContent"] = csv; } }
         return new JsonObject { ["properties"] = props };
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void SerializeWatchlistChunk(int ch, int chunks, List<Dictionary<string, object?>> items, string[] keyArr, int colCount, string nl, char[]?[] chunkBufs, int[] chunkLens, ref int allUniform)
+    {
+        var rStart = (int)((long)items.Count * ch / chunks);
+        var rEnd = (int)((long)items.Count * (ch + 1) / chunks);
+        var local = ArrayPool<char>.Shared.Rent(Math.Max(512, (rEnd - rStart) * colCount * 16));
+        var lp = 0;
+        for (var r = rStart; r < rEnd; r++)
+        {
+            if (Volatile.Read(ref allUniform) == 0) { ArrayPool<char>.Shared.Return(local); return; }
+            var row = items[r];
+            if (row.Count != colCount) { Volatile.Write(ref allUniform, 0); ArrayPool<char>.Shared.Return(local); return; }
+            var c = 0;
+                    foreach (var kv in row)
+                    {
+                        if (!ReferenceEquals(kv.Key, keyArr[c]) && !string.Equals(kv.Key, keyArr[c], StringComparison.Ordinal)) { Volatile.Write(ref allUniform, 0); ArrayPool<char>.Shared.Return(local); return; }
+                        if (c > 0) { if (lp >= local.Length) Grow(ref local, lp, 1); local[lp++] = ','; }
+                        if (kv.Value is string sv)
+                        {
+                            var sp = sv.AsSpan();
+                            if (sp.IndexOfAny(CsvSpecialChars) < 0) { if (lp + sp.Length > local.Length) Grow(ref local, lp, sp.Length); sp.CopyTo(local.AsSpan(lp)); lp += sp.Length; }
+                            else WriteCsvField(ref local, ref lp, sv);
+                        }
+                        else if (kv.Value is not null) WriteCsvField(ref local, ref lp, kv.Value.ToString() ?? "");
+                        c++;
+                    }
+            WriteSpan(ref local, ref lp, nl);
+        }
+        chunkBufs[ch] = local; chunkLens[ch] = lp;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static string SerializeWatchlistToCsv(WatchlistDefinition watchlist)
     {
-        if (watchlist.Items.Count == 0) return string.Empty;
+        var items = watchlist.Items;
+        if (items.Count == 0) return string.Empty;
+        var columns = new List<string>(items[0].Count + 1);
+        var actualKeys = new List<string>(items[0].Count + 1);
+        var seen = new Dictionary<string, int>(items[0].Count + 1, StringComparer.OrdinalIgnoreCase);
 
-        var columns = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(watchlist.ItemsSearchKey))
+        if (!string.IsNullOrWhiteSpace(watchlist.ItemsSearchKey)) { seen[watchlist.ItemsSearchKey] = 0; columns.Add(watchlist.ItemsSearchKey); actualKeys.Add(watchlist.ItemsSearchKey); }
+        foreach (var k in items[0].Keys)
+            if (!seen.TryGetValue(k, out var idx)) { seen[k] = columns.Count; columns.Add(k); actualKeys.Add(k); }
+            else if (idx == 0) actualKeys[0] = k;
+
+        var colCount = columns.Count;
+        var uniformSchema = items[0].Count == colCount;
+        if (uniformSchema)
         {
-            columns.Add(watchlist.ItemsSearchKey);
-            seen.Add(watchlist.ItemsSearchKey);
+            var c0 = 0;
+            foreach (var k in items[0].Keys) { if (!ReferenceEquals(k, actualKeys[c0]) && !string.Equals(k, actualKeys[c0], StringComparison.Ordinal)) { uniformSchema = false; break; } c0++; }
         }
+        var nl = Environment.NewLine;
 
-        foreach (var row in watchlist.Items)
+        // Parallel chunked serialization for large uniform watchlists (falls back cleanly if any chunk detects a schema divergence)
+        if (uniformSchema && items.Count >= 512)
         {
-            foreach (var key in row.Keys)
+            var chunks = Math.Min(Environment.ProcessorCount, 4);
+            var chunkBufs = new char[]?[chunks];
+            var chunkLens = new int[chunks];
+            var allUniform = 1;
+            var keyArr = actualKeys.ToArray();
+            Parallel.For(0, chunks, ch => SerializeWatchlistChunk(ch, chunks, items, keyArr, colCount, nl, chunkBufs, chunkLens, ref allUniform));
+            if (allUniform == 1)
             {
-                if (seen.Add(key))
+                var hdrBuf = ArrayPool<char>.Shared.Rent(colCount * 24 + 16);
+                var hp = 0;
+                for (var c = 0; c < colCount; c++) { if (c > 0) WriteChar(ref hdrBuf, ref hp, ','); WriteCsvField(ref hdrBuf, ref hp, columns[c]); }
+                WriteSpan(ref hdrBuf, ref hp, nl);
+                var totalLen = hp; for (var ch = 0; ch < chunks; ch++) totalLen += chunkLens[ch];
+                var result = string.Create(totalLen, (hdrBuf, hp, chunkBufs, chunkLens), static (dst, st) =>
                 {
-                    columns.Add(key);
-                }
+                    st.hdrBuf.AsSpan(0, st.hp).CopyTo(dst); var off = st.hp;
+                    for (var ch = 0; ch < st.chunkBufs.Length; ch++) { var b = st.chunkBufs[ch]!; b.AsSpan(0, st.chunkLens[ch]).CopyTo(dst[off..]); off += st.chunkLens[ch]; }
+                });
+                ArrayPool<char>.Shared.Return(hdrBuf);
+                for (var ch = 0; ch < chunks; ch++) if (chunkBufs[ch] is { } b) ArrayPool<char>.Shared.Return(b);
+                return result;
             }
+            for (var ch = 0; ch < chunks; ch++) if (chunkBufs[ch] is { } b) ArrayPool<char>.Shared.Return(b);
+            uniformSchema = false;
         }
 
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine(string.Join(",", columns.Select(EscapeCsvField)));
-
-        foreach (var row in watchlist.Items)
+        var buf = ArrayPool<char>.Shared.Rent(Math.Max(512, items.Count * colCount * 16));
+        var pos = 0;
+        try
         {
-            var values = columns.Select(col =>
+            // Optimistic single-pass when uniformSchema holds; falls back cleanly on any schema divergence
+            var headerStart = pos;
+            for (var c = 0; c < colCount; c++) { if (c > 0) WriteChar(ref buf, ref pos, ','); WriteCsvField(ref buf, ref pos, columns[c]); }
+            WriteSpan(ref buf, ref pos, nl);
+
+            if (uniformSchema)
             {
-                if (row.TryGetValue(col, out var val) && val is not null)
+                var failedAt = -1;
+                for (var r = 0; r < items.Count; r++)
                 {
-                    return EscapeCsvField(val.ToString() ?? string.Empty);
+                    var row = items[r];
+                    if (row.Count != colCount) { failedAt = r; break; }
+                    var c = 0;
+                    foreach (var kv in row)
+                    {
+                        if (!ReferenceEquals(kv.Key, actualKeys[c]) && !string.Equals(kv.Key, actualKeys[c], StringComparison.Ordinal)) { failedAt = r; break; }
+                        if (c > 0) WriteChar(ref buf, ref pos, ',');
+                        if (kv.Value is string sv) WriteCsvField(ref buf, ref pos, sv);
+                        else if (kv.Value is not null) WriteCsvField(ref buf, ref pos, kv.Value.ToString() ?? "");
+                        c++;
+                    }
+                    if (failedAt >= 0) break;
+                    WriteSpan(ref buf, ref pos, nl);
                 }
+                if (failedAt < 0) return new string(buf, 0, pos);
+                // Re-scan remaining rows for extra columns, then emit full heterogeneous CSV
+                for (var r = failedAt; r < items.Count; r++)
+                    foreach (var k in items[r].Keys)
+                        if (!seen.TryGetValue(k, out var idx)) { seen[k] = columns.Count; columns.Add(k); actualKeys.Add(k); }
+                        else if (idx == 0 && !string.Equals(actualKeys[0], k, StringComparison.Ordinal)) actualKeys[0] = k;
+                pos = headerStart; colCount = columns.Count;
+                for (var c = 0; c < colCount; c++) { if (c > 0) WriteChar(ref buf, ref pos, ','); WriteCsvField(ref buf, ref pos, columns[c]); }
+                WriteSpan(ref buf, ref pos, nl);
+            }
+            else
+            {
+                for (var r = 1; r < items.Count; r++)
+                    foreach (var k in items[r].Keys)
+                        if (!seen.TryGetValue(k, out var idx)) { seen[k] = columns.Count; columns.Add(k); actualKeys.Add(k); }
+                        else if (idx == 0 && !string.Equals(actualKeys[0], k, StringComparison.Ordinal)) actualKeys[0] = k;
+                pos = headerStart; colCount = columns.Count;
+                for (var c = 0; c < colCount; c++) { if (c > 0) WriteChar(ref buf, ref pos, ','); WriteCsvField(ref buf, ref pos, columns[c]); }
+                WriteSpan(ref buf, ref pos, nl);
+            }
 
-                // Case-insensitive lookup fallback
-                var match = row.FirstOrDefault(k => k.Key.Equals(col, StringComparison.OrdinalIgnoreCase));
-                return EscapeCsvField(match.Value?.ToString() ?? string.Empty);
-            });
-            sb.AppendLine(string.Join(",", values));
+            for (var r = 0; r < items.Count; r++)
+            {
+                var row = items[r];
+                for (var c = 0; c < colCount; c++)
+                {
+                    if (c > 0) WriteChar(ref buf, ref pos, ',');
+                    if (!row.TryGetValue(actualKeys[c], out var val) && !row.TryGetValue(columns[c], out val))
+                        foreach (var (k, v) in row) if (k.Equals(columns[c], StringComparison.OrdinalIgnoreCase)) { val = v; break; }
+                    if (val is string sv) WriteCsvField(ref buf, ref pos, sv);
+                    else if (val is not null) WriteCsvField(ref buf, ref pos, val.ToString() ?? "");
+                }
+                WriteSpan(ref buf, ref pos, nl);
+            }
+            return new string(buf, 0, pos);
         }
-
-        return sb.ToString();
+        finally { ArrayPool<char>.Shared.Return(buf); }
     }
 
-    private static string EscapeCsvField(string value)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Grow(ref char[] buf, int pos, int need)
     {
-        if (value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r'))
-        {
-            return "\"" + value.Replace("\"", "\"\"") + "\"";
-        }
-        return value;
+        var next = ArrayPool<char>.Shared.Rent(Math.Max(buf.Length * 2, pos + need + 1024));
+        buf.AsSpan(0, pos).CopyTo(next); ArrayPool<char>.Shared.Return(buf); buf = next;
     }
 
-    /// <summary>
-    /// Merges desired ARM payload onto an existing fetched resource, carrying over ETag and preserving
-    /// portal-edited properties (such as sentinelEntitiesMappings or alertDynamicProperties) that Drover does not manage.
-    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteChar(ref char[] buf, ref int pos, char c) { if (pos >= buf.Length) Grow(ref buf, pos, 1); buf[pos++] = c; }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteSpan(ref char[] buf, ref int pos, ReadOnlySpan<char> s) { if (pos + s.Length > buf.Length) Grow(ref buf, pos, s.Length); s.CopyTo(buf.AsSpan(pos)); pos += s.Length; }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteCsvField(ref char[] buf, ref int pos, string value)
+    {
+        var sp = value.AsSpan();
+        if (sp.IndexOfAny(CsvSpecialChars) < 0) { WriteSpan(ref buf, ref pos, sp); return; }
+        if (pos + sp.Length * 2 + 2 > buf.Length) Grow(ref buf, pos, sp.Length * 2 + 2);
+        buf[pos++] = '"';
+        for (var i = 0; i < sp.Length; i++) { var ch = sp[i]; if (ch == '"') buf[pos++] = '"'; buf[pos++] = ch; }
+        buf[pos++] = '"';
+    }
+
     public static JsonObject MergeExistingArmResource(JsonObject? existing, JsonObject desired, params string[] preservePropertyKeys)
     {
         var merged = (JsonObject)desired.DeepClone();
         if (existing is null) return merged;
-
-        if (existing["etag"] is JsonNode etagNode)
-        {
-            merged["etag"] = etagNode.DeepClone();
-        }
-
-        if (existing["properties"] is JsonObject existingProps &&
-            merged["properties"] is JsonObject desiredProps)
-        {
-            foreach (var key in preservePropertyKeys)
-            {
-                if (!desiredProps.ContainsKey(key) && existingProps[key] is JsonNode preserved)
-                {
-                    desiredProps[key] = preserved.DeepClone();
-                }
-            }
-        }
-
+        if (existing["etag"] is { } etag) merged["etag"] = etag.DeepClone();
+        if (existing["properties"] is JsonObject ep && merged["properties"] is JsonObject dp)
+            foreach (var k in preservePropertyKeys) if (!dp.ContainsKey(k) && ep[k] is { } pv) dp[k] = pv.DeepClone();
         return merged;
     }
 
-    public static JsonObject BuildWatchlistItemPayload(Dictionary<string, object?> item)
-    {
-        var kvpObj = new JsonObject();
-        foreach (var kvp in item)
-        {
-            kvpObj[kvp.Key] = kvp.Value is null ? null : JsonSerializer.SerializeToNode(kvp.Value);
-        }
-
-        return new JsonObject
-        {
-            ["properties"] = new JsonObject
-            {
-                ["itemsKeyValue"] = kvpObj
-            }
-        };
-    }
+    public static JsonObject BuildWatchlistItemPayload(Dictionary<string, object?> item) { var kvp = new JsonObject(); foreach (var (k, v) in item) kvp[k] = v is null ? null : JsonSerializer.SerializeToNode(v); return new JsonObject { ["properties"] = new JsonObject { ["itemsKeyValue"] = kvp } }; }
 
     public static JsonObject BuildAutomationRulePayload(AutomationRuleDefinition rule)
     {
-        var conditions = new JsonArray();
-        foreach (var cond in rule.Conditions)
-        {
-            conditions.Add(new JsonObject
-            {
-                ["conditionType"] = "Property",
-                ["conditionProperties"] = new JsonObject
-                {
-                    ["propertyName"] = cond.PropertyName,
-                    ["operator"] = cond.Operator,
-                    ["propertyValues"] = new JsonArray(cond.PropertyValues.Select(v => JsonValue.Create(v)).ToArray())
-                }
-            });
-        }
-
+        var conds = new JsonArray();
+        foreach (var c in rule.Conditions) conds.Add(new JsonObject { ["conditionType"] = "Property", ["conditionProperties"] = new JsonObject { ["propertyName"] = c.PropertyName, ["operator"] = c.Operator, ["propertyValues"] = DroverInternal.ToJsonArray(c.PropertyValues) } });
         var actions = new JsonArray();
-        foreach (var act in rule.Actions.OrderBy(a => a.Order))
+        foreach (var a in rule.Actions.OrderBy(x => x.Order))
         {
-            var actObj = new JsonObject
-            {
-                ["order"] = act.Order,
-                ["actionType"] = act.ActionType
-            };
-
-            if (act.ActionType.Equals("ModifyProperties", StringComparison.OrdinalIgnoreCase))
+            var ao = new JsonObject { ["order"] = a.Order, ["actionType"] = a.ActionType };
+            if (a.ActionType.Equals("ModifyProperties", StringComparison.OrdinalIgnoreCase))
             {
                 var cfg = new JsonObject();
-                if (!string.IsNullOrWhiteSpace(act.Severity)) cfg["severity"] = act.Severity;
-                if (!string.IsNullOrWhiteSpace(act.Status)) cfg["status"] = act.Status;
-                if (!string.IsNullOrWhiteSpace(act.Classification)) cfg["classification"] = act.Classification;
-                if (!string.IsNullOrWhiteSpace(act.ClassificationReason)) cfg["classificationReason"] = act.ClassificationReason;
-                if (!string.IsNullOrWhiteSpace(act.ClassificationComment)) cfg["classificationComment"] = act.ClassificationComment;
-                if (act.Labels.Count > 0)
-                {
-                    cfg["labels"] = new JsonArray(act.Labels.Select(l => new JsonObject
-                    {
-                        ["labelName"] = l,
-                        ["labelType"] = "User"
-                    }).ToArray());
-                }
-                if (!string.IsNullOrWhiteSpace(act.OwnerObjectId))
-                {
-                    cfg["owner"] = new JsonObject { ["objectId"] = act.OwnerObjectId };
-                }
-                actObj["actionConfiguration"] = cfg;
+                DroverInternal.SetIf(cfg, "severity", a.Severity); DroverInternal.SetIf(cfg, "status", a.Status); DroverInternal.SetIf(cfg, "classification", a.Classification); DroverInternal.SetIf(cfg, "classificationReason", a.ClassificationReason); DroverInternal.SetIf(cfg, "classificationComment", a.ClassificationComment);
+                if (a.Labels.Count > 0) cfg["labels"] = new JsonArray(a.Labels.Select(l => (JsonNode)new JsonObject { ["labelName"] = l, ["labelType"] = "User" }).ToArray());
+                if (!string.IsNullOrWhiteSpace(a.OwnerObjectId)) cfg["owner"] = new JsonObject { ["objectId"] = a.OwnerObjectId };
+                ao["actionConfiguration"] = cfg;
             }
-            else if (act.ActionType.Equals("RunPlaybook", StringComparison.OrdinalIgnoreCase))
-            {
-                var cfg = new JsonObject
-                {
-                    ["logicAppResourceId"] = act.LogicAppResourceId
-                };
-                if (!string.IsNullOrWhiteSpace(act.TenantId))
-                {
-                    cfg["tenantId"] = act.TenantId;
-                }
-                actObj["actionConfiguration"] = cfg;
-            }
-            else if (act.ActionType.Equals("AddIncidentTask", StringComparison.OrdinalIgnoreCase))
-            {
-                actObj["actionConfiguration"] = new JsonObject
-                {
-                    ["title"] = act.TaskTitle ?? "Automated Task",
-                    ["description"] = act.TaskDescription ?? string.Empty
-                };
-            }
-
-            actions.Add(actObj);
+            else if (a.ActionType.Equals("RunPlaybook", StringComparison.OrdinalIgnoreCase)) { var cfg = new JsonObject { ["logicAppResourceId"] = a.LogicAppResourceId }; DroverInternal.SetIf(cfg, "tenantId", a.TenantId); ao["actionConfiguration"] = cfg; }
+            else if (a.ActionType.Equals("AddIncidentTask", StringComparison.OrdinalIgnoreCase)) ao["actionConfiguration"] = new JsonObject { ["title"] = a.TaskTitle ?? "Automated Task", ["description"] = a.TaskDescription ?? "" };
+            actions.Add(ao);
         }
-
-        var triggeringLogic = new JsonObject
-        {
-            ["isEnabled"] = rule.Enabled,
-            ["triggersOn"] = rule.TriggersOn,
-            ["triggersWhen"] = rule.TriggersWhen,
-            ["conditions"] = conditions
-        };
-
-        if (rule.ExpirationTimeUtc.HasValue)
-        {
-            triggeringLogic["expirationTimeUtc"] = rule.ExpirationTimeUtc.Value.UtcDateTime.ToString("O");
-        }
-
-        return new JsonObject
-        {
-            ["properties"] = new JsonObject
-            {
-                ["displayName"] = rule.DisplayName,
-                ["order"] = rule.Order,
-                ["triggeringLogic"] = triggeringLogic,
-                ["actions"] = actions
-            }
-        };
+        var logic = new JsonObject { ["isEnabled"] = rule.Enabled, ["triggersOn"] = rule.TriggersOn, ["triggersWhen"] = rule.TriggersWhen, ["conditions"] = conds };
+        if (rule.ExpirationTimeUtc.HasValue) logic["expirationTimeUtc"] = rule.ExpirationTimeUtc.Value.UtcDateTime.ToString("O");
+        return new JsonObject { ["properties"] = new JsonObject { ["displayName"] = rule.DisplayName, ["order"] = rule.Order, ["triggeringLogic"] = logic, ["actions"] = actions } };
     }
 
-    public static JsonObject BuildWorkbookPayload(WorkbookDefinition workbook, SentinelWorkspaceTarget target)
+    public static JsonObject BuildWorkbookPayload(WorkbookDefinition wb, SentinelWorkspaceTarget target)
     {
-        var location = !string.IsNullOrWhiteSpace(workbook.Location)
-            ? workbook.Location
-            : (target.Location ?? "australiaeast");
-
-        var tagsObj = new JsonObject();
-        foreach (var kvp in workbook.Tags)
-        {
-            tagsObj[kvp.Key] = kvp.Value;
-        }
-
-        var payload = new JsonObject
-        {
-            ["location"] = location,
-            ["kind"] = "shared",
-            ["properties"] = new JsonObject
-            {
-                ["displayName"] = workbook.DisplayName,
-                ["serializedData"] = workbook.SerializedData,
-                ["version"] = string.IsNullOrWhiteSpace(workbook.Version) ? "Notebook/1.0" : workbook.Version,
-                ["sourceId"] = target.WorkspaceResourcePath,
-                ["category"] = string.IsNullOrWhiteSpace(workbook.Category) ? "sentinel" : workbook.Category
-            }
-        };
-
-        if (tagsObj.Count > 0)
-        {
-            payload["tags"] = tagsObj;
-        }
-
-        return payload;
+        var payload = new JsonObject { ["location"] = !string.IsNullOrWhiteSpace(wb.Location) ? wb.Location : (target.Location ?? "australiaeast"), ["kind"] = "shared", ["properties"] = new JsonObject { ["displayName"] = wb.DisplayName, ["serializedData"] = wb.SerializedData, ["version"] = string.IsNullOrWhiteSpace(wb.Version) ? "Notebook/1.0" : wb.Version, ["sourceId"] = target.WorkspaceResourcePath, ["category"] = string.IsNullOrWhiteSpace(wb.Category) ? "sentinel" : wb.Category } };
+        DroverInternal.SetDictIf(payload, "tags", wb.Tags); return payload;
     }
 
-    public static string NormalizeSeverity(string? severity) =>
-        (severity?.Trim().ToLowerInvariant()) switch
-        {
-            "informational" or "info" => "Informational",
-            "low" => "Low",
-            "medium" or "med" => "Medium",
-            "high" or "critical" => "High",
-            _ => "Medium"
-        };
+    public static string NormalizeSeverity(string? s)
+    {
+        if (s is "High" or "Medium" or "Low" or "Informational") return s;
+        if (string.IsNullOrWhiteSpace(s)) return "Medium";
+        var sp = s.AsSpan().Trim();
+        return sp.Equals("High", StringComparison.OrdinalIgnoreCase) || sp.Equals("Critical", StringComparison.OrdinalIgnoreCase) ? "High"
+            : sp.Equals("Medium", StringComparison.OrdinalIgnoreCase) || sp.Equals("Med", StringComparison.OrdinalIgnoreCase) ? "Medium"
+            : sp.Equals("Low", StringComparison.OrdinalIgnoreCase) ? "Low"
+            : sp.Equals("Informational", StringComparison.OrdinalIgnoreCase) || sp.Equals("Info", StringComparison.OrdinalIgnoreCase) ? "Informational" : "Medium";
+    }
 }

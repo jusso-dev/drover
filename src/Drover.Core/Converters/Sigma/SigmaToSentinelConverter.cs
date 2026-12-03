@@ -1,12 +1,12 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using Drover.Core.Client;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
 using Drover.Core.Validation;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
-using YamlDotNet.Serialization;
 
 namespace Drover.Core.Converters.Sigma;
 
@@ -20,759 +20,697 @@ public sealed class SigmaConversionOptions
     public string? NamePrefix { get; set; }
 }
 
-public sealed partial class SigmaToSentinelConverter
+public sealed class SigmaToSentinelConverter
 {
-    private static readonly HashSet<string> SupportedModifiers = new(StringComparer.OrdinalIgnoreCase)
+    [Flags]
+    private enum Mod : ushort
     {
-        "contains", "startswith", "endswith", "all", "re", "cidr",
-        "windash", "base64", "base64offset", "exists", "cased",
-        "gt", "gte", "lt", "lte"
-    };
-
-    private static readonly Dictionary<string, string> MitreTacticMap = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["reconnaissance"] = "Reconnaissance",
-        ["resource_development"] = "ResourceDevelopment",
-        ["resource-development"] = "ResourceDevelopment",
-        ["initial_access"] = "InitialAccess",
-        ["initial-access"] = "InitialAccess",
-        ["execution"] = "Execution",
-        ["persistence"] = "Persistence",
-        ["privilege_escalation"] = "PrivilegeEscalation",
-        ["privilege-escalation"] = "PrivilegeEscalation",
-        ["defense_evasion"] = "DefenseEvasion",
-        ["defense-evasion"] = "DefenseEvasion",
-        ["credential_access"] = "CredentialAccess",
-        ["credential-access"] = "CredentialAccess",
-        ["discovery"] = "Discovery",
-        ["lateral_movement"] = "LateralMovement",
-        ["lateral-movement"] = "LateralMovement",
-        ["collection"] = "Collection",
-        ["command_and_control"] = "CommandAndControl",
-        ["command-and-control"] = "CommandAndControl",
-        ["exfiltration"] = "Exfiltration",
-        ["impact"] = "Impact"
-    };
-
-    public List<AnalyticRuleDefinition> ConvertFile(string filePath, SigmaConversionOptions? options = null)
-    {
-        var yaml = File.ReadAllText(filePath);
-        return ConvertYaml(yaml, options, filePath);
+        None = 0, Contains = 1 << 0, StartsWith = 1 << 1, EndsWith = 1 << 2, All = 1 << 3,
+        Re = 1 << 4, Cidr = 1 << 5, Windash = 1 << 6, Base64 = 1 << 7, Base64Offset = 1 << 8,
+        Exists = 1 << 9, Cased = 1 << 10, Gt = 1 << 11, Gte = 1 << 12, Lt = 1 << 13, Lte = 1 << 14,
+        Special = Contains | StartsWith | EndsWith | Re | Cidr | Gt | Gte | Lt | Lte
     }
 
+    private static readonly Dictionary<string, string> NormalizedTactics =
+        ContentValidator.ValidTactics.ToDictionary(t => t.ToLowerInvariant(), t => t, StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> NormalizedTacticsSpan = NormalizedTactics.GetAlternateLookup<ReadOnlySpan<char>>();
+    private static readonly char[] WindashSwitches = ['-', '/', '\u2013', '\u2014', '\u2015'];
+
+    public List<AnalyticRuleDefinition> ConvertFile(string filePath, SigmaConversionOptions? options = null) =>
+        ConvertYaml(File.ReadAllText(filePath), options, filePath);
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public List<AnalyticRuleDefinition> ConvertYaml(string yamlContent, SigmaConversionOptions? options = null, string? sourcePath = null)
     {
         options ??= new SigmaConversionOptions();
-        var profile = SigmaMappingProfile.Create(options.Profile);
-        if (!string.IsNullOrWhiteSpace(options.CustomMappingYaml))
+        SigmaMappingProfile profile;
+        if (string.IsNullOrWhiteSpace(options.CustomMappingYaml)) profile = SigmaMappingProfile.GetShared(options.Profile);
+        else { profile = SigmaMappingProfile.Create(options.Profile); profile.ApplyOverrides(options.CustomMappingYaml); }
+
+        if (!yamlContent.AsSpan().TrimStart().StartsWith("---"))
         {
-            profile.ApplyOverrides(options.CustomMappingYaml);
+            if (TryConvertSimpleSigma(yamlContent, profile, options, sourcePath, out var directRule)) return [directRule];
+            if (!yamlContent.Contains("\n---", StringComparison.Ordinal))
+            {
+                var fast = DroverInternal.ParseYamlMap(yamlContent);
+                return fast.ContainsKey("detection") ? [ConvertDocument(fast, profile, options, sourcePath)] : [];
+            }
         }
 
-        var deserializer = new DeserializerBuilder().Build();
         var results = new List<AnalyticRuleDefinition>();
-
         using var reader = new StringReader(yamlContent);
         var parser = new Parser(reader);
         parser.Consume<StreamStart>();
-
         while (parser.Accept<DocumentStart>(out _))
         {
-            var doc = deserializer.Deserialize<Dictionary<object, object?>>(parser);
-            if (doc is null || doc.Count == 0) continue;
-
-            var normalized = NormalizeDictionary(doc);
-            if (!normalized.ContainsKey("detection")) continue;
-
-            results.Add(ConvertDocument(normalized, profile, options, sourcePath));
+            var raw = DroverInternal.YamlRaw.Deserialize<object>(parser);
+            if (DroverInternal.NormalizeYamlObject(raw) is not Dictionary<string, object?> norm || !norm.ContainsKey("detection")) continue;
+            results.Add(ConvertDocument(norm, profile, options, sourcePath));
         }
-
         return results;
     }
 
-    private static AnalyticRuleDefinition ConvertDocument(
-        Dictionary<string, object?> doc,
-        SigmaMappingProfile profile,
-        SigmaConversionOptions options,
-        string? sourcePath)
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static bool UnquoteSimpleSpan(ReadOnlySpan<char> s, out ReadOnlySpan<char> val)
     {
-        var title = GetString(doc, "title") ?? Path.GetFileNameWithoutExtension(sourcePath ?? "Sigma Rule");
-        var id = GetString(doc, "id") ?? string.Empty;
-        var description = GetString(doc, "description") ?? string.Empty;
-        var level = GetString(doc, "level") ?? "medium";
-        var author = GetString(doc, "author");
-        var status = GetString(doc, "status");
+        val = default;
+        if (s.IsEmpty || s[0] is '|' or '>' or '[' or '{' or '&' or '*' or '!') return false;
+        if (s[0] == '\'') { if (s.Length < 2 || s[^1] != '\'' || s[1..^1].Contains('\'')) return false; val = s[1..^1]; return true; }
+        if (s[0] == '"') { if (s.Length < 2 || s[^1] != '"' || s[1..^1].Contains('\\') || s[1..^1].Contains('"')) return false; val = s[1..^1]; return true; }
+        if (s.Contains('#')) return false;
+        if ((s.Length == 4 && s.Equals("null", StringComparison.OrdinalIgnoreCase)) || (s.Length == 1 && s[0] == '~')) return false;
+        val = s; return true;
+    }
 
-        var logsource = GetDict(doc, "logsource");
-        var category = GetString(logsource, "category");
-        var product = GetString(logsource, "product");
-        var service = GetString(logsource, "service");
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static bool UnquoteSimple(ReadOnlySpan<char> s, out string val)
+    {
+        if (!UnquoteSimpleSpan(s, out var sp)) { val = ""; return false; }
+        val = sp.ToString(); return true;
+    }
 
-        var mapping = profile.Resolve(category, product, service);
-        var warnings = new List<string>();
-
-        var detection = GetDict(doc, "detection")
-            ?? throw new InvalidOperationException($"Sigma rule '{title}' has no detection block.");
-
-        var conditionRaw = GetString(detection, "condition") ?? string.Empty;
-        var timeframeRaw = GetString(detection, "timeframe");
-        var selectionKql = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var kvp in detection)
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static (int Indent, int Start, int Len, int NextPos) NextNonEmpty(ReadOnlySpan<char> src, int pos)
+    {
+        while (pos < src.Length)
         {
-            if (kvp.Key.Equals("condition", StringComparison.OrdinalIgnoreCase) ||
-                kvp.Key.Equals("timeframe", StringComparison.OrdinalIgnoreCase))
+            var nl = src[pos..].IndexOf('\n');
+            var end = nl < 0 ? src.Length : pos + nl;
+            var next = nl < 0 ? src.Length : end + 1;
+            if (end > pos && src[end - 1] == '\r') end--;
+            var p = pos; while (p < end && src[p] == ' ') p++;
+            if (p < end && src[p] == '\t') return (-2, 0, 0, next);
+            if (p >= end || src[p] == '#') { pos = next; continue; }
+            return (p - pos, p, end - p, next);
+        }
+        return (-1, 0, 0, pos);
+    }
+
+    // Zero-intermediate-Dictionary fast-path for standard single-document Sigma rules (falls back on flow/anchors/block-scalars/list-of-maps/reordered logsource)
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool TryConvertSimpleSigma(string yaml, SigmaMappingProfile profile, SigmaConversionOptions options, string? sourcePath, out AnalyticRuleDefinition rule)
+    {
+        rule = null!;
+        var span = yaml.AsSpan();
+        string? title = null, id = null, desc = null, level = null, author = null, status = null, firstRef = null, conditionRaw = null, timeframeRaw = null;
+        List<string>? tactics = null, techs = null, subs = null;
+        SigmaLogSourceMapping? mapping = null;
+        Dictionary<string, string>? selKql = null;
+        List<string>? scratchVals = null; StringBuilder? scratchSb = null;
+
+        for (var pos = 0; pos < span.Length;)
+        {
+            var (ind, s0, l0, next) = NextNonEmpty(span, pos);
+            if (ind == -1) break;
+            if (ind != 0) return false;
+            var ln = span.Slice(s0, l0);
+            if (ln.StartsWith("---")) return false;
+            pos = next;
+            var colon = ln.IndexOf(':');
+            if (colon <= 0 || (colon + 1 < ln.Length && ln[colon + 1] != ' ')) return false;
+            var key = ln[..colon].Trim(); var rest = ln[(colon + 1)..].Trim();
+
+            switch (key[0] | 0x20)
             {
-                continue;
+                case 'l' when key.Equals("logsource", StringComparison.OrdinalIgnoreCase):
+                    if (!rest.IsEmpty) return false;
+                    ReadOnlySpan<char> catSp = default, prodSp = default, svcSp = default;
+                    while (pos < span.Length)
+                    {
+                        var (i2, s2, len2, n2) = NextNonEmpty(span, pos);
+                        if (i2 == -2) return false; if (i2 <= 0) break;
+                        var l2 = span.Slice(s2, len2); pos = n2;
+                        var c2 = l2.IndexOf(':'); if (c2 <= 0) return false;
+                        var k2 = l2[..c2].Trim(); if (!UnquoteSimpleSpan(l2[(c2 + 1)..].Trim(), out var v2)) return false;
+                        if (k2.Equals("category", StringComparison.OrdinalIgnoreCase)) catSp = v2;
+                        else if (k2.Equals("product", StringComparison.OrdinalIgnoreCase)) prodSp = v2;
+                        else if (k2.Equals("service", StringComparison.OrdinalIgnoreCase)) svcSp = v2;
+                    }
+                    mapping = profile.ResolveSpan(catSp, prodSp, svcSp);
+                    continue;
+                case 'd' when key.Equals("detection", StringComparison.OrdinalIgnoreCase):
+                    if (!rest.IsEmpty || mapping is null) return false;
+                    selKql = new(4, ThreatIntelParser.FastAsciiIgnoreCaseComparer.Instance); scratchVals ??= new(4); scratchSb ??= new(128);
+                    var detIndent = -1;
+                    while (pos < span.Length)
+                    {
+                        var (i2, s2, len2, n2) = NextNonEmpty(span, pos);
+                        if (i2 == -2) return false; if (i2 <= 0) break;
+                        if (detIndent < 0) detIndent = i2; else if (i2 != detIndent) return false;
+                        var l2 = span.Slice(s2, len2); pos = n2;
+                        var c2 = l2.IndexOf(':'); if (c2 <= 0) return false;
+                        var selKey = l2[..c2].Trim(); var selRest = l2[(c2 + 1)..].Trim();
+                        if (selKey.IsEmpty || selKey[0] is '\'' or '"') return false;
+                        if (selKey.Equals("condition", StringComparison.OrdinalIgnoreCase)) { if (!UnquoteSimple(selRest, out conditionRaw)) return false; continue; }
+                        if (selKey.Equals("timeframe", StringComparison.OrdinalIgnoreCase)) { if (!UnquoteSimple(selRest, out timeframeRaw)) return false; continue; }
+                        if (!selRest.IsEmpty) return false;
+
+                        string? firstPred = null; var predCount = 0; scratchSb.Clear(); var fldIndent = -1;
+                        while (pos < span.Length)
+                        {
+                            var (i3, s3, len3, n3) = NextNonEmpty(span, pos);
+                            if (i3 == -2) return false; if (i3 <= detIndent) break;
+                            var l3 = span.Slice(s3, len3); if (l3.StartsWith("- ")) return false;
+                            if (fldIndent < 0) fldIndent = i3; else if (i3 != fldIndent) return false;
+                            pos = n3;
+                            var c3 = l3.IndexOf(':'); if (c3 <= 0) return false;
+                            var fkSpan = l3[..c3].Trim(); var fr = l3[(c3 + 1)..].Trim();
+                            if (fkSpan.IsEmpty || fkSpan[0] is '\'' or '"') return false;
+                            scratchVals.Clear();
+                            if (!fr.IsEmpty) { if (!UnquoteSimple(fr, out var fv)) return false; scratchVals.Add(fv); }
+                            else
+                            {
+                                while (pos < span.Length)
+                                {
+                                    var (i4, s4, len4, n4) = NextNonEmpty(span, pos);
+                                    if (i4 == -2) return false;
+                                    var l4 = span.Slice(s4, len4);
+                                    if (i4 < fldIndent || (i4 == fldIndent && !l4.StartsWith("- "))) break;
+                                    if (!l4.StartsWith("- ")) return false;
+                                    pos = n4; if (!UnquoteSimple(l4[2..].Trim(), out var iv)) return false;
+                                    scratchVals.Add(iv);
+                                }
+                                if (scratchVals.Count == 0) return false;
+                            }
+                            var compiledClause = CompileKeyedStringList(fkSpan, scratchVals, mapping, profile);
+                            if (predCount == 0) firstPred = compiledClause;
+                            else { if (predCount == 1) scratchSb.Append('(').Append(firstPred); scratchSb.Append(" and ").Append(compiledClause); }
+                            predCount++;
+                        }
+                        selKql[selKey.ToString()] = predCount == 0 ? "true" : predCount == 1 ? firstPred! : scratchSb.Append(')').ToString();
+                    }
+                    continue;
+                case 't' when key.Equals("tags", StringComparison.OrdinalIgnoreCase):
+                    if (!rest.IsEmpty) return false;
+                    tactics = new(2); techs = new(2); subs = new(2);
+                    while (pos < span.Length)
+                    {
+                        var (i2, s2, len2, n2) = NextNonEmpty(span, pos);
+                        if (i2 == -2) return false;
+                        var l2 = span.Slice(s2, len2);
+                        if ((i2 <= 0 && !l2.StartsWith("- ")) || !l2.StartsWith("- ")) break;
+                        pos = n2;
+                        if (l2.Length > 2 && l2[2] is not ('\'' or '"')) { var ts = l2[2..].Trim(); if (ts.Contains('#') || ts.IsEmpty) return false; AddMitreTag(ts, tactics, techs, subs); }
+                        else { if (!UnquoteSimple(l2[2..].Trim(), out var tag)) return false; AddMitreTag(tag.AsSpan().Trim(), tactics, techs, subs); }
+                    }
+                    continue;
+                case 'r' when key.Equals("references", StringComparison.OrdinalIgnoreCase):
+                    if (!rest.IsEmpty) { if (!UnquoteSimple(rest, out firstRef)) return false; }
+                    else
+                    {
+                        while (pos < span.Length)
+                        {
+                            var (i2, s2, len2, n2) = NextNonEmpty(span, pos);
+                            if (i2 == -2) return false;
+                            var l2 = span.Slice(s2, len2);
+                            if ((i2 <= 0 && !l2.StartsWith("- ")) || !l2.StartsWith("- ")) break;
+                            pos = n2; if (!UnquoteSimple(l2[2..].Trim(), out var rv)) return false;
+                            firstRef ??= rv;
+                        }
+                    }
+                    continue;
             }
-
-            selectionKql[kvp.Key] = CompileSelectionBlock(kvp.Value, mapping, profile, warnings);
-        }
-
-        var compiled = SigmaConditionCompiler.Compile(conditionRaw, selectionKql);
-
-        var kqlBuilder = new StringBuilder();
-        kqlBuilder.AppendLine($"// Converted from Sigma rule: {title}");
-        if (!string.IsNullOrWhiteSpace(id))
-        {
-            kqlBuilder.AppendLine($"// Sigma ID: {id} | Profile: {profile.Name}");
-        }
-
-        kqlBuilder.AppendLine(mapping.Table);
-        if (!string.IsNullOrWhiteSpace(mapping.FilterPredicate))
-        {
-            kqlBuilder.AppendLine($"| where {mapping.FilterPredicate}");
-        }
-
-        kqlBuilder.AppendLine($"| where {compiled.WhereExpression}");
-
-        if (compiled.Aggregation is not null)
-        {
-            var agg = compiled.Aggregation;
-            var groupCol = string.IsNullOrWhiteSpace(agg.GroupByField)
-                ? null
-                : profile.MapField(mapping, agg.GroupByField);
-            var targetCol = string.IsNullOrWhiteSpace(agg.TargetField)
-                ? null
-                : profile.MapField(mapping, agg.TargetField);
-
-            var aggCall = agg.Function switch
+            if (rest.IsEmpty) { while (pos < span.Length) { var (i2, _, _, n2) = NextNonEmpty(span, pos); if (i2 == -2) return false; if (i2 <= 0) break; pos = n2; } continue; }
+            if (!UnquoteSimple(rest, out var val)) return false;
+            switch (key[0] | 0x20)
             {
-                "count" when targetCol is not null => $"dcount({targetCol})",
-                "count" => "count()",
-                "min" or "max" or "avg" or "sum" when targetCol is not null => $"{agg.Function}({targetCol})",
-                _ => "count()"
-            };
-
-            if (groupCol is not null)
-            {
-                kqlBuilder.AppendLine($"| summarize AggValue = {aggCall} by {groupCol}");
-            }
-            else
-            {
-                kqlBuilder.AppendLine($"| summarize AggValue = {aggCall}");
-            }
-
-            kqlBuilder.AppendLine($"| where AggValue {agg.ComparisonOperator} {agg.Threshold}");
-        }
-
-        // Map Sigma detection.timeframe -> Sentinel queryPeriod (clamping to Sentinel's valid PT5M..P14D window and queryFrequency <= queryPeriod)
-        var queryPeriod = options.QueryPeriod;
-        var queryFrequency = options.QueryFrequency;
-        if (!string.IsNullOrWhiteSpace(timeframeRaw))
-        {
-            var mappedPeriod = MapSigmaTimeframeToIso(timeframeRaw, warnings);
-            if (!string.IsNullOrWhiteSpace(mappedPeriod))
-            {
-                queryPeriod = mappedPeriod;
-                if (ContentValidator.TryParseIsoDuration(queryFrequency, out var freqTs) &&
-                    ContentValidator.TryParseIsoDuration(queryPeriod, out var periodTs) &&
-                    freqTs > periodTs)
-                {
-                    queryFrequency = queryPeriod;
-                }
+                case 't' when key.Equals("title", StringComparison.OrdinalIgnoreCase): title = val; break;
+                case 'i' when key.Equals("id", StringComparison.OrdinalIgnoreCase): id = val; break;
+                case 'd' when key.Equals("description", StringComparison.OrdinalIgnoreCase): desc = val; break;
+                case 'l' when key.Equals("level", StringComparison.OrdinalIgnoreCase): level = val; break;
+                case 'a' when key.Equals("author", StringComparison.OrdinalIgnoreCase): author = val; break;
+                case 's' when key.Equals("status", StringComparison.OrdinalIgnoreCase): status = val; break;
             }
         }
+        if (selKql is null || mapping is null) return false;
+        rule = BuildFinalRule(title ?? Path.GetFileNameWithoutExtension(sourcePath ?? "Sigma Rule"), id ?? "", desc ?? "", level ?? "medium", author, status, firstRef, conditionRaw ?? "", timeframeRaw, selKql, mapping, profile, options, sourcePath, tactics ?? [], techs ?? [], subs ?? []);
+        return true;
+    }
 
-        var (tactics, techniques, subTechniques) = ParseMitreTags(GetStringList(doc, "tags"));
+    private static AnalyticRuleDefinition ConvertDocument(Dictionary<string, object?> doc, SigmaMappingProfile profile, SigmaConversionOptions options, string? sourcePath)
+    {
+        var title = GetStr(doc, "title") ?? Path.GetFileNameWithoutExtension(sourcePath ?? "Sigma Rule");
+        var ls = GetDict(doc, "logsource");
+        var mapping = profile.Resolve(GetStr(ls, "category"), GetStr(ls, "product"), GetStr(ls, "service"));
+        var detection = GetDict(doc, "detection") ?? throw new InvalidOperationException($"Sigma rule '{title}' has no detection block.");
+        var selKql = new Dictionary<string, string>(detection.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in detection)
+            if (!k.Equals("condition", StringComparison.OrdinalIgnoreCase) && !k.Equals("timeframe", StringComparison.OrdinalIgnoreCase))
+                selKql[k] = CompileSelectionBlock(v, mapping, profile);
 
-        var displayName = string.IsNullOrWhiteSpace(options.NamePrefix)
-            ? title
-            : $"{options.NamePrefix}{title}";
+        string? firstRef = doc.TryGetValue("references", out var r) ? (r is List<object?> rl && rl.Count > 0 ? rl[0]?.ToString() : r as string) : null;
+        var (tactics, techs, subs) = ParseMitreTags(doc);
+        return BuildFinalRule(title, GetStr(doc, "id") ?? "", GetStr(doc, "description") ?? "", GetStr(doc, "level") ?? "medium", GetStr(doc, "author"), GetStr(doc, "status"), firstRef, GetConditionString(detection), GetStr(detection, "timeframe"), selKql, mapping, profile, options, sourcePath, tactics, techs, subs);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private static AnalyticRuleDefinition BuildFinalRule(
+        string title, string id, string description, string level, string? author, string? status, string? firstRef,
+        string conditionRaw, string? timeframeRaw, Dictionary<string, string> selKql, SigmaLogSourceMapping mapping,
+        SigmaMappingProfile profile, SigmaConversionOptions options, string? sourcePath,
+        List<string> tactics, List<string> techs, List<string> subs)
+    {
+        List<string>? warnings = null;
+        var compiled = SigmaConditionCompiler.Compile(conditionRaw, selKql);
+        var kql = new StringBuilder(256).Append("// Converted from Sigma rule: ").AppendLine(StripLineBreaks(title));
+        if (!string.IsNullOrWhiteSpace(id)) kql.Append("// Sigma ID: ").Append(StripLineBreaks(id)).Append(" | Profile: ").AppendLine(profile.Name);
+        kql.AppendLine(mapping.Table);
+        if (!string.IsNullOrWhiteSpace(mapping.FilterPredicate)) kql.Append("| where ").AppendLine(mapping.FilterPredicate);
+        kql.Append("| where ").Append(compiled.WhereExpression);
+
+        if (compiled.Aggregation is { } agg)
+        {
+            var groupCol = string.IsNullOrWhiteSpace(agg.GroupByField) ? null : SanitizeKqlIdentifier(profile.MapField(mapping, agg.GroupByField));
+            var targetCol = string.IsNullOrWhiteSpace(agg.TargetField) ? null : SanitizeKqlIdentifier(profile.MapField(mapping, agg.TargetField));
+            var aggCall = agg.Function switch { "count" when targetCol is not null => $"dcount({targetCol})", "min" or "max" or "avg" or "sum" when targetCol is not null => $"{agg.Function}({targetCol})", _ => "count()" };
+            kql.AppendLine().Append("| summarize AggValue = ").Append(aggCall);
+            if (groupCol is not null) kql.Append(" by ").Append(groupCol);
+            kql.AppendLine().Append("| where AggValue ").Append(agg.ComparisonOperator).Append(' ').Append(agg.Threshold);
+        }
+
+        var (queryPeriod, queryFrequency) = (options.QueryPeriod, options.QueryFrequency);
+        if (!string.IsNullOrWhiteSpace(timeframeRaw) && MapSigmaTimeframeToIso(timeframeRaw, warnings ??= []) is { } mp)
+        {
+            queryPeriod = mp;
+            if (ContentValidator.TryParseIsoDuration(queryFrequency, out var fTs) && ContentValidator.TryParseIsoDuration(queryPeriod, out var pTs) && fTs > pTs) queryFrequency = queryPeriod;
+        }
 
         var rule = new AnalyticRuleDefinition
         {
-            Id = id,
-            DisplayName = displayName,
-            Description = BuildDescription(description, author, status, GetStringList(doc, "references")),
-            Kind = "Scheduled",
-            Severity = SentinelPayloadBuilder.NormalizeSeverity(level),
-            Enabled = options.Enabled,
-            Query = kqlBuilder.ToString().TrimEnd(),
-            QueryFrequency = queryFrequency,
-            QueryPeriod = queryPeriod,
-            TriggerOperator = "GreaterThan",
-            TriggerThreshold = 0,
-            Tactics = tactics,
-            Techniques = techniques,
-            SubTechniques = subTechniques,
-            EntityMappings = compiled.Aggregation is not null
-                ? []
-                : mapping.DefaultEntities
-                    .Select(e => new EntityMappingDefinition
-                    {
-                        EntityType = e.EntityType,
-                        FieldMappings = e.FieldMappings
-                            .Select(f => new FieldMappingDefinition { Identifier = f.Identifier, ColumnName = f.ColumnName })
-                            .ToList()
-                    }).ToList(),
-            SourceFormat = "Sigma",
-            SourcePath = sourcePath,
-            Warnings = warnings
+            Id = id, DisplayName = string.IsNullOrWhiteSpace(options.NamePrefix) ? title : $"{options.NamePrefix}{title}",
+            Description = BuildDescription(description, author, status, firstRef), Kind = "Scheduled",
+            Severity = SentinelPayloadBuilder.NormalizeSeverity(level), Enabled = options.Enabled,
+            Query = kql.ToString().TrimEnd(), QueryFrequency = queryFrequency, QueryPeriod = queryPeriod,
+            Tactics = tactics, Techniques = techs, SubTechniques = subs, SourceFormat = "Sigma", SourcePath = sourcePath
         };
-
-        if (level.Equals("critical", StringComparison.OrdinalIgnoreCase))
+        if (compiled.Aggregation is null && mapping.DefaultEntities.Count > 0)
         {
-            rule.Metadata["sigmaOriginalSeverity"] = "critical";
-            rule.Warnings.Add("Sigma severity 'critical' mapped to Sentinel 'High' (Sentinel Scheduled rules support Informational/Low/Medium/High).");
+            var entities = new List<EntityMappingDefinition>(mapping.DefaultEntities.Count);
+            foreach (var e in mapping.DefaultEntities)
+            {
+                var fms = new List<FieldMappingDefinition>(e.FieldMappings.Count);
+                foreach (var f in e.FieldMappings) fms.Add(new() { Identifier = f.Identifier, ColumnName = f.ColumnName });
+                entities.Add(new() { EntityType = e.EntityType, FieldMappings = fms });
+            }
+            rule.EntityMappings = entities;
         }
-
+        if (warnings is { Count: > 0 }) rule.Warnings = warnings;
+        if (level.Equals("critical", StringComparison.OrdinalIgnoreCase)) { rule.Metadata["sigmaOriginalSeverity"] = "critical"; rule.Warnings.Add("Sigma severity 'critical' mapped to Sentinel 'High' (Sentinel Scheduled rules support Informational/Low/Medium/High)."); }
         if (!string.IsNullOrWhiteSpace(id)) rule.Metadata["sigmaId"] = id;
         if (!string.IsNullOrWhiteSpace(author)) rule.Metadata["author"] = author;
         if (!string.IsNullOrWhiteSpace(status)) rule.Metadata["sigmaStatus"] = status;
         if (!string.IsNullOrWhiteSpace(timeframeRaw)) rule.Metadata["sigmaTimeframe"] = timeframeRaw;
-
         return rule;
     }
 
+    private static string GetConditionString(Dictionary<string, object?> detection) =>
+        !detection.TryGetValue("condition", out var raw) || raw is null ? string.Empty
+        : raw is IList<object?> list ? string.Join(" or ", list.Where(x => x is not null).Select(x => $"({x})")) : raw.ToString() ?? string.Empty;
+
     private static string? MapSigmaTimeframeToIso(string rawTimeframe, List<string> warnings)
     {
-        var m = SigmaTimeframeRegex().Match(rawTimeframe.Trim());
-        if (!m.Success)
-        {
-            warnings.Add($"Unrecognized Sigma timeframe '{rawTimeframe}'; falling back to default queryPeriod.");
-            return null;
-        }
-
-        var n = int.Parse(m.Groups["n"].Value);
-        var unit = m.Groups["u"].Value.ToLowerInvariant();
-        var ts = unit switch
-        {
-            "s" => TimeSpan.FromSeconds(n),
-            "m" => TimeSpan.FromMinutes(n),
-            "h" => TimeSpan.FromHours(n),
-            "d" => TimeSpan.FromDays(n),
-            _ => TimeSpan.Zero
-        };
-
-        if (ts < TimeSpan.FromMinutes(5))
-        {
-            warnings.Add($"Sigma timeframe '{rawTimeframe}' is shorter than Sentinel's 5-minute minimum; clamped to PT5M.");
-            return "PT5M";
-        }
-        if (ts > TimeSpan.FromDays(14))
-        {
-            warnings.Add($"Sigma timeframe '{rawTimeframe}' exceeds Sentinel's 14-day maximum; clamped to P14D.");
-            return "P14D";
-        }
-
-        return unit switch
-        {
-            "s" => $"PT{(int)Math.Ceiling(ts.TotalMinutes)}M",
-            "m" => $"PT{n}M",
-            "h" => $"PT{n}H",
-            "d" => $"P{n}D",
-            _ => ContentLoaders.NormalizeDuration(rawTimeframe, "PT1H")
-        };
+        var s = rawTimeframe.AsSpan().Trim();
+        if (s.Length < 2) { warnings.Add($"Unrecognized Sigma timeframe '{rawTimeframe}'; falling back to default queryPeriod."); return null; }
+        var u = char.ToLowerInvariant(s[^1]);
+        if (u is not ('s' or 'm' or 'h' or 'd') || !long.TryParse(s[..^1], NumberStyles.None, CultureInfo.InvariantCulture, out var n)) { warnings.Add($"Unrecognized Sigma timeframe '{rawTimeframe}'; falling back to default queryPeriod."); return null; }
+        if ((u == 'd' && n > 14) || (u == 'h' && n > 336) || (u == 'm' && n > 20160) || (u == 's' && n > 1209600)) { warnings.Add($"Sigma timeframe '{rawTimeframe}' exceeds Sentinel's 14-day maximum; clamped to P14D."); return "P14D"; }
+        var ts = u switch { 's' => TimeSpan.FromSeconds(n), 'm' => TimeSpan.FromMinutes(n), 'h' => TimeSpan.FromHours(n), _ => TimeSpan.FromDays(n) };
+        if (ts < TimeSpan.FromMinutes(5)) { warnings.Add($"Sigma timeframe '{rawTimeframe}' is shorter than Sentinel's 5-minute minimum; clamped to PT5M."); return "PT5M"; }
+        return u switch { 's' => $"PT{(int)Math.Ceiling(ts.TotalMinutes)}M", 'm' => $"PT{n}M", 'h' => $"PT{n}H", 'd' => $"P{n}D", _ => ContentLoaders.NormalizeDuration(rawTimeframe, "PT1H") };
     }
 
-    private static string CompileSelectionBlock(
-        object? block,
-        SigmaLogSourceMapping mapping,
-        SigmaMappingProfile profile,
-        List<string> warnings)
+    private static string CompileSelectionBlock(object? block, SigmaLogSourceMapping mapping, SigmaMappingProfile profile)
     {
         if (block is null) return "true";
-
         if (block is List<object?> list)
         {
             if (list.Count == 0) return "true";
-            var items = new List<string>();
-            foreach (var item in list)
-            {
-                if (item is Dictionary<string, object?> dict)
-                {
-                    items.Add(CompileFieldDict(dict, mapping, profile, warnings));
-                }
-                else
-                {
-                    items.Add($"* has {QuoteKql(item?.ToString() ?? string.Empty)}");
-                }
-            }
-
-            return items.Count == 1 ? items[0] : "(" + string.Join(" or ", items) + ")";
+            if (list.Count == 1) return list[0] is Dictionary<string, object?> d0 ? CompileFieldDict(d0, mapping, profile) : $"* has {QuoteKql(list[0]?.ToString() ?? "")}";
+            var sb = new StringBuilder(64).Append('(');
+            for (var i = 0; i < list.Count; i++) { if (i > 0) sb.Append(" or "); sb.Append(list[i] is Dictionary<string, object?> d ? CompileFieldDict(d, mapping, profile) : $"* has {QuoteKql(list[i]?.ToString() ?? "")}"); }
+            return sb.Append(')').ToString();
         }
-
-        if (block is Dictionary<string, object?> map)
-        {
-            return CompileFieldDict(map, mapping, profile, warnings);
-        }
-
-        return $"* has {QuoteKql(block.ToString() ?? string.Empty)}";
+        return block is Dictionary<string, object?> map ? CompileFieldDict(map, mapping, profile) : $"* has {QuoteKql(block.ToString() ?? "")}";
     }
 
-    private static string CompileFieldDict(
-        Dictionary<string, object?> dict,
-        SigmaLogSourceMapping mapping,
-        SigmaMappingProfile profile,
-        List<string> warnings)
+    private static string CompileFieldDict(Dictionary<string, object?> dict, SigmaLogSourceMapping mapping, SigmaMappingProfile profile)
     {
-        var clauses = new List<string>();
-
-        foreach (var kvp in dict)
-        {
-            var parts = kvp.Key.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var rawField = parts[0];
-            var rawModifiers = parts.Skip(1).Select(m => m.ToLowerInvariant()).ToList();
-
-            // Fail closed on unknown Sigma modifiers (e.g. expand, fieldref, wide) so detection semantics are never silently dropped
-            foreach (var mod in rawModifiers)
-            {
-                if (!SupportedModifiers.Contains(mod))
-                {
-                    throw new InvalidOperationException(
-                        $"Unsupported Sigma modifier '|{mod}' on field '{rawField}'. Supported modifiers: {string.Join(", ", SupportedModifiers.OrderBy(x => x))}.");
-                }
-            }
-
-            var modifiers = rawModifiers.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var column = SanitizeKqlIdentifier(profile.MapField(mapping, rawField));
-
-            clauses.Add(CompileFieldPredicate(column, modifiers, kvp.Value, warnings));
-        }
-
-        return clauses.Count == 1 ? clauses[0] : "(" + string.Join(" and ", clauses) + ")";
+        if (dict.Count == 1) foreach (var (k, v) in dict) return CompileKeyedPredicate(k, v, mapping, profile);
+        var sb = new StringBuilder(128).Append('('); var first = true;
+        foreach (var (k, v) in dict) { if (!first) sb.Append(" and "); first = false; sb.Append(CompileKeyedPredicate(k, v, mapping, profile)); }
+        return sb.Append(')').ToString();
     }
 
-    private static string CompileFieldPredicate(
-        string column,
-        HashSet<string> modifiers,
-        object? value,
-        List<string> warnings)
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static (string Col, Mod Mods) ParseKeyAndMods(ReadOnlySpan<char> key, SigmaLogSourceMapping mapping, SigmaMappingProfile profile)
     {
-        if (modifiers.Contains("exists"))
+        var pipe = key.IndexOf('|'); ReadOnlySpan<char> rawField; Mod mods = Mod.None;
+        if (pipe < 0) rawField = key.Trim();
+        else
         {
-            var shouldExist = value is bool b ? b : !string.Equals(value?.ToString(), "false", StringComparison.OrdinalIgnoreCase);
-            return shouldExist ? $"isnotempty({column})" : $"isempty({column})";
-        }
-
-        if (value is null)
-        {
-            return $"isempty({column})";
-        }
-
-        var values = value is List<object?> list ? list : [value];
-        var requireAll = modifiers.Contains("all");
-        var cased = modifiers.Contains("cased");
-
-        // Expand windash modifier with pySigma semantics: leading dash/slash only + Unicode en/em/horizontal dashes
-        var expandedValues = new List<object?>();
-        foreach (var v in values)
-        {
-            if (modifiers.Contains("windash") && v is string s)
+            rawField = key[..pipe].Trim();
+            var rest = key[(pipe + 1)..];
+            while (!rest.IsEmpty)
             {
-                expandedValues.AddRange(ExpandWindash(s));
-            }
-            else
-            {
-                expandedValues.Add(v);
+                var next = rest.IndexOf('|'); var seg = (next < 0 ? rest : rest[..next]).Trim(); rest = next < 0 ? default : rest[(next + 1)..];
+                if (seg.IsEmpty) continue;
+                var m = ParseMod(seg);
+                if (m == Mod.None) throw new InvalidOperationException($"Unsupported Sigma modifier '|{seg}' on field '{rawField}'. Supported modifiers: all, base64, base64offset, cased, cidr, contains, endswith, exists, gt, gte, lt, lte, re, startswith, windash.");
+                mods |= m;
             }
         }
-
-        // Expand base64 / base64offset with exact pySigma 3-offset trimmed encoding
-        if (modifiers.Contains("base64offset"))
-        {
-            var b64List = new List<object?>();
-            foreach (var v in expandedValues)
-            {
-                var str = v?.ToString() ?? string.Empty;
-                foreach (var variant in EncodeBase64Offsets(str))
-                {
-                    b64List.Add(variant);
-                }
-            }
-            expandedValues = b64List;
-            modifiers.Add("contains");
-        }
-        else if (modifiers.Contains("base64"))
-        {
-            var b64List = new List<object?>();
-            foreach (var v in expandedValues)
-            {
-                var str = v?.ToString() ?? string.Empty;
-                b64List.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(str)));
-            }
-            expandedValues = b64List;
-            modifiers.Add("contains");
-        }
-
-        // Fast-path clean KQL `in~` when simple exact string equality list without wildcards/modifiers
-        var hasSpecialMod = modifiers.Any(m => m is "contains" or "startswith" or "endswith" or "re" or "cidr" or "gt" or "gte" or "lt" or "lte");
-        if (!requireAll && !hasSpecialMod && expandedValues.Count > 1 &&
-            expandedValues.All(v => v is not null && !ContainsUnescapedWildcard(v.ToString()!)))
-        {
-            var op = cased ? "in" : "in~";
-            if (expandedValues.All(IsNumericValue))
-            {
-                return $"{column} in ({string.Join(", ", expandedValues.Select(v => v!.ToString()))})";
-            }
-
-            return $"{column} {op} ({string.Join(", ", expandedValues.Select(v => QuoteKql(UnescapeWildcards(v!.ToString()!))))})";
-        }
-
-        var predicates = expandedValues
-            .Select(v => CompileSingleValue(column, modifiers, v, cased, warnings))
-            .Distinct()
-            .ToList();
-
-        if (predicates.Count == 1) return predicates[0];
-        var joiner = requireAll ? " and " : " or ";
-        return "(" + string.Join(joiner, predicates) + ")";
+        return (SanitizeKqlIdentifier(profile.MapFieldSpan(mapping, rawField)), mods);
     }
 
-    /// <summary>
-    /// pySigma windash expansion: replaces leading flag switches (- or / at start of string or after whitespace)
-    /// with -, /, en-dash (–), em-dash (—), and horizontal bar (―), leaving mid-word hyphens untouched.
-    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string CompileKeyedStringList(ReadOnlySpan<char> key, List<string> values, SigmaLogSourceMapping mapping, SigmaMappingProfile profile)
+    {
+        var (col, mods) = ParseKeyAndMods(key, mapping, profile);
+        return (mods & Mod.Exists) != 0 ? (!values[0].Equals("false", StringComparison.OrdinalIgnoreCase) ? $"isnotempty({col})" : $"isempty({col})") : CompileKeyedStringListCore(col, mods, values);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string CompileKeyedStringListCore(string col, Mod mods, List<string> values)
+    {
+        var requireAll = (mods & Mod.All) != 0; var cased = (mods & Mod.Cased) != 0;
+        var useWindash = (mods & Mod.Windash) != 0; var useB64Off = (mods & Mod.Base64Offset) != 0; var useB64 = !useB64Off && (mods & Mod.Base64) != 0;
+        if ((useB64Off || useB64) && (mods & (Mod.StartsWith | Mod.EndsWith)) == 0) mods |= Mod.Contains;
+
+        if (!useWindash && !useB64 && !useB64Off)
+        {
+            if (values.Count == 1) return CompileSingleValue(col, mods, values[0], cased);
+            if (!requireAll && (mods & Mod.Special) == 0)
+            {
+                bool allPlain = true, allNum = true;
+                for (var i = 0; i < values.Count; i++) { if (ContainsUnescapedWildcard(values[i])) { allPlain = false; break; } if (allNum && !IsNumericValue(values[i])) allNum = false; }
+                if (allPlain)
+                {
+                    var sb = new StringBuilder(64).Append(col).Append(allNum ? " in (" : cased ? " in (" : " in~ (");
+                    for (var i = 0; i < values.Count; i++) { if (i > 0) sb.Append(", "); if (allNum) sb.Append(values[i]); else AppendQuoteKql(sb, UnescapeWildcards(values[i])); }
+                    return sb.Append(')').ToString();
+                }
+            }
+            // Zero-intermediate-list fast-path for string matchers (contains/startswith/endswith)
+            if ((mods & (Mod.Re | Mod.Cidr | Mod.Gt | Mod.Gte | Mod.Lt | Mod.Lte)) == 0 && (mods & (Mod.StartsWith | Mod.EndsWith | Mod.Contains)) != 0)
+            {
+                var op = (mods & Mod.StartsWith) != 0 ? (cased ? " startswith_cs " : " startswith ")
+                    : (mods & Mod.EndsWith) != 0 ? (cased ? " endswith_cs " : " endswith ")
+                    : (cased ? " contains_cs " : " contains ");
+                var sep = requireAll ? " and " : " or ";
+                var sb = new StringBuilder(values.Count * (col.Length + 24) + 8).Append('(');
+                var written = 0;
+                for (var i = 0; i < values.Count; i++)
+                {
+                    var dup = false;
+                    for (var j = 0; j < i; j++) if (string.Equals(values[j], values[i], StringComparison.Ordinal)) { dup = true; break; }
+                    if (dup) continue;
+                    if (written++ > 0) sb.Append(sep);
+                    sb.Append(col).Append(op);
+                    AppendQuoteKql(sb, UnescapeWildcards(values[i]));
+                }
+                return written == 1 ? sb.ToString(1, sb.Length - 1) : sb.Append(')').ToString();
+            }
+            return JoinUniqueStrings(col, mods, values, requireAll ? " and " : " or ", cased);
+        }
+        return CompileExpandedGroups(col, mods, values, requireAll, cased, useWindash, useB64, useB64Off);
+    }
+
+    private static string CompileKeyedPredicate(string key, object? val, SigmaLogSourceMapping mapping, SigmaMappingProfile profile)
+    {
+        var (col, mods) = ParseKeyAndMods(key, mapping, profile);
+        if ((mods & Mod.Exists) != 0) return (val is bool b ? b : !string.Equals(val?.ToString(), "false", StringComparison.OrdinalIgnoreCase)) ? $"isnotempty({col})" : $"isempty({col})";
+        if (val is null) return $"isempty({col})";
+        var list = val as List<object?>;
+        var useWindash = (mods & Mod.Windash) != 0; var useB64Off = (mods & Mod.Base64Offset) != 0; var useB64 = !useB64Off && (mods & Mod.Base64) != 0;
+        if (!useWindash && !useB64 && !useB64Off && list is not null && list.Any(x => x is null))
+        {
+            var cased = (mods & Mod.Cased) != 0; var requireAll = (mods & Mod.All) != 0;
+            var preds = new List<string>(list.Count);
+            for (var i = 0; i < list.Count; i++) { var p = CompileSingleValue(col, mods, list[i], cased); if (!preds.Contains(p, StringComparer.Ordinal)) preds.Add(p); }
+            return preds.Count == 1 ? preds[0] : "(" + string.Join(requireAll ? " and " : " or ", preds) + ")";
+        }
+        var strList = new List<string>(list?.Count ?? 1);
+        if (list is not null) { for (var i = 0; i < list.Count; i++) strList.Add(list[i]?.ToString() ?? ""); } else strList.Add(val.ToString() ?? "");
+        return CompileKeyedStringListCore(col, mods, strList);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private static string CompileExpandedGroups(string col, Mod mods, List<string> values, bool requireAll, bool cased, bool useWindash, bool useB64, bool useB64Off)
+    {
+        // Fast path: pure windash without base64/all/special -> emit `col in~ (...)` directly into a single StringBuilder
+        if (useWindash && !useB64 && !useB64Off && !requireAll && (mods & Mod.Special) == 0)
+        {
+            var plain = true;
+            for (var i = 0; i < values.Count; i++) if (ContainsUnescapedWildcard(values[i])) { plain = false; break; }
+            if (plain)
+            {
+                var sb = new StringBuilder(values.Count * 48 + col.Length + 12).Append(col).Append(cased ? " in (" : " in~ (");
+                var written = 0;
+                for (var i = 0; i < values.Count; i++)
+                {
+                    var v = UnescapeWildcards(values[i]);
+                    var s = v.AsSpan();
+                    int p0 = -1, n = 0;
+                    for (var j = 0; j + 1 < s.Length; j++)
+                        if ((s[j] is '-' or '/' or '\u2013' or '\u2014' or '\u2015') && (j == 0 || char.IsWhiteSpace(s[j - 1])) && (char.IsAsciiLetterOrDigit(s[j + 1]) || s[j + 1] == '?'))
+                        { if (n == 0) p0 = j; n++; }
+                    if (n == 0) { if (written++ > 0) sb.Append(", "); AppendQuoteKql(sb, v); continue; }
+                    for (var si = 0; si < WindashSwitches.Length; si++)
+                    {
+                        if (written++ > 0) sb.Append(", ");
+                        var sw = WindashSwitches[si];
+                        if (n == 1 && s.IndexOfAny(KqlQuoteSpecials) < 0)
+                        {
+                            sb.Append('\'').Append(s[..p0]).Append(sw).Append(s[(p0 + 1)..]).Append('\'');
+                        }
+                        else AppendQuoteKql(sb, ExpandWindash(v)[si]);
+                    }
+                }
+                if (written > 1) return sb.Append(')').ToString();
+            }
+        }
+        var groups = new List<List<string>>(values.Count);
+        for (var i = 0; i < values.Count; i++)
+        {
+            var variants = useWindash ? ExpandWindash(values[i]) : [values[i]];
+            if (useB64Off) { var exp = new List<string>(variants.Count * 3); foreach (var v in variants) foreach (var o in EncodeBase64Offsets(v)) if (!exp.Contains(o, StringComparer.Ordinal)) exp.Add(o); variants = exp; }
+            else if (useB64) { var exp = new List<string>(variants.Count); foreach (var v in variants) { var b = Convert.ToBase64String(Encoding.UTF8.GetBytes(v)); if (!exp.Contains(b, StringComparer.Ordinal)) exp.Add(b); } variants = exp; }
+            groups.Add(variants);
+        }
+        if (!requireAll)
+        {
+            var flat = new List<string>(groups.Count * 5);
+            foreach (var g in groups) flat.AddRange(g);
+            if ((mods & Mod.Special) == 0 && flat.Count > 1 && flat.All(v => !ContainsUnescapedWildcard(v)))
+            {
+                var sb = new StringBuilder(64).Append(col).Append(cased ? " in (" : " in~ (");
+                for (var i = 0; i < flat.Count; i++) { if (i > 0) sb.Append(", "); sb.Append(QuoteKql(UnescapeWildcards(flat[i]))); }
+                return sb.Append(')').ToString();
+            }
+            return JoinUniqueStrings(col, mods, flat, " or ", cased);
+        }
+        if (groups.Count == 1) return JoinUniqueStrings(col, mods, groups[0], " or ", cased);
+        var outer = new StringBuilder(128).Append('(');
+        for (var i = 0; i < groups.Count; i++) { if (i > 0) outer.Append(" and "); outer.Append(JoinUniqueStrings(col, mods, groups[i], " or ", cased)); }
+        return outer.Append(')').ToString();
+    }
+
+    private static string JoinUniqueStrings(string col, Mod mods, List<string> items, string sep, bool cased)
+    {
+        var preds = new List<string>(items.Count);
+        for (var i = 0; i < items.Count; i++) { var p = CompileSingleValue(col, mods, items[i], cased); if (!preds.Contains(p, StringComparer.Ordinal)) preds.Add(p); }
+        return preds.Count == 1 ? preds[0] : "(" + string.Join(sep, preds) + ")";
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static Mod ParseMod(ReadOnlySpan<char> s) =>
+        s.Equals("contains", StringComparison.OrdinalIgnoreCase) ? Mod.Contains : s.Equals("startswith", StringComparison.OrdinalIgnoreCase) ? Mod.StartsWith :
+        s.Equals("endswith", StringComparison.OrdinalIgnoreCase) ? Mod.EndsWith : s.Equals("all", StringComparison.OrdinalIgnoreCase) ? Mod.All :
+        s.Equals("re", StringComparison.OrdinalIgnoreCase) ? Mod.Re : s.Equals("cidr", StringComparison.OrdinalIgnoreCase) ? Mod.Cidr :
+        s.Equals("windash", StringComparison.OrdinalIgnoreCase) ? Mod.Windash : s.Equals("base64", StringComparison.OrdinalIgnoreCase) ? Mod.Base64 :
+        s.Equals("base64offset", StringComparison.OrdinalIgnoreCase) ? Mod.Base64Offset : s.Equals("exists", StringComparison.OrdinalIgnoreCase) ? Mod.Exists :
+        s.Equals("cased", StringComparison.OrdinalIgnoreCase) ? Mod.Cased : s.Equals("gt", StringComparison.OrdinalIgnoreCase) ? Mod.Gt :
+        s.Equals("gte", StringComparison.OrdinalIgnoreCase) ? Mod.Gte : s.Equals("lt", StringComparison.OrdinalIgnoreCase) ? Mod.Lt :
+        s.Equals("lte", StringComparison.OrdinalIgnoreCase) ? Mod.Lte : Mod.None;
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static List<string> ExpandWindash(string value)
     {
-        if (!WindashFlagRegex().IsMatch(value))
+        var s = value.AsSpan();
+        int p0 = -1, n = 0;
+        for (var i = 0; i + 1 < s.Length; i++)
+            if ((s[i] is '-' or '/' or '\u2013' or '\u2014' or '\u2015') && (i == 0 || char.IsWhiteSpace(s[i - 1])) && (char.IsAsciiLetterOrDigit(s[i + 1]) || s[i + 1] == '?'))
+            { if (n == 0) p0 = i; n++; }
+        if (n == 0) return [value];
+        var variants = new List<string>(5);
+        foreach (var sw in WindashSwitches)
         {
-            return [value];
-        }
-
-        string[] switches = ["-", "/", "\u2013", "\u2014", "\u2015"];
-        var variants = new List<string>();
-        foreach (var sw in switches)
-        {
-            var replaced = WindashFlagRegex().Replace(value, m => m.Groups["pre"].Value + sw + m.Groups["flag"].Value);
-            if (!variants.Contains(replaced, StringComparer.Ordinal))
-            {
-                variants.Add(replaced);
-            }
+            variants.Add(n == 1
+                ? string.Create(value.Length, (value, p0, sw), static (dst, st) => { st.value.AsSpan().CopyTo(dst); dst[st.p0] = st.sw; })
+                : string.Create(value.Length, (value, sw), static (dst, st) =>
+                {
+                    var src = st.value.AsSpan(); src.CopyTo(dst);
+                    for (var i = 0; i + 1 < src.Length; i++)
+                        if ((src[i] is '-' or '/' or '\u2013' or '\u2014' or '\u2015') && (i == 0 || char.IsWhiteSpace(src[i - 1])) && (char.IsAsciiLetterOrDigit(src[i + 1]) || src[i + 1] == '?')) dst[i] = st.sw;
+                }));
         }
         return variants;
     }
 
-    /// <summary>
-    /// pySigma base64offset algorithm: produces the 3 byte-alignment base64 substrings with partial boundary chars trimmed.
-    /// </summary>
     public static List<string> EncodeBase64Offsets(string value)
     {
         var raw = Encoding.UTF8.GetBytes(value);
         if (raw.Length == 0) return [string.Empty];
-
         var results = new List<string>(3);
         for (var offset = 0; offset < 3; offset++)
         {
-            var padded = new byte[offset + raw.Length];
-            Array.Copy(raw, 0, padded, offset, raw.Length);
+            var padded = new byte[offset + raw.Length]; Buffer.BlockCopy(raw, 0, padded, offset, raw.Length);
             var b64 = Convert.ToBase64String(padded);
-
-            var startIdx = offset switch
-            {
-                0 => 0,
-                1 => 2,
-                _ => 3
-            };
-
-            var rem = padded.Length % 3;
-            var trimEnd = rem switch
-            {
-                1 => 3,
-                2 => 2,
-                _ => 0
-            };
-
-            var len = b64.Length - startIdx - trimEnd;
-            if (len > 0)
-            {
-                results.Add(b64.Substring(startIdx, len));
-            }
+            var start = offset == 0 ? 0 : offset == 1 ? 2 : 3;
+            var len = b64.Length - start - ((padded.Length % 3) switch { 1 => 3, 2 => 2, _ => 0 });
+            if (len > 0) { var sub = b64.Substring(start, len); if (!results.Contains(sub, StringComparer.Ordinal)) results.Add(sub); }
         }
-
-        return results.Distinct(StringComparer.Ordinal).ToList();
+        return results;
     }
 
-    private static string CompileSingleValue(
-        string column,
-        HashSet<string> modifiers,
-        object? rawValue,
-        bool cased,
-        List<string> warnings)
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string CompileSingleValue(string col, Mod mods, object? rawValue, bool cased)
     {
-        if (rawValue is null)
-        {
-            return $"isempty({column})";
-        }
+        if (rawValue is null) return $"isempty({col})";
+        var s = rawValue as string ?? rawValue.ToString() ?? string.Empty;
+        if ((mods & Mod.Re) != 0) return $"{col} matches regex {QuoteKql(s)}";
+        if ((mods & Mod.Cidr) != 0) return $"{(s.Contains(':') ? "ipv6_is_in_range" : "ipv4_is_in_range")}({col}, {QuoteKql(s)})";
+        if ((mods & Mod.Gt) != 0) return $"{col} > {ParseNumericOperand(s, col)}";
+        if ((mods & Mod.Gte) != 0) return $"{col} >= {ParseNumericOperand(s, col)}";
+        if ((mods & Mod.Lt) != 0) return $"{col} < {ParseNumericOperand(s, col)}";
+        if ((mods & Mod.Lte) != 0) return $"{col} <= {ParseNumericOperand(s, col)}";
+        if ((mods & Mod.StartsWith) != 0) return $"{col} {(cased ? "startswith_cs" : "startswith")} {QuoteKql(UnescapeWildcards(s))}";
+        if ((mods & Mod.EndsWith) != 0) return $"{col} {(cased ? "endswith_cs" : "endswith")} {QuoteKql(UnescapeWildcards(s))}";
+        if ((mods & Mod.Contains) != 0) return $"{col} {(cased ? "contains_cs" : "contains")} {QuoteKql(UnescapeWildcards(s))}";
+        if (IsNumericValue(rawValue)) return $"{col} == {s}";
 
-        var s = rawValue.ToString() ?? string.Empty;
-
-        if (modifiers.Contains("re"))
-        {
-            return $"{column} matches regex {QuoteKql(s)}";
-        }
-
-        if (modifiers.Contains("cidr"))
-        {
-            var fn = s.Contains(':') ? "ipv6_is_in_range" : "ipv4_is_in_range";
-            return $"{fn}({column}, {QuoteKql(s)})";
-        }
-
-        if (modifiers.Contains("gt")) return $"{column} > {ParseNumericOperand(s, column)}";
-        if (modifiers.Contains("gte")) return $"{column} >= {ParseNumericOperand(s, column)}";
-        if (modifiers.Contains("lt")) return $"{column} < {ParseNumericOperand(s, column)}";
-        if (modifiers.Contains("lte")) return $"{column} <= {ParseNumericOperand(s, column)}";
-
-        if (modifiers.Contains("contains"))
-        {
-            return $"{column} {(cased ? "contains_cs" : "contains")} {QuoteKql(UnescapeWildcards(s))}";
-        }
-
-        if (modifiers.Contains("startswith"))
-        {
-            return $"{column} {(cased ? "startswith_cs" : "startswith")} {QuoteKql(UnescapeWildcards(s))}";
-        }
-
-        if (modifiers.Contains("endswith"))
-        {
-            return $"{column} {(cased ? "endswith_cs" : "endswith")} {QuoteKql(UnescapeWildcards(s))}";
-        }
-
-        if (IsNumericValue(rawValue))
-        {
-            return $"{column} == {s}";
-        }
-
-        // Wildcard translation respecting escaped \* and \?
         if (ContainsUnescapedWildcard(s))
         {
-            var startsWild = s.StartsWith('*');
-            var endsWild = s.EndsWith('*') && !IsEscapedAt(s, s.Length - 1);
-            var innerStart = startsWild ? 1 : 0;
-            var innerEnd = endsWild ? s.Length - 1 : s.Length;
-            var middle = innerEnd > innerStart ? s[innerStart..innerEnd] : string.Empty;
-
-            if (!ContainsUnescapedWildcard(middle) && !string.IsNullOrEmpty(middle))
+            var startsWild = s.StartsWith('*'); var endsWild = s.EndsWith('*') && !IsEscapedAt(s, s.Length - 1);
+            var middle = (endsWild ? s.Length - 1 : s.Length) > (startsWild ? 1 : 0) ? s[(startsWild ? 1 : 0)..(endsWild ? ^1 : ^0)] : string.Empty;
+            if (!ContainsUnescapedWildcard(middle) && middle.Length > 0)
             {
-                var literal = UnescapeWildcards(middle);
-                if (startsWild && endsWild)
-                    return $"{column} {(cased ? "contains_cs" : "contains")} {QuoteKql(literal)}";
-                if (startsWild)
-                    return $"{column} {(cased ? "endswith_cs" : "endswith")} {QuoteKql(literal)}";
-                if (endsWild)
-                    return $"{column} {(cased ? "startswith_cs" : "startswith")} {QuoteKql(literal)}";
+                var lit = UnescapeWildcards(middle);
+                if (startsWild && endsWild) return $"{col} {(cased ? "contains_cs" : "contains")} {QuoteKql(lit)}";
+                if (startsWild) return $"{col} {(cased ? "endswith_cs" : "endswith")} {QuoteKql(lit)}";
+                if (endsWild) return $"{col} {(cased ? "startswith_cs" : "startswith")} {QuoteKql(lit)}";
             }
-
-            var regex = WildcardToRegex(s, cased);
-            return $"{column} matches regex {QuoteKql(regex)}";
+            return $"{col} matches regex {QuoteKql(WildcardToRegex(s, cased))}";
         }
-
-        return $"{column} {(cased ? "==" : "=~")} {QuoteKql(UnescapeWildcards(s))}";
+        return $"{col} {(cased ? "==" : "=~")} {QuoteKql(UnescapeWildcards(s))}";
     }
 
-    private static bool IsEscapedAt(string s, int index)
-    {
-        var backslashes = 0;
-        for (var i = index - 1; i >= 0 && s[i] == '\\'; i--)
-        {
-            backslashes++;
-        }
-        return backslashes % 2 == 1;
-    }
+    private static bool IsEscapedAt(string s, int index) { var bs = 0; for (var i = index - 1; i >= 0 && s[i] == '\\'; i--) bs++; return (bs & 1) == 1; }
+    public static bool ContainsUnescapedWildcard(string s) { if (s.AsSpan().IndexOfAny('*', '?') < 0) return false; for (var i = 0; i < s.Length; i++) { if (s[i] == '\\' && i + 1 < s.Length && s[i + 1] is '\\' or '*' or '?') { i++; continue; } if (s[i] is '*' or '?') return true; } return false; }
 
-    public static bool ContainsUnescapedWildcard(string s)
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static string UnescapeWildcards(string s)
     {
-        for (var i = 0; i < s.Length; i++)
-        {
-            if (s[i] == '\\' && i + 1 < s.Length && (s[i + 1] == '*' || s[i + 1] == '?'))
-            {
-                i++;
-                continue;
-            }
-            if (s[i] == '*' || s[i] == '?') return true;
-        }
-        return false;
-    }
-
-    public static string UnescapeWildcards(string s) =>
-        s.Replace("\\*", "*").Replace("\\?", "?");
-
-    private static string WildcardToRegex(string s, bool cased)
-    {
-        var sb = new StringBuilder();
-        if (!cased) sb.Append("(?i)");
-        sb.Append('^');
-        for (var i = 0; i < s.Length; i++)
-        {
-            if (s[i] == '\\' && i + 1 < s.Length && (s[i + 1] == '*' || s[i + 1] == '?'))
-            {
-                sb.Append(Regex.Escape(s[i + 1].ToString()));
-                i++;
-            }
-            else if (s[i] == '*')
-            {
-                sb.Append(".*");
-            }
-            else if (s[i] == '?')
-            {
-                sb.Append('.');
-            }
-            else
-            {
-                sb.Append(Regex.Escape(s[i].ToString()));
-            }
-        }
-        sb.Append('$');
+        var first = s.IndexOf('\\');
+        if (first < 0) return s;
+        var hasEsc = false;
+        for (var i = first; i + 1 < s.Length; i++) if (s[i] == '\\' && s[i + 1] is '*' or '?' or '\\') { hasEsc = true; break; }
+        if (!hasEsc) return s;
+        var sb = new StringBuilder(s.Length);
+        for (var i = 0; i < s.Length; i++) if (s[i] == '\\' && i + 1 < s.Length && s[i + 1] is '*' or '?' or '\\') sb.Append(s[++i]); else sb.Append(s[i]);
         return sb.ToString();
     }
 
-    private static (List<string> Tactics, List<string> Techniques, List<string> SubTechniques) ParseMitreTags(List<string> tags)
+    private static string WildcardToRegex(string s, bool cased)
     {
-        var tactics = new List<string>();
-        var techniques = new List<string>();
-        var subTechniques = new List<string>();
-
-        foreach (var rawTag in tags)
+        var sb = new StringBuilder(s.Length + 8); if (!cased) sb.Append("(?i)"); sb.Append('^');
+        for (var i = 0; i < s.Length; i++)
         {
-            var tag = rawTag.Trim();
-            if (!tag.StartsWith("attack.", StringComparison.OrdinalIgnoreCase)) continue;
-            var suffix = tag["attack.".Length..];
-
-            if (MitreSubTechRegex().IsMatch(suffix))
-            {
-                var upper = suffix.ToUpperInvariant();
-                subTechniques.Add(upper);
-                var parent = upper.Split('.')[0];
-                if (!techniques.Contains(parent, StringComparer.OrdinalIgnoreCase))
-                {
-                    techniques.Add(parent);
-                }
-            }
-            else if (MitreTechRegex().IsMatch(suffix))
-            {
-                techniques.Add(suffix.ToUpperInvariant());
-            }
-            else if (MitreTacticMap.TryGetValue(suffix, out var sentinelTactic))
-            {
-                tactics.Add(sentinelTactic);
-            }
+            var c = s[i];
+            if (c == '\\' && i + 1 < s.Length && s[i + 1] is '*' or '?' or '\\') AppendRegexLit(sb, s[++i]);
+            else if (c == '*') sb.Append(".*"); else if (c == '?') sb.Append('.'); else AppendRegexLit(sb, c);
         }
-
-        return (
-            tactics.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-            techniques.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-            subTechniques.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+        return sb.Append('$').ToString();
     }
 
-    private static string BuildDescription(string description, string? author, string? status, List<string> references)
+    private static void AppendRegexLit(StringBuilder sb, char c) { if (c is '.' or '^' or '$' or '*' or '+' or '?' or '(' or ')' or '[' or ']' or '{' or '}' or '\\' or '|') sb.Append('\\'); sb.Append(c); }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void AddMitreTag(ReadOnlySpan<char> tag, List<string> tactics, List<string> techs, List<string> subs)
     {
-        var sb = new StringBuilder();
-        sb.Append(string.IsNullOrWhiteSpace(description) ? "Imported Sigma detection rule." : description.Trim());
-        if (!string.IsNullOrWhiteSpace(author))
-            sb.Append($" | Author: {author}");
-        if (!string.IsNullOrWhiteSpace(status))
-            sb.Append($" | Status: {status}");
-        if (references.Count > 0)
-            sb.Append($" | Ref: {references[0]}");
-
-        var text = sb.ToString();
-        return text.Length <= 5000 ? text : text[..4997] + "...";
-    }
-
-    private static bool IsNumericValue(object? val) =>
-        val is int or long or short or byte or double or float or decimal
-        || (val is string s && long.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _));
-
-    private static string ParseNumericOperand(string raw, string column)
-    {
-        if (decimal.TryParse(raw.Trim(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var num))
+        if (!tag.StartsWith("attack.", StringComparison.OrdinalIgnoreCase)) return;
+        var suf = tag[7..];
+        if (suf.Length == 9 && (suf[0] is 't' or 'T') && suf[5] == '.' && Is4Digits(suf[1..5]) && Is3Digits(suf[6..9]))
         {
-            return num.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var u = suf.ToString().ToUpperInvariant(); if (!subs.Contains(u, StringComparer.OrdinalIgnoreCase)) subs.Add(u);
+            var p = u[..5]; if (!techs.Contains(p, StringComparer.OrdinalIgnoreCase)) techs.Add(p);
         }
-
-        throw new InvalidOperationException($"Sigma numeric comparison on '{column}' received non-numeric value '{raw}'.");
-    }
-
-    private static string SanitizeKqlIdentifier(string identifier)
-    {
-        if (SafeKqlIdentRegex().IsMatch(identifier))
+        else if (suf.Length == 5 && (suf[0] is 't' or 'T') && Is4Digits(suf[1..5])) { var u = suf.ToString().ToUpperInvariant(); if (!techs.Contains(u, StringComparer.OrdinalIgnoreCase)) techs.Add(u); }
+        else
         {
-            return identifier;
+            if (suf.IndexOfAny('_', '-') < 0)
+            {
+                if (NormalizedTacticsSpan.TryGetValue(suf, out var st) && !tactics.Contains(st, StringComparer.OrdinalIgnoreCase)) tactics.Add(st);
+            }
+            else if (NormalizedTactics.TryGetValue(suf.ToString().Replace("_", "").Replace("-", ""), out var st) && !tactics.Contains(st, StringComparer.OrdinalIgnoreCase)) tactics.Add(st);
         }
-
-        return $"['{identifier.Replace("'", "\\'")}']";
     }
 
+    private static (List<string> Tactics, List<string> Techniques, List<string> SubTechniques) ParseMitreTags(Dictionary<string, object?> doc)
+    {
+        var tactics = new List<string>(2); var techs = new List<string>(2); var subs = new List<string>(2);
+        if (!doc.TryGetValue("tags", out var rawTags) || rawTags is null) return (tactics, techs, subs);
+        var items = rawTags as List<object?>; var count = items?.Count ?? 1;
+        for (var i = 0; i < count; i++) if ((items is not null ? items[i] : rawTags)?.ToString() is { Length: > 0 } raw) AddMitreTag(raw.AsSpan().Trim(), tactics, techs, subs);
+        return (tactics, techs, subs);
+    }
+
+    private static bool Is4Digits(ReadOnlySpan<char> s) => char.IsAsciiDigit(s[0]) && char.IsAsciiDigit(s[1]) && char.IsAsciiDigit(s[2]) && char.IsAsciiDigit(s[3]);
+    private static bool Is3Digits(ReadOnlySpan<char> s) => char.IsAsciiDigit(s[0]) && char.IsAsciiDigit(s[1]) && char.IsAsciiDigit(s[2]);
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string BuildDescription(string desc, string? author, string? status, string? firstRef)
+    {
+        var baseDesc = string.IsNullOrWhiteSpace(desc) ? "Imported Sigma detection rule." : desc.Trim();
+        var hasA = !string.IsNullOrWhiteSpace(author); var hasS = !string.IsNullOrWhiteSpace(status); var hasR = !string.IsNullOrWhiteSpace(firstRef);
+        if (!hasA && !hasS && !hasR) return baseDesc.Length <= 5000 ? baseDesc : baseDesc[..4997] + "...";
+        if (!hasA && hasS && !hasR) { var r = string.Concat(baseDesc, " | Status: ", status); return r.Length <= 5000 ? r : r[..4997] + "..."; }
+        var sb = new StringBuilder(baseDesc);
+        if (hasA) sb.Append(" | Author: ").Append(author);
+        if (hasS) sb.Append(" | Status: ").Append(status);
+        if (hasR) sb.Append(" | Ref: ").Append(firstRef);
+        return sb.Length <= 5000 ? sb.ToString() : sb.ToString(0, 4997) + "...";
+    }
+
+    private static bool IsNumericValue(object? val) => val is int or long or short or byte or double or float or decimal || (val is string s && s.Length > 0 && (char.IsAsciiDigit(s[0]) || s[0] == '-') && long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out _));
+    private static string ParseNumericOperand(string raw, string col) => decimal.TryParse(raw.AsSpan().Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var n) ? n.ToString(CultureInfo.InvariantCulture) : throw new InvalidOperationException($"Sigma numeric comparison on '{col}' received non-numeric value '{raw}'.");
+    private static string StripLineBreaks(string s) => s.AsSpan().IndexOfAny('\r', '\n') < 0 ? s : s.Replace("\r", " ").Replace("\n", " ");
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static string SanitizeKqlIdentifier(string id)
+    {
+        if (id.Length > 0 && (char.IsAsciiLetter(id[0]) || id[0] == '_')) { var ok = true; for (var i = 1; i < id.Length; i++) if (!char.IsAsciiLetterOrDigit(id[i]) && id[i] != '_') { ok = false; break; } if (ok) return id; }
+        return $"['{id.Replace("\\", "\\\\").Replace("'", "\\'").Replace("\r", "").Replace("\n", "")}']";
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static string QuoteKql(string value)
     {
-        if (value.Contains('\\'))
-        {
-            return "@'" + value.Replace("'", "''") + "'";
-        }
-
-        return "'" + value.Replace("'", "\\'") + "'";
+        var s = value.AsSpan();
+        if (s.IndexOfAny('\n', '\r') >= 0) return "'" + value.Replace("\\", "\\\\").Replace("'", "\\'").Replace("\r", "\\r").Replace("\n", "\\n") + "'";
+        return s.Contains('\\') ? "@'" + (s.Contains('\'') ? value.Replace("'", "''") : value) + "'" : "'" + (s.Contains('\'') ? value.Replace("'", "\\'") : value) + "'";
     }
 
-    private static Dictionary<string, object?> NormalizeDictionary(Dictionary<object, object?> input)
+    private static readonly System.Buffers.SearchValues<char> KqlQuoteSpecials = System.Buffers.SearchValues.Create("\r\n\\'");
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void AppendQuoteKql(StringBuilder sb, string value)
     {
-        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var kvp in input)
-        {
-            var key = kvp.Key?.ToString() ?? string.Empty;
-            result[key] = NormalizeValue(kvp.Value);
-        }
-        return result;
+        var s = value.AsSpan();
+        if (s.IndexOfAny(KqlQuoteSpecials) < 0) { sb.Append('\'').Append(value).Append('\''); return; }
+        sb.Append(QuoteKql(value));
     }
 
-    private static object? NormalizeValue(object? val) =>
-        val switch
-        {
-            Dictionary<object, object?> d => NormalizeDictionary(d),
-            List<object> l => l.Select(NormalizeValue).ToList(),
-            IList<object?> l => l.Select(NormalizeValue).ToList(),
-            string s when int.TryParse(s, out _) => s,
-            _ => val
-        };
-
-    private static Dictionary<string, object?>? GetDict(Dictionary<string, object?>? dict, string key) =>
-        dict is not null && dict.TryGetValue(key, out var val) ? val as Dictionary<string, object?> : null;
-
-    private static string? GetString(Dictionary<string, object?>? dict, string key) =>
-        dict is not null && dict.TryGetValue(key, out var val) ? val?.ToString() : null;
-
-    private static List<string> GetStringList(Dictionary<string, object?>? dict, string key)
-    {
-        if (dict is null || !dict.TryGetValue(key, out var val) || val is null) return [];
-        if (val is List<object?> list)
-        {
-            return list.Where(x => x is not null).Select(x => x!.ToString()!).ToList();
-        }
-        return [val.ToString()!];
-    }
-
-    [GeneratedRegex(@"^t\d{4}$", RegexOptions.IgnoreCase)]
-    private static partial Regex MitreTechRegex();
-
-    [GeneratedRegex(@"^t\d{4}\.\d{3}$", RegexOptions.IgnoreCase)]
-    private static partial Regex MitreSubTechRegex();
-
-    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*$")]
-    private static partial Regex SafeKqlIdentRegex();
-
-    [GeneratedRegex(@"^(?<n>\d+)(?<u>[smhd])$", RegexOptions.IgnoreCase)]
-    private static partial Regex SigmaTimeframeRegex();
-
-    [GeneratedRegex(@"(?<pre>^|\s)[-/\u2013\u2014\u2015](?<flag>[A-Za-z0-9?])")]
-    private static partial Regex WindashFlagRegex();
+    private static Dictionary<string, object?>? GetDict(Dictionary<string, object?>? d, string k) => d is not null && d.TryGetValue(k, out var v) ? v as Dictionary<string, object?> : null;
+    private static string? GetStr(Dictionary<string, object?>? d, string k) => d is not null && d.TryGetValue(k, out var v) ? v?.ToString() : null;
 }

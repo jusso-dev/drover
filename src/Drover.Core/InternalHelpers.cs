@@ -1,0 +1,87 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using YamlDotNet.Serialization;
+using YamlDotNet.Serialization.NamingConventions;
+
+namespace Drover.Core;
+
+internal static class DroverInternal
+{
+    public static readonly JsonSerializerOptions JsonIndented = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
+    public static readonly JsonSerializerOptions JsonCaseInsensitive = new() { PropertyNameCaseInsensitive = true };
+    public static readonly JsonSerializerOptions JsonCamel = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    public static readonly JsonSerializerOptions JsonCamelIndented = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    public static readonly IDeserializer YamlRaw = new DeserializerBuilder().Build();
+    public static readonly IDeserializer YamlCamel = new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build();
+    public static readonly ISerializer YamlCamelSerializer = new SerializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull).Build();
+
+    private static readonly Dictionary<string, string> TlpToMarking = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["TLP:CLEAR"] = "marking-definition--94868c89-83c2-464b-929b-a1a8aa3c8487",
+        ["TLP:WHITE"] = "marking-definition--94868c89-83c2-464b-929b-a1a8aa3c8487",
+        ["TLP:GREEN"] = "marking-definition--bab4a63c-aed9-4cf5-a766-dfca5abac2bb",
+        ["TLP:AMBER"] = "marking-definition--55d920b0-5e8b-4f79-9ee9-91f868d9b421",
+        ["TLP:AMBER+STRICT"] = "marking-definition--939a9414-2ddd-4d32-a0cd-375ea402b003",
+        ["TLP:RED"] = "marking-definition--e828b379-4e03-4974-9ac4-e53a884c97c8"
+    };
+
+    private static readonly Dictionary<string, (string Level, int Rank)> MarkingToTlp = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["marking-definition--94868c89-83c2-464b-929b-a1a8aa3c8487"] = ("TLP:CLEAR", 0),
+        ["marking-definition--bab4a63c-aed9-4cf5-a766-dfca5abac2bb"] = ("TLP:GREEN", 1),
+        ["marking-definition--55d920b0-5e8b-4f79-9ee9-91f868d9b421"] = ("TLP:AMBER", 2),
+        ["marking-definition--939a9414-2ddd-4d32-a0cd-375ea402b003"] = ("TLP:AMBER+STRICT", 3),
+        ["marking-definition--e828b379-4e03-4974-9ac4-e53a884c97c8"] = ("TLP:RED", 4),
+        ["marking-definition--613f2e26-407d-48c7-9eca-b8e91df99dc9"] = ("TLP:CLEAR", 0),
+        ["marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da"] = ("TLP:GREEN", 1),
+        ["marking-definition--f88d31f6-486f-44da-b317-01333bde0b82"] = ("TLP:AMBER", 2),
+        ["marking-definition--5e57c739-391a-4eb3-b6be-7d15ca92d5ed"] = ("TLP:RED", 4)
+    };
+
+    public static string? ResolveTlpMarkingRef(string? tlp) =>
+        string.IsNullOrWhiteSpace(tlp) ? null : TlpToMarking.TryGetValue(tlp.Trim(), out var r) ? r : null;
+
+    public static string? ResolveTlpFromMarkings(IEnumerable<string> refs)
+    {
+        string? best = null; var bestRank = -1;
+        foreach (var r in refs) if (MarkingToTlp.TryGetValue(r.Trim(), out var hit) && hit.Rank > bestRank) (best, bestRank) = (hit.Level, hit.Rank);
+        return best;
+    }
+
+    public static bool IsSensitiveTlp(string? tlp) =>
+        string.IsNullOrWhiteSpace(tlp) || tlp.Equals("TLP:RED", StringComparison.OrdinalIgnoreCase) ||
+        tlp.Equals("TLP:AMBER", StringComparison.OrdinalIgnoreCase) || tlp.Equals("TLP:AMBER+STRICT", StringComparison.OrdinalIgnoreCase);
+
+    public static void EnsureParentDir(string path) { if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } d) Directory.CreateDirectory(d); }
+    public static JsonArray ToJsonArray(IEnumerable<string> items) { var a = new JsonArray(); foreach (var i in items) a.Add(i); return a; }
+    public static void SetIf(JsonObject o, string k, string? v) { if (!string.IsNullOrWhiteSpace(v)) o[k] = v; }
+    public static void SetArrIf(JsonObject o, string k, IReadOnlyCollection<string>? items) { if (items is { Count: > 0 }) o[k] = ToJsonArray(items); }
+    public static void SetDictIf(JsonObject o, string k, IDictionary<string, string>? map)
+    {
+        if (map is not { Count: > 0 }) return;
+        var jo = new JsonObject();
+        foreach (var (mk, mv) in map) jo[mk] = mv;
+        o[k] = jo;
+    }
+
+    public static void EnsureAllowedEndpoint(Uri target, string candidateUrl, string label)
+    {
+        if (!Uri.TryCreate(candidateUrl, UriKind.Absolute, out var u) ||
+            !u.Host.Equals(target.Host, StringComparison.OrdinalIgnoreCase) ||
+            !u.Scheme.Equals(target.Scheme, StringComparison.OrdinalIgnoreCase) || u.Port != target.Port)
+            throw new InvalidOperationException($"Refusing to follow untrusted {label} endpoint '{candidateUrl}' (expected {target.Scheme}://{target.Host}:{target.Port}).");
+    }
+
+    public static Dictionary<string, object?> ParseYamlMap(string yaml) =>
+        NormalizeYamlObject(YamlRaw.Deserialize<object>(yaml)) as Dictionary<string, object?> ?? new(StringComparer.OrdinalIgnoreCase);
+
+    public static object? NormalizeYamlObject(object? obj) => obj switch
+    {
+        Dictionary<string, object?> sd when sd.Comparer == StringComparer.OrdinalIgnoreCase => sd,
+        IDictionary<object, object> d => d.ToDictionary(k => k.Key?.ToString() ?? "", v => NormalizeYamlObject(v.Value), StringComparer.OrdinalIgnoreCase),
+        IDictionary<string, object?> d => d.ToDictionary(k => k.Key, v => NormalizeYamlObject(v.Value), StringComparer.OrdinalIgnoreCase),
+        IList<object?> l => l.Select(NormalizeYamlObject).ToList(),
+        _ => obj
+    };
+}

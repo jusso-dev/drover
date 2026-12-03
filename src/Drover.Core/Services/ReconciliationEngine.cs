@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Drover.Core.Client;
 using Drover.Core.Models;
+using Drover.Core.Validation;
 
 namespace Drover.Core.Services;
 
@@ -11,394 +12,248 @@ public sealed record DiffResult(PlanOperation Operation, string Reason);
 
 public static class ReconciliationEngine
 {
-    private static readonly JsonSerializerOptions CanonicalJsonOptions = new()
-    {
-        WriteIndented = false
-    };
+    private static readonly JsonSerializerOptions CompactJson = new() { WriteIndented = false };
+    private static readonly JsonSerializerOptions PrettyJson = new() { WriteIndented = true };
+    private static readonly DiffResult InSyncResult = new(PlanOperation.Unchanged, "In sync");
 
-    private static readonly JsonSerializerOptions PrettyJsonOptions = new()
-    {
-        WriteIndented = true
-    };
+    private static void Mark(ref List<string>? list, string field) => (list ??= new(4)).Add(field);
 
-    public static DiffResult DiffAnalyticRule(AnalyticRuleDefinition current, AnalyticRuleDefinition desired)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    public static DiffResult DiffAnalyticRule(AnalyticRuleDefinition cur, AnalyticRuleDefinition des)
     {
-        var curKind = string.IsNullOrWhiteSpace(current.Kind) ? "Scheduled" : current.Kind;
-        var desKind = string.IsNullOrWhiteSpace(desired.Kind) ? "Scheduled" : desired.Kind;
+        var curKind = string.IsNullOrWhiteSpace(cur.Kind) ? "Scheduled" : cur.Kind;
+        var desKind = string.IsNullOrWhiteSpace(des.Kind) ? "Scheduled" : des.Kind;
         if (!curKind.Equals(desKind, StringComparison.OrdinalIgnoreCase))
+            return new(PlanOperation.Replace, $"Kind changed ({curKind} -> {desKind}); requires delete + create");
+
+        List<string>? changed = null;
+        if (!NormEqual(cur.DisplayName, des.DisplayName)) Mark(ref changed, "displayName");
+        if (!NormEqual(cur.Description, des.Description)) Mark(ref changed, "description");
+        if (cur.Enabled != des.Enabled) Mark(ref changed, "enabled");
+
+        var isMsic = curKind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase);
+        if (!isMsic)
         {
-            return new DiffResult(PlanOperation.Replace, $"Kind changed ({curKind} -> {desKind}); requires delete + create");
+            if (!ReferenceEquals(cur.Severity, des.Severity) && !SentinelPayloadBuilder.NormalizeSeverity(cur.Severity).Equals(SentinelPayloadBuilder.NormalizeSeverity(des.Severity), StringComparison.Ordinal)) Mark(ref changed, "severity");
+            if (!OrDefEqual(cur.SuppressionDuration, des.SuppressionDuration, "PT5H")) Mark(ref changed, "suppressionDuration");
+            if (cur.SuppressionEnabled != des.SuppressionEnabled) Mark(ref changed, "suppressionEnabled");
+            if ((cur.HasIncidentConfig || des.HasIncidentConfig) && !IncidentConfigEqual(cur.IncidentConfiguration, des.IncidentConfiguration)) Mark(ref changed, "incidentConfiguration");
+        }
+        if (curKind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!NormEqual(cur.Query, des.Query)) Mark(ref changed, "query");
+            if (!OrDefEqual(cur.QueryFrequency, des.QueryFrequency, "PT1H")) Mark(ref changed, "queryFrequency");
+            if (!OrDefEqual(cur.QueryPeriod, des.QueryPeriod, "PT1H")) Mark(ref changed, "queryPeriod");
+            if (!OrDefEqual(cur.TriggerOperator, des.TriggerOperator, "GreaterThan")) Mark(ref changed, "triggerOperator");
+            if (cur.TriggerThreshold != des.TriggerThreshold) Mark(ref changed, "triggerThreshold");
+            if (!OrDefEqual(cur.EventGroupingAggregationKind, des.EventGroupingAggregationKind, "SingleAlert")) Mark(ref changed, "eventGroupingSettings");
+        }
+        else if (curKind.Equals("NRT", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!NormEqual(cur.Query, des.Query)) Mark(ref changed, "query");
+            if (!OrDefEqual(cur.EventGroupingAggregationKind, des.EventGroupingAggregationKind, "SingleAlert")) Mark(ref changed, "eventGroupingSettings");
+        }
+        else if (isMsic)
+        {
+            if (!NormEqual(cur.ProductFilter, des.ProductFilter)) Mark(ref changed, "productFilter");
+            if (!SetEqualCI(cur.SeveritiesFilter.Select(SentinelPayloadBuilder.NormalizeSeverity), des.SeveritiesFilter.Select(SentinelPayloadBuilder.NormalizeSeverity))) Mark(ref changed, "severitiesFilter");
+            if (!ListSetEqualCI(cur.DisplayNamesFilter, des.DisplayNamesFilter)) Mark(ref changed, "displayNamesFilter");
+            if (!ListSetEqualCI(cur.DisplayNamesExcludeFilter, des.DisplayNamesExcludeFilter)) Mark(ref changed, "displayNamesExcludeFilter");
         }
 
-        var curPayload = SentinelPayloadBuilder.BuildAnalyticRulePayload(current);
-        var desPayload = SentinelPayloadBuilder.BuildAnalyticRulePayload(desired);
-
-        // Sentinel API 2024-03-01 stores parent techniques only and drops subTechniques on save;
-        // ignore subTechniques when the remote rule has none so rules with sub-techniques don't falsely drift.
-        string[] ignoreKeys = current.SubTechniques.Count == 0
-            ? ["alertRuleTemplateName", "templateVersion", "subTechniques"]
-            : ["alertRuleTemplateName", "templateVersion"];
-
-        // Also ignore desired techniques outside Sentinel's supported ATT&CK range (e.g. T1699) when the remote
-        // rule does not contain them, since SentinelRestClient automatically strips unsupported techniques on PUT.
-        if (curPayload["properties"] is JsonObject curProps &&
-            desPayload["properties"] is JsonObject desProps &&
-            desProps["techniques"] is JsonArray desTechs)
+        if ((cur.HasTactics || des.HasTactics) && !ListSetEqualCI(cur.HasTactics ? cur.Tactics : [], des.HasTactics ? des.Tactics : [])) Mark(ref changed, "tactics");
+        if (cur.HasTechniques || des.HasTechniques || cur.HasSubTechniques || des.HasSubTechniques)
         {
-            var curTechSet = (curProps["techniques"] as JsonArray)?
-                .Select(x => x?.GetValue<string>())
-                .OfType<string>()
-                .Where(x => !string.IsNullOrWhiteSpace(x))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            var filteredDesTechs = desTechs
-                .Select(x => x?.GetValue<string>())
-                .OfType<string>()
-                .Where(x => !string.IsNullOrWhiteSpace(x) &&
-                            (curTechSet.Contains(x) || Validation.MitreAttackMatrix.IsSentinelSupportedTechniqueId(x)))
-                .Select(x => JsonValue.Create(x))
-                .ToArray();
-
-            desProps["techniques"] = new JsonArray(filteredDesTechs);
+            var curRaw = cur.HasTechniques ? cur.Techniques : [];
+            var desRaw = des.HasTechniques ? des.Techniques : [];
+            if (!cur.HasSubTechniques && !des.HasSubTechniques && !HasDot(curRaw) && !HasDot(desRaw) && ListSetEqualCI(curRaw, desRaw)) { }
+            else
+            {
+                var (curTechs, curSubs) = SentinelPayloadBuilder.SplitTechniques(curRaw, cur.HasSubTechniques ? cur.SubTechniques : []);
+                var (desTechs, desSubs) = SentinelPayloadBuilder.SplitTechniques(desRaw, des.HasSubTechniques ? des.SubTechniques : []);
+                var curSet = new HashSet<string>(curTechs, StringComparer.OrdinalIgnoreCase);
+                if (!SetEqualCI(curTechs, desTechs.Where(t => curSet.Contains(t) || MitreAttackMatrix.IsSentinelSupportedTechniqueId(t)))) Mark(ref changed, "techniques");
+                if (cur.HasSubTechniques && !ListSetEqualCI(curSubs, desSubs)) Mark(ref changed, "subTechniques");
+            }
         }
+        if ((cur.HasEntityMappings || des.HasEntityMappings) && !EntityMappingsEqual(cur.HasEntityMappings ? cur.EntityMappings : [], des.HasEntityMappings ? des.EntityMappings : [])) Mark(ref changed, "entityMappings");
+        if ((cur.HasCustomDetails || des.HasCustomDetails) && !DictEqual(cur.HasCustomDetails ? cur.CustomDetails : null, des.HasCustomDetails ? des.CustomDetails : null, false)) Mark(ref changed, "customDetails");
+        if ((cur.AlertDetailsOverride is not null || des.AlertDetailsOverride is not null) && !AlertDetailsOverrideEqual(cur.AlertDetailsOverride, des.AlertDetailsOverride)) Mark(ref changed, "alertDetailsOverride");
 
-        var changedFields = ComparePropertyMaps(
-            curPayload["properties"] as JsonObject,
-            desPayload["properties"] as JsonObject,
-            ignoreKeys: ignoreKeys);
+        if (changed is null) return InSyncResult;
+        var summary = changed.Count == 1 ? changed[0] : changed.Count <= 6 ? string.Join(", ", changed) : $"{string.Join(", ", changed.GetRange(0, 6))} (+{changed.Count - 6} more)";
+        return new(PlanOperation.Update, $"Changed: {summary}");
+    }
 
-        if (changedFields.Count == 0)
+    public static DiffResult DiffAutomationRule(AutomationRuleDefinition cur, AutomationRuleDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildAutomationRulePayload(cur), SentinelPayloadBuilder.BuildAutomationRulePayload(des));
+    public static DiffResult DiffHuntingQuery(HuntingQueryDefinition cur, HuntingQueryDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildHuntingQueryPayload(cur), SentinelPayloadBuilder.BuildHuntingQueryPayload(des));
+    public static DiffResult DiffParser(KqlParserDefinition cur, KqlParserDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildKqlParserPayload(cur), SentinelPayloadBuilder.BuildKqlParserPayload(des));
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    public static DiffResult DiffWorkbook(WorkbookDefinition cur, WorkbookDefinition des, SentinelWorkspaceTarget target)
+    {
+        List<string>? changed = null;
+        if (!string.Equals(cur.DisplayName, des.DisplayName, StringComparison.Ordinal)) Mark(ref changed, "displayName");
+        if (!string.Equals(cur.Category, des.Category, StringComparison.OrdinalIgnoreCase)) Mark(ref changed, "category");
+        if (!string.Equals(cur.Version, des.Version, StringComparison.OrdinalIgnoreCase)) Mark(ref changed, "version");
+        if (!ReferenceEquals(cur.SerializedData, des.SerializedData) && !string.Equals(cur.SerializedData, des.SerializedData, StringComparison.Ordinal) && !string.Equals(NormalizeJsonString(cur.SerializedData), NormalizeJsonString(des.SerializedData), StringComparison.Ordinal)) Mark(ref changed, "serializedData");
+        if ((cur.Tags.Count > 0 || des.Tags.Count > 0) && !DictEqual(cur.Tags, des.Tags, true)) Mark(ref changed, "tags");
+        return changed is null ? InSyncResult : new(PlanOperation.Update, $"Changed: {string.Join(", ", changed)}");
+    }
+
+    public static DiffResult DiffWatchlist(WatchlistMetadataInfo cur, WatchlistDefinition des)
+    {
+        if (!string.IsNullOrWhiteSpace(cur.ItemsSearchKey) && !cur.ItemsSearchKey.Equals(des.ItemsSearchKey, StringComparison.OrdinalIgnoreCase))
+            return new(PlanOperation.Replace, $"Immutable itemsSearchKey changed ({cur.ItemsSearchKey} -> {des.ItemsSearchKey}); requires delete + create");
+        if (des.Items.Count == 0 && string.Equals(cur.DisplayName, string.IsNullOrWhiteSpace(des.DisplayName) ? des.Alias : des.DisplayName, StringComparison.Ordinal) && string.Equals(cur.Description, des.Description ?? "", StringComparison.Ordinal) && ListSetEqualCI(cur.Labels, des.Labels))
+            return InSyncResult;
+        return new(PlanOperation.Update, $"Delta sync {des.Items.Count} item(s)");
+    }
+
+    private static DiffResult DiffPayloads(JsonObject left, JsonObject right) { var d = ComparePropertyMaps(left["properties"] as JsonObject, right["properties"] as JsonObject); return d.Count == 0 ? InSyncResult : new(PlanOperation.Update, $"Changed: {string.Join(", ", d)}"); }
+
+    private static bool NormEqual(string? a, string? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        var sa = (a ?? "").AsSpan().Trim(); var sb = (b ?? "").AsSpan().Trim();
+        if (sa.Equals(sb, StringComparison.Ordinal)) return true;
+        return (sa.Contains('\r') || sb.Contains('\r')) && string.Equals((a ?? "").Replace("\r\n", "\n").Trim(), (b ?? "").Replace("\r\n", "\n").Trim(), StringComparison.Ordinal);
+    }
+
+    private static bool OrDefEqual(string? a, string? b, string def) =>
+        ReferenceEquals(a, b) || (string.IsNullOrWhiteSpace(a) ? def.AsSpan() : a.AsSpan().Trim()).Equals(string.IsNullOrWhiteSpace(b) ? def.AsSpan() : b.AsSpan().Trim(), StringComparison.Ordinal);
+
+    private static bool HasDot(IReadOnlyList<string> list) { for (var i = 0; i < list.Count; i++) if (list[i].Contains('.')) return true; return false; }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private static bool ListSetEqualCI(IReadOnlyList<string> a, IReadOnlyList<string> b)
+    {
+        if (a.Count == 0 && b.Count == 0) return true;
+        if (a.Count <= 8 && b.Count <= 8)
         {
-            return new DiffResult(PlanOperation.Unchanged, "In sync");
+            for (var i = 0; i < a.Count; i++) { var sa = a[i].AsSpan().Trim(); if (sa.IsEmpty) continue; var ok = false; for (var j = 0; j < b.Count; j++) if (sa.Equals(b[j].AsSpan().Trim(), StringComparison.OrdinalIgnoreCase)) { ok = true; break; } if (!ok) return false; }
+            for (var j = 0; j < b.Count; j++) { var sb = b[j].AsSpan().Trim(); if (sb.IsEmpty) continue; var ok = false; for (var i = 0; i < a.Count; i++) if (sb.Equals(a[i].AsSpan().Trim(), StringComparison.OrdinalIgnoreCase)) { ok = true; break; } if (!ok) return false; }
+            return true;
         }
-
-        return new DiffResult(PlanOperation.Update, $"Changed: {string.Join(", ", changedFields.Take(6))}{(changedFields.Count > 6 ? $" (+{changedFields.Count - 6} more)" : string.Empty)}");
+        return SetEqualCI(a, b);
     }
 
-    public static DiffResult DiffAutomationRule(AutomationRuleDefinition current, AutomationRuleDefinition desired)
+    private static bool SetEqualCI(IEnumerable<string> a, IEnumerable<string> b)
     {
-        var curPayload = SentinelPayloadBuilder.BuildAutomationRulePayload(current);
-        var desPayload = SentinelPayloadBuilder.BuildAutomationRulePayload(desired);
-
-        var changedFields = ComparePropertyMaps(
-            curPayload["properties"] as JsonObject,
-            desPayload["properties"] as JsonObject);
-
-        return changedFields.Count == 0
-            ? new DiffResult(PlanOperation.Unchanged, "In sync")
-            : new DiffResult(PlanOperation.Update, $"Changed: {string.Join(", ", changedFields)}");
+        var sa = new HashSet<string>(StringComparer.OrdinalIgnoreCase); foreach (var x in a) if (!string.IsNullOrWhiteSpace(x)) sa.Add(x.Trim());
+        var sb = new HashSet<string>(StringComparer.OrdinalIgnoreCase); foreach (var x in b) if (!string.IsNullOrWhiteSpace(x)) sb.Add(x.Trim());
+        return sa.Count == sb.Count && sa.SetEquals(sb);
     }
 
-    public static DiffResult DiffHuntingQuery(HuntingQueryDefinition current, HuntingQueryDefinition desired)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private static bool DictEqual(Dictionary<string, string>? a, Dictionary<string, string>? b, bool ignoreHidden)
     {
-        var curPayload = SentinelPayloadBuilder.BuildHuntingQueryPayload(current);
-        var desPayload = SentinelPayloadBuilder.BuildHuntingQueryPayload(desired);
-
-        var changedFields = ComparePropertyMaps(
-            curPayload["properties"] as JsonObject,
-            desPayload["properties"] as JsonObject);
-
-        return changedFields.Count == 0
-            ? new DiffResult(PlanOperation.Unchanged, "In sync")
-            : new DiffResult(PlanOperation.Update, $"Changed: {string.Join(", ", changedFields)}");
+        int ca = a?.Count ?? 0, cb = b?.Count ?? 0;
+        if (ca == 0 && cb == 0) return true;
+        if (!ignoreHidden && ca != cb) return false;
+        int countA = 0, countB = 0;
+        if (a is not null)
+            foreach (var (k, v) in a)
+            {
+                if (ignoreHidden && k.StartsWith("hidden-", StringComparison.OrdinalIgnoreCase)) continue;
+                countA++;
+                if (b is null || !TryGetCI(b, k, out var bv) || !v.AsSpan().Trim().Equals((bv ?? "").AsSpan().Trim(), StringComparison.Ordinal)) return false;
+            }
+        if (b is not null) foreach (var (k, _) in b) if (!(ignoreHidden && k.StartsWith("hidden-", StringComparison.OrdinalIgnoreCase))) countB++;
+        return countA == countB;
     }
 
-    public static DiffResult DiffParser(KqlParserDefinition current, KqlParserDefinition desired)
+    private static bool TryGetCI(Dictionary<string, string> d, string key, out string? val) { if (d.TryGetValue(key, out val)) return true; foreach (var (k, v) in d) if (k.Equals(key, StringComparison.OrdinalIgnoreCase)) { val = v; return true; } val = null; return false; }
+
+    private static bool EntityMappingsEqual(List<EntityMappingDefinition> a, List<EntityMappingDefinition> b)
     {
-        var curPayload = SentinelPayloadBuilder.BuildKqlParserPayload(current);
-        var desPayload = SentinelPayloadBuilder.BuildKqlParserPayload(desired);
-
-        var changedFields = ComparePropertyMaps(
-            curPayload["properties"] as JsonObject,
-            desPayload["properties"] as JsonObject);
-
-        return changedFields.Count == 0
-            ? new DiffResult(PlanOperation.Unchanged, "In sync")
-            : new DiffResult(PlanOperation.Update, $"Changed: {string.Join(", ", changedFields)}");
-    }
-
-    public static DiffResult DiffWorkbook(WorkbookDefinition current, WorkbookDefinition desired, SentinelWorkspaceTarget target)
-    {
-        var changed = new List<string>();
-        if (!string.Equals(current.DisplayName, desired.DisplayName, StringComparison.Ordinal))
-            changed.Add("displayName");
-        if (!string.Equals(current.Category, desired.Category, StringComparison.OrdinalIgnoreCase))
-            changed.Add("category");
-        if (!string.Equals(current.Version, desired.Version, StringComparison.OrdinalIgnoreCase))
-            changed.Add("version");
-
-        var curData = NormalizeJsonString(current.SerializedData);
-        var desData = NormalizeJsonString(desired.SerializedData);
-        if (!string.Equals(curData, desData, StringComparison.Ordinal))
-            changed.Add("serializedData");
-
-        // Ignore Azure system-managed hidden-* tags (e.g., hidden-title stamped automatically by Microsoft.Insights/workbooks)
-        var curUserTags = current.Tags.Where(kvp => !kvp.Key.StartsWith("hidden-", StringComparison.OrdinalIgnoreCase))
-            .ToDictionary(kvp => kvp.Key, kvp => kvp.Value, StringComparer.OrdinalIgnoreCase);
-        var desUserTags = desired.Tags.Where(kvp => !kvp.Key.StartsWith("hidden-", StringComparison.OrdinalIgnoreCase))
-            .ToDictionary(kvp => kvp.Key, kvp => kvp.Value, StringComparer.OrdinalIgnoreCase);
-        var curTags = CanonicalizeNode(JsonSerializer.SerializeToNode(curUserTags));
-        var desTags = CanonicalizeNode(JsonSerializer.SerializeToNode(desUserTags));
-        if (!string.Equals(curTags, desTags, StringComparison.Ordinal))
-            changed.Add("tags");
-
-        return changed.Count == 0
-            ? new DiffResult(PlanOperation.Unchanged, "In sync")
-            : new DiffResult(PlanOperation.Update, $"Changed: {string.Join(", ", changed)}");
-    }
-
-    public static DiffResult DiffWatchlist(WatchlistMetadataInfo current, WatchlistDefinition desired)
-    {
-        if (!string.IsNullOrWhiteSpace(current.ItemsSearchKey) &&
-            !current.ItemsSearchKey.Equals(desired.ItemsSearchKey, StringComparison.OrdinalIgnoreCase))
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
         {
-            return new DiffResult(
-                PlanOperation.Replace,
-                $"Immutable itemsSearchKey changed ({current.ItemsSearchKey} -> {desired.ItemsSearchKey}); requires delete + create");
+            if (!string.Equals(a[i].EntityType, b[i].EntityType, StringComparison.Ordinal) || a[i].FieldMappings.Count != b[i].FieldMappings.Count) return false;
+            for (var j = 0; j < a[i].FieldMappings.Count; j++)
+                if (!string.Equals(a[i].FieldMappings[j].Identifier, b[i].FieldMappings[j].Identifier, StringComparison.Ordinal) || !string.Equals(a[i].FieldMappings[j].ColumnName, b[i].FieldMappings[j].ColumnName, StringComparison.Ordinal)) return false;
         }
-
-        return new DiffResult(PlanOperation.Update, $"Delta sync {desired.Items.Count} item(s)");
+        return true;
     }
 
-    private static List<string> ComparePropertyMaps(JsonObject? left, JsonObject? right, string[]? ignoreKeys = null)
+    private static bool AlertDetailsOverrideEqual(AlertDetailsOverrideDefinition? a, AlertDetailsOverrideDefinition? b)
     {
-        var ignored = new HashSet<string>(ignoreKeys ?? [], StringComparer.OrdinalIgnoreCase);
+        static bool Empty(AlertDetailsOverrideDefinition? x) => x is null || (string.IsNullOrWhiteSpace(x.AlertDisplayNameFormat) && string.IsNullOrWhiteSpace(x.AlertDescriptionFormat) && string.IsNullOrWhiteSpace(x.AlertTacticsColumnName) && string.IsNullOrWhiteSpace(x.AlertSeverityColumnName));
+        if (Empty(a) && Empty(b)) return true;
+        if (Empty(a) || Empty(b)) return false;
+        return string.Equals(a!.AlertDisplayNameFormat ?? "", b!.AlertDisplayNameFormat ?? "", StringComparison.Ordinal) && string.Equals(a.AlertDescriptionFormat ?? "", b.AlertDescriptionFormat ?? "", StringComparison.Ordinal) && string.Equals(a.AlertTacticsColumnName ?? "", b.AlertTacticsColumnName ?? "", StringComparison.Ordinal) && string.Equals(a.AlertSeverityColumnName ?? "", b.AlertSeverityColumnName ?? "", StringComparison.Ordinal);
+    }
+
+    private static bool IncidentConfigEqual(IncidentConfigurationDefinition a, IncidentConfigurationDefinition b)
+    {
+        if (a.CreateIncident != b.CreateIncident) return false;
+        if (!a.HasGrouping && !b.HasGrouping) return true;
+        var ga = a.GroupingConfiguration; var gb = b.GroupingConfiguration;
+        return ga.Enabled == gb.Enabled && ga.ReopenClosedIncident == gb.ReopenClosedIncident && OrDefEqual(ga.LookbackDuration, gb.LookbackDuration, "PT5H") && OrDefEqual(ga.MatchingMethod, gb.MatchingMethod, "AllEntities") && ((!ga.HasGroupLists && !gb.HasGroupLists) || (ListSetEqualCI(ga.GroupByEntities, gb.GroupByEntities) && ListSetEqualCI(ga.GroupByAlertDetails, gb.GroupByAlertDetails) && ListSetEqualCI(ga.GroupByCustomDetails, gb.GroupByCustomDetails)));
+    }
+
+    private static List<string> ComparePropertyMaps(JsonObject? left, JsonObject? right)
+    {
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (left is not null) foreach (var k in left.Select(p => p.Key)) keys.Add(k);
-        if (right is not null) foreach (var k in right.Select(p => p.Key)) keys.Add(k);
-
+        if (left is not null) foreach (var (k, _) in left) keys.Add(k);
+        if (right is not null) foreach (var (k, _) in right) keys.Add(k);
         var diffs = new List<string>();
         foreach (var key in keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
-            if (ignored.Contains(key)) continue;
-
-            var lVal = TryGetCaseInsensitive(left, key);
-            var rVal = TryGetCaseInsensitive(right, key);
-
-            if (IsEmptyNode(lVal) && IsEmptyNode(rVal)) continue;
-
-            var lNorm = NormalizePropertyValue(key, lVal);
-            var rNorm = NormalizePropertyValue(key, rVal);
-            if (!string.Equals(lNorm, rNorm, StringComparison.Ordinal))
-            {
-                diffs.Add(key);
-            }
+            var lVal = TryGetCI(left, key); var rVal = TryGetCI(right, key);
+            if (IsEmpty(lVal) && IsEmpty(rVal)) continue;
+            if (!string.Equals(CanonicalizeNode(lVal), CanonicalizeNode(rVal), StringComparison.Ordinal)) diffs.Add(key);
         }
-
         return diffs;
     }
 
-    private static string NormalizePropertyValue(string key, JsonNode? node)
+    private static bool IsEmpty(JsonNode? n) => n switch { null => true, JsonArray a => a.Count == 0, JsonObject o => o.Count == 0, JsonValue v when v.TryGetValue<string>(out var s) => string.IsNullOrWhiteSpace(s), _ => false };
+    private static JsonNode? TryGetCI(JsonObject? o, string k) { if (o is null) return null; if (o.TryGetPropertyValue(k, out var ex)) return ex; foreach (var (p, v) in o) if (p.Equals(k, StringComparison.OrdinalIgnoreCase)) return v; return null; }
+    private static string NormalizeJsonString(string raw) { if (string.IsNullOrWhiteSpace(raw)) return "{}"; try { return CanonicalizeNode(JsonNode.Parse(raw)); } catch { return raw.Trim(); } }
+    public static string CanonicalizeNode(JsonNode? node) { var sb = new StringBuilder(128); AppendCanonical(sb, node); return sb.ToString(); }
+
+    private static void AppendCanonical(StringBuilder sb, JsonNode? node)
     {
-        if (node is null) return "null";
-
-        if (key.Equals("query", StringComparison.OrdinalIgnoreCase) &&
-            node is JsonValue qv && qv.TryGetValue<string>(out var qStr))
-        {
-            return qStr.Replace("\r\n", "\n").Trim();
-        }
-
-        // Order-insensitive sets for tactics, techniques, subTechniques, labels
-        if (node is JsonArray arr &&
-            (key.Equals("tactics", StringComparison.OrdinalIgnoreCase) ||
-             key.Equals("techniques", StringComparison.OrdinalIgnoreCase) ||
-             key.Equals("subTechniques", StringComparison.OrdinalIgnoreCase) ||
-             key.Equals("labels", StringComparison.OrdinalIgnoreCase)))
-        {
-            var items = arr.Select(CanonicalizeNode).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
-            return "[" + string.Join(",", items) + "]";
-        }
-
-        return CanonicalizeNode(node);
+        if (node is null) { sb.Append("null"); return; }
+        if (node is JsonValue v) { sb.Append(v.TryGetValue<string>(out var s) ? JsonSerializer.Serialize(s.Replace("\r\n", "\n").Trim(), CompactJson) : v.ToJsonString(CompactJson)); return; }
+        if (node is JsonArray arr) { sb.Append('['); for (var i = 0; i < arr.Count; i++) { if (i > 0) sb.Append(','); AppendCanonical(sb, arr[i]); } sb.Append(']'); return; }
+        if (node is JsonObject obj) { sb.Append('{'); var first = true; foreach (var (k, val) in obj.Where(kv => kv.Value is not null).OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)) { if (!first) sb.Append(','); first = false; sb.Append(JsonSerializer.Serialize(k, CompactJson)).Append(':'); AppendCanonical(sb, val); } sb.Append('}'); return; }
+        sb.Append(node.ToJsonString(CompactJson));
     }
 
-    private static bool IsEmptyNode(JsonNode? node) =>
-        node switch
-        {
-            null => true,
-            JsonArray arr => arr.Count == 0,
-            JsonObject obj => obj.Count == 0,
-            JsonValue val when val.TryGetValue<string>(out var s) => string.IsNullOrWhiteSpace(s),
-            _ => false
-        };
+    public static string ComputeSha256Hex(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static string ComputeHmacHex(string secret, string payload) { using var h = new HMACSHA256(Encoding.UTF8.GetBytes(secret)); return Convert.ToHexString(h.ComputeHash(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant(); }
 
-    private static JsonNode? TryGetCaseInsensitive(JsonObject? obj, string key)
+    public static SignedPlanArtifact CreateSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string? hmacSecret = null)
     {
-        if (obj is null) return null;
-        if (obj.TryGetPropertyValue(key, out var exact)) return exact;
-        foreach (var kvp in obj)
-        {
-            if (kvp.Key.Equals(key, StringComparison.OrdinalIgnoreCase)) return kvp.Value;
-        }
-        return null;
-    }
-
-    private static string NormalizeJsonString(string rawJson)
-    {
-        if (string.IsNullOrWhiteSpace(rawJson)) return "{}";
-        try
-        {
-            var node = JsonNode.Parse(rawJson);
-            return CanonicalizeNode(node);
-        }
-        catch
-        {
-            return rawJson.Trim();
-        }
-    }
-
-    public static string CanonicalizeNode(JsonNode? node)
-    {
-        if (node is null) return "null";
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<string>(out var s))
-            {
-                return JsonSerializer.Serialize(s.Replace("\r\n", "\n").Trim(), CanonicalJsonOptions);
-            }
-            return v.ToJsonString(CanonicalJsonOptions);
-        }
-        if (node is JsonArray arr)
-        {
-            return "[" + string.Join(",", arr.Select(CanonicalizeNode)) + "]";
-        }
-        if (node is JsonObject obj)
-        {
-            var props = obj
-                .Where(kvp => kvp.Value is not null)
-                .OrderBy(kvp => kvp.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(kvp => $"{JsonSerializer.Serialize(kvp.Key, CanonicalJsonOptions)}:{CanonicalizeNode(kvp.Value)}");
-            return "{" + string.Join(",", props) + "}";
-        }
-        return node.ToJsonString(CanonicalJsonOptions);
-    }
-
-    public static string ComputeSha256Hex(string text)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(text));
-        return Convert.ToHexString(bytes).ToLowerInvariant();
-    }
-
-    // -------------------------------------------------------------------------
-    // Signed Plan Artifacts (--plan-out / --plan-in)
-    // -------------------------------------------------------------------------
-
-    public static SignedPlanArtifact CreateSignedPlan(
-        DeploymentPlan plan,
-        string bundleName,
-        string? workspaceKey,
-        string? hmacSecret = null)
-    {
-        var canonicalPlanJson = JsonSerializer.Serialize(plan, CanonicalJsonOptions);
-        var sha = ComputeSha256Hex(canonicalPlanJson);
-        string? sig = null;
+        var sha = ComputeSha256Hex($"{bundleName}|{workspaceKey}|{JsonSerializer.Serialize(plan, CompactJson)}");
         var secret = hmacSecret ?? Environment.GetEnvironmentVariable("DROVER_PLAN_SIGNING_KEY");
-        if (!string.IsNullOrWhiteSpace(secret))
-        {
-            using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(secret));
-            sig = Convert.ToHexString(hmac.ComputeHash(Encoding.UTF8.GetBytes($"{workspaceKey}|{sha}"))).ToLowerInvariant();
-        }
-
-        return new SignedPlanArtifact
-        {
-            BundleName = bundleName,
-            WorkspaceKey = workspaceKey,
-            PayloadSha256 = sha,
-            HmacSignature = sig,
-            Plan = plan
-        };
+        return new() { BundleName = bundleName, WorkspaceKey = workspaceKey, PayloadSha256 = sha, HmacSignature = string.IsNullOrWhiteSpace(secret) ? null : ComputeHmacHex(secret, $"{workspaceKey}|{sha}"), Plan = plan };
     }
 
-    public static void SaveSignedPlan(
-        DeploymentPlan plan,
-        string bundleName,
-        string? workspaceKey,
-        string outputPath,
-        string? hmacSecret = null)
+    public static void SaveSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string outputPath, string? hmacSecret = null) { DroverInternal.EnsureParentDir(outputPath); File.WriteAllText(Path.GetFullPath(outputPath), JsonSerializer.Serialize(CreateSignedPlan(plan, bundleName, workspaceKey, hmacSecret), PrettyJson)); }
+
+    public static SignedPlanArtifact LoadAndVerifySignedPlan(string inputPath, string? expectedWorkspaceKey = null, string? hmacSecret = null)
     {
-        var artifact = CreateSignedPlan(plan, bundleName, workspaceKey, hmacSecret);
-        var full = Path.GetFullPath(outputPath);
-        var dir = Path.GetDirectoryName(full);
-        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(full, JsonSerializer.Serialize(artifact, PrettyJsonOptions));
-    }
-
-    public static SignedPlanArtifact LoadAndVerifySignedPlan(
-        string inputPath,
-        string? expectedWorkspaceKey = null,
-        string? hmacSecret = null)
-    {
-        var content = File.ReadAllText(inputPath);
-        var artifact = JsonSerializer.Deserialize<SignedPlanArtifact>(content)
-            ?? throw new InvalidOperationException($"Failed to deserialize Drover plan artifact '{inputPath}'.");
-
-        var actualSha = ComputeSha256Hex(JsonSerializer.Serialize(artifact.Plan, CanonicalJsonOptions));
-        if (!CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(actualSha),
-                Encoding.UTF8.GetBytes(artifact.PayloadSha256 ?? string.Empty)))
-        {
-            throw new InvalidOperationException(
-                $"Plan artifact integrity check failed for '{inputPath}': SHA-256 digest mismatch (file may have been modified after review).");
-        }
-
+        var artifact = JsonSerializer.Deserialize<SignedPlanArtifact>(File.ReadAllText(inputPath)) ?? throw new InvalidOperationException($"Failed to deserialize Drover plan artifact '{inputPath}'.");
+        var actualSha = ComputeSha256Hex($"{artifact.BundleName}|{artifact.WorkspaceKey}|{JsonSerializer.Serialize(artifact.Plan, CompactJson)}");
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(actualSha), Encoding.UTF8.GetBytes(artifact.PayloadSha256 ?? "")))
+            throw new InvalidOperationException($"Plan artifact integrity check failed for '{inputPath}': SHA-256 digest mismatch (file may have been modified after review).");
         var secret = hmacSecret ?? Environment.GetEnvironmentVariable("DROVER_PLAN_SIGNING_KEY");
         if (!string.IsNullOrWhiteSpace(secret) || !string.IsNullOrWhiteSpace(artifact.HmacSignature))
         {
-            if (string.IsNullOrWhiteSpace(secret))
-            {
-                throw new InvalidOperationException(
-                    $"Plan artifact '{inputPath}' is HMAC-signed, but no signing key was provided (set DROVER_PLAN_SIGNING_KEY).");
-            }
-            if (string.IsNullOrWhiteSpace(artifact.HmacSignature))
-            {
-                throw new InvalidOperationException(
-                    $"Signing key is configured, but plan artifact '{inputPath}' is missing an HMAC signature.");
-            }
-            using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(secret));
-            var expectedSig = Convert.ToHexString(hmac.ComputeHash(Encoding.UTF8.GetBytes($"{artifact.WorkspaceKey}|{actualSha}"))).ToLowerInvariant();
-            if (!CryptographicOperations.FixedTimeEquals(
-                    Encoding.UTF8.GetBytes(expectedSig),
-                    Encoding.UTF8.GetBytes(artifact.HmacSignature)))
-            {
-                throw new InvalidOperationException($"Plan artifact HMAC signature verification failed for '{inputPath}'.");
-            }
+            if (string.IsNullOrWhiteSpace(secret)) throw new InvalidOperationException($"Plan artifact '{inputPath}' is HMAC-signed, but no signing key was provided (set DROVER_PLAN_SIGNING_KEY).");
+            if (string.IsNullOrWhiteSpace(artifact.HmacSignature)) throw new InvalidOperationException($"Signing key is configured, but plan artifact '{inputPath}' is missing an HMAC signature.");
+            var expectedSig = ComputeHmacHex(secret, $"{artifact.WorkspaceKey}|{actualSha}");
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expectedSig), Encoding.UTF8.GetBytes(artifact.HmacSignature))) throw new InvalidOperationException($"Plan artifact HMAC signature verification failed for '{inputPath}'.");
         }
-
-        if (!string.IsNullOrWhiteSpace(expectedWorkspaceKey) &&
-            !string.IsNullOrWhiteSpace(artifact.WorkspaceKey) &&
-            !expectedWorkspaceKey.Equals(artifact.WorkspaceKey, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                $"Plan artifact target workspace '{artifact.WorkspaceKey}' does not match current target '{expectedWorkspaceKey}'.");
-        }
-
+        if (!string.IsNullOrWhiteSpace(expectedWorkspaceKey) && (string.IsNullOrWhiteSpace(artifact.WorkspaceKey) || !expectedWorkspaceKey.Equals(artifact.WorkspaceKey, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Plan artifact target workspace '{artifact.WorkspaceKey ?? "(offline/none)"}' does not match current target '{expectedWorkspaceKey}'.");
         return artifact;
     }
 
-    // -------------------------------------------------------------------------
-    // State Manifest Store (Orphan Detection & Rename Tracking for --prune)
-    // -------------------------------------------------------------------------
-
-    public static DroverStateManifest LoadState(string statePath)
-    {
-        if (!File.Exists(statePath))
-        {
-            return new DroverStateManifest();
-        }
-
-        var json = File.ReadAllText(statePath);
-        return JsonSerializer.Deserialize<DroverStateManifest>(json) ?? new DroverStateManifest();
-    }
-
-    public static void SaveState(string statePath, DroverStateManifest state)
-    {
-        state.UpdatedAt = DateTimeOffset.UtcNow;
-        var full = Path.GetFullPath(statePath);
-        var dir = Path.GetDirectoryName(full);
-        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(full, JsonSerializer.Serialize(state, PrettyJsonOptions));
-    }
-
-    public static string BuildWorkspaceKey(SentinelWorkspaceTarget target) =>
-        $"{target.SubscriptionId}/{target.ResourceGroupName}/{target.WorkspaceName}".ToLowerInvariant();
+    public static DroverStateManifest LoadState(string statePath) => File.Exists(statePath) ? JsonSerializer.Deserialize<DroverStateManifest>(File.ReadAllText(statePath)) ?? new() : new();
+    public static void SaveState(string statePath, DroverStateManifest state) { state.UpdatedAt = DateTimeOffset.UtcNow; DroverInternal.EnsureParentDir(statePath); File.WriteAllText(Path.GetFullPath(statePath), JsonSerializer.Serialize(state, PrettyJson)); }
+    public static string BuildWorkspaceKey(SentinelWorkspaceTarget target) => $"{target.SubscriptionId}/{target.ResourceGroupName}/{target.WorkspaceName}".ToLowerInvariant();
 }

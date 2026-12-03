@@ -1,6 +1,4 @@
 using Drover.Core.Models;
-using YamlDotNet.Serialization;
-using YamlDotNet.Serialization.NamingConventions;
 
 namespace Drover.Core.Converters.Sigma;
 
@@ -20,672 +18,194 @@ public sealed class SigmaMappingOverrideFile
 
 public sealed class SigmaMappingProfile
 {
+    private static readonly SigmaMappingProfile NativeSingleton = BuildNative();
+    private static readonly SigmaMappingProfile XdrSingleton = BuildXdr();
+    private static readonly SigmaMappingProfile AsimSingleton = BuildAsim();
+
     public string Name { get; }
-    private readonly Dictionary<string, SigmaLogSourceMapping> _logSources = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string> _globalFields = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SigmaLogSourceMapping> _logSources;
+    private readonly Dictionary<string, string> _globalFields;
+    private readonly SigmaLogSourceMapping _fallback;
 
-    private SigmaMappingProfile(string name) => Name = name;
-
-    public SigmaLogSourceMapping Resolve(string? category, string? product, string? service)
+    private SigmaMappingProfile(string name, Dictionary<string, SigmaLogSourceMapping>? logSources = null, Dictionary<string, string>? globalFields = null)
     {
-        var candidates = new List<string>();
-        if (!string.IsNullOrWhiteSpace(product) && !string.IsNullOrWhiteSpace(service))
-            candidates.Add($"{product}/{service}");
-        if (!string.IsNullOrWhiteSpace(product) && !string.IsNullOrWhiteSpace(category))
-            candidates.Add($"{product}/{category}");
-        if (!string.IsNullOrWhiteSpace(category))
-            candidates.Add(category);
-        if (!string.IsNullOrWhiteSpace(service))
-            candidates.Add(service);
-        if (!string.IsNullOrWhiteSpace(product))
-            candidates.Add(product);
+        Name = name;
+        _logSources = logSources is not null ? new(logSources, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
+        _globalFields = globalFields is not null ? new(globalFields, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
+        _fallback = new() { Table = name.Equals("DefenderXDR", StringComparison.OrdinalIgnoreCase) ? "DeviceEvents" : "SecurityEvent", FieldMappings = _globalFields };
+    }
 
-        foreach (var key in candidates)
+    [System.Runtime.CompilerServices.SkipLocalsInit]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    public SigmaLogSourceMapping Resolve(string? category, string? product, string? service) =>
+        ResolveSpan(category.AsSpan(), product.AsSpan(), service.AsSpan());
+
+    [System.Runtime.CompilerServices.SkipLocalsInit]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    internal SigmaLogSourceMapping ResolveSpan(ReadOnlySpan<char> category, ReadOnlySpan<char> product, ReadOnlySpan<char> service)
+    {
+        var hasP = !product.IsWhiteSpace();
+        var hasS = !service.IsWhiteSpace();
+        var hasC = !category.IsWhiteSpace();
+        var span = _logSources.GetAlternateLookup<ReadOnlySpan<char>>();
+        Span<char> keyBuf = stackalloc char[128];
+        if (hasP && hasS && product.Length + 1 + service.Length <= 128)
         {
-            if (_logSources.TryGetValue(key, out var mapping))
-            {
-                return mapping;
-            }
+            product.CopyTo(keyBuf); keyBuf[product.Length] = '/'; service.CopyTo(keyBuf[(product.Length + 1)..]);
+            if (span.TryGetValue(keyBuf[..(product.Length + 1 + service.Length)], out var m0)) return m0;
         }
-
-        // Sensible fallback
-        return new SigmaLogSourceMapping
+        else if (hasP && hasS && _logSources.TryGetValue($"{product}/{service}", out var m0b)) return m0b;
+        if (hasP && hasC && product.Length + 1 + category.Length <= 128)
         {
-            Table = Name.Equals("DefenderXDR", StringComparison.OrdinalIgnoreCase) ? "DeviceEvents" : "SecurityEvent",
-            FieldMappings = new Dictionary<string, string>(_globalFields, StringComparer.OrdinalIgnoreCase)
-        };
+            product.CopyTo(keyBuf); keyBuf[product.Length] = '/'; category.CopyTo(keyBuf[(product.Length + 1)..]);
+            if (span.TryGetValue(keyBuf[..(product.Length + 1 + category.Length)], out var m1)) return m1;
+        }
+        else if (hasP && hasC && _logSources.TryGetValue($"{product}/{category}", out var m1b)) return m1b;
+        if (hasC && span.TryGetValue(category, out var m)) return m;
+        if (hasS && span.TryGetValue(service, out m)) return m;
+        if (hasP && span.TryGetValue(product, out m)) return m;
+        return _fallback;
     }
 
-    public string MapField(SigmaLogSourceMapping source, string sigmaField)
-    {
-        if (source.FieldMappings.TryGetValue(sigmaField, out var mapped))
-            return mapped;
-        if (_globalFields.TryGetValue(sigmaField, out var globalMapped))
-            return globalMapped;
-        return sigmaField;
-    }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public string MapField(SigmaLogSourceMapping source, string sigmaField) =>
+        source.FieldMappings.TryGetValue(sigmaField, out var m) ? m
+        : _globalFields.TryGetValue(sigmaField, out var g) ? g : sigmaField;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal string MapFieldSpan(SigmaLogSourceMapping source, ReadOnlySpan<char> sigmaField) =>
+        source.FieldMappings.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(sigmaField, out var m) ? m
+        : _globalFields.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(sigmaField, out var g) ? g : sigmaField.ToString();
 
     public void ApplyOverrides(string yamlOrJsonContent)
     {
-        var deserializer = new DeserializerBuilder()
-            .WithNamingConvention(CamelCaseNamingConvention.Instance)
-            .IgnoreUnmatchedProperties()
-            .Build();
-
-        var overrides = deserializer.Deserialize<SigmaMappingOverrideFile>(yamlOrJsonContent);
+        var overrides = DroverInternal.YamlCamel.Deserialize<SigmaMappingOverrideFile>(yamlOrJsonContent);
         if (overrides is null) return;
-
-        foreach (var kvp in overrides.GlobalFieldMappings)
-        {
-            _globalFields[kvp.Key] = kvp.Value;
-        }
-
-        foreach (var kvp in overrides.LogSources)
-        {
-            _logSources[kvp.Key] = kvp.Value;
-        }
+        foreach (var (k, v) in overrides.GlobalFieldMappings) _globalFields[k] = v;
+        foreach (var (k, v) in overrides.LogSources) _logSources[k] = v;
     }
+
+    internal static SigmaMappingProfile GetShared(string? profileName) =>
+        (profileName?.Trim().ToLowerInvariant()) switch
+        {
+            "defenderxdr" or "mde" or "defender" => XdrSingleton,
+            "asim" => AsimSingleton,
+            _ => NativeSingleton
+        };
 
     public static SigmaMappingProfile Create(string? profileName)
     {
-        return (profileName?.Trim().ToLowerInvariant()) switch
-        {
-            "defenderxdr" or "mde" or "defender" => CreateDefenderXdr(),
-            "asim" => CreateAsim(),
-            _ => CreateSentinelNative()
-        };
+        var s = GetShared(profileName);
+        return new(s.Name, s._logSources, s._globalFields);
     }
 
-    private static SigmaMappingProfile CreateSentinelNative()
+    private static EntityMappingDefinition E(string type, string id, string col) =>
+        new() { EntityType = type, FieldMappings = [new() { Identifier = id, ColumnName = col }] };
+
+    private void Add(string[] keys, string table, string? filter, (string K, string V)[] fields, EntityMappingDefinition[]? entities = null)
+    {
+        var m = new SigmaLogSourceMapping { Table = table, FilterPredicate = filter, DefaultEntities = entities is null ? [] : [.. entities] };
+        foreach (var (k, v) in fields) m.FieldMappings[k] = v;
+        foreach (var key in keys) _logSources[key] = m;
+    }
+
+    private static SigmaMappingProfile BuildNative()
     {
         var p = new SigmaMappingProfile("SentinelNative");
+        foreach (var (k, v) in new[] { ("EventID", "EventID"), ("Computer", "Computer"), ("ComputerName", "Computer"), ("User", "Account"), ("TargetUserName", "TargetUserName"), ("SubjectUserName", "SubjectUserName"), ("IpAddress", "IpAddress"), ("SourceIp", "SourceIP"), ("DestinationIp", "DestinationIP") })
+            p._globalFields[k] = v;
 
-        p._globalFields["EventID"] = "EventID";
-        p._globalFields["Computer"] = "Computer";
-        p._globalFields["ComputerName"] = "Computer";
-        p._globalFields["User"] = "Account";
-        p._globalFields["TargetUserName"] = "TargetUserName";
-        p._globalFields["SubjectUserName"] = "SubjectUserName";
-        p._globalFields["IpAddress"] = "IpAddress";
-        p._globalFields["SourceIp"] = "SourceIP";
-        p._globalFields["DestinationIp"] = "DestinationIP";
+        p.Add(["windows/process_creation", "process_creation"], "SecurityEvent", "EventID == 4688",
+            [("Image", "NewProcessName"), ("NewProcessName", "NewProcessName"), ("ParentImage", "ParentProcessName"), ("ParentProcessName", "ParentProcessName"), ("CommandLine", "CommandLine"), ("ParentCommandLine", "CommandLine"), ("User", "Account"), ("SubjectUserName", "SubjectUserName"), ("OriginalFileName", "Process"), ("IntegrityLevel", "MandatoryLabel"), ("Computer", "Computer")],
+            [E("Host", "HostName", "Computer"), E("Account", "FullName", "Account"), E("Process", "CommandLine", "CommandLine")]);
 
-        var processCreation = new SigmaLogSourceMapping
-        {
-            Table = "SecurityEvent",
-            FilterPredicate = "EventID == 4688",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Image"] = "NewProcessName",
-                ["NewProcessName"] = "NewProcessName",
-                ["ParentImage"] = "ParentProcessName",
-                ["ParentProcessName"] = "ParentProcessName",
-                ["CommandLine"] = "CommandLine",
-                ["ParentCommandLine"] = "CommandLine",
-                ["User"] = "Account",
-                ["SubjectUserName"] = "SubjectUserName",
-                ["OriginalFileName"] = "Process",
-                ["IntegrityLevel"] = "MandatoryLabel",
-                ["Computer"] = "Computer"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Host",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "HostName", ColumnName = "Computer" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "Account",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "FullName", ColumnName = "Account" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "Process",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "CommandLine", ColumnName = "CommandLine" }]
-                }
-            ]
-        };
+        p.Add(["windows/security"], "SecurityEvent", null,
+            [("EventID", "EventID"), ("TargetUserName", "TargetUserName"), ("SubjectUserName", "SubjectUserName"), ("LogonType", "LogonType"), ("IpAddress", "IpAddress"), ("WorkstationName", "WorkstationName"), ("ServiceName", "ServiceName"), ("Status", "Status")],
+            [E("Host", "HostName", "Computer"), E("Account", "FullName", "Account")]);
 
-        p._logSources["windows/process_creation"] = processCreation;
-        p._logSources["process_creation"] = processCreation;
+        p.Add(["windows/powershell", "ps_script", "windows/ps_script"], "Event", "EventLog == 'Microsoft-Windows-PowerShell/Operational'",
+            [("ScriptBlockText", "RenderedDescription"), ("Payload", "RenderedDescription"), ("HostApplication", "RenderedDescription"), ("EventID", "EventID")],
+            [E("Host", "HostName", "Computer")]);
 
-        p._logSources["windows/security"] = new SigmaLogSourceMapping
-        {
-            Table = "SecurityEvent",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["EventID"] = "EventID",
-                ["TargetUserName"] = "TargetUserName",
-                ["SubjectUserName"] = "SubjectUserName",
-                ["LogonType"] = "LogonType",
-                ["IpAddress"] = "IpAddress",
-                ["WorkstationName"] = "WorkstationName",
-                ["ServiceName"] = "ServiceName",
-                ["Status"] = "Status"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Host",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "HostName", ColumnName = "Computer" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "Account",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "FullName", ColumnName = "Account" }]
-                }
-            ]
-        };
+        p.Add(["azure/signinlogs"], "SigninLogs", null,
+            [("ResultType", "ResultType"), ("UserPrincipalName", "UserPrincipalName"), ("AppDisplayName", "AppDisplayName"), ("IPAddress", "IPAddress"), ("ConditionalAccessStatus", "ConditionalAccessStatus"), ("RiskLevelDuringSignIn", "RiskLevelDuringSignIn")],
+            [E("Account", "FullName", "UserPrincipalName"), E("IP", "Address", "IPAddress")]);
 
-        p._logSources["windows/powershell"] = new SigmaLogSourceMapping
-        {
-            Table = "Event",
-            FilterPredicate = "EventLog == 'Microsoft-Windows-PowerShell/Operational'",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ScriptBlockText"] = "RenderedDescription",
-                ["Payload"] = "RenderedDescription",
-                ["HostApplication"] = "RenderedDescription",
-                ["EventID"] = "EventID"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Host",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "HostName", ColumnName = "Computer" }]
-                }
-            ]
-        };
-        p._logSources["ps_script"] = p._logSources["windows/powershell"];
-        p._logSources["windows/ps_script"] = p._logSources["windows/powershell"];
+        p.Add(["azure/auditlogs"], "AuditLogs", null,
+            [("properties.message", "OperationName"), ("OperationName", "OperationName"), ("Category", "Category"), ("Result", "Result"), ("InitiatedBy", "InitiatedBy")]);
 
-        p._logSources["azure/signinlogs"] = new SigmaLogSourceMapping
-        {
-            Table = "SigninLogs",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ResultType"] = "ResultType",
-                ["UserPrincipalName"] = "UserPrincipalName",
-                ["AppDisplayName"] = "AppDisplayName",
-                ["IPAddress"] = "IPAddress",
-                ["ConditionalAccessStatus"] = "ConditionalAccessStatus",
-                ["RiskLevelDuringSignIn"] = "RiskLevelDuringSignIn"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Account",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "FullName", ColumnName = "UserPrincipalName" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "IPAddress" }]
-                }
-            ]
-        };
+        p.Add(["azure/activitylogs"], "AzureActivity", null,
+            [("operationName", "OperationNameValue"), ("OperationName", "OperationNameValue"), ("Caller", "Caller"), ("CallerIpAddress", "CallerIpAddress"), ("ActivityStatus", "ActivityStatusValue")],
+            [E("Account", "FullName", "Caller"), E("IP", "Address", "CallerIpAddress")]);
 
-        p._logSources["azure/auditlogs"] = new SigmaLogSourceMapping
-        {
-            Table = "AuditLogs",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["properties.message"] = "OperationName",
-                ["OperationName"] = "OperationName",
-                ["Category"] = "Category",
-                ["Result"] = "Result",
-                ["InitiatedBy"] = "InitiatedBy"
-            }
-        };
+        p.Add(["office365/exchange", "m365/exchange"], "OfficeActivity", "OfficeWorkload == 'Exchange'",
+            [("Operation", "Operation"), ("UserId", "UserId"), ("ClientIP", "ClientIP"), ("Parameters", "Parameters")],
+            [E("Account", "FullName", "UserId"), E("IP", "Address", "ClientIP")]);
 
-        p._logSources["azure/activitylogs"] = new SigmaLogSourceMapping
-        {
-            Table = "AzureActivity",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["operationName"] = "OperationNameValue",
-                ["OperationName"] = "OperationNameValue",
-                ["Caller"] = "Caller",
-                ["CallerIpAddress"] = "CallerIpAddress",
-                ["ActivityStatus"] = "ActivityStatusValue"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Account",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "FullName", ColumnName = "Caller" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "CallerIpAddress" }]
-                }
-            ]
-        };
+        p.Add(["dns_query", "dns", "windows/dns_query"], "DnsEvents", null,
+            [("QueryName", "Name"), ("query", "Name"), ("QueryType", "QueryType"), ("ClientIP", "ClientIP")],
+            [E("DNS", "DomainName", "Name"), E("IP", "Address", "ClientIP")]);
 
-        p._logSources["office365/exchange"] = new SigmaLogSourceMapping
-        {
-            Table = "OfficeActivity",
-            FilterPredicate = "OfficeWorkload == 'Exchange'",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Operation"] = "Operation",
-                ["UserId"] = "UserId",
-                ["ClientIP"] = "ClientIP",
-                ["Parameters"] = "Parameters"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Account",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "FullName", ColumnName = "UserId" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "ClientIP" }]
-                }
-            ]
-        };
-        p._logSources["m365/exchange"] = p._logSources["office365/exchange"];
+        p.Add(["aws/cloudtrail"], "AWSCloudTrail", null,
+            [("eventSource", "EventSource"), ("eventName", "EventName"), ("userIdentity.type", "UserIdentityType"), ("userIdentity.arn", "UserIdentityArn"), ("sourceIPAddress", "SourceIpAddress"), ("errorCode", "ErrorCode")],
+            [E("IP", "Address", "SourceIpAddress")]);
 
-        p._logSources["dns_query"] = new SigmaLogSourceMapping
-        {
-            Table = "DnsEvents",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["QueryName"] = "Name",
-                ["query"] = "Name",
-                ["QueryType"] = "QueryType",
-                ["ClientIP"] = "ClientIP"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "DNS",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "DomainName", ColumnName = "Name" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "ClientIP" }]
-                }
-            ]
-        };
-        p._logSources["dns"] = p._logSources["dns_query"];
-        p._logSources["windows/dns_query"] = p._logSources["dns_query"];
+        p.Add(["firewall"], "CommonSecurityLog", null,
+            [("src_ip", "SourceIP"), ("dst_ip", "DestinationIP"), ("src_port", "SourcePort"), ("dst_port", "DestinationPort"), ("action", "DeviceAction")],
+            [E("IP", "Address", "SourceIP")]);
 
-        p._logSources["aws/cloudtrail"] = new SigmaLogSourceMapping
-        {
-            Table = "AWSCloudTrail",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["eventSource"] = "EventSource",
-                ["eventName"] = "EventName",
-                ["userIdentity.type"] = "UserIdentityType",
-                ["userIdentity.arn"] = "UserIdentityArn",
-                ["sourceIPAddress"] = "SourceIpAddress",
-                ["errorCode"] = "ErrorCode"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "SourceIpAddress" }]
-                }
-            ]
-        };
+        p.Add(["proxy"], "CommonSecurityLog", null,
+            [("c-uri", "RequestURL"), ("cs-host", "DestinationHostName"), ("cs-method", "RequestMethod"), ("c-useragent", "RequestClientApplication"), ("c-ip", "SourceIP"), ("r-ip", "DestinationIP")],
+            [E("URL", "Url", "RequestURL"), E("IP", "Address", "SourceIP")]);
 
-        p._logSources["firewall"] = new SigmaLogSourceMapping
-        {
-            Table = "CommonSecurityLog",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["src_ip"] = "SourceIP",
-                ["dst_ip"] = "DestinationIP",
-                ["src_port"] = "SourcePort",
-                ["dst_port"] = "DestinationPort",
-                ["action"] = "DeviceAction"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "SourceIP" }]
-                }
-            ]
-        };
-        p._logSources["proxy"] = new SigmaLogSourceMapping
-        {
-            Table = "CommonSecurityLog",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["c-uri"] = "RequestURL",
-                ["cs-host"] = "DestinationHostName",
-                ["cs-method"] = "RequestMethod",
-                ["c-useragent"] = "RequestClientApplication",
-                ["c-ip"] = "SourceIP",
-                ["r-ip"] = "DestinationIP"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "URL",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Url", ColumnName = "RequestURL" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "SourceIP" }]
-                }
-            ]
-        };
+        p.Add(["linux/auditd", "linux"], "Syslog", null,
+            [("type", "SyslogMessage"), ("exe", "SyslogMessage"), ("comm", "ProcessName"), ("key", "SyslogMessage")],
+            [E("Host", "HostName", "Computer")]);
 
-        p._logSources["linux/auditd"] = new SigmaLogSourceMapping
-        {
-            Table = "Syslog",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["type"] = "SyslogMessage",
-                ["exe"] = "SyslogMessage",
-                ["comm"] = "ProcessName",
-                ["key"] = "SyslogMessage"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Host",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "HostName", ColumnName = "Computer" }]
-                }
-            ]
-        };
-        p._logSources["linux"] = p._logSources["linux/auditd"];
-
-        p._logSources["webserver"] = new SigmaLogSourceMapping
-        {
-            Table = "W3CIISLog",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["cs-uri-stem"] = "csUriStem",
-                ["cs-uri-query"] = "csUriQuery",
-                ["cs-method"] = "csMethod",
-                ["cs-user-agent"] = "csUserAgent",
-                ["c-ip"] = "cIP",
-                ["sc-status"] = "scStatus"
-            }
-        };
+        p.Add(["webserver"], "W3CIISLog", null,
+            [("cs-uri-stem", "csUriStem"), ("cs-uri-query", "csUriQuery"), ("cs-method", "csMethod"), ("cs-user-agent", "csUserAgent"), ("c-ip", "cIP"), ("sc-status", "scStatus")]);
 
         return p;
     }
 
-    private static SigmaMappingProfile CreateDefenderXdr()
+    private static SigmaMappingProfile BuildXdr()
     {
-        var p = CreateSentinelNative();
-        var xdr = new SigmaMappingProfile("DefenderXDR");
+        var x = new SigmaMappingProfile("DefenderXDR", NativeSingleton._logSources);
+        x.Add(["windows/process_creation", "linux/process_creation", "macos/process_creation", "process_creation"], "DeviceProcessEvents", null,
+            [("Image", "FolderPath"), ("OriginalFileName", "ProcessVersionInfoOriginalFileName"), ("Product", "ProcessVersionInfoProductName"), ("Description", "ProcessVersionInfoFileDescription"), ("CommandLine", "ProcessCommandLine"), ("ParentImage", "InitiatingProcessFolderPath"), ("ParentCommandLine", "InitiatingProcessCommandLine"), ("User", "AccountName"), ("Hashes", "SHA256"), ("sha256", "SHA256"), ("md5", "MD5"), ("sha1", "SHA1"), ("IntegrityLevel", "ProcessIntegrityLevel"), ("CurrentDirectory", "FolderPath"), ("Computer", "DeviceName")],
+            [E("Host", "HostName", "DeviceName"), E("Account", "Name", "AccountName"), E("Process", "CommandLine", "ProcessCommandLine")]);
 
-        // Carry over cloud log sources
-        foreach (var kvp in p._logSources)
-        {
-            xdr._logSources[kvp.Key] = kvp.Value;
-        }
+        x.Add(["windows/network_connection", "network_connection"], "DeviceNetworkEvents", null,
+            [("Image", "InitiatingProcessFolderPath"), ("DestinationIp", "RemoteIP"), ("DestinationPort", "RemotePort"), ("DestinationHostname", "RemoteUrl"), ("SourceIp", "LocalIP"), ("SourcePort", "LocalPort"), ("User", "InitiatingProcessAccountName")],
+            [E("Host", "HostName", "DeviceName"), E("IP", "Address", "RemoteIP")]);
 
-        var proc = new SigmaLogSourceMapping
-        {
-            Table = "DeviceProcessEvents",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Image"] = "FolderPath",
-                ["OriginalFileName"] = "ProcessVersionInfoOriginalFileName",
-                ["Product"] = "ProcessVersionInfoProductName",
-                ["Description"] = "ProcessVersionInfoFileDescription",
-                ["CommandLine"] = "ProcessCommandLine",
-                ["ParentImage"] = "InitiatingProcessFolderPath",
-                ["ParentCommandLine"] = "InitiatingProcessCommandLine",
-                ["User"] = "AccountName",
-                ["Hashes"] = "SHA256",
-                ["sha256"] = "SHA256",
-                ["md5"] = "MD5",
-                ["sha1"] = "SHA1",
-                ["IntegrityLevel"] = "ProcessIntegrityLevel",
-                ["CurrentDirectory"] = "FolderPath",
-                ["Computer"] = "DeviceName"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Host",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "HostName", ColumnName = "DeviceName" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "Account",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Name", ColumnName = "AccountName" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "Process",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "CommandLine", ColumnName = "ProcessCommandLine" }]
-                }
-            ]
-        };
+        x.Add(["windows/file_event", "file_event"], "DeviceFileEvents", null,
+            [("TargetFilename", "FolderPath"), ("Image", "InitiatingProcessFolderPath"), ("User", "InitiatingProcessAccountName"), ("Hashes", "SHA256")],
+            [E("Host", "HostName", "DeviceName"), E("File", "Name", "FileName")]);
 
-        xdr._logSources["windows/process_creation"] = proc;
-        xdr._logSources["linux/process_creation"] = proc;
-        xdr._logSources["macos/process_creation"] = proc;
-        xdr._logSources["process_creation"] = proc;
+        x.Add(["windows/registry_set", "windows/registry_event", "windows/registry_add", "registry_set", "registry_event"], "DeviceRegistryEvents", null,
+            [("TargetObject", "RegistryKey"), ("Details", "RegistryValueData"), ("Image", "InitiatingProcessFolderPath"), ("EventType", "ActionType")],
+            [E("Host", "HostName", "DeviceName"), E("RegistryKey", "Key", "RegistryKey")]);
 
-        var net = new SigmaLogSourceMapping
-        {
-            Table = "DeviceNetworkEvents",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Image"] = "InitiatingProcessFolderPath",
-                ["DestinationIp"] = "RemoteIP",
-                ["DestinationPort"] = "RemotePort",
-                ["DestinationHostname"] = "RemoteUrl",
-                ["SourceIp"] = "LocalIP",
-                ["SourcePort"] = "LocalPort",
-                ["User"] = "InitiatingProcessAccountName"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Host",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "HostName", ColumnName = "DeviceName" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "RemoteIP" }]
-                }
-            ]
-        };
-        xdr._logSources["windows/network_connection"] = net;
-        xdr._logSources["network_connection"] = net;
-
-        var file = new SigmaLogSourceMapping
-        {
-            Table = "DeviceFileEvents",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["TargetFilename"] = "FolderPath",
-                ["Image"] = "InitiatingProcessFolderPath",
-                ["User"] = "InitiatingProcessAccountName",
-                ["Hashes"] = "SHA256"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Host",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "HostName", ColumnName = "DeviceName" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "File",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Name", ColumnName = "FileName" }]
-                }
-            ]
-        };
-        xdr._logSources["windows/file_event"] = file;
-        xdr._logSources["file_event"] = file;
-
-        var reg = new SigmaLogSourceMapping
-        {
-            Table = "DeviceRegistryEvents",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["TargetObject"] = "RegistryKey",
-                ["Details"] = "RegistryValueData",
-                ["Image"] = "InitiatingProcessFolderPath",
-                ["EventType"] = "ActionType"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Host",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "HostName", ColumnName = "DeviceName" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "RegistryKey",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Key", ColumnName = "RegistryKey" }]
-                }
-            ]
-        };
-        xdr._logSources["windows/registry_set"] = reg;
-        xdr._logSources["windows/registry_event"] = reg;
-        xdr._logSources["windows/registry_add"] = reg;
-        xdr._logSources["registry_set"] = reg;
-        xdr._logSources["registry_event"] = reg;
-
-        xdr._logSources["windows/image_load"] = new SigmaLogSourceMapping
-        {
-            Table = "DeviceImageLoadEvents",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ImageLoaded"] = "FolderPath",
-                ["Image"] = "InitiatingProcessFolderPath",
-                ["Signed"] = "IsSigned",
-                ["Hashes"] = "SHA256"
-            }
-        };
-
-        return xdr;
+        x.Add(["windows/image_load"], "DeviceImageLoadEvents", null,
+            [("ImageLoaded", "FolderPath"), ("Image", "InitiatingProcessFolderPath"), ("Signed", "IsSigned"), ("Hashes", "SHA256")]);
+        return x;
     }
 
-    private static SigmaMappingProfile CreateAsim()
+    private static SigmaMappingProfile BuildAsim()
     {
-        var p = CreateSentinelNative();
-        var asim = new SigmaMappingProfile("ASIM");
-        foreach (var kvp in p._logSources)
-        {
-            asim._logSources[kvp.Key] = kvp.Value;
-        }
+        var a = new SigmaMappingProfile("ASIM", NativeSingleton._logSources);
+        a.Add(["windows/process_creation", "process_creation"], "_Im_ProcessCreate", null,
+            [("Image", "TargetProcessName"), ("CommandLine", "TargetProcessCommandLine"), ("ParentImage", "ActingProcessName"), ("ParentCommandLine", "ActingProcessCommandLine"), ("User", "TargetUsername"), ("OriginalFileName", "TargetProcessFilename"), ("Computer", "DvcHostname")],
+            [E("Host", "HostName", "DvcHostname"), E("Account", "FullName", "TargetUsername"), E("Process", "CommandLine", "TargetProcessCommandLine")]);
 
-        var proc = new SigmaLogSourceMapping
-        {
-            Table = "_Im_ProcessCreate",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Image"] = "TargetProcessName",
-                ["CommandLine"] = "TargetProcessCommandLine",
-                ["ParentImage"] = "ActingProcessName",
-                ["ParentCommandLine"] = "ActingProcessCommandLine",
-                ["User"] = "TargetUsername",
-                ["OriginalFileName"] = "TargetProcessFilename",
-                ["Computer"] = "DvcHostname"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "Host",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "HostName", ColumnName = "DvcHostname" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "Account",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "FullName", ColumnName = "TargetUsername" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "Process",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "CommandLine", ColumnName = "TargetProcessCommandLine" }]
-                }
-            ]
-        };
-        asim._logSources["windows/process_creation"] = proc;
-        asim._logSources["process_creation"] = proc;
+        a.Add(["dns_query", "dns", "windows/dns_query"], "_Im_Dns", null,
+            [("QueryName", "DnsQuery"), ("query", "DnsQuery"), ("QueryType", "DnsQueryTypeName"), ("ClientIP", "SrcIpAddr")],
+            [E("DNS", "DomainName", "DnsQuery"), E("IP", "Address", "SrcIpAddr")]);
 
-        var dns = new SigmaLogSourceMapping
-        {
-            Table = "_Im_Dns",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["QueryName"] = "DnsQuery",
-                ["query"] = "DnsQuery",
-                ["QueryType"] = "DnsQueryTypeName",
-                ["ClientIP"] = "SrcIpAddr"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "DNS",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "DomainName", ColumnName = "DnsQuery" }]
-                },
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "SrcIpAddr" }]
-                }
-            ]
-        };
-        asim._logSources["dns_query"] = dns;
-        asim._logSources["dns"] = dns;
-        asim._logSources["windows/dns_query"] = dns;
-
-        var net = new SigmaLogSourceMapping
-        {
-            Table = "_Im_NetworkSession",
-            FieldMappings = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["SourceIp"] = "SrcIpAddr",
-                ["DestinationIp"] = "DstIpAddr",
-                ["SourcePort"] = "SrcPortNumber",
-                ["DestinationPort"] = "DstPortNumber",
-                ["src_ip"] = "SrcIpAddr",
-                ["dst_ip"] = "DstIpAddr"
-            },
-            DefaultEntities =
-            [
-                new EntityMappingDefinition
-                {
-                    EntityType = "IP",
-                    FieldMappings = [new FieldMappingDefinition { Identifier = "Address", ColumnName = "DstIpAddr" }]
-                }
-            ]
-        };
-        asim._logSources["firewall"] = net;
-        asim._logSources["network_connection"] = net;
-        asim._logSources["windows/network_connection"] = net;
-
-        return asim;
+        a.Add(["firewall", "network_connection", "windows/network_connection"], "_Im_NetworkSession", null,
+            [("SourceIp", "SrcIpAddr"), ("DestinationIp", "DstIpAddr"), ("SourcePort", "SrcPortNumber"), ("DestinationPort", "DstPortNumber"), ("src_ip", "SrcIpAddr"), ("dst_ip", "DstIpAddr")],
+            [E("IP", "Address", "DstIpAddr")]);
+        return a;
     }
 }

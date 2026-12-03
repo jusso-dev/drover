@@ -4,102 +4,44 @@ using Drover.Core.Models;
 
 namespace Drover.PowerShell;
 
-[Cmdlet(VerbsCommunications.Connect, "DroverSentinel")]
-[OutputType(typeof(DroverContextInfo))]
+[Cmdlet(VerbsCommunications.Connect, "DroverSentinel"), OutputType(typeof(DroverContextInfo))]
 public sealed class ConnectDroverSentinelCmdlet : DroverCmdletBase
 {
-    [Parameter(Mandatory = true)]
-    [ValidateNotNullOrEmpty]
-    public string SubscriptionId { get; set; } = string.Empty;
-
-    [Parameter(Mandatory = true)]
-    [ValidateNotNullOrEmpty]
-    public string ResourceGroupName { get; set; } = string.Empty;
-
-    [Parameter(Mandatory = true)]
-    [ValidateNotNullOrEmpty]
-    public string WorkspaceName { get; set; } = string.Empty;
-
-    [Parameter]
-    public string? Location { get; set; }
-
-    [Parameter]
-    public string? AccessToken { get; set; }
-
-    [Parameter]
-    [ValidateSet("AzurePublic", "AzureUSGovernment", "AzureChina")]
-    public string Cloud { get; set; } = "AzurePublic";
+    [Parameter(Mandatory = true), ValidateNotNullOrEmpty] public string SubscriptionId { get; set; } = "";
+    [Parameter(Mandatory = true), ValidateNotNullOrEmpty] public string ResourceGroupName { get; set; } = "";
+    [Parameter(Mandatory = true), ValidateNotNullOrEmpty] public string WorkspaceName { get; set; } = "";
+    [Parameter] public string? Location { get; set; }
+    [Parameter] public string? AccessToken { get; set; }
+    [Parameter, ValidateSet("AzurePublic", "AzureUSGovernment", "AzureChina")] public string Cloud { get; set; } = "AzurePublic";
 
     protected override void EndProcessing()
     {
-        var endpoint = Cloud.ToLowerInvariant() switch
-        {
-            "azureusgovernment" => "https://management.usgovcloudapi.net",
-            "azurechina" => "https://management.chinacloudapi.cn",
-            _ => "https://management.azure.com"
-        };
-
         var target = new SentinelWorkspaceTarget
         {
-            SubscriptionId = SubscriptionId,
-            ResourceGroupName = ResourceGroupName,
-            WorkspaceName = WorkspaceName,
-            Location = Location,
-            ManagementEndpoint = endpoint
+            SubscriptionId = SubscriptionId, ResourceGroupName = ResourceGroupName, WorkspaceName = WorkspaceName, Location = Location,
+            ManagementEndpoint = Cloud.ToLowerInvariant() switch { "azureusgovernment" => "https://management.usgovcloudapi.net", "azurechina" => "https://management.chinacloudapi.cn", _ => "https://management.azure.com" }
         };
+        var (tp, mode) = !string.IsNullOrWhiteSpace(AccessToken)
+            ? ((IAccessTokenProvider)new StaticAccessTokenProvider(AccessToken), "AccessToken")
+            : (new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(Cloud), subscriptionId: SubscriptionId), "DefaultAzureCredential/AzCLI");
 
-        IAccessTokenProvider tokenProvider;
-        string authMode;
-        if (!string.IsNullOrWhiteSpace(AccessToken))
-        {
-            tokenProvider = new StaticAccessTokenProvider(AccessToken);
-            authMode = "AccessToken";
-        }
-        else
-        {
-            tokenProvider = new AzureIdentityTokenProvider(
-                authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(Cloud),
-                subscriptionId: SubscriptionId);
-            authMode = "DefaultAzureCredential/AzCLI";
-        }
-
-        var client = new SentinelRestClient(target, tokenProvider);
-        DroverSession.SetConnection(target, client, authMode);
-
-        WriteObject(new DroverContextInfo(
-            true,
-            authMode,
-            target.SubscriptionId,
-            target.ResourceGroupName,
-            target.WorkspaceName,
-            target.Location,
-            target.ManagementEndpoint));
+        DroverSession.SetConnection(target, new SentinelRestClient(target, tp), mode);
+        WriteObject(new DroverContextInfo(true, mode, target.SubscriptionId, target.ResourceGroupName, target.WorkspaceName, target.Location, target.ManagementEndpoint));
     }
 }
 
-[Cmdlet(VerbsCommon.Get, "DroverContext")]
-[OutputType(typeof(DroverContextInfo))]
+[Cmdlet(VerbsCommon.Get, "DroverContext"), OutputType(typeof(DroverContextInfo))]
 public sealed class GetDroverContextCmdlet : DroverCmdletBase
 {
     protected override void EndProcessing()
     {
-        var target = DroverSession.Target;
-        WriteObject(new DroverContextInfo(
-            DroverSession.Client is not null,
-            DroverSession.AuthMode,
-            target?.SubscriptionId,
-            target?.ResourceGroupName,
-            target?.WorkspaceName,
-            target?.Location,
-            target?.ManagementEndpoint));
+        var t = DroverSession.Target;
+        WriteObject(new DroverContextInfo(DroverSession.Client is not null, DroverSession.AuthMode, t?.SubscriptionId, t?.ResourceGroupName, t?.WorkspaceName, t?.Location, t?.ManagementEndpoint));
     }
 }
 
 [Cmdlet(VerbsCommunications.Disconnect, "DroverSentinel")]
 public sealed class DisconnectDroverSentinelCmdlet : DroverCmdletBase
 {
-    protected override void EndProcessing()
-    {
-        DroverSession.Disconnect();
-    }
+    protected override void EndProcessing() => DroverSession.Disconnect();
 }

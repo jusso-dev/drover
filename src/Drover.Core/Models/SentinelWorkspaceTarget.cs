@@ -19,10 +19,7 @@ public sealed class SentinelWorkspaceTarget
 
     public string WorkspaceResourcePath =>
         $"/subscriptions/{SubscriptionId}/resourceGroups/{ResourceGroupName}/providers/Microsoft.OperationalInsights/workspaces/{WorkspaceName}";
-
-    public string SecurityInsightsBasePath =>
-        $"{WorkspaceResourcePath}/providers/Microsoft.SecurityInsights";
-
+    public string SecurityInsightsBasePath => $"{WorkspaceResourcePath}/providers/Microsoft.SecurityInsights";
     public bool IsConfigured =>
         !string.IsNullOrWhiteSpace(SubscriptionId) &&
         !string.IsNullOrWhiteSpace(ResourceGroupName) &&
@@ -33,12 +30,20 @@ public static class DeterministicGuid
 {
     public static Guid FromString(string input)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"drover:sentinel:{input.Trim().ToLowerInvariant()}"));
-        var bytes = new byte[16];
-        Array.Copy(hash, bytes, 16);
-        // Set RFC 4122 version 5 / variant bits
-        bytes[6] = (byte)((bytes[6] & 0x0F) | 0x50);
-        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
-        return new Guid(bytes);
+        Span<byte> hash = stackalloc byte[32];
+        var trimmed = input.AsSpan().Trim();
+        if (trimmed.Length <= 200)
+        {
+            Span<char> chars = stackalloc char[16 + trimmed.Length];
+            "drover:sentinel:".CopyTo(chars);
+            for (var i = 0; i < trimmed.Length; i++) chars[16 + i] = char.ToLowerInvariant(trimmed[i]);
+            Span<byte> utf8 = stackalloc byte[Encoding.UTF8.GetMaxByteCount(chars.Length)];
+            var len = Encoding.UTF8.GetBytes(chars, utf8);
+            SHA256.HashData(utf8[..len], hash);
+        }
+        else SHA256.HashData(Encoding.UTF8.GetBytes($"drover:sentinel:{trimmed.ToString().ToLowerInvariant()}"), hash);
+        hash[6] = (byte)((hash[6] & 0x0F) | 0x50);
+        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);
+        return new Guid(hash[..16], bigEndian: true);
     }
 }
