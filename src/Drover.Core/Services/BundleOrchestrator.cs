@@ -20,6 +20,13 @@ public sealed class DeployOptions
     public string? StatePath { get; set; }
     public int? MaxChanges { get; set; }
     public bool SyncThreatIntelRevocations { get; set; }
+    public bool SkipExistingEnabledAnalyticRules { get; set; }
+}
+
+public sealed class ExportOptions
+{
+    public bool EnabledOnly { get; set; }
+    public bool AnalyticRulesOnly { get; set; }
 }
 
 public sealed class BundleOrchestrator
@@ -270,13 +277,22 @@ public sealed class BundleOrchestrator
         DroverBundle bundle,
         ISentinelClient? client = null,
         CancellationToken ct = default) =>
-        BuildPlanAsync(bundle, client, state: null, includeOrphans: false, ct);
+        BuildPlanAsync(bundle, client, state: null, includeOrphans: false, skipExistingEnabledAnalyticRules: false, ct);
+
+    public Task<DeploymentPlan> BuildPlanAsync(
+        DroverBundle bundle,
+        ISentinelClient? client,
+        DroverStateManifest? state,
+        bool includeOrphans,
+        CancellationToken ct = default) =>
+        BuildPlanAsync(bundle, client, state, includeOrphans, skipExistingEnabledAnalyticRules: false, ct);
 
     public async Task<DeploymentPlan> BuildPlanAsync(
         DroverBundle bundle,
         ISentinelClient? client,
         DroverStateManifest? state,
         bool includeOrphans,
+        bool skipExistingEnabledAnalyticRules,
         CancellationToken ct = default)
     {
         var plan = new DeploymentPlan
@@ -359,16 +375,39 @@ public sealed class BundleOrchestrator
 
         plan.Items.AddRange(templateDriftItems);
 
-        // Analytic Rules (canonical field-level diff + Kind replace detection)
+        // Analytic Rules (canonical field-level diff + Kind replace detection + optional skip existing enabled)
+        var existingEnabledNames = existingRules.Values
+            .Where(r => r.Enabled && !string.IsNullOrWhiteSpace(r.DisplayName))
+            .Select(r => r.DisplayName.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var rule in bundle.AnalyticRules)
         {
             var id = rule.ResolveRuleId();
             if (existingRules.TryGetValue(id, out var current))
             {
+                if (skipExistingEnabledAnalyticRules && current.Enabled)
+                {
+                    plan.Items.Add(new PlanItem(
+                        "AnalyticRule", id, rule.DisplayName,
+                        PlanOperation.Skip, "Already enabled in workspace (skipped via --skip-existing-enabled)",
+                        rule.SourcePath));
+                    continue;
+                }
+
                 var diff = ReconciliationEngine.DiffAnalyticRule(current, rule);
                 plan.Items.Add(new PlanItem(
                     "AnalyticRule", id, rule.DisplayName,
                     diff.Operation, diff.Reason, rule.SourcePath));
+            }
+            else if (skipExistingEnabledAnalyticRules &&
+                     !string.IsNullOrWhiteSpace(rule.DisplayName) &&
+                     existingEnabledNames.Contains(rule.DisplayName.Trim()))
+            {
+                plan.Items.Add(new PlanItem(
+                    "AnalyticRule", id, rule.DisplayName,
+                    PlanOperation.Skip, "Matching rule name already enabled in workspace (skipped via --skip-existing-enabled)",
+                    rule.SourcePath));
             }
             else
             {
@@ -526,9 +565,26 @@ public sealed class BundleOrchestrator
 
         // Build or reuse reviewed plan to drive apply (skipping Unchanged unless Force == true)
         DeploymentPlan? plan = options.ReviewedPlan;
-        if (plan is null && (!options.Force || options.Prune || options.MaxChanges.HasValue))
+        if (plan is null && (!options.Force || options.Prune || options.MaxChanges.HasValue || options.SkipExistingEnabledAnalyticRules))
         {
-            plan = await BuildPlanAsync(bundle, client, state, options.Prune, ct);
+            plan = await BuildPlanAsync(bundle, client, state, options.Prune, options.SkipExistingEnabledAnalyticRules, ct);
+        }
+
+        // If SkipExistingEnabledAnalyticRules is enabled alongside Force or ReviewedPlan, still fetch live enabled rules
+        // so existing enabled analytic rules are never overwritten or disabled.
+        HashSet<string>? existingEnabledRuleIds = null;
+        HashSet<string>? existingEnabledRuleNames = null;
+        if (options.SkipExistingEnabledAnalyticRules && bundle.AnalyticRules.Count > 0 && client.Target.IsConfigured)
+        {
+            var liveRules = await client.ListAnalyticRulesAsync(ct);
+            existingEnabledRuleIds = liveRules
+                .Where(r => r.Enabled)
+                .Select(r => r.ResolveRuleId())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            existingEnabledRuleNames = liveRules
+                .Where(r => r.Enabled && !string.IsNullOrWhiteSpace(r.DisplayName))
+                .Select(r => r.DisplayName.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
 
         if (options.MaxChanges.HasValue && plan is not null)
@@ -656,9 +712,17 @@ public sealed class BundleOrchestrator
         await RunParallelAsync(bundle.AnalyticRules, sem, async (rule, token) =>
         {
             var id = rule.ResolveRuleId();
+            if (options.SkipExistingEnabledAnalyticRules &&
+                ((existingEnabledRuleIds is not null && existingEnabledRuleIds.Contains(id)) ||
+                 (existingEnabledRuleNames is not null && !string.IsNullOrWhiteSpace(rule.DisplayName) && existingEnabledRuleNames.Contains(rule.DisplayName.Trim()))))
+            {
+                AddResult(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", "Already enabled in workspace"));
+                return;
+            }
+
             if (ShouldSkip("AnalyticRule", id, out var op))
             {
-                AddResult(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", "In sync"));
+                AddResult(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", op == PlanOperation.Skip ? "Already enabled in workspace" : "In sync"));
                 return;
             }
 
@@ -971,25 +1035,28 @@ public sealed class BundleOrchestrator
         return map;
     }
 
+    public Task<string> ExportWorkspaceBundleAsync(
+        ISentinelClient client,
+        string outputDirectory,
+        CancellationToken ct = default) =>
+        ExportWorkspaceBundleAsync(client, outputDirectory, new ExportOptions(), ct);
+
     public async Task<string> ExportWorkspaceBundleAsync(
         ISentinelClient client,
         string outputDirectory,
+        ExportOptions options,
         CancellationToken ct = default)
     {
         Directory.CreateDirectory(outputDirectory);
         var rulesDir = Path.Combine(outputDirectory, "analytic-rules");
-        var huntsDir = Path.Combine(outputDirectory, "hunting-queries");
-        var parsersDir = Path.Combine(outputDirectory, "parsers");
-        var autoDir = Path.Combine(outputDirectory, "automation-rules");
-        var wbDir = Path.Combine(outputDirectory, "workbooks");
-
         Directory.CreateDirectory(rulesDir);
-        Directory.CreateDirectory(huntsDir);
-        Directory.CreateDirectory(parsersDir);
-        Directory.CreateDirectory(autoDir);
-        Directory.CreateDirectory(wbDir);
 
         var rules = await client.ListAnalyticRulesAsync(ct);
+        if (options.EnabledOnly)
+        {
+            rules = rules.Where(r => r.Enabled).ToList();
+        }
+
         foreach (var r in rules)
         {
             var shortId = r.ResolveRuleId()[..8];
@@ -997,44 +1064,67 @@ public sealed class BundleOrchestrator
             await File.WriteAllTextAsync(Path.Combine(rulesDir, fileName), YamlSerializer.Serialize(r), ct);
         }
 
-        var hunts = await client.ListHuntingQueriesAsync(ct);
-        foreach (var h in hunts)
-        {
-            var shortId = DeterministicGuid.FromString(h.ResolveSearchId()).ToString("N")[..8];
-            var fileName = $"{SanitizeFileName(h.DisplayName)}-{shortId}.yaml";
-            await File.WriteAllTextAsync(Path.Combine(huntsDir, fileName), YamlSerializer.Serialize(h), ct);
-        }
+        List<HuntingQueryDefinition> hunts = [];
+        List<KqlParserDefinition> parsers = [];
+        List<AutomationRuleDefinition> autos = [];
+        List<WorkbookDefinition> workbooks = [];
+        List<ContentHubPackageInfo> installed = [];
 
-        var parsers = await client.ListParsersAsync(ct);
-        foreach (var p in parsers)
+        if (!options.AnalyticRulesOnly)
         {
-            var shortId = DeterministicGuid.FromString(p.ResolveSearchId()).ToString("N")[..8];
-            var fileName = $"{SanitizeFileName(p.FunctionAlias)}-{shortId}.yaml";
-            await File.WriteAllTextAsync(Path.Combine(parsersDir, fileName), YamlSerializer.Serialize(p), ct);
-        }
+            var huntsDir = Path.Combine(outputDirectory, "hunting-queries");
+            var parsersDir = Path.Combine(outputDirectory, "parsers");
+            var autoDir = Path.Combine(outputDirectory, "automation-rules");
+            var wbDir = Path.Combine(outputDirectory, "workbooks");
 
-        var autos = await client.ListAutomationRulesAsync(ct);
-        foreach (var a in autos)
-        {
-            var shortId = a.ResolveRuleId()[..8];
-            var fileName = $"{SanitizeFileName(a.DisplayName)}-{shortId}.yaml";
-            await File.WriteAllTextAsync(Path.Combine(autoDir, fileName), YamlSerializer.Serialize(a), ct);
-        }
+            Directory.CreateDirectory(huntsDir);
+            Directory.CreateDirectory(parsersDir);
+            Directory.CreateDirectory(autoDir);
+            Directory.CreateDirectory(wbDir);
 
-        var workbooks = await client.ListWorkbooksAsync(ct);
-        foreach (var wb in workbooks)
-        {
-            var shortId = wb.ResolveWorkbookId()[..8];
-            var fileName = $"{SanitizeFileName(wb.DisplayName)}-{shortId}.json";
-            await File.WriteAllTextAsync(Path.Combine(wbDir, fileName), wb.SerializedData, ct);
-        }
+            hunts = await client.ListHuntingQueriesAsync(ct);
+            foreach (var h in hunts)
+            {
+                var shortId = DeterministicGuid.FromString(h.ResolveSearchId()).ToString("N")[..8];
+                var fileName = $"{SanitizeFileName(h.DisplayName)}-{shortId}.yaml";
+                await File.WriteAllTextAsync(Path.Combine(huntsDir, fileName), YamlSerializer.Serialize(h), ct);
+            }
 
-        var installed = await client.ListInstalledContentHubPackagesAsync(ct);
+            parsers = await client.ListParsersAsync(ct);
+            foreach (var p in parsers)
+            {
+                var shortId = DeterministicGuid.FromString(p.ResolveSearchId()).ToString("N")[..8];
+                var fileName = $"{SanitizeFileName(p.FunctionAlias)}-{shortId}.yaml";
+                await File.WriteAllTextAsync(Path.Combine(parsersDir, fileName), YamlSerializer.Serialize(p), ct);
+            }
+
+            autos = await client.ListAutomationRulesAsync(ct);
+            if (options.EnabledOnly)
+            {
+                autos = autos.Where(a => a.Enabled).ToList();
+            }
+            foreach (var a in autos)
+            {
+                var shortId = a.ResolveRuleId()[..8];
+                var fileName = $"{SanitizeFileName(a.DisplayName)}-{shortId}.yaml";
+                await File.WriteAllTextAsync(Path.Combine(autoDir, fileName), YamlSerializer.Serialize(a), ct);
+            }
+
+            workbooks = await client.ListWorkbooksAsync(ct);
+            foreach (var wb in workbooks)
+            {
+                var shortId = wb.ResolveWorkbookId()[..8];
+                var fileName = $"{SanitizeFileName(wb.DisplayName)}-{shortId}.json";
+                await File.WriteAllTextAsync(Path.Combine(wbDir, fileName), wb.SerializedData, ct);
+            }
+
+            installed = await client.ListInstalledContentHubPackagesAsync(ct);
+        }
 
         var manifest = new DroverManifest
         {
             Name = $"{client.Target.WorkspaceName}-export",
-            Description = $"Exported from Sentinel workspace '{client.Target.WorkspaceName}' on {DateTimeOffset.UtcNow:yyyy-MM-dd}.",
+            Description = $"Exported from Sentinel workspace '{client.Target.WorkspaceName}' on {DateTimeOffset.UtcNow:yyyy-MM-dd}{(options.EnabledOnly ? " (enabled rules only)" : string.Empty)}.",
             Workspace = new ManifestWorkspaceConfig
             {
                 SubscriptionId = client.Target.SubscriptionId,

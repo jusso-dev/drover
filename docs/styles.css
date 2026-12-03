@@ -51,12 +51,39 @@ a:focus-visible, button:focus-visible, input:focus-visible {
   white-space: nowrap;
 }
 .nav__brand:hover { text-decoration: none; }
-.nav__mark {
-  width: 0.7rem;
-  height: 0.7rem;
-  border-radius: 2px;
-  background: var(--color-accent);
+.nav__logo {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   flex-shrink: 0;
+  display: block;
+}
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.theme-toggle svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+}
+:not(pre) > code {
+  padding: 0.1rem 0.35rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-paper-2);
+  border: var(--rule-thin);
+  color: var(--color-ink);
+}
+.graphite-band :not(pre) > code,
+.code-panel :not(pre) > code {
+  background: var(--color-graphite-2);
+  border-color: var(--color-graphite-rule);
+  color: var(--color-graphite-ink);
 }
 .searchpill {
   display: inline-flex;
@@ -527,6 +554,76 @@ a:focus-visible, button:focus-visible, input:focus-visible {
 }
 .report-callout p { margin: 0 0 var(--space-md); font-size: var(--text-sm); }
 
+/* Editorial Guide Cards, Callout Notice & Split Panels */
+.guide-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+}
+.guide-card {
+  padding: var(--space-lg);
+  border: var(--rule-thin);
+  border-radius: var(--radius-lg);
+  background: var(--color-paper-2);
+  min-width: 0;
+}
+.guide-card__eyebrow {
+  display: inline-block;
+  margin-bottom: var(--space-xs);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--color-accent);
+}
+.guide-card h3 {
+  margin: 0 0 var(--space-xs);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.12rem;
+  color: var(--color-ink);
+}
+.guide-card p {
+  margin: 0 0 var(--space-md);
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+}
+.guide-card__list {
+  margin: 0;
+  padding-inline-start: 1.15rem;
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+}
+.guide-card__list li { margin-bottom: var(--space-2xs); }
+.callout-note {
+  margin-top: var(--space-lg);
+  padding: var(--space-md) var(--space-lg);
+  border: var(--rule-thin);
+  border-inline-start: 3px solid var(--color-warn);
+  border-radius: var(--radius-md);
+  background: var(--color-warn-soft);
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+}
+.callout-note strong { color: var(--color-ink); }
+.callout-info {
+  margin-top: var(--space-lg);
+  padding: var(--space-md) var(--space-lg);
+  border: var(--rule-thin);
+  border-inline-start: 3px solid var(--color-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-accent-soft);
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+}
+.stack-lg { display: flex; flex-direction: column; gap: var(--space-xl); }
+.foot-mast__lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
 /* Footer (Ft1 Mast-headed — distinct from Report's Ft2) */
 .foot-mast {
   border-top: var(--rule-strong);
@@ -642,7 +739,7 @@ a:focus-visible, button:focus-visible, input:focus-visible {
 
 /* Breakpoints (mobile-first min-width) */
 @media (min-width: 40rem) {
-  .searchpill { min-width: 13rem; }
+  .searchpill { min-width: 11rem; }
   .searchpill__text { display: inline; }
   .stat-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .stat-item { border-bottom: none; border-inline-end: var(--rule-thin); }
@@ -659,6 +756,7 @@ a:focus-visible, button:focus-visible, input:focus-visible {
   .wb-pane { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-xl); }
   .asym-grid { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--space-2xl); align-items: start; }
+  .guide-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .spec-table thead { display: table-header-group; }
   .spec-table th {
     text-align: start;

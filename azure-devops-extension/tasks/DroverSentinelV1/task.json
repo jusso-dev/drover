@@ -68,6 +68,30 @@
       }
     },
     {
+      "name": "skipExistingEnabled",
+      "type": "boolean",
+      "label": "Skip Existing Enabled Analytic Rules",
+      "defaultValue": false,
+      "required": false,
+      "helpMarkDown": "When true, skip any analytic rule whose ID or DisplayName is already enabled in the target Sentinel workspace so live production rules are never overwritten or disabled."
+    },
+    {
+      "name": "enabledOnly",
+      "type": "boolean",
+      "label": "Export Enabled Rules Only (for export)",
+      "defaultValue": false,
+      "required": false,
+      "helpMarkDown": "When exporting workspace content, pull only enabled analytic rules (and enabled automation rules)."
+    },
+    {
+      "name": "analyticRulesOnly",
+      "type": "boolean",
+      "label": "Export Analytic Rules Only (for export)",
+      "defaultValue": false,
+      "required": false,
+      "helpMarkDown": "When exporting workspace content, export only analytic rules and drover.yaml."
+    },
+    {
       "name": "subscriptionId",
       "type": "string",
       "label": "Azure Subscription ID",

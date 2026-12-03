@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Drover logo">
+  <defs>
+    <linearGradient id="drover-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2d66ff"/>
+      <stop offset="100%" stop-color="#193ec2"/>
+    </linearGradient>
+    <linearGradient id="drover-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- Precision chamfered cobalt emblem -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#drover-bg)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" fill="none" stroke="url(#drover-sheen)" stroke-width="1.5"/>
+  <!-- Architectural geometric D + forward driving chevron -->
+  <path d="M18 16H31.5C41.8 16 49 22.8 49 32C49 41.2 41.8 48 31.5 48H18V16ZM26.5 23.5V40.5H31.2C36.8 40.5 40.3 37.1 40.3 32C40.3 26.9 36.8 23.5 31.2 23.5H26.5Z" fill="#f6f8fd"/>
+  <!-- Cobalt-ice forward signal chevron nested inside the counter -->
+  <path d="M29 27.2L35.4 32L29 36.8V33.6L31.4 32L29 30.4V27.2Z" fill="#8cc0ff"/>
+</svg>

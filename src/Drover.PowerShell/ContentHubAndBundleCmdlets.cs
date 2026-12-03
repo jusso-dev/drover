@@ -222,6 +222,9 @@ public sealed class GetDroverPlanCmdlet : DroverCmdletBase
     public SwitchParameter Prune { get; set; }
 
     [Parameter]
+    public SwitchParameter SkipExistingEnabled { get; set; }
+
+    [Parameter]
     public string? PlanOut { get; set; }
 
     protected override void EndProcessing()
@@ -234,7 +237,11 @@ public sealed class GetDroverPlanCmdlet : DroverCmdletBase
             ? null
             : ReconciliationEngine.LoadState(GetUnresolvedProviderPathFromPSPath(StatePath));
 
-        var plan = orchestrator.BuildPlanAsync(bundle, client, state, Prune.IsPresent, CancellationToken).GetAwaiter().GetResult();
+        var plan = orchestrator.BuildPlanAsync(
+            bundle, client, state,
+            includeOrphans: Prune.IsPresent,
+            skipExistingEnabledAnalyticRules: SkipExistingEnabled.IsPresent,
+            CancellationToken).GetAwaiter().GetResult();
 
         if (!string.IsNullOrWhiteSpace(PlanOut))
         {
@@ -280,6 +287,9 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
 
     [Parameter]
     public SwitchParameter SyncRevocations { get; set; }
+
+    [Parameter]
+    public SwitchParameter SkipExistingEnabled { get; set; }
 
     protected override void EndProcessing()
     {
@@ -336,7 +346,11 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
             var state = string.IsNullOrWhiteSpace(StatePath)
                 ? null
                 : ReconciliationEngine.LoadState(GetUnresolvedProviderPathFromPSPath(StatePath));
-            var offlinePlan = orchestrator.BuildPlanAsync(bundle, DroverSession.Client, state, Prune.IsPresent, CancellationToken).GetAwaiter().GetResult();
+            var offlinePlan = orchestrator.BuildPlanAsync(
+                bundle, DroverSession.Client, state,
+                includeOrphans: Prune.IsPresent,
+                skipExistingEnabledAnalyticRules: SkipExistingEnabled.IsPresent,
+                CancellationToken).GetAwaiter().GetResult();
             var drySummary = new DeploymentSummary
             {
                 DryRun = true,
@@ -365,7 +379,8 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
             StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : GetUnresolvedProviderPathFromPSPath(StatePath),
             ReviewedPlan = reviewedPlan,
             MaxChanges = MaxChanges,
-            SyncThreatIntelRevocations = SyncRevocations.IsPresent
+            SyncThreatIntelRevocations = SyncRevocations.IsPresent,
+            SkipExistingEnabledAnalyticRules = SkipExistingEnabled.IsPresent
         };
 
         var summary = orchestrator.DeployBundleAsync(bundle, client, deployOpts, CancellationToken)
@@ -382,12 +397,23 @@ public sealed class ExportDroverBundleCmdlet : DroverCmdletBase
     [Parameter(Position = 0, Mandatory = true)]
     public string OutputDirectory { get; set; } = string.Empty;
 
+    [Parameter]
+    public SwitchParameter EnabledOnly { get; set; }
+
+    [Parameter]
+    public SwitchParameter AnalyticRulesOnly { get; set; }
+
     protected override void EndProcessing()
     {
         var client = DroverSession.RequireClient();
         var resolved = GetUnresolvedProviderPathFromPSPath(OutputDirectory);
+        var exportOpts = new ExportOptions
+        {
+            EnabledOnly = EnabledOnly.IsPresent,
+            AnalyticRulesOnly = AnalyticRulesOnly.IsPresent
+        };
         var manifestPath = new BundleOrchestrator()
-            .ExportWorkspaceBundleAsync(client, resolved, CancellationToken)
+            .ExportWorkspaceBundleAsync(client, resolved, exportOpts, CancellationToken)
             .GetAwaiter()
             .GetResult();
         WriteObject(manifestPath);

@@ -186,6 +186,9 @@ async function main() {
   const manifestPath = getInput('manifestPath', 'drover.yaml');
   const rulesPath = getInput('rulesPath');
   const enableRules = getInput('enableRules', 'keep').toLowerCase();
+  const skipExistingEnabled = getBoolInput('skipExistingEnabled', false);
+  const enabledOnly = getBoolInput('enabledOnly', false);
+  const analyticRulesOnly = getBoolInput('analyticRulesOnly', false);
   const endpointId = getInput('connectedServiceNameARM');
   let subscriptionId = getInput('subscriptionId');
   const resourceGroupName = getInput('resourceGroupName');
@@ -249,6 +252,7 @@ async function main() {
       }
       if (checkRbac) cliArgs.push('--check-rbac');
       if (prune) cliArgs.push('--prune');
+      if (skipExistingEnabled) cliArgs.push('--skip-existing-enabled');
       if (statePath) cliArgs.push('--state', statePath);
       if (planOut) cliArgs.push('--plan-out', planOut);
       if (junitReportPath) cliArgs.push('--junit', junitReportPath);
@@ -261,6 +265,7 @@ async function main() {
       if (force) cliArgs.push('--force');
       if (checkRbac) cliArgs.push('--check-rbac');
       if (prune) cliArgs.push('--prune');
+      if (skipExistingEnabled) cliArgs.push('--skip-existing-enabled');
       if (statePath) cliArgs.push('--state', statePath);
       if (planIn) cliArgs.push('--plan-in', planIn);
       if (targetsFile) {
@@ -283,6 +288,7 @@ async function main() {
       cliArgs.push('import', 'analytic-rules', ...specs, '--ado', '--summary', summaryPath);
       if (enableRules === 'true') cliArgs.push('--enable');
       else if (enableRules === 'false') cliArgs.push('--disable');
+      if (skipExistingEnabled) cliArgs.push('--skip-existing-enabled');
       if (dryRun) cliArgs.push('--dry-run');
       if (force) cliArgs.push('--force');
       if (checkRbac) cliArgs.push('--check-rbac');
@@ -295,6 +301,8 @@ async function main() {
 
     case 'export':
       cliArgs.push('export', outputDirectory || path.join(tempDir, 'sentinel-export'));
+      if (enabledOnly) cliArgs.push('--enabled-only');
+      if (analyticRulesOnly) cliArgs.push('--analytic-rules-only');
       appendWorkspaceArgs();
       break;
 

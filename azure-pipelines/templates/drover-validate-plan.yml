@@ -33,6 +33,9 @@ parameters:
   - name: redactThreatIntel
     type: boolean
     default: true
+  - name: skipExistingEnabled
+    type: boolean
+    default: false
 
 jobs:
   - job: ValidateAndPlan
@@ -97,12 +100,14 @@ jobs:
                   '--subscription', $env:DROVER_SUBSCRIPTION_ID, '--rg', $env:DROVER_RESOURCE_GROUP, '--workspace', $env:DROVER_WORKSPACE_NAME
                 )
               }
+              if ($env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $argsList += '--skip-existing-enabled' }
               & dotnet @argsList
               exit $LASTEXITCODE
           env:
             DROVER_MANIFEST_PATH: ${{ parameters.manifestPath }}
             DROVER_RULES_PATH: ${{ parameters.rulesPath }}
             DROVER_REDACT_TI: ${{ parameters.redactThreatIntel }}
+            DROVER_SKIP_EXISTING_ENABLED: ${{ parameters.skipExistingEnabled }}
             DROVER_SUBSCRIPTION_ID: ${{ parameters.subscriptionId }}
             DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
             DROVER_WORKSPACE_NAME: ${{ parameters.workspaceName }}

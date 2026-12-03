@@ -340,4 +340,52 @@ AuditLogs | take 1
             if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
         }
     }
+
+    It 'Pulls existing enabled analytic rules and skips over them with -SkipExistingEnabled' {
+        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-1', 'rg-1', 'ws-1')
+        $fake.AnalyticRules.Add([Drover.Core.Models.AnalyticRuleDefinition]@{
+            Id = '11111111-1111-1111-1111-111111111111'
+            DisplayName = 'Prod Enabled Rule'
+            Severity = 'High'
+            Enabled = $true
+            Query = 'SecurityEvent | take 1'
+        })
+        $fake.AnalyticRules.Add([Drover.Core.Models.AnalyticRuleDefinition]@{
+            Id = '22222222-2222-2222-2222-222222222222'
+            DisplayName = 'Prod Disabled Rule'
+            Severity = 'Low'
+            Enabled = $false
+            Query = 'SecurityEvent | take 2'
+        })
+        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+
+        # 1. Get-DroverAnalyticRule -EnabledOnly pulls only enabled rules
+        $enabledRules = Get-DroverAnalyticRule -EnabledOnly
+        $enabledRules.Count | Should -Be 1
+        $enabledRules[0].DisplayName | Should -Be 'Prod Enabled Rule'
+
+        # 2. Export-DroverBundle -EnabledOnly -AnalyticRulesOnly exports only enabled rules
+        $exportDir = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-ps-export-" + [guid]::NewGuid().ToString('N'))
+        try {
+            $manifest = Export-DroverBundle -OutputDirectory $exportDir -EnabledOnly -AnalyticRulesOnly
+            Test-Path $manifest | Should -BeTrue
+            (Get-ChildItem (Join-Path $exportDir 'analytic-rules') -Filter '*.yaml').Count | Should -Be 1
+        }
+        finally {
+            if (Test-Path $exportDir) { Remove-Item -Recurse -Force $exportDir }
+        }
+
+        # 3. Import-DroverAnalyticRule -SkipExistingEnabled skips enabled rules, updates disabled, creates new
+        $incoming = @(
+            [Drover.Core.Models.AnalyticRuleDefinition]@{ Id = '11111111-1111-1111-1111-111111111111'; DisplayName = 'Prod Enabled Rule'; Severity = 'Low'; Enabled = $false; Query = 'SigninLogs | take 1' }
+            [Drover.Core.Models.AnalyticRuleDefinition]@{ Id = '22222222-2222-2222-2222-222222222222'; DisplayName = 'Prod Disabled Rule'; Severity = 'Medium'; Enabled = $true; Query = 'SecurityEvent | take 2' }
+            [Drover.Core.Models.AnalyticRuleDefinition]@{ Id = '33333333-3333-3333-3333-333333333333'; DisplayName = 'New Rule'; Severity = 'High'; Enabled = $true; Query = 'SigninLogs | take 3' }
+        )
+        $res = $incoming | Import-DroverAnalyticRule -SkipExistingEnabled
+        ($res | Where-Object ResourceId -eq '11111111-1111-1111-1111-111111111111').Action | Should -Be 'Skipped'
+        ($res | Where-Object ResourceId -eq '22222222-2222-2222-2222-222222222222').Action | Should -Be 'Upserted'
+        ($res | Where-Object ResourceId -eq '33333333-3333-3333-3333-333333333333').Action | Should -Be 'Upserted'
+        ($fake.AnalyticRules | Where-Object Id -eq '11111111-1111-1111-1111-111111111111').Enabled | Should -BeTrue
+        ($fake.AnalyticRules | Where-Object Id -eq '11111111-1111-1111-1111-111111111111').Severity | Should -Be 'High'
+    }
 }

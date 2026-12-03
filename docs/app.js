@@ -1,6 +1,9 @@
 (() => {
-  // 0. Theme mode toggle (respects prefers-color-scheme + persists choice)
+  // 0. Theme mode toggle (zero-flash, respects prefers-color-scheme + persists choice)
   const themeBtn = document.getElementById('theme-toggle');
+  const themeLabel = document.getElementById('theme-label');
+  const sunIcon = document.getElementById('theme-icon-sun');
+  const moonIcon = document.getElementById('theme-icon-moon');
   const rootEl = document.documentElement;
   const mediaDark = window.matchMedia('(prefers-color-scheme: dark)');
 
@@ -12,13 +15,22 @@
 
   function applyTheme(mode) {
     rootEl.setAttribute('data-theme-mode', mode);
+    const isDark = mode === 'dark';
+    if (themeLabel) themeLabel.textContent = isDark ? 'Light' : 'Dark';
+    if (sunIcon) sunIcon.style.display = isDark ? 'block' : 'none';
+    if (moonIcon) moonIcon.style.display = isDark ? 'none' : 'block';
     if (themeBtn) {
-      themeBtn.textContent = mode === 'dark' ? 'Light' : 'Dark';
-      themeBtn.setAttribute('aria-pressed', String(mode === 'dark'));
+      themeBtn.setAttribute('aria-pressed', String(isDark));
+      themeBtn.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
     }
   }
 
   applyTheme(currentTheme());
+  mediaDark.addEventListener('change', (e) => {
+    if (!localStorage.getItem('drover-theme')) {
+      applyTheme(e.matches ? 'dark' : 'light');
+    }
+  });
   if (themeBtn) {
     themeBtn.addEventListener('click', () => {
       const next = rootEl.getAttribute('data-theme-mode') === 'dark' ? 'light' : 'dark';
@@ -27,40 +39,46 @@
     });
   }
 
-  // 1. Hero code tabs (zero scroll-jump + WAI-ARIA roving tabindex & arrow keys)
-  const heroTabs = Array.from(document.querySelectorAll('[data-hero-tab]'));
-  const heroPanels = Array.from(document.querySelectorAll('[data-hero-panel]'));
-  const heroCopy = document.getElementById('hero-copy-btn');
+  // 1. Generic grouped code tabs (Hero, Azure DevOps recipes, RBAC custom role)
+  const tabGroups = [...new Set(Array.from(document.querySelectorAll('[data-tab-group]')).map(t => t.dataset.tabGroup))];
+  for (const group of tabGroups) {
+    const tabs = Array.from(document.querySelectorAll(`[data-tab-group="${group}"]`));
+    const panels = Array.from(document.querySelectorAll(`[data-panel-group="${group}"]`));
+    const copyBtn = document.querySelector(`[data-copy-group="${group}"]`);
 
-  function setHeroTab(key, focusTab = false) {
-    for (const tab of heroTabs) {
-      const on = tab.dataset.heroTab === key;
-      tab.classList.toggle('is-active', on);
-      tab.setAttribute('aria-selected', String(on));
-      tab.setAttribute('tabindex', on ? '0' : '-1');
-      if (on && focusTab) tab.focus({ preventScroll: true });
-    }
-    for (const panel of heroPanels) {
-      const on = panel.dataset.heroPanel === key;
-      panel.classList.toggle('is-hidden', !on);
-      if (on && heroCopy) {
-        heroCopy.setAttribute('data-copy', panel.textContent.trim());
+    function setTab(key, focusTab = false) {
+      for (const tab of tabs) {
+        const on = tab.dataset.tab === key;
+        tab.classList.toggle('is-active', on);
+        tab.setAttribute('aria-selected', String(on));
+        tab.setAttribute('tabindex', on ? '0' : '-1');
+        if (on && focusTab) tab.focus({ preventScroll: true });
+      }
+      for (const panel of panels) {
+        const on = panel.dataset.panel === key;
+        panel.classList.toggle('is-hidden', !on);
+        if (on && copyBtn) {
+          copyBtn.setAttribute('data-copy', panel.textContent.trim());
+        }
       }
     }
-  }
-  heroTabs.forEach((tab, idx) => {
-    tab.setAttribute('tabindex', tab.classList.contains('is-active') ? '0' : '-1');
-    tab.addEventListener('click', () => setHeroTab(tab.dataset.heroTab));
-    tab.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
-        e.preventDefault();
-        const nextIdx = e.key === 'ArrowRight' ? (idx + 1) % heroTabs.length
-          : e.key === 'ArrowLeft' ? (idx - 1 + heroTabs.length) % heroTabs.length
-          : e.key === 'Home' ? 0 : heroTabs.length - 1;
-        setHeroTab(heroTabs[nextIdx].dataset.heroTab, true);
-      }
+
+    const active = tabs.find(t => t.classList.contains('is-active')) || tabs[0];
+    if (active) setTab(active.dataset.tab, false);
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => setTab(tab.dataset.tab));
+      tab.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+          e.preventDefault();
+          const nextIdx = e.key === 'ArrowRight' ? (idx + 1) % tabs.length
+            : e.key === 'ArrowLeft' ? (idx - 1 + tabs.length) % tabs.length
+            : e.key === 'Home' ? 0 : tabs.length - 1;
+          setTab(tabs[nextIdx].dataset.tab, true);
+        }
+      });
     });
-  });
+  }
 
   // 2. Conversion workbench tabs (roving tabindex + arrow keys)
   const wbTabs = Array.from(document.querySelectorAll('[data-wb-tab]'));
@@ -100,7 +118,7 @@
   }
 
   // 3. Copy buttons (silent inline confirmation)
-  for (const btn of document.querySelectorAll('[data-copy]')) {
+  for (const btn of document.querySelectorAll('[data-copy], [data-copy-group]')) {
     btn.addEventListener('click', async () => {
       const val = btn.getAttribute('data-copy') || '';
       try {
@@ -143,18 +161,21 @@
 
   // 5. Working ⌘K / Ctrl+K command palette (N13)
   const cmdkItems = [
-    { group: 'Sections', label: 'Conversion workbench (Sigma, YARA, TI, Hunts)', meta: '#workbench', href: '#workbench' },
-    { group: 'Sections', label: 'Quickstart workflow (Build, Validate, Plan, Apply)', meta: '#quickstart', href: '#quickstart' },
-    { group: 'Sections', label: 'PowerShell cmdlets & CLI reference', meta: '#reference', href: '#reference' },
-    { group: 'Sections', label: 'Azure DevOps pipelines & HTML reports', meta: '#azure-devops', href: '#azure-devops' },
+    { group: 'Guides', label: 'Quickstart workflow (Build, Validate, Plan, Apply)', meta: '#quickstart', href: '#quickstart' },
+    { group: 'Guides', label: 'Analytic rules (Scheduled, NRT, MSIC, ARM, Skip Enabled)', meta: '#analytic-rules', href: '#analytic-rules' },
+    { group: 'Guides', label: 'Conversion workbench (ARM, Sigma, YARA, TI, Hunts)', meta: '#workbench', href: '#workbench' },
+    { group: 'Guides', label: 'Azure DevOps pipelines & DroverSentinel@1', meta: '#azure-devops', href: '#azure-devops' },
+    { group: 'Guides', label: 'Permissions & least-privilege RBAC for DevOps', meta: '#permissions', href: '#permissions' },
+    { group: 'Guides', label: 'PowerShell cmdlets & CLI reference', meta: '#reference', href: '#reference' },
     { group: 'Reports', label: 'Open live sample HTML Plan Report', meta: 'sample-plan-report.html', href: './sample-plan-report.html' },
-    { group: 'PowerShell', label: 'ConvertFrom-SigmaRule', meta: 'Sigma -> KQL', href: '#reference', search: 'ConvertFrom-SigmaRule' },
-    { group: 'PowerShell', label: 'ConvertFrom-YaraRule', meta: 'YARA -> KQL + TI', href: '#reference', search: 'ConvertFrom-YaraRule' },
-    { group: 'PowerShell', label: 'Import-DroverBundle', meta: 'GitOps bundle deploy', href: '#reference', search: 'Import-DroverBundle' },
-    { group: 'PowerShell', label: 'Export-DroverHtmlReport', meta: 'Standalone HTML report', href: '#reference', search: 'Export-DroverHtmlReport' },
-    { group: 'PowerShell', label: 'Install-DroverContentHubSolution', meta: 'Content Hub bulk install', href: '#reference', search: 'Install-DroverContentHubSolution' },
-    { group: 'CLI', label: 'drover plan --offline --html --ado', meta: 'Drift plan + ADO', href: '#reference', search: 'drover plan' },
-    { group: 'CLI', label: 'drover convert sigma / yara / ti', meta: 'Offline compiler', href: '#reference', search: 'drover convert' }
+    { group: 'PowerShell', label: 'Get-DroverAnalyticRule -EnabledOnly', meta: 'Pull enabled rules', href: '#reference', search: 'get-droveranalyticrule' },
+    { group: 'PowerShell', label: 'Import-DroverAnalyticRule -SkipExistingEnabled', meta: 'YAML/ARM import', href: '#reference', search: 'import-droveranalyticrule' },
+    { group: 'PowerShell', label: 'Export-DroverBundle -EnabledOnly', meta: 'Export baseline', href: '#reference', search: 'export-droverbundle' },
+    { group: 'PowerShell', label: 'ConvertFrom-SigmaRule', meta: 'Sigma -> KQL', href: '#reference', search: 'convertfrom-sigmarule' },
+    { group: 'PowerShell', label: 'ConvertFrom-YaraRule', meta: 'YARA -> KQL + TI', href: '#reference', search: 'convertfrom-yararule' },
+    { group: 'CLI', label: 'drover import analytic-rules --skip-existing-enabled', meta: 'Direct import', href: '#reference', search: 'drover import' },
+    { group: 'CLI', label: 'drover export --enabled-only --analytic-rules-only', meta: 'Export enabled', href: '#reference', search: 'drover export' },
+    { group: 'Azure DevOps', label: 'DroverSentinel@1 (WIF OIDC + import-rules)', meta: 'Pipeline task', href: '#reference', search: 'droversentinel' }
   ];
 
   const modal = document.getElementById('cmdk');

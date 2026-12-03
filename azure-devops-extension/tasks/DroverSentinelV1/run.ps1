@@ -8,6 +8,9 @@ $subscriptionId    = $env:INPUT_SUBSCRIPTIONID
 $resourceGroupName = $env:INPUT_RESOURCEGROUPNAME
 $workspaceName     = $env:INPUT_WORKSPACENAME
 $dryRun            = ($env:INPUT_DRYRUN -eq 'true')
+$skipExisting      = ($env:INPUT_SKIPEXISTINGENABLED -eq 'true')
+$enabledOnly       = ($env:INPUT_ENABLEDONLY -eq 'true')
+$analyticRulesOnly = ($env:INPUT_ANALYTICRULESONLY -eq 'true')
 $postPrComment     = ($env:INPUT_POSTPRCOMMENT -eq 'true')
 $junitReportPath   = $env:INPUT_JUNITREPORTPATH
 $outputDirectory   = $env:INPUT_OUTPUTDIRECTORY
@@ -50,7 +53,7 @@ switch ($command.ToLowerInvariant()) {
     }
     'plan' {
         $isOffline = -not ($subscriptionId -and $resourceGroupName -and $workspaceName)
-        $plan = Get-DroverPlan -ManifestPath $manifestPath -Offline:$isOffline
+        $plan = Get-DroverPlan -ManifestPath $manifestPath -Offline:$isOffline -SkipExistingEnabled:$skipExisting
         $plan | Show-DroverPlan
         if ($junitReportPath) {
             Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath | Out-Null
@@ -62,13 +65,13 @@ switch ($command.ToLowerInvariant()) {
         if (-not $plan.Validation.IsValid) { exit 2 }
     }
     'apply' {
-        $summary = Import-DroverBundle -ManifestPath $manifestPath -WhatIf:$dryRun
+        $summary = Import-DroverBundle -ManifestPath $manifestPath -WhatIf:$dryRun -SkipExistingEnabled:$skipExisting
         $summary | Publish-DroverAdoSummary -SummaryMarkdownPath $summaryPath
         if (-not $summary.AllSucceeded) { exit 1 }
     }
     'import-rules' {
         $specs = ($env:INPUT_RULESPATH ? $env:INPUT_RULESPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
-        $importParams = @{ Path = $specs; WhatIf = $dryRun }
+        $importParams = @{ Path = $specs; WhatIf = $dryRun; SkipExistingEnabled = $skipExisting }
         if ($env:INPUT_ENABLERULES -eq 'true') { $importParams['Enable'] = $true }
         elseif ($env:INPUT_ENABLERULES -eq 'false') { $importParams['Disable'] = $true }
         $results = Import-DroverAnalyticRule @importParams
@@ -76,7 +79,7 @@ switch ($command.ToLowerInvariant()) {
         if ($failed.Count -gt 0) { exit 1 }
     }
     'export' {
-        $exported = Export-DroverBundle -OutputDirectory $outputDirectory
+        $exported = Export-DroverBundle -OutputDirectory $outputDirectory -EnabledOnly:$enabledOnly -AnalyticRulesOnly:$analyticRulesOnly
         Write-Host "##vso[task.setvariable variable=DROVER_EXPORTED_MANIFEST;isOutput=true]$exported"
     }
     default {

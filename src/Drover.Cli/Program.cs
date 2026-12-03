@@ -344,7 +344,7 @@ public static class Program
         var manifestPath = args[0];
         var opts = ParseOptions(
             args[1..],
-            allowedFlags: ["offline", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql"],
+            allowedFlags: ["offline", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled"],
             allowedValueOptions: ["junit", "html", "summary", "state", "plan-out", "targets-file", "canary", "subscription", "rg", "workspace", "location", "token"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
         var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
@@ -362,7 +362,13 @@ public static class Program
                 manifest, baseDir, fleetTargets,
                 ws => CreateClient(ws, opts),
                 planOnly: true,
-                deployOptions: new DeployOptions { DryRun = true, Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state") },
+                deployOptions: new DeployOptions
+                {
+                    DryRun = true,
+                    Prune = opts.ContainsKey("prune"),
+                    StatePath = opts.GetValueOrDefault("state"),
+                    SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled")
+                },
                 canaryWorkspace: opts.GetValueOrDefault("canary"),
                 checkRbac: opts.ContainsKey("check-rbac"),
                 ct);
@@ -413,7 +419,11 @@ public static class Program
                 }
             }
 
-            var plan = await orchestrator.BuildPlanAsync(bundle, client, state, opts.ContainsKey("prune"), ct);
+            var plan = await orchestrator.BuildPlanAsync(
+                bundle, client, state,
+                includeOrphans: opts.ContainsKey("prune"),
+                skipExistingEnabledAnalyticRules: opts.ContainsKey("skip-existing-enabled"),
+                ct);
             Console.WriteLine($"Drover Plan ({(plan.OfflineMode ? "OFFLINE" : plan.WorkspaceName)})");
             foreach (var item in plan.Items)
             {
@@ -496,7 +506,7 @@ public static class Program
         var manifestPath = args[0];
         var opts = ParseOptions(
             args[1..],
-            allowedFlags: ["dry-run", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations"],
+            allowedFlags: ["dry-run", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"],
             allowedValueOptions: ["html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes", "subscription", "rg", "workspace", "location", "token"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
         var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
@@ -535,7 +545,8 @@ public static class Program
             Prune = opts.ContainsKey("prune"),
             StatePath = opts.GetValueOrDefault("state"),
             MaxChanges = maxChanges,
-            SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations")
+            SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"),
+            SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled")
         };
 
         // Multi-workspace fleet apply mode
@@ -671,7 +682,7 @@ public static class Program
 
         var opts = ParseOptions(
             args[idx..],
-            allowedFlags: ["enable", "disable", "dry-run", "force", "skip-validation", "check-rbac", "ado"],
+            allowedFlags: ["enable", "disable", "dry-run", "force", "skip-validation", "check-rbac", "ado", "skip-existing-enabled"],
             allowedValueOptions: ["junit", "html", "summary", "concurrency", "schema", "subscription", "rg", "workspace", "location", "token"]);
 
         if (opts.ContainsKey("enable") && opts.ContainsKey("disable"))
@@ -776,7 +787,8 @@ public static class Program
         {
             DryRun = dryRun,
             MaxConcurrency = concurrency,
-            Force = opts.ContainsKey("force") || (dryRun && !target.IsConfigured)
+            Force = opts.ContainsKey("force") || (dryRun && !target.IsConfigured),
+            SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled")
         };
 
         using var client = CreateClient(target, opts);
@@ -828,14 +840,14 @@ public static class Program
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("Usage: drover export <out-dir> --subscription <id> --rg <rg> --workspace <ws>");
+            Console.Error.WriteLine("Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws>");
             return 1;
         }
 
         var outDir = args[0];
         var opts = ParseOptions(
             args[1..],
-            allowedFlags: [],
+            allowedFlags: ["enabled-only", "analytic-rules-only"],
             allowedValueOptions: ["subscription", "rg", "workspace", "location", "token"]);
         var target = BuildTarget(null, opts);
         if (!target.IsConfigured)
@@ -844,8 +856,14 @@ public static class Program
             return 1;
         }
 
+        var exportOptions = new ExportOptions
+        {
+            EnabledOnly = opts.ContainsKey("enabled-only"),
+            AnalyticRulesOnly = opts.ContainsKey("analytic-rules-only")
+        };
+
         using var client = CreateClient(target, opts);
-        var manifestPath = await new BundleOrchestrator().ExportWorkspaceBundleAsync(client, outDir, ct);
+        var manifestPath = await new BundleOrchestrator().ExportWorkspaceBundleAsync(client, outDir, exportOptions, ct);
         Console.WriteLine($"Exported workspace '{target.WorkspaceName}' -> {manifestPath}");
         return 0;
     }
@@ -1115,10 +1133,10 @@ public static class Program
               drover convert ti    <path> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--tlp TLP:AMBER] [--out <file>]
               drover schema export <out.json> --subscription <id> --rg <rg> --workspace <ws>
               drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado]
-              drover plan     <drover.yaml> [--offline] [--state <file.json>] [--prune] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment]
-              drover apply    <drover.yaml> [--dry-run] [--force] [--prune] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4]
-              drover import   <analytic-rules|hunting-queries> <path-or-glob...> [--enable|--disable] [--dry-run] [--force] [--check-rbac] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--ado] --subscription <id> --rg <rg> --workspace <ws>
-              drover export   <out-dir>     --subscription <id> --rg <rg> --workspace <ws>
+              drover plan     <drover.yaml> [--offline] [--state <file.json>] [--prune] [--skip-existing-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment]
+              drover apply    <drover.yaml> [--dry-run] [--force] [--prune] [--skip-existing-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4]
+              drover import   <analytic-rules|hunting-queries> <path-or-glob...> [--enable|--disable] [--skip-existing-enabled] [--dry-run] [--force] [--check-rbac] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--ado] --subscription <id> --rg <rg> --workspace <ws>
+              drover export   <out-dir>     [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws>
               drover hub list [--filter <q>] [--installed] --subscription <id> --rg <rg> --workspace <ws>
               drover hub install <content-id> [--deploy-rules] [--enable-rules] --subscription <id> --rg <rg> --workspace <ws>
               drover pr-comment <summary.md>

@@ -6,6 +6,47 @@ using Drover.Core.Services;
 
 namespace Drover.PowerShell;
 
+[Cmdlet(VerbsCommon.Get, "DroverAnalyticRule")]
+[OutputType(typeof(AnalyticRuleDefinition))]
+public sealed class GetDroverAnalyticRuleCmdlet : DroverCmdletBase
+{
+    [Parameter]
+    public SwitchParameter EnabledOnly { get; set; }
+
+    [Parameter]
+    public SwitchParameter DisabledOnly { get; set; }
+
+    [Parameter(Position = 0)]
+    public string? Name { get; set; }
+
+    protected override void EndProcessing()
+    {
+        if (EnabledOnly.IsPresent && DisabledOnly.IsPresent)
+        {
+            ThrowTerminatingError(new ErrorRecord(
+                new ArgumentException("Specify either -EnabledOnly or -DisabledOnly, not both."),
+                "ConflictingEnabledFilters",
+                ErrorCategory.InvalidArgument,
+                null));
+            return;
+        }
+
+        var client = DroverSession.RequireClient();
+        var rules = client.ListAnalyticRulesAsync(CancellationToken).GetAwaiter().GetResult();
+        WildcardPattern? pattern = string.IsNullOrWhiteSpace(Name)
+            ? null
+            : new WildcardPattern(Name, WildcardOptions.IgnoreCase);
+
+        foreach (var rule in rules)
+        {
+            if (EnabledOnly.IsPresent && !rule.Enabled) continue;
+            if (DisabledOnly.IsPresent && rule.Enabled) continue;
+            if (pattern is not null && !pattern.IsMatch(rule.DisplayName)) continue;
+            WriteObject(rule);
+        }
+    }
+}
+
 [Cmdlet(VerbsData.Import, "DroverAnalyticRule", SupportsShouldProcess = true)]
 [OutputType(typeof(ItemDeploymentResult))]
 public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
@@ -22,6 +63,9 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
 
     [Parameter]
     public SwitchParameter Disable { get; set; }
+
+    [Parameter]
+    public SwitchParameter SkipExistingEnabled { get; set; }
 
     private readonly List<AnalyticRuleDefinition> _rules = [];
 
@@ -81,10 +125,33 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
 
     protected override void EndProcessing()
     {
+        HashSet<string>? existingEnabledIds = null;
+        HashSet<string>? existingEnabledNames = null;
+        if (SkipExistingEnabled.IsPresent && DroverSession.Client is not null)
+        {
+            var liveRules = DroverSession.Client.ListAnalyticRulesAsync(CancellationToken).GetAwaiter().GetResult();
+            existingEnabledIds = liveRules
+                .Where(r => r.Enabled)
+                .Select(r => r.ResolveRuleId())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            existingEnabledNames = liveRules
+                .Where(r => r.Enabled && !string.IsNullOrWhiteSpace(r.DisplayName))
+                .Select(r => r.DisplayName.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+
         foreach (var rule in _rules)
         {
             CancellationToken.ThrowIfCancellationRequested();
             var id = rule.ResolveRuleId();
+            if (SkipExistingEnabled.IsPresent &&
+                ((existingEnabledIds is not null && existingEnabledIds.Contains(id)) ||
+                 (existingEnabledNames is not null && !string.IsNullOrWhiteSpace(rule.DisplayName) && existingEnabledNames.Contains(rule.DisplayName.Trim()))))
+            {
+                WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", "Already enabled in workspace"));
+                continue;
+            }
+
             if (!ShouldProcess($"{rule.DisplayName} ({id})", "Upsert Sentinel Analytic Rule"))
             {
                 WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "WhatIf"));

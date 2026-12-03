@@ -453,6 +453,113 @@ public sealed class AgenticDetectionsCompatTests
         Assert.Contains(requestUris, u => u.StartsWith("PUT ") && u.Contains($"api-version={target.SecurityInsightsPreviewApiVersion}"));
     }
 
+    [Fact]
+    public async Task ExportEnabledOnly_AndSkipExistingEnabledAnalyticRules_WorkEndToEnd()
+    {
+        var fake = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        fake.AnalyticRules.Add(new AnalyticRuleDefinition
+        {
+            Id = "11111111-1111-1111-1111-111111111111",
+            DisplayName = "Existing Enabled Prod Rule",
+            Severity = "High",
+            Enabled = true,
+            Query = "SecurityEvent | where EventID == 4625"
+        });
+        fake.AnalyticRules.Add(new AnalyticRuleDefinition
+        {
+            Id = "22222222-2222-2222-2222-222222222222",
+            DisplayName = "Existing Disabled Rule",
+            Severity = "Low",
+            Enabled = false,
+            Query = "SecurityEvent | where EventID == 4624"
+        });
+
+        var orchestrator = new BundleOrchestrator();
+
+        // 1. Export only enabled analytic rules
+        var tempOut = Path.Combine(Path.GetTempPath(), $"drover-enabled-export-{Guid.NewGuid():N}");
+        try
+        {
+            var manifestPath = await orchestrator.ExportWorkspaceBundleAsync(
+                fake, tempOut, new ExportOptions { EnabledOnly = true, AnalyticRulesOnly = true });
+            Assert.True(File.Exists(manifestPath));
+            var exportedFiles = Directory.GetFiles(Path.Combine(tempOut, "analytic-rules"), "*.yaml");
+            Assert.Single(exportedFiles);
+            Assert.Contains("existing-enabled-prod-rule", exportedFiles[0], StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(Path.Combine(tempOut, "hunting-queries")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempOut)) Directory.Delete(tempOut, true);
+        }
+
+        // 2. Plan & Deploy with SkipExistingEnabledAnalyticRules = true:
+        //    - Rule 1 (same ID, enabled in workspace) -> SKIPPED even when incoming wants Enabled=false!
+        //    - Rule 2 (different ID, same DisplayName as enabled rule) -> SKIPPED!
+        //    - Rule 3 (same ID as disabled rule) -> UPDATED!
+        //    - Rule 4 (brand new rule) -> CREATED!
+        var bundle = new DroverBundle
+        {
+            Name = "devops-rollout",
+            AnalyticRules =
+            [
+                new AnalyticRuleDefinition
+                {
+                    Id = "11111111-1111-1111-1111-111111111111",
+                    DisplayName = "Existing Enabled Prod Rule",
+                    Severity = "Low",
+                    Enabled = false,
+                    Query = "SecurityEvent | take 1"
+                },
+                new AnalyticRuleDefinition
+                {
+                    Id = "33333333-3333-3333-3333-333333333333",
+                    DisplayName = "Existing Enabled Prod Rule",
+                    Severity = "Low",
+                    Enabled = false,
+                    Query = "SecurityEvent | take 2"
+                },
+                new AnalyticRuleDefinition
+                {
+                    Id = "22222222-2222-2222-2222-222222222222",
+                    DisplayName = "Existing Disabled Rule",
+                    Severity = "High",
+                    Enabled = true,
+                    Query = "SecurityEvent | where EventID == 4624"
+                },
+                new AnalyticRuleDefinition
+                {
+                    Id = "44444444-4444-4444-4444-444444444444",
+                    DisplayName = "Brand New DevOps Rule",
+                    Severity = "Medium",
+                    Enabled = true,
+                    Query = "SigninLogs | take 5"
+                }
+            ]
+        };
+
+        var plan = await orchestrator.BuildPlanAsync(
+            bundle, fake, state: null, includeOrphans: false, skipExistingEnabledAnalyticRules: true);
+        Assert.Equal(PlanOperation.Skip, plan.Items.Single(i => i.ResourceId == "11111111-1111-1111-1111-111111111111").Operation);
+        Assert.Equal(PlanOperation.Skip, plan.Items.Single(i => i.ResourceId == "33333333-3333-3333-3333-333333333333").Operation);
+        Assert.Equal(PlanOperation.Update, plan.Items.Single(i => i.ResourceId == "22222222-2222-2222-2222-222222222222").Operation);
+        Assert.Equal(PlanOperation.Create, plan.Items.Single(i => i.ResourceId == "44444444-4444-4444-4444-444444444444").Operation);
+
+        // Even with Force = true, SkipExistingEnabledAnalyticRules MUST still protect existing enabled rules
+        var summary = await orchestrator.DeployBundleAsync(
+            bundle, fake, new DeployOptions { Force = true, SkipExistingEnabledAnalyticRules = true });
+        Assert.True(summary.AllSucceeded);
+        Assert.Equal("Skipped", summary.Results.Single(r => r.ResourceId == "11111111-1111-1111-1111-111111111111").Action);
+        Assert.Equal("Skipped", summary.Results.Single(r => r.ResourceId == "33333333-3333-3333-3333-333333333333").Action);
+        Assert.Equal("Upserted", summary.Results.Single(r => r.ResourceId == "22222222-2222-2222-2222-222222222222").Action);
+        Assert.Equal("Upserted", summary.Results.Single(r => r.ResourceId == "44444444-4444-4444-4444-444444444444").Action);
+
+        // Existing enabled rule in workspace remained untouched (Enabled=true, Severity=High)
+        var protectedRule = fake.AnalyticRules.Single(r => r.Id == "11111111-1111-1111-1111-111111111111");
+        Assert.True(protectedRule.Enabled);
+        Assert.Equal("High", protectedRule.Severity);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

@@ -48,6 +48,9 @@ parameters:
   - name: prune
     type: boolean
     default: false
+  - name: skipExistingEnabled
+    type: boolean
+    default: false
   - name: statePath
     type: string
     default: ''
@@ -107,9 +110,10 @@ jobs:
                       -AccessToken $token | Out-Null
 
                     $isWhatIf = ($env:DROVER_DRY_RUN -eq 'True')
+                    $skipExisting = ($env:DROVER_SKIP_EXISTING_ENABLED -eq 'True')
                     if (-not [string]::IsNullOrWhiteSpace($env:DROVER_RULES_PATH)) {
                       $specs = $env:DROVER_RULES_PATH -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
-                      $importParams = @{ Path = $specs; WhatIf = $isWhatIf }
+                      $importParams = @{ Path = $specs; WhatIf = $isWhatIf; SkipExistingEnabled = $skipExisting }
                       if ($env:DROVER_ENABLE_RULES -eq 'true') { $importParams['Enable'] = $true }
                       elseif ($env:DROVER_ENABLE_RULES -eq 'false') { $importParams['Disable'] = $true }
                       $results = Import-DroverAnalyticRule @importParams
@@ -118,11 +122,12 @@ jobs:
                       if ($failed.Count -gt 0) { exit 1 }
                     } else {
                       $bundleParams = @{
-                        ManifestPath   = $env:DROVER_MANIFEST_PATH
-                        MaxConcurrency = [int]$env:DROVER_CONCURRENCY
-                        WhatIf         = $isWhatIf
-                        Force          = ($env:DROVER_FORCE -eq 'True')
-                        Prune          = ($env:DROVER_PRUNE -eq 'True')
+                        ManifestPath        = $env:DROVER_MANIFEST_PATH
+                        MaxConcurrency      = [int]$env:DROVER_CONCURRENCY
+                        WhatIf              = $isWhatIf
+                        Force               = ($env:DROVER_FORCE -eq 'True')
+                        Prune               = ($env:DROVER_PRUNE -eq 'True')
+                        SkipExistingEnabled = $skipExisting
                       }
                       if (-not [string]::IsNullOrWhiteSpace($env:DROVER_STATE_PATH)) { $bundleParams['StatePath'] = $env:DROVER_STATE_PATH }
                       if (-not [string]::IsNullOrWhiteSpace($env:DROVER_MAX_CHANGES)) { $bundleParams['MaxChanges'] = [int]$env:DROVER_MAX_CHANGES }
@@ -162,6 +167,7 @@ jobs:
                   if ($env:DROVER_DRY_RUN -eq 'True') { $cliArgs += '--dry-run' }
                   if ($env:DROVER_FORCE -eq 'True') { $cliArgs += '--force' }
                   if ($env:DROVER_CHECK_RBAC -eq 'True') { $cliArgs += '--check-rbac' }
+                  if ($env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cliArgs += '--skip-existing-enabled' }
 
                   & dotnet @cliArgs
                   exit $LASTEXITCODE
@@ -178,6 +184,7 @@ jobs:
                 DROVER_FORCE: ${{ parameters.force }}
                 DROVER_CHECK_RBAC: ${{ parameters.checkRbac }}
                 DROVER_PRUNE: ${{ parameters.prune }}
+                DROVER_SKIP_EXISTING_ENABLED: ${{ parameters.skipExistingEnabled }}
                 DROVER_STATE_PATH: ${{ parameters.statePath }}
                 DROVER_MAX_CHANGES: ${{ parameters.maxChanges }}
 

@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-label="Drover — Bulk Microsoft Sentinel content management in C# and PowerShell">
+  <defs>
+    <linearGradient id="plate-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#131722"/>
+      <stop offset="55%" stop-color="#171c2b"/>
+      <stop offset="100%" stop-color="#121828"/>
+    </linearGradient>
+    <radialGradient id="cobalt-glow" cx="76%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#2d66ff" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#2d66ff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#2d66ff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dot-grid-dark" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1" fill="#3b4766" opacity="0.45"/>
+    </pattern>
+    <linearGradient id="logo-grad-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3570ff"/>
+      <stop offset="100%" stop-color="#1a42cc"/>
+    </linearGradient>
+    <linearGradient id="accent-line-d" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3570ff" stop-opacity="0"/>
+      <stop offset="20%" stop-color="#5a90ff" stop-opacity="0.9"/>
+      <stop offset="80%" stop-color="#5a90ff" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#3570ff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base plate -->
+  <rect x="0.5" y="0.5" width="1279" height="319" rx="14" fill="url(#plate-dark)" stroke="#273049" stroke-width="1"/>
+  <rect x="1" y="1" width="1278" height="318" rx="13" fill="url(#dot-grid-dark)"/>
+  <rect x="1" y="1" width="1278" height="318" rx="13" fill="url(#cobalt-glow)"/>
+
+  <!-- Top subtle cobalt accent hairline -->
+  <rect x="48" y="0.5" width="1184" height="2" fill="url(#accent-line-d)" opacity="0.7"/>
+
+  <!-- Left: Emblem + Wordmark + Tagline + Clean Badges -->
+  <g transform="translate(64, 72)">
+    <!-- Drover Emblem (72x72) -->
+    <rect x="0" y="0" width="72" height="72" rx="16" fill="url(#logo-grad-d)"/>
+    <rect x="0.75" y="0.75" width="70.5" height="70.5" rx="15.25" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+    <path d="M20.25 18H35.4C47 18 55.1 25.65 55.1 36C55.1 46.35 47 54 35.4 54H20.25V18ZM29.8 26.4V45.6H35.1C41.4 45.6 45.35 41.75 45.35 36C45.35 30.25 41.4 26.4 35.1 26.4H29.8Z" fill="#f6f8fd"/>
+    <path d="M32.6 30.6L39.8 36L32.6 41.4V37.8L35.3 36L32.6 34.2V30.6Z" fill="#8cc0ff"/>
+
+    <!-- Wordmark -->
+    <text x="92" y="50" fill="#f5f7fc" font-family="'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="56" font-weight="700" letter-spacing="-2">Drover</text>
+    <rect x="276" y="23" width="66" height="24" rx="6" fill="#1e2a4a" stroke="#3555a8" stroke-width="1"/>
+    <text x="309" y="39" text-anchor="middle" fill="#8cb8ff" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">v0.2.0</text>
+
+    <!-- Tagline -->
+    <text x="2" y="114" fill="#d3dbee" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="500">Bulk Microsoft Sentinel content management.</text>
+    <text x="2" y="142" fill="#8b98b8" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="15.5">Scheduled &amp; NRT rules · Sigma &amp; YARA to KQL · STIX 2.1 · Azure DevOps WIF</text>
+
+    <!-- 3 crisp capability chips -->
+    <g transform="translate(0, 166)" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="500">
+      <rect x="0" y="0" width="114" height="28" rx="6" fill="#1b2234" stroke="#2c3754" stroke-width="1"/>
+      <text x="57" y="18" text-anchor="middle" fill="#c6d2ec">C# .NET 10</text>
+
+      <rect x="124" y="0" width="144" height="28" rx="6" fill="#1b2234" stroke="#2c3754" stroke-width="1"/>
+      <text x="196" y="18" text-anchor="middle" fill="#c6d2ec">PowerShell 7.4+</text>
+
+      <rect x="278" y="0" width="152" height="28" rx="6" fill="#1b2234" stroke="#2c3754" stroke-width="1"/>
+      <text x="354" y="18" text-anchor="middle" fill="#8cb8ff">MIT · Open Source</text>
+    </g>
+  </g>
+
+  <!-- Right: Clean 3-Stage Sentinel Pipeline Visual -->
+  <g transform="translate(724, 56)">
+    <!-- Stage 1: Sources -->
+    <rect x="0" y="0" width="492" height="58" rx="10" fill="#181f30" stroke="#2a3552" stroke-width="1"/>
+    <rect x="14" y="17" width="24" height="24" rx="6" fill="#212d4a"/>
+    <path d="M21 25H31M21 29H31M21 33H27" stroke="#7fb0ff" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="52" y="26" fill="#eef2fa" font-family="'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.5" font-weight="600">Detection Packs &amp; Templates</text>
+    <text x="52" y="44" fill="#8b98b8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">YAML · ARM JSON · Content Hub · Sigma · YARA · STIX 2.1</text>
+
+    <!-- Connector 1 -> 2 -->
+    <line x1="246" y1="58" x2="246" y2="74" stroke="#3c67d6" stroke-width="1.5"/>
+    <polygon points="241,70 246,77 251,70" fill="#5a90ff"/>
+
+    <!-- Stage 2: Drover Engine (Hero Cobalt Border) -->
+    <rect x="0" y="76" width="492" height="62" rx="10" fill="#192544" stroke="#3b76ff" stroke-width="1.5"/>
+    <rect x="14" y="19" width="24" height="24" rx="6" transform="translate(0, 76)" fill="#2d66ff"/>
+    <path d="M22 107L25 110L31 104" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="52" y="103" fill="#ffffff" font-family="'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="15" font-weight="700">Drover Core Engine</text>
+    <text x="52" y="122" fill="#a8c7ff" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Kusto KQL Lint · MITRE Check · Drift Plan · Skip Enabled</text>
+
+    <!-- Connector 2 -> 3 (branched to both Sentinel and Azure DevOps) -->
+    <path d="M246 138 V147 M119 147 H373 M119 147 V154 M373 147 V154" fill="none" stroke="#3c67d6" stroke-width="1.5"/>
+    <polygon points="114,151 119,157 124,151" fill="#5a90ff"/>
+    <polygon points="368,151 373,157 378,151" fill="#5a90ff"/>
+
+    <!-- Stage 3: Sentinel + Azure DevOps -->
+    <rect x="0" y="156" width="238" height="54" rx="10" fill="#181f30" stroke="#2a3552" stroke-width="1"/>
+    <circle cx="22" cy="183" r="5" fill="#3cd08a"/>
+    <text x="38" y="180" fill="#eef2fa" font-family="'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600">Microsoft Sentinel</text>
+    <text x="38" y="197" fill="#8b98b8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Scheduled · NRT · MSIC</text>
+
+    <rect x="254" y="156" width="238" height="54" rx="10" fill="#181f30" stroke="#2a3552" stroke-width="1"/>
+    <circle cx="276" cy="183" r="5" fill="#6ea4ff"/>
+    <text x="292" y="180" fill="#eef2fa" font-family="'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600">Azure DevOps</text>
+    <text x="292" y="197" fill="#8b98b8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OIDC · JUnit · PR Diff</text>
+  </g>
+</svg>
