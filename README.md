@@ -7,11 +7,12 @@
 </p>
 
 <p align="center">
-  <a href="https://jusso-dev.github.io/drover/"><strong>Documentation Site</strong></a> ·
-  <a href="https://jusso-dev.github.io/drover/sample-plan-report.html"><strong>Sample HTML Plan Report</strong></a> ·
-  <a href="docs/azure-devops-setup.md"><strong>Azure DevOps &amp; RBAC Guide</strong></a> ·
-  <a href="examples/drover.yaml"><strong>Example Manifest</strong></a> ·
-  <a href="azure-pipelines.yml"><strong>Azure Pipelines</strong></a>
+  <a href="https://jusso-dev.github.io/drover/getting-started.html"><strong>Getting Started (5 min)</strong></a> ·
+  <a href="https://jusso-dev.github.io/drover/powershell.html"><strong>PowerShell Guide</strong></a> ·
+  <a href="https://jusso-dev.github.io/drover/analytic-rules.html"><strong>Rules &amp; Converters</strong></a> ·
+  <a href="https://jusso-dev.github.io/drover/azure-devops.html"><strong>Azure DevOps &amp; RBAC</strong></a> ·
+  <a href="https://jusso-dev.github.io/drover/reference.html"><strong>Cmdlets &amp; CLI Reference</strong></a> ·
+  <a href="https://jusso-dev.github.io/drover/sample-plan-report.html"><strong>Sample Report</strong></a>
 </p>
 
 # Drover
@@ -42,21 +43,45 @@ Move entire detection packs (like `Azure/Azure-Sentinel` or `ThreatDefence/agent
 
 ---
 
-## Quick Start
+## Quick Start (5 Minutes)
 
-### Prerequisites
+> **Full walkthroughs:** [Getting Started Guide](https://jusso-dev.github.io/drover/getting-started.html) · [PowerShell Guide (Install, Auth, Recipes & Troubleshooting)](https://jusso-dev.github.io/drover/powershell.html)
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
-- [PowerShell 7.4+](https://github.com/PowerShell/PowerShell)
+### 1. Prerequisites
 
-### Build & Import
+- **[.NET 10 SDK](https://dotnet.microsoft.com/download)** (`dotnet --version` → `10.0.x`)
+- **[PowerShell 7.6+ (`pwsh`)](https://github.com/PowerShell/PowerShell)** (`$PSVersionTable.PSVersion` → `7.6+`, **not** Windows PowerShell 5.1)
+  - Windows: `winget install Microsoft.PowerShell` and `winget install Microsoft.DotNet.SDK.10`
+  - macOS: `brew install powershell/tap/powershell` and `brew install --cask dotnet-sdk`
+
+### 2. Build & Install the PowerShell Module
 
 ```pwsh
+# Run inside pwsh (PowerShell 7.6+)
 git clone https://github.com/jusso-dev/drover.git
 cd drover
-./build.ps1 -Configuration Release
 
-Import-Module ./module/Drover/Drover.psd1 -Force
+# Builds Release binaries and installs Drover into your user PSModulePath
+./build.ps1 -Install -SkipTests
+
+# Now load Drover from ANY directory
+Import-Module Drover
+Get-Command -Module Drover
+```
+
+*(Prefer not to copy into `PSModulePath`? Run `./build.ps1 -Configuration Release -SkipTests` and `Import-Module ./module/Drover/Drover.psd1 -Force` instead.)*
+
+### 3. Try It Offline First (No Azure Subscription Needed)
+
+```pwsh
+# Validate KQL, MITRE ATT&CK, Sigma & YARA rules in the sample bundle
+Test-DroverContent -ManifestPath ./examples/drover.yaml
+
+# Preview a Terraform-style drift plan offline
+Get-DroverPlan -ManifestPath ./examples/drover.yaml -Offline | Show-DroverPlan
+
+# Generate a standalone HTML plan report
+Export-DroverHtmlReport -ManifestPath ./examples/drover.yaml -Offline -OutputPath ./plan.html
 ```
 
 ---

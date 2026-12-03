@@ -39,7 +39,32 @@
     });
   }
 
-  // 1. Generic grouped code tabs (Hero, Azure DevOps recipes, RBAC custom role)
+  // 0b. Mobile navigation drawer (<dialog> with showModal() & native Escape)
+  const navToggle = document.getElementById('nav-toggle');
+  const mobileDrawer = document.getElementById('mobile-nav');
+  const drawerClose = document.getElementById('mobile-nav-close');
+  if (navToggle && mobileDrawer && typeof mobileDrawer.showModal === 'function') {
+    navToggle.addEventListener('click', () => {
+      if (!mobileDrawer.open) {
+        mobileDrawer.showModal();
+        navToggle.setAttribute('aria-expanded', 'true');
+      }
+    });
+    if (drawerClose) {
+      drawerClose.addEventListener('click', () => mobileDrawer.close());
+    }
+    mobileDrawer.addEventListener('close', () => {
+      navToggle.setAttribute('aria-expanded', 'false');
+    });
+    mobileDrawer.addEventListener('click', (e) => {
+      if (e.target === mobileDrawer) mobileDrawer.close();
+    });
+    for (const link of mobileDrawer.querySelectorAll('a')) {
+      link.addEventListener('click', () => mobileDrawer.close());
+    }
+  }
+
+  // 1. Generic grouped code tabs (Hero, OS Prereqs, PowerShell Auth, Azure DevOps, RBAC)
   const tabGroups = [...new Set(Array.from(document.querySelectorAll('[data-tab-group]')).map(t => t.dataset.tabGroup))];
   for (const group of tabGroups) {
     const tabs = Array.from(document.querySelectorAll(`[data-tab-group="${group}"]`));
@@ -117,10 +142,15 @@
     }
   }
 
-  // 3. Copy buttons (silent inline confirmation)
-  for (const btn of document.querySelectorAll('[data-copy], [data-copy-group]')) {
+  // 3. Copy buttons (silent inline confirmation; supports data-copy, data-copy-group, data-copy-panel)
+  for (const btn of document.querySelectorAll('[data-copy], [data-copy-group], [data-copy-panel]')) {
     btn.addEventListener('click', async () => {
-      const val = btn.getAttribute('data-copy') || '';
+      let val = btn.getAttribute('data-copy') || '';
+      if (!val && btn.hasAttribute('data-copy-panel')) {
+        const panel = btn.closest('.code-panel');
+        const pre = panel?.querySelector('pre:not(.is-hidden)');
+        val = pre ? pre.textContent.trim() : '';
+      }
       try {
         await navigator.clipboard.writeText(val);
         const orig = btn.textContent;
@@ -132,50 +162,74 @@
     });
   }
 
-  // 4. Reference table filter + search
+  // 4. Reference table filter + search (+ URL query support ?q=...&surface=...)
   let activeSurface = 'all';
   const refBtns = Array.from(document.querySelectorAll('[data-surface-btn]'));
   const refRows = Array.from(document.querySelectorAll('#ref-table tbody tr'));
   const refSearch = document.getElementById('ref-search');
+  const refCount = document.getElementById('ref-count');
 
   function filterRef() {
     const q = (refSearch?.value || '').trim().toLowerCase();
+    let shown = 0;
     for (const row of refRows) {
       const okSurface = activeSurface === 'all' || row.dataset.surface === activeSurface;
-      const okQuery = !q || (row.dataset.search || '').includes(q);
-      row.classList.toggle('is-hidden', !(okSurface && okQuery));
+      const hay = (row.dataset.search || row.textContent || '').toLowerCase();
+      const okQuery = !q || hay.includes(q);
+      const visible = okSurface && okQuery;
+      row.classList.toggle('is-hidden', !visible);
+      if (visible) shown++;
+    }
+    if (refCount) {
+      refCount.textContent = `${shown} of ${refRows.length} commands`;
     }
   }
-  for (const btn of refBtns) {
-    btn.addEventListener('click', () => {
-      activeSurface = btn.dataset.surfaceBtn || 'all';
-      for (const b of refBtns) {
-        const on = b === btn;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-pressed', String(on));
-      }
-      filterRef();
-    });
+  function setSurface(surface) {
+    activeSurface = surface || 'all';
+    for (const b of refBtns) {
+      const on = (b.dataset.surfaceBtn || 'all') === activeSurface;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+    filterRef();
   }
-  if (refSearch) refSearch.addEventListener('input', filterRef);
+  for (const btn of refBtns) {
+    btn.addEventListener('click', () => setSurface(btn.dataset.surfaceBtn || 'all'));
+  }
+  if (refSearch) {
+    refSearch.addEventListener('input', filterRef);
+    const params = new URLSearchParams(window.location.search);
+    const initialQ = params.get('q');
+    const initialSurface = params.get('surface');
+    if (initialQ) refSearch.value = initialQ;
+    if (initialSurface && ['all', 'ps', 'cli', 'ado'].includes(initialSurface)) {
+      setSurface(initialSurface);
+    } else if (refRows.length > 0) {
+      filterRef();
+    }
+  }
 
-  // 5. Working ⌘K / Ctrl+K command palette (N13)
+  // 5. Cross-page ⌘K / Ctrl+K command palette (N13)
   const cmdkItems = [
-    { group: 'Guides', label: 'Quickstart workflow (Build, Validate, Plan, Apply)', meta: '#quickstart', href: '#quickstart' },
-    { group: 'Guides', label: 'Analytic rules (Scheduled, NRT, MSIC, ARM, Skip Enabled)', meta: '#analytic-rules', href: '#analytic-rules' },
-    { group: 'Guides', label: 'Conversion workbench (ARM, Sigma, YARA, TI, Hunts)', meta: '#workbench', href: '#workbench' },
-    { group: 'Guides', label: 'Azure DevOps pipelines & DroverSentinel@1', meta: '#azure-devops', href: '#azure-devops' },
-    { group: 'Guides', label: 'Permissions & least-privilege RBAC for DevOps', meta: '#permissions', href: '#permissions' },
-    { group: 'Guides', label: 'PowerShell cmdlets & CLI reference', meta: '#reference', href: '#reference' },
-    { group: 'Reports', label: 'Open live sample HTML Plan Report', meta: 'sample-plan-report.html', href: './sample-plan-report.html' },
-    { group: 'PowerShell', label: 'Get-DroverAnalyticRule -EnabledOnly', meta: 'Pull enabled rules', href: '#reference', search: 'get-droveranalyticrule' },
-    { group: 'PowerShell', label: 'Import-DroverAnalyticRule -SkipExistingEnabled', meta: 'YAML/ARM import', href: '#reference', search: 'import-droveranalyticrule' },
-    { group: 'PowerShell', label: 'Export-DroverBundle -EnabledOnly', meta: 'Export baseline', href: '#reference', search: 'export-droverbundle' },
-    { group: 'PowerShell', label: 'ConvertFrom-SigmaRule', meta: 'Sigma -> KQL', href: '#reference', search: 'convertfrom-sigmarule' },
-    { group: 'PowerShell', label: 'ConvertFrom-YaraRule', meta: 'YARA -> KQL + TI', href: '#reference', search: 'convertfrom-yararule' },
-    { group: 'CLI', label: 'drover import analytic-rules --skip-existing-enabled', meta: 'Direct import', href: '#reference', search: 'drover import' },
-    { group: 'CLI', label: 'drover export --enabled-only --analytic-rules-only', meta: 'Export enabled', href: '#reference', search: 'drover export' },
-    { group: 'Azure DevOps', label: 'DroverSentinel@1 (WIF OIDC + import-rules)', meta: 'Pipeline task', href: '#reference', search: 'droversentinel' }
+    { group: 'Pages', label: 'Overview & Home', meta: 'index.html', href: './index.html' },
+    { group: 'Pages', label: 'Getting Started (5-Minute Quickstart)', meta: 'getting-started.html', href: './getting-started.html' },
+    { group: 'Pages', label: 'PowerShell Guide (Install, Connect, Recipes, Troubleshooting)', meta: 'powershell.html', href: './powershell.html' },
+    { group: 'Pages', label: 'Analytic Rules & Conversion Workbench', meta: 'analytic-rules.html', href: './analytic-rules.html' },
+    { group: 'Pages', label: 'Azure DevOps Pipelines & RBAC Permissions', meta: 'azure-devops.html', href: './azure-devops.html' },
+    { group: 'Pages', label: 'PowerShell Cmdlets & CLI Reference (All 28+ Commands)', meta: 'reference.html', href: './reference.html' },
+    { group: 'PowerShell', label: 'Install Drover PowerShell module permanently', meta: 'powershell.html#install', href: './powershell.html#install' },
+    { group: 'PowerShell', label: 'Connect to Sentinel (Az.Accounts, az login, Token)', meta: 'powershell.html#connect', href: './powershell.html#connect' },
+    { group: 'PowerShell', label: 'Try Drover offline (zero Azure credentials)', meta: 'powershell.html#offline', href: './powershell.html#offline' },
+    { group: 'PowerShell', label: 'PowerShell Troubleshooting (pwsh 7.6, Unblock-File, RBAC)', meta: 'powershell.html#troubleshooting', href: './powershell.html#troubleshooting' },
+    { group: 'PowerShell', label: 'Get-DroverAnalyticRule -EnabledOnly', meta: 'Pull enabled rules', href: './reference.html?q=get-droveranalyticrule' },
+    { group: 'PowerShell', label: 'Import-DroverAnalyticRule -SkipExistingEnabled', meta: 'YAML/ARM import', href: './reference.html?q=import-droveranalyticrule' },
+    { group: 'PowerShell', label: 'Export-DroverBundle -EnabledOnly', meta: 'Export baseline', href: './reference.html?q=export-droverbundle' },
+    { group: 'PowerShell', label: 'ConvertFrom-SigmaRule & ConvertFrom-YaraRule', meta: 'Sigma / YARA -> KQL', href: './reference.html?q=convertfrom' },
+    { group: 'Guides', label: 'Conversion Workbench (ARM, Sigma, YARA, TI, Hunts)', meta: 'analytic-rules.html#workbench', href: './analytic-rules.html#workbench' },
+    { group: 'Guides', label: 'Permissions & least-privilege RBAC custom role', meta: 'azure-devops.html#permissions', href: './azure-devops.html#permissions' },
+    { group: 'CLI', label: 'drover import analytic-rules --skip-existing-enabled', meta: 'Direct import', href: './reference.html?q=drover+import' },
+    { group: 'Azure DevOps', label: 'DroverSentinel@1 (WIF OIDC + import-rules)', meta: 'Pipeline task', href: './azure-devops.html#pipelines' },
+    { group: 'Reports', label: 'Open live sample HTML Plan Report', meta: 'sample-plan-report.html', href: './sample-plan-report.html' }
   ];
 
   const modal = document.getElementById('cmdk');
@@ -221,17 +275,12 @@
 
   function activate(item) {
     closeCmdk();
-    if (item.search && refSearch) {
-      refSearch.value = item.search;
-      activeSurface = 'all';
-      filterRef();
-    }
     if (item.href.startsWith('#')) {
       const target = document.querySelector(item.href);
       if (target) target.scrollIntoView();
-    } else {
-      window.location.href = item.href;
+      return;
     }
+    window.location.href = item.href;
   }
 
   function openCmdk() {

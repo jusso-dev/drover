@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>PowerShell Guide — Drover Documentation</title>
+  <meta name="description" content="Complete getting-started guide for the Drover PowerShell 7.6+ module: installation, Az.Accounts and az login authentication, offline testing, everyday Sentinel recipes, safety switches, and troubleshooting." />
+  <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('drover-theme');
+        const mode = (saved === 'dark' || saved === 'light')
+          ? saved
+          : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme-mode', mode);
+      } catch {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav__inner">
+      <a href="./index.html" class="nav__brand">
+        <img src="./drover-logo.svg" alt="" width="26" height="26" class="nav__logo" />
+        <span>Drover</span>
+      </a>
+
+      <button type="button" class="searchpill" id="searchpill" aria-label="Search documentation (Command K)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="searchpill__text">Search docs…</span>
+        <span class="searchpill__kbd" aria-hidden="true"><kbd>⌘</kbd><kbd>K</kbd></span>
+      </button>
+
+      <div class="nav__right">
+        <nav class="nav__links" aria-label="Primary navigation">
+          <a href="./getting-started.html" class="nav__link">Get Started</a>
+          <a href="./powershell.html" class="nav__link is-active" aria-current="page">PowerShell</a>
+          <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
+          <a href="./azure-devops.html" class="nav__link">Azure DevOps</a>
+          <a href="./reference.html" class="nav__link">Reference</a>
+        </nav>
+        <button type="button" class="btn btn--sm theme-toggle" id="theme-toggle" aria-label="Toggle dark mode">
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <span id="theme-label">Dark</span>
+        </button>
+        <a href="https://github.com/jusso-dev/drover" class="btn btn--primary btn--sm nav__gh" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Open navigation menu" aria-controls="mobile-nav" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="mobile-nav" class="mobile-drawer" aria-label="Documentation navigation">
+    <div class="mobile-drawer__head">
+      <span class="nav__brand"><img src="./drover-logo.svg" alt="" width="22" height="22" class="nav__logo" /><span>Drover Docs</span></span>
+      <button type="button" class="btn btn--sm" id="mobile-nav-close" aria-label="Close navigation menu">Close</button>
+    </div>
+    <div class="mobile-drawer__body">
+      <div>
+        <p class="mobile-drawer__group">Documentation</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./index.html" class="mobile-drawer__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="mobile-drawer__link">Getting Started (5 min)</a></li>
+          <li><a href="./powershell.html" class="mobile-drawer__link" aria-current="page">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./azure-devops.html" class="mobile-drawer__link">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="mobile-drawer__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="mobile-drawer__group">Resources</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./sample-plan-report.html" class="mobile-drawer__link">Sample HTML Plan Report</a></li>
+          <li><a href="https://github.com/jusso-dev/drover" class="mobile-drawer__link" target="_blank" rel="noopener">GitHub Repository</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <section class="page-head">
+    <div class="wrap">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <a href="./index.html">Home</a>
+        <span aria-hidden="true">/</span>
+        <span>PowerShell Guide</span>
+      </nav>
+      <h1 class="page-head__title">Getting started with PowerShell</h1>
+      <p class="page-head__lede">
+        Everything you need to install the <code>Drover</code> binary module, connect to Microsoft Sentinel, pipe Sigma/YARA/ARM content safely with <code>-WhatIf</code>, and fix common PowerShell setup issues.
+      </p>
+      <div class="page-head__pills">
+        <a href="#pwsh-version" class="jump-pill">Check pwsh 7.6+</a>
+        <a href="#install" class="jump-pill">Install module</a>
+        <a href="#offline" class="jump-pill">Try offline</a>
+        <a href="#connect" class="jump-pill">Connect to Sentinel</a>
+        <a href="#recipes" class="jump-pill">Everyday recipes</a>
+        <a href="#safety" class="jump-pill">Safety flags</a>
+        <a href="#troubleshooting" class="jump-pill">Troubleshooting</a>
+      </div>
+    </div>
+  </section>
+
+  <main class="wrap doc-shell">
+    <aside class="doc-side" aria-label="Documentation sidebar">
+      <div class="doc-side__section">
+        <p class="doc-side__label">Guides</p>
+        <ul class="doc-side__list">
+          <li><a href="./index.html" class="doc-side__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="doc-side__link">Getting Started</a></li>
+          <li><a href="./powershell.html" class="doc-side__link" aria-current="page">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./azure-devops.html" class="doc-side__link">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="doc-side__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div class="doc-side__section">
+        <p class="doc-side__label">On This Page</p>
+        <ul class="doc-side__list">
+          <li><a href="#pwsh-version" class="doc-side__sublink">1. Verify PowerShell 7.6+</a></li>
+          <li><a href="#install" class="doc-side__sublink">2. Install &amp; load Drover</a></li>
+          <li><a href="#offline" class="doc-side__sublink">3. Try offline first</a></li>
+          <li><a href="#connect" class="doc-side__sublink">4. Connect to Sentinel</a></li>
+          <li><a href="#recipes" class="doc-side__sublink">5. Everyday recipes</a></li>
+          <li><a href="#safety" class="doc-side__sublink">6. Safety switches</a></li>
+          <li><a href="#troubleshooting" class="doc-side__sublink">7. Troubleshooting</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <article class="doc-article">
+      <section class="doc-block" id="pwsh-version">
+        <span class="doc-eyebrow">Step 1 · Version Check</span>
+        <h2>Make sure you are running PowerShell 7.6+ (<code>pwsh</code>)</h2>
+        <p>Drover is a compiled <strong>.NET 10</strong> binary module (<code>PowerShellVersion = '7.6'</code>). It does <strong>not</strong> run in legacy Windows PowerShell 5.1 (<code>powershell.exe</code>) or PowerShell 7.4/7.5.</p>
+
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <span class="code-panel__label">Check your active PowerShell version</span>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">$PSVersionTable</span>.PSVersion
+<span class="tok-c"># Major  Minor  Patch</span>
+<span class="tok-c"># -----  -----  -----</span>
+<span class="tok-c"># 7      6      x       &lt;-- Ready! (If you see 5.1 or 7.4, install PowerShell 7.6+ below)</span></code></pre>
+        </div>
+
+        <div class="callout-note">
+          <strong>Need PowerShell 7.6+?</strong> On Windows run <code>winget install Microsoft.PowerShell</code> and launch <strong>PowerShell 7</strong> (<code>pwsh</code>). On macOS run <code>brew install powershell/tap/powershell</code>.
+        </div>
+      </section>
+
+      <section class="doc-block" id="install">
+        <span class="doc-eyebrow">Step 2 · Install the Module</span>
+        <h2>Three ways to install and load <code>Drover</code></h2>
+        <p>Installing into your user <code>PSModulePath</code> is the easiest option: once installed, <code>Import-Module Drover</code> works from any folder without remembering a file path.</p>
+
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="PowerShell installation method">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true" data-tab-group="ps-inst" data-tab="source">Build &amp; Install (1 Command)</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ps-inst" data-tab="zip-win">Release ZIP (Windows)</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ps-inst" data-tab="zip-nix">Release ZIP (macOS / Linux)</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ps-inst" data-tab="local">Local Folder Only</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-group="ps-inst">Copy</button>
+          </div>
+<pre class="code-panel__body" data-panel-group="ps-inst" data-panel="source"><code><span class="tok-c"># Clone, build Release binaries, and copy straight into your user PSModulePath</span>
+git clone https://github.com/jusso-dev/drover.git
+cd drover
+./build.ps1 -Install -SkipTests
+
+<span class="tok-c"># Now load from ANY folder in PowerShell 7.6+</span>
+<span class="tok-k">Import-Module</span> Drover
+<span class="tok-k">Get-Command</span> -Module Drover</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ps-inst" data-panel="zip-win"><code><span class="tok-c"># Download Drover-PowerShell-Module.zip from GitHub Releases, then extract into your user Modules folder</span>
+$dest = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell\Modules\Drover'
+Expand-Archive -Path .\Drover-PowerShell-Module.zip -DestinationPath $dest -Force
+
+<span class="tok-c"># Unblock downloaded DLLs so Windows does not reject them</span>
+<span class="tok-k">Get-ChildItem</span> -Path $dest -Recurse | <span class="tok-k">Unblock-File</span>
+
+<span class="tok-k">Import-Module</span> Drover
+<span class="tok-k">Get-Command</span> -Module Drover</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ps-inst" data-panel="zip-nix"><code><span class="tok-c"># Extract Drover-PowerShell-Module.zip into ~/.local/share/powershell/Modules/Drover</span>
+$dest = Join-Path $HOME '.local/share/powershell/Modules/Drover'
+Expand-Archive -Path ./Drover-PowerShell-Module.zip -DestinationPath $dest -Force
+
+<span class="tok-k">Import-Module</span> Drover
+<span class="tok-k">Get-Command</span> -Module Drover</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ps-inst" data-panel="local"><code><span class="tok-c"># Keep everything inside the cloned repo without touching PSModulePath</span>
+./build.ps1 -Configuration Release -SkipTests
+<span class="tok-k">Import-Module</span> ./module/Drover/Drover.psd1 -Force
+<span class="tok-k">Get-Command</span> -Module Drover</code></pre>
+        </div>
+
+        <div class="callout-ok">
+          <strong>Sanity check:</strong> <code>(Get-Command -Module Drover).Count</code> should return <strong>28</strong> (25 compiled cmdlets + 3 helper functions: <code>Connect-DroverFromAzContext</code>, <code>New-DroverBundleScaffold</code>, and <code>Show-DroverPlan</code>).
+        </div>
+      </section>
+
+      <section class="doc-block" id="offline">
+        <span class="doc-eyebrow">Step 3 · Practice Offline</span>
+        <h2>Try Drover locally with zero Azure permissions</h2>
+        <p>Every converter, KQL validator, offline planner, and HTML report generator runs 100% locally. Try these four commands inside the cloned repo before you even sign in to Azure:</p>
+
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <span class="code-panel__label">PowerShell · Offline sandbox against ./examples/</span>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-c"># 1. Compile a Sigma rule to Defender XDR KQL and inspect the generated query</span>
+<span class="tok-k">ConvertFrom-SigmaRule</span> -Path ./examples/sigma -Profile DefenderXDR |
+  <span class="tok-k">Select-Object</span> DisplayName, Severity, Query | <span class="tok-k">Format-List</span>
+
+<span class="tok-c"># 2. Validate the entire sample bundle offline with Microsoft.Azure.Kusto.Language</span>
+<span class="tok-k">Test-DroverContent</span> -ManifestPath ./examples/drover.yaml
+
+<span class="tok-c"># 3. Preview a colorized Terraform-style deployment plan offline</span>
+<span class="tok-k">Get-DroverPlan</span> -ManifestPath ./examples/drover.yaml -Offline | <span class="tok-k">Show-DroverPlan</span>
+
+<span class="tok-c"># 4. Generate a standalone HTML report and open it in your browser</span>
+<span class="tok-k">Export-DroverHtmlReport</span> -ManifestPath ./examples/drover.yaml -Offline -OutputPath ./plan.html</code></pre>
+        </div>
+      </section>
+
+      <section class="doc-block" id="connect">
+        <span class="doc-eyebrow">Step 4 · Authenticate</span>
+        <h2>Connect PowerShell to Microsoft Sentinel</h2>
+        <p>Pick the sign-in method you already use. Connections are stored per PowerShell Runspace, so parallel jobs stay isolated.</p>
+
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="PowerShell authentication methods">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true" data-tab-group="ps-auth" data-tab="azmod">Option A · Az.Accounts</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ps-auth" data-tab="azcli">Option B · az login</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ps-auth" data-tab="token">Option C · Access Token</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ps-auth" data-tab="cloud">Option D · Gov / China &amp; Session</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-group="ps-auth">Copy</button>
+          </div>
+<pre class="code-panel__body" data-panel-group="ps-auth" data-panel="azmod"><code><span class="tok-c"># Easiest if you already use Az PowerShell (handles Az.Accounts v5 SecureString tokens automatically)</span>
+<span class="tok-k">Connect-AzAccount</span>
+<span class="tok-k">Set-AzContext</span> -Subscription 'Production-Security'
+
+<span class="tok-c"># Automatically picks up SubscriptionId and ARM bearer token from Get-AzContext</span>
+<span class="tok-k">Connect-DroverFromAzContext</span> `
+  -ResourceGroupName 'rg-secops-prod' `
+  -WorkspaceName 'law-sentinel-prod'
+
+<span class="tok-c"># Verify the active Drover connection</span>
+<span class="tok-k">Get-DroverContext</span></code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ps-auth" data-panel="azcli"><code><span class="tok-c"># Zero Az PowerShell modules required — uses Azure CLI / DefaultAzureCredential</span>
+az login
+az account set --subscription '00000000-0000-0000-0000-000000000000'
+
+<span class="tok-k">Connect-DroverSentinel</span> `
+  -SubscriptionId '00000000-0000-0000-0000-000000000000' `
+  -ResourceGroupName 'rg-secops-prod' `
+  -WorkspaceName 'law-sentinel-prod'
+
+<span class="tok-k">Get-DroverContext</span></code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ps-auth" data-panel="token"><code><span class="tok-c"># Pass a pre-acquired ARM bearer token (great for AzureCLI@2 or Managed Identity scripts)</span>
+$token = az account get-access-token --resource https://management.azure.com/ --query accessToken -o tsv
+
+<span class="tok-k">Connect-DroverSentinel</span> `
+  -SubscriptionId '00000000-0000-0000-0000-000000000000' `
+  -ResourceGroupName 'rg-secops-prod' `
+  -WorkspaceName 'law-sentinel-prod' `
+  -AccessToken $token</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ps-auth" data-panel="cloud"><code><span class="tok-c"># Target Azure US Government or Azure China</span>
+<span class="tok-k">Connect-DroverSentinel</span> `
+  -SubscriptionId '00000000-0000-0000-0000-000000000000' `
+  -ResourceGroupName 'rg-secops-gov' `
+  -WorkspaceName 'law-sentinel-gov' `
+  -Cloud AzureUSGovernment   <span class="tok-c"># AzurePublic | AzureUSGovernment | AzureChina</span>
+
+<span class="tok-c"># Inspect or clear your session when finished</span>
+<span class="tok-k">Get-DroverContext</span>
+<span class="tok-k">Disconnect-DroverSentinel</span></code></pre>
+        </div>
+
+        <div class="callout-info">
+          <strong>Minimum Azure RBAC:</strong> Use <code>Microsoft Sentinel Reader</code> for read-only <code>Get-Drover*</code>, <code>Get-DroverPlan</code>, and <code>Export-DroverBundle</code>. Use <code>Microsoft Sentinel Contributor</code> (not <em>Responder</em>) to create or update analytic rules. See the full <a href="./azure-devops.html#permissions">Permissions &amp; RBAC guide</a>.
+        </div>
+      </section>
+
+      <section class="doc-block" id="recipes">
+        <span class="doc-eyebrow">Step 5 · Everyday Recipes</span>
+        <h2>Copy-paste PowerShell workflows</h2>
+        <p>Every write cmdlet supports PowerShell's native <code>-WhatIf</code> switch. Run with <code>-WhatIf</code> first, review the output, then remove <code>-WhatIf</code> to apply.</p>
+
+        <div class="walkthrough">
+          <div class="wt-step">
+            <div class="wt-step__head">
+              <span class="wt-step__badge">Recipe 1</span>
+              <h3>Pull &amp; back up existing enabled analytic rules</h3>
+            </div>
+            <p>Audit what is currently active in Sentinel, or snapshot only enabled rules into clean GitOps YAML files before making changes.</p>
+            <div class="code-panel">
+              <div class="code-panel__bar">
+                <span class="code-panel__label">Inspect &amp; export live enabled rules</span>
+                <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+              </div>
+<pre class="code-panel__body"><code><span class="tok-c"># List every enabled rule (Scheduled, NRT, MSIC, Fusion)</span>
+<span class="tok-k">Get-DroverAnalyticRule</span> -EnabledOnly | <span class="tok-k">Format-Table</span> DisplayName, Kind, Severity, Enabled
+
+<span class="tok-c"># Filter by wildcard name</span>
+<span class="tok-k">Get-DroverAnalyticRule</span> -Name '*Entra*' -EnabledOnly
+
+<span class="tok-c"># Export only enabled analytic rules into a Git-ready baseline folder</span>
+<span class="tok-k">Export-DroverBundle</span> -OutputDirectory ./enabled-baseline -EnabledOnly -AnalyticRulesOnly</code></pre>
+            </div>
+          </div>
+
+          <div class="wt-step">
+            <div class="wt-step__head">
+              <span class="wt-step__badge">Recipe 2</span>
+              <h3>Import YAML globs or ARM JSON without touching enabled rules</h3>
+            </div>
+            <p>Combine recursive globs with <code>-SkipExistingEnabled</code> so live tuned rules are skipped by both GUID and DisplayName while disabled or brand-new rules are deployed cleanly.</p>
+            <div class="code-panel">
+              <div class="code-panel__bar">
+                <span class="code-panel__label">Safe bulk import of YAML &amp; ARM templates</span>
+                <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+              </div>
+<pre class="code-panel__body"><code><span class="tok-c"># Preview first with -WhatIf, then drop -WhatIf to deploy</span>
+<span class="tok-k">Import-DroverAnalyticRule</span> `
+  -Path './frameworks/*/sentinel/analytics/*.yaml' `
+  -SkipExistingEnabled -WhatIf
+
+<span class="tok-c"># Import an ARM template or Content Hub mainTemplate.json and enable new rules</span>
+<span class="tok-k">Import-DroverAnalyticRule</span> `
+  -Path './deploy/sentinel/artex.json' `
+  -Enable -SkipExistingEnabled -WhatIf</code></pre>
+            </div>
+          </div>
+
+          <div class="wt-step">
+            <div class="wt-step__head">
+              <span class="wt-step__badge">Recipe 3</span>
+              <h3>Pipe Sigma, YARA, Hunting Queries &amp; Threat Intel directly</h3>
+            </div>
+            <p>All converter cmdlets output strongly typed objects that pipe straight into <code>Test-DroverContent</code> or <code>Import-Drover*</code>.</p>
+            <div class="code-panel">
+              <div class="code-panel__bar">
+                <span class="code-panel__label">PowerShell pipeline chaining</span>
+                <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+              </div>
+<pre class="code-panel__body"><code><span class="tok-c"># Convert Sigma rules -> validate KQL -> preview import</span>
+<span class="tok-k">ConvertFrom-SigmaRule</span> -Path ./examples/sigma -Profile DefenderXDR -NamePrefix '[Sigma] ' |
+  <span class="tok-k">Import-DroverAnalyticRule</span> -WhatIf
+
+<span class="tok-c"># Convert YARA rules -> import KQL rules AND upload extracted SHA-256 STIX indicators</span>
+$yara = <span class="tok-k">ConvertFrom-YaraRule</span> -Path ./examples/yara -TargetMode DefenderXDR -IncludeExtractedThreatIntel
+$yara.AnalyticRules       | <span class="tok-k">Import-DroverAnalyticRule</span> -WhatIf
+$yara.ExtractedIndicators | <span class="tok-k">Import-DroverThreatIntel</span> -WhatIf
+
+<span class="tok-c"># Refang a defanged CSV/TXT IoC feed and upload to Sentinel Threat Intelligence</span>
+<span class="tok-k">ConvertTo-DroverThreatIntel</span> -Path ./examples/threat-intel/c2-feed.csv -TlpLevel 'TLP:AMBER' |
+  <span class="tok-k">Import-DroverThreatIntel</span> -WhatIf
+
+<span class="tok-c"># Import multi-example .kql Hunting Queries and a CSV Watchlist</span>
+<span class="tok-k">Import-DroverHuntingQuery</span> -Path ./examples/hunting-queries -WhatIf
+<span class="tok-k">Import-DroverWatchlist</span> -Path ./examples/watchlists/vip-accounts.csv -Alias VipAccounts -ItemsSearchKey UserPrincipalName -WhatIf</code></pre>
+            </div>
+          </div>
+
+          <div class="wt-step">
+            <div class="wt-step__head">
+              <span class="wt-step__badge">Recipe 4</span>
+              <h3>Browse &amp; install Sentinel Content Hub solutions</h3>
+            </div>
+            <p>Search the Content Hub catalog, see what is already installed, and install solutions with optional analytic rule template deployment.</p>
+            <div class="code-panel">
+              <div class="code-panel__bar">
+                <span class="code-panel__label">Content Hub catalog &amp; installation</span>
+                <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+              </div>
+<pre class="code-panel__body"><code><span class="tok-c"># Search catalog or list installed packages</span>
+<span class="tok-k">Get-DroverContentHubSolution</span> -Filter 'Entra' | <span class="tok-k">Format-Table</span> DisplayName, ContentId, Version
+<span class="tok-k">Get-DroverContentHubSolution</span> -InstalledOnly
+
+<span class="tok-c"># Install a solution and deploy its analytic rule templates</span>
+<span class="tok-k">Install-DroverContentHubSolution</span> `
+  -ContentId 'azuresentinel.azure-sentinel-solution-azureactivedirectory' `
+  -DeployAnalyticRules -EnableRules -WhatIf</code></pre>
+            </div>
+          </div>
+
+          <div class="wt-step">
+            <div class="wt-step__head">
+              <span class="wt-step__badge">Recipe 5</span>
+              <h3>Signed Plan &amp; Apply for a full <code>drover.yaml</code> GitOps bundle</h3>
+            </div>
+            <p>Save a cryptographically signed plan artifact, inspect it with <code>Show-DroverPlan</code>, and apply that exact plan with concurrency control.</p>
+            <div class="code-panel">
+              <div class="code-panel__bar">
+                <span class="code-panel__label">Full GitOps bundle lifecycle</span>
+                <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+              </div>
+<pre class="code-panel__body"><code><span class="tok-c"># 1. Validate locally (optionally cache live workspace schema first)</span>
+<span class="tok-k">Export-DroverSchema</span> -OutputPath ./workspace-schema.json
+<span class="tok-k">Test-DroverContent</span> -ManifestPath ./drover.yaml -SchemaPath ./workspace-schema.json
+
+<span class="tok-c"># 2. Build &amp; sign the deployment plan</span>
+$plan = <span class="tok-k">Get-DroverPlan</span> -ManifestPath ./drover.yaml -SkipExistingEnabled -PlanOut ./reviewed.plan.json
+$plan | <span class="tok-k">Show-DroverPlan</span>
+
+<span class="tok-c"># 3. Apply the reviewed plan (remove -WhatIf when ready)</span>
+<span class="tok-k">Import-DroverBundle</span> -ManifestPath ./drover.yaml -PlanIn ./reviewed.plan.json -SkipExistingEnabled -MaxConcurrency 4 -WhatIf</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="doc-block" id="safety">
+        <span class="doc-eyebrow">Step 6 · Guardrails</span>
+        <h2>PowerShell safety switches cheat sheet</h2>
+        <p>Drover is designed to fail closed and keep production workspaces safe by default.</p>
+
+        <table class="spec-table">
+          <thead>
+            <tr>
+              <th scope="col">Switch / Flag</th>
+              <th scope="col">What it protects against</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-label="Switch"><span class="cmd-name">-WhatIf</span></td>
+              <td data-label="Protection">Simulates every <code>Import-*</code> and <code>Install-*</code> cmdlet with zero API writes to Sentinel.</td>
+            </tr>
+            <tr>
+              <td data-label="Switch"><span class="cmd-name">-SkipExistingEnabled</span></td>
+              <td data-label="Protection">Never overwrites or disables analytic rules already enabled in Sentinel (matched by both GUID and DisplayName).</td>
+            </tr>
+            <tr>
+              <td data-label="Switch"><span class="cmd-name">-PlanOut / -PlanIn</span></td>
+              <td data-label="Protection">Binds <code>Import-DroverBundle</code> to the exact reviewed SHA-256 plan and workspace target—aborts if anything drifted.</td>
+            </tr>
+            <tr>
+              <td data-label="Switch"><span class="cmd-name">-MaxChanges &lt;N&gt;</span></td>
+              <td data-label="Protection">Circuit breaker that aborts a bundle deployment if the plan exceeds <code>N</code> mutations.</td>
+            </tr>
+            <tr>
+              <td data-label="Switch"><span class="cmd-name">-ForceTarget</span></td>
+              <td data-label="Protection">Required to intentionally override a mismatch between the workspace named in <code>drover.yaml</code> and your active <code>Connect-DroverSentinel</code> session.</td>
+            </tr>
+            <tr>
+              <td data-label="Switch"><span class="cmd-name">-ErrorAction Stop</span></td>
+              <td data-label="Protection">Stops bulk pipeline imports immediately on the first failed item instead of continuing through remaining items.</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="doc-block" id="troubleshooting">
+        <span class="doc-eyebrow">Step 7 · Troubleshooting</span>
+        <h2>Common PowerShell issues &amp; quick fixes</h2>
+        <p>Hit an error during setup? Expand the matching symptom below.</p>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>“The module 'Drover.psd1' cannot be processed because it requires PowerShell version 7.6”</summary>
+            <div class="faq-item__body">
+              <p>You are either running legacy Windows PowerShell 5.1 (<code>powershell.exe</code>) or PowerShell 7.4/7.5. Drover targets .NET 10, which ships inside PowerShell 7.6+.</p>
+              <p><strong>Fix:</strong> Install PowerShell 7.6+ (<code>winget install Microsoft.PowerShell</code> on Windows, <code>brew install powershell/tap/powershell</code> on macOS), open a fresh <code>pwsh</code> window, and verify <code>$PSVersionTable.PSVersion</code> shows <code>7.6+</code>.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>“File cannot be loaded because running scripts is disabled” or DLL blocked on Windows</summary>
+            <div class="faq-item__body">
+              <p>Windows marks files extracted from browser-downloaded ZIPs with a Zone.Identifier (Mark of the Web), and may restrict unsigned local scripts.</p>
+              <p><strong>Fix:</strong> Unblock the module directory and allow local scripts for your user:</p>
+              <p><code>Get-ChildItem "$HOME\Documents\PowerShell\Modules\Drover" -Recurse | Unblock-File</code><br/><code>Set-ExecutionPolicy -Scope CurrentUser RemoteSigned</code></p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>“Az.Accounts module is not available” when running Connect-DroverFromAzContext</summary>
+            <div class="faq-item__body">
+              <p><code>Connect-DroverFromAzContext</code> reads the active session from the Azure PowerShell <code>Az.Accounts</code> module.</p>
+              <p><strong>Fix:</strong> Either install <code>Az.Accounts</code> (<code>Install-Module Az.Accounts -Scope CurrentUser</code>) OR skip Az PowerShell entirely and use <code>az login</code> + <code>Connect-DroverSentinel -SubscriptionId ... -ResourceGroupName ... -WorkspaceName ...</code>.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>“403 Forbidden” when creating or enabling analytic rules</summary>
+            <div class="faq-item__body">
+              <p>The <code>Microsoft Sentinel Responder</code> role only covers incidents—it cannot create, update, or enable analytic rules.</p>
+              <p><strong>Fix:</strong> Assign <code>Microsoft Sentinel Contributor</code> (or the least-privilege custom role on the <a href="./azure-devops.html#permissions">Azure DevOps &amp; RBAC page</a>) on the workspace or resource group.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>“Target mismatch: manifest targets workspace X, but active session is connected to Y”</summary>
+            <div class="faq-item__body">
+              <p>This is a safety guardrail preventing accidental cross-environment deploys (for example, deploying a dev manifest to prod).</p>
+              <p><strong>Fix:</strong> Reconnect to the intended workspace with <code>Connect-DroverSentinel</code>, or pass <code>-ForceTarget</code> on <code>Import-DroverBundle</code> if the override is intentional.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Using Drover inside <code>ForEach-Object -Parallel</code></summary>
+            <div class="faq-item__body">
+              <p>Drover isolates its Sentinel connection per PowerShell Runspace so concurrent threads never bleed credentials across workspaces.</p>
+              <p><strong>Fix:</strong> Call <code>Import-Module Drover</code> and <code>Connect-DroverSentinel</code> inside each parallel scriptblock when fanning out across multiple workspaces.</p>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a href="./getting-started.html" class="doc-pager__link">
+          <span class="doc-pager__dir">← Previous</span>
+          <span class="doc-pager__title">Getting Started</span>
+        </a>
+        <a href="./analytic-rules.html" class="doc-pager__link doc-pager__link--next">
+          <span class="doc-pager__dir">Next →</span>
+          <span class="doc-pager__title">Analytic Rules &amp; Converters</span>
+        </a>
+      </nav>
+    </article>
+  </main>
+
+  <footer class="foot-mast">
+    <div class="wrap">
+      <div class="foot-mast__row">
+        <div>
+          <div class="foot-mast__lockup">
+            <img src="./drover-logo.svg" alt="" width="28" height="28" class="nav__logo" />
+            <div class="foot-mast__brand">Drover</div>
+          </div>
+          <p class="foot-mast__tag">Bulk Microsoft Sentinel content management in C# and PowerShell.</p>
+        </div>
+        <div class="foot-mast__links">
+          <a href="./index.html">Overview</a>
+          <a href="./getting-started.html">Get Started</a>
+          <a href="./analytic-rules.html">Rules &amp; Converters</a>
+          <a href="./azure-devops.html">Azure DevOps</a>
+          <a href="./reference.html">Reference</a>
+          <a href="./sample-plan-report.html">Sample Report</a>
+          <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+      <div class="foot-mast__meta">Drover 0.2.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+    </div>
+  </footer>
+
+  <div class="cmdk" id="cmdk" aria-hidden="true">
+    <div class="cmdk__backdrop" data-cmdk-close></div>
+    <div class="cmdk__panel" role="dialog" aria-modal="true" aria-label="Search Drover documentation">
+      <div class="cmdk__field">
+        <input id="cmdk-input" type="search" placeholder="Jump to page, PowerShell cmdlet, RBAC role, or recipe…" autocomplete="off" />
+        <kbd>esc</kbd>
+      </div>
+      <div class="cmdk__results" id="cmdk-results"></div>
+      <div class="cmdk__foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

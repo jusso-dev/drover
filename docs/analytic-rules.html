@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Analytic Rules &amp; Converters — Drover Documentation</title>
+  <meta name="description" content="Import Scheduled, NRT, MSIC, and Fusion analytic rules from YAML, ARM JSON, and Content Hub mainTemplate.json, plus interactive Sigma, YARA, Threat Intel, and Hunting Query conversion examples." />
+  <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('drover-theme');
+        const mode = (saved === 'dark' || saved === 'light')
+          ? saved
+          : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme-mode', mode);
+      } catch {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav__inner">
+      <a href="./index.html" class="nav__brand">
+        <img src="./drover-logo.svg" alt="" width="26" height="26" class="nav__logo" />
+        <span>Drover</span>
+      </a>
+
+      <button type="button" class="searchpill" id="searchpill" aria-label="Search documentation (Command K)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="searchpill__text">Search docs…</span>
+        <span class="searchpill__kbd" aria-hidden="true"><kbd>⌘</kbd><kbd>K</kbd></span>
+      </button>
+
+      <div class="nav__right">
+        <nav class="nav__links" aria-label="Primary navigation">
+          <a href="./getting-started.html" class="nav__link">Get Started</a>
+          <a href="./powershell.html" class="nav__link">PowerShell</a>
+          <a href="./analytic-rules.html" class="nav__link is-active" aria-current="page">Rules &amp; Converters</a>
+          <a href="./azure-devops.html" class="nav__link">Azure DevOps</a>
+          <a href="./reference.html" class="nav__link">Reference</a>
+        </nav>
+        <button type="button" class="btn btn--sm theme-toggle" id="theme-toggle" aria-label="Toggle dark mode">
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <span id="theme-label">Dark</span>
+        </button>
+        <a href="https://github.com/jusso-dev/drover" class="btn btn--primary btn--sm nav__gh" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Open navigation menu" aria-controls="mobile-nav" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="mobile-nav" class="mobile-drawer" aria-label="Documentation navigation">
+    <div class="mobile-drawer__head">
+      <span class="nav__brand"><img src="./drover-logo.svg" alt="" width="22" height="22" class="nav__logo" /><span>Drover Docs</span></span>
+      <button type="button" class="btn btn--sm" id="mobile-nav-close" aria-label="Close navigation menu">Close</button>
+    </div>
+    <div class="mobile-drawer__body">
+      <div>
+        <p class="mobile-drawer__group">Documentation</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./index.html" class="mobile-drawer__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="mobile-drawer__link">Getting Started (5 min)</a></li>
+          <li><a href="./powershell.html" class="mobile-drawer__link">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="mobile-drawer__link" aria-current="page">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./azure-devops.html" class="mobile-drawer__link">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="mobile-drawer__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="mobile-drawer__group">Resources</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./sample-plan-report.html" class="mobile-drawer__link">Sample HTML Plan Report</a></li>
+          <li><a href="https://github.com/jusso-dev/drover" class="mobile-drawer__link" target="_blank" rel="noopener">GitHub Repository</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <section class="page-head">
+    <div class="wrap">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <a href="./index.html">Home</a>
+        <span aria-hidden="true">/</span>
+        <span>Analytic Rules &amp; Converters</span>
+      </nav>
+      <h1 class="page-head__title">Analytic rules &amp; conversion workbench</h1>
+      <p class="page-head__lede">
+        Import community repositories (<code>Azure/Azure-Sentinel</code>, <code>ThreatDefence/agentic-attack-detections</code>), Azure Portal ARM exports, Content Hub <code>mainTemplate.json</code>, Sigma, YARA, and STIX 2.1 feeds—while keeping already-enabled production rules protected.
+      </p>
+      <div class="page-head__pills">
+        <a href="#rule-formats" class="jump-pill">Rule kinds &amp; formats</a>
+        <a href="#production-safety" class="jump-pill">Pull &amp; skip enabled rules</a>
+        <a href="#workbench" class="jump-pill">Conversion workbench</a>
+      </div>
+    </div>
+  </section>
+
+  <main class="wrap doc-shell">
+    <aside class="doc-side" aria-label="Documentation sidebar">
+      <div class="doc-side__section">
+        <p class="doc-side__label">Guides</p>
+        <ul class="doc-side__list">
+          <li><a href="./index.html" class="doc-side__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="doc-side__link">Getting Started</a></li>
+          <li><a href="./powershell.html" class="doc-side__link">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="doc-side__link" aria-current="page">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./azure-devops.html" class="doc-side__link">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="doc-side__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div class="doc-side__section">
+        <p class="doc-side__label">On This Page</p>
+        <ul class="doc-side__list">
+          <li><a href="#rule-formats" class="doc-side__sublink">Rule kinds &amp; input formats</a></li>
+          <li><a href="#production-safety" class="doc-side__sublink">Pull &amp; skip enabled rules</a></li>
+          <li><a href="#workbench" class="doc-side__sublink">Conversion workbench</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <article class="doc-article">
+      <section class="doc-block" id="rule-formats">
+        <span class="doc-eyebrow">01 · Formats &amp; API Parity</span>
+        <h2>Every Microsoft Sentinel analytic rule kind and input format</h2>
+        <p>Point Drover at a single file, folder, recursive glob, or ARM deployment template—no pre-processing scripts required.</p>
+
+        <div class="guide-grid">
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Rule Kinds &amp; API Routing</span>
+            <h3>Scheduled, NRT, MSIC &amp; Fusion</h3>
+            <p>Drover speaks the exact Microsoft Sentinel ARM schema for every analytic rule kind and automatically picks the right API version.</p>
+            <ul class="guide-card__list">
+              <li><strong>Scheduled</strong>: Full KQL, frequency/period shorthand (<code>1h</code> → <code>PT1H</code>), <code>entityMappings</code>, <code>customDetails</code>, <code>alertDetailsOverride</code>, and incident grouping.</li>
+              <li><strong>NRT (Near Real-Time)</strong>: Automatically routed to <code>2024-10-01-preview</code> so Sentinel never rejects GA API calls.</li>
+              <li><strong>MicrosoftSecurityIncidentCreation</strong>: Supports <code>productFilter</code>, <code>severitiesFilter</code>, <code>displayNamesFilter</code>, and <code>displayNamesExcludeFilter</code> cleanly.</li>
+              <li><strong>Portal-safe <code>templateVersion</code></strong>: Omits orphan <code>templateVersion</code> when no Content Hub <code>alertRuleTemplateName</code> is set so saved rules stay editable in the Azure Portal.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Input Formats &amp; Globs</span>
+            <h3>YAML, ARM JSON &amp; Solution <code>mainTemplate.json</code></h3>
+            <p>Ingest official Microsoft repositories, community detection packs, and Portal exports natively.</p>
+            <ul class="guide-card__list">
+              <li><strong>Recursive &amp; multi-segment globs</strong>: <code>frameworks/*/sentinel/analytics/*.yaml</code> or <code>**/sentinel/analytics/*.yaml</code>.</li>
+              <li><strong>ARM template resolution</strong>: Resolves <code>[parameters('enableRules')]</code>, <code>[variables('obj').prop]</code>, and nested leaf resource IDs.</li>
+              <li><strong>Content Hub <code>mainTemplate.json</code></strong>: Automatically extracts <code>AlertRuleTemplates</code> nested inside <code>contentTemplates</code> resources.</li>
+              <li><strong>ATT&amp;CK resilience</strong>: Maps dotted sub-techniques (<code>T1059.004</code> → <code>T1059</code>) without false drift, and strips unsupported future IDs (e.g. <code>T1699</code>) on retry.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="doc-block" id="production-safety">
+        <span class="doc-eyebrow">02 · Production Protection</span>
+        <h2>Pull existing enabled rules &amp; protect live detections</h2>
+        <p>Onboard large detection packs safely without clobbering SOC-tuned rules that are already enabled in Sentinel.</p>
+
+        <div class="guide-grid">
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Pull Live Baseline</span>
+            <h3>Extract only enabled analytic rules</h3>
+            <p>Pull out only the analytic rules currently enabled in production so you can version-control them or audit active coverage.</p>
+            <ul class="guide-card__list">
+              <li><strong>PowerShell inspect</strong>: <code>Get-DroverAnalyticRule -EnabledOnly</code></li>
+              <li><strong>PowerShell export</strong>: <code>Export-DroverBundle -OutputDirectory ./baseline -EnabledOnly -AnalyticRulesOnly</code></li>
+              <li><strong>C# CLI export</strong>: <code>drover export ./baseline --enabled-only --analytic-rules-only</code></li>
+              <li><strong>Azure DevOps task</strong>: <code>command: export</code> with <code>enabledOnly: true</code> and <code>analyticRulesOnly: true</code>.</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Skip Existing Enabled</span>
+            <h3>Never overwrite or disable live production rules</h3>
+            <p>Enable skip-existing-enabled when onboarding a large repo: Drover checks live workspace rules by <strong>both GUID and DisplayName</strong>.</p>
+            <ul class="guide-card__list">
+              <li><strong>Existing enabled rule</strong>: Safely reported as <code>Skipped</code> (never overwritten or disabled, even if the incoming ARM template defaults to <code>enabled: false</code> or <code>--force</code> is set).</li>
+              <li><strong>Existing disabled rule</strong>: Updated cleanly in place.</li>
+              <li><strong>Brand-new rule</strong>: Created cleanly with <code>--enable</code> / <code>--disable</code> / source default.</li>
+              <li><strong>Flags</strong>: <code>-SkipExistingEnabled</code> (PowerShell), <code>--skip-existing-enabled</code> (CLI), <code>skipExistingEnabled: true</code> (Azure DevOps).</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="doc-block" id="workbench">
+        <span class="doc-eyebrow">03 · Interactive Workbench</span>
+        <h2>See what Drover compiles before it touches Sentinel</h2>
+        <p>Inspect real input files alongside the Sentinel ARM payloads, KQL queries, and STIX 2.1 bundles Drover produces offline.</p>
+
+        <div class="wb-tabs" role="tablist" aria-label="Converter examples">
+          <button type="button" class="wb-tab is-active" role="tab" aria-selected="true" data-wb-tab="arm">ARM Template → Rule</button>
+          <button type="button" class="wb-tab" role="tab" aria-selected="false" data-wb-tab="sigma">Sigma → Defender XDR KQL</button>
+          <button type="button" class="wb-tab" role="tab" aria-selected="false" data-wb-tab="yara">YARA → KQL + STIX TI</button>
+          <button type="button" class="wb-tab" role="tab" aria-selected="false" data-wb-tab="ti">Defanged Feed → STIX 2.1</button>
+          <button type="button" class="wb-tab" role="tab" aria-selected="false" data-wb-tab="hunt">.kql → Hunting Queries</button>
+        </div>
+
+        <div class="wb-pane" data-wb-pane="arm">
+          <div class="wb-col">
+            <div class="wb-col__head"><span>Input · deploy/sentinel/artex.json (ARM Template)</span></div>
+<pre><code>{
+  "parameters": {
+    "workspace": { "type": "string" },
+    "enableRules": { "type": "bool", "defaultValue": false }
+  },
+  "resources": [{
+    "type": "Microsoft.SecurityInsights/alertRules",
+    "name": "7638a76d-d1fc-59e0-b917-31c87e9421a1",
+    "kind": "Scheduled",
+    "properties": {
+      "displayName": "ARTEX agent shell on a host",
+      "enabled": "[parameters('enableRules')]",
+      "severity": "High",
+      "tactics": ["Execution", "Discovery"],
+      "techniques": ["T1059.004", "T1046"]
+    }
+  }]
+}</code></pre>
+          </div>
+          <div class="wb-col wb-col--dark">
+            <div class="wb-col__head"><span>Output · Clean Sentinel PUT (with --enable)</span></div>
+<pre><code>PUT .../alertRules/7638a76d-d1fc-59e0-b917-31c87e9421a1?api-version=2024-09-01
+{
+  "kind": "Scheduled",
+  "properties": {
+    "displayName": "ARTEX agent shell on a host",
+    "enabled": true,           // Resolved parameter + --enable override
+    "severity": "High",
+    "tactics": ["Execution", "Discovery"],
+    "techniques": ["T1059", "T1046"],
+    "subTechniques": ["T1059.004"]
+    // No orphan templateVersion -&gt; stays editable in Sentinel Portal
+  }
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="wb-pane is-hidden" data-wb-pane="sigma">
+          <div class="wb-col">
+            <div class="wb-col__head"><span>Input · examples/sigma/encoded-powershell.yaml</span></div>
+<pre><code>title: Suspicious Encoded PowerShell Download Cradle
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_img:
+    Image|endswith: ['\powershell.exe', '\pwsh.exe']
+  selection_cli:
+    CommandLine|contains|windash: ['-enc', '-EncodedCommand']
+  filter_admin:
+    User|startswith: 'NT AUTHORITY\SYSTEM'
+  condition: selection_img and selection_cli and not filter_admin
+level: high
+tags: [attack.execution, attack.t1059.001]</code></pre>
+          </div>
+          <div class="wb-col wb-col--dark">
+            <div class="wb-col__head"><span>Output · Sentinel Scheduled Rule (DefenderXDR)</span></div>
+<pre><code>// Converted from Sigma rule: Suspicious Encoded PowerShell Download Cradle
+// Profile: DefenderXDR | Tactics: Execution | SubTechniques: T1059.001
+DeviceProcessEvents
+| where ((FolderPath endswith @'\powershell.exe'
+          or FolderPath endswith @'\pwsh.exe')
+      and (ProcessCommandLine contains '-enc'
+          or ProcessCommandLine contains '/enc'
+          or ProcessCommandLine contains '-EncodedCommand'
+          or ProcessCommandLine contains '/EncodedCommand'))
+      and not(AccountName startswith @'NT AUTHORITY\SYSTEM')</code></pre>
+          </div>
+        </div>
+
+        <div class="wb-pane is-hidden" data-wb-pane="yara">
+          <div class="wb-col">
+            <div class="wb-col__head"><span>Input · examples/yara/cobaltstrike-loader.yar</span></div>
+<pre><code>rule Suspicious_CobaltStrike_Loader : cobaltstrike T1055 {
+  meta:
+    severity = "High"
+    sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  strings:
+    $s1 = "ReflectiveLoader" ascii wide nocase
+    $s2 = "%s as %s\\%s: %d" ascii
+    $s3 = /beacon\.(dll|exe)/i
+    $hex_mz = { 4D 5A 90 00 03 00 }
+  condition:
+    2 of ($s*)
+}</code></pre>
+          </div>
+          <div class="wb-col wb-col--dark">
+            <div class="wb-col__head"><span>Output · Defender XDR KQL + Extracted STIX Indicator</span></div>
+<pre><code>// Binary hex ($hex_mz) flagged transparently as DR-CV-001 warning
+union isfuzzy=true
+  (DeviceProcessEvents | extend TelemetryText = strcat(FileName, ' ', ProcessCommandLine)),
+  (DeviceFileEvents    | extend TelemetryText = strcat(FileName, ' ', FolderPath))
+| where (SHA256 in~ ('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'))
+     or ((toint(TelemetryText contains 'ReflectiveLoader')
+        + toint(TelemetryText contains_cs @'%s as %s\%s: %d')
+        + toint(TelemetryText matches regex @'(?i)beacon\.(dll|exe)')) &gt;= 2)
+
+// Also emitted to Threat Intelligence:
+// [file:hashes.'SHA-256' = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855']</code></pre>
+          </div>
+        </div>
+
+        <div class="wb-pane is-hidden" data-wb-pane="ti">
+          <div class="wb-col">
+            <div class="wb-col__head"><span>Input · examples/threat-intel/c2-feed.csv</span></div>
+<pre><code>indicator,type,confidence,tlp,description,tags
+198.51.100.42,ipv4,90,TLP:AMBER,Cobalt Strike C2 node,c2;cobaltstrike
+evil-dropper[.]example[.]org,domain,85,TLP:AMBER,Phishing domain,phishing
+hxxps://cdn[.]malicious-actor[.]example/stage2.bin,url,80,TLP:AMBER,Loader URL,loader</code></pre>
+          </div>
+          <div class="wb-col wb-col--dark">
+            <div class="wb-col__head"><span>Output · Sentinel uploadIndicators STIX 2.1 Batch</span></div>
+<pre><code>{
+  "sourcesystem": "Contoso-CTI",
+  "indicators": [
+    {
+      "type": "indicator",
+      "spec_version": "2.1",
+      "pattern": "[domain-name:value = 'evil-dropper.example.org']",
+      "confidence": 85,
+      "labels": ["phishing", "TLP:AMBER"]
+    },
+    {
+      "type": "indicator",
+      "pattern": "[url:value = 'https://cdn.malicious-actor.example/stage2.bin']",
+      "confidence": 80
+    }
+  ]
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="wb-pane is-hidden" data-wb-pane="hunt">
+          <div class="wb-col">
+            <div class="wb-col__head"><span>Input · Multi-Example .kql with // ATT&amp;CK header</span></div>
+<pre><code>// Cognito sign-up abuse and discovery sweep
+// ATT&amp;CK: T1136.003 (Create Account), T1580 (Cloud Discovery)
+
+// Example: SignUp burst from one source IP
+AWSCloudTrail | where EventName == "SignUp"
+| summarize Count=count() by SourceIpAddress
+
+// Example: Discovery calls after sign-up
+AWSCloudTrail | where EventName in ("ListUsers", "DescribeInstances")
+| summarize Count=count() by UserIdentityArn</code></pre>
+          </div>
+          <div class="wb-col wb-col--dark">
+            <div class="wb-col__head"><span>Output · Split SavedSearches (&lt;= 256-char tags)</span></div>
+<pre><code>// Automatically split into 2 valid Sentinel Hunting Queries:
+// 1) "Cognito sign-up abuse..., part 1: SignUp burst from one source IP"
+// 2) "Cognito sign-up abuse..., part 2: Discovery calls after sign-up"
+PUT .../savedSearches/drover-hunt-...
+{
+  "properties": {
+    "category": "Hunting Queries",
+    "version": 2,
+    "tags": [
+      { "name": "techniques", "value": "T1136,T1580" }
+    ]
+  }
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a href="./powershell.html" class="doc-pager__link">
+          <span class="doc-pager__dir">← Previous</span>
+          <span class="doc-pager__title">PowerShell Guide</span>
+        </a>
+        <a href="./azure-devops.html" class="doc-pager__link doc-pager__link--next">
+          <span class="doc-pager__dir">Next →</span>
+          <span class="doc-pager__title">Azure DevOps &amp; RBAC</span>
+        </a>
+      </nav>
+    </article>
+  </main>
+
+  <footer class="foot-mast">
+    <div class="wrap">
+      <div class="foot-mast__row">
+        <div>
+          <div class="foot-mast__lockup">
+            <img src="./drover-logo.svg" alt="" width="28" height="28" class="nav__logo" />
+            <div class="foot-mast__brand">Drover</div>
+          </div>
+          <p class="foot-mast__tag">Bulk Microsoft Sentinel content management in C# and PowerShell.</p>
+        </div>
+        <div class="foot-mast__links">
+          <a href="./index.html">Overview</a>
+          <a href="./getting-started.html">Get Started</a>
+          <a href="./powershell.html">PowerShell</a>
+          <a href="./azure-devops.html">Azure DevOps</a>
+          <a href="./reference.html">Reference</a>
+          <a href="./sample-plan-report.html">Sample Report</a>
+          <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+      <div class="foot-mast__meta">Drover 0.2.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+    </div>
+  </footer>
+
+  <div class="cmdk" id="cmdk" aria-hidden="true">
+    <div class="cmdk__backdrop" data-cmdk-close></div>
+    <div class="cmdk__panel" role="dialog" aria-modal="true" aria-label="Search Drover documentation">
+      <div class="cmdk__field">
+        <input id="cmdk-input" type="search" placeholder="Jump to page, PowerShell cmdlet, RBAC role, or recipe…" autocomplete="off" />
+        <kbd>esc</kbd>
+      </div>
+      <div class="cmdk__results" id="cmdk-results"></div>
+      <div class="cmdk__foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -5,6 +5,7 @@
 .EXAMPLE
     ./build.ps1
     ./build.ps1 -Configuration Release -SkipTests
+    ./build.ps1 -Install -SkipTests
 #>
 [CmdletBinding()]
 param(
@@ -15,7 +16,9 @@ param(
 
     [switch]$Publish,
 
-    [string[]]$Runtime = @()
+    [string[]]$Runtime = @(),
+
+    [switch]$Install
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,6 +87,25 @@ if ($Publish) {
     Write-Host "==> Packaged PowerShell module -> $zipPath" -ForegroundColor Green
 }
 
+if ($Install) {
+    $userModulesRoot = if ($IsWindows) {
+        Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell/Modules'
+    } else {
+        Join-Path $HOME '.local/share/powershell/Modules'
+    }
+    $installDir = Join-Path $userModulesRoot 'Drover'
+    Write-Host "==> Installing Drover PowerShell module -> $installDir..." -ForegroundColor Cyan
+    if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+    Copy-Item -Path (Join-Path $root 'module/Drover/*') -Destination $installDir -Recurse -Force
+    Write-Host "==> Installed! Run 'Import-Module Drover' from any PowerShell 7.6+ session." -ForegroundColor Green
+}
+
 Write-Host "==> Build complete! Import the PowerShell module with:" -ForegroundColor Green
-Write-Host "    Import-Module '$root/module/Drover/Drover.psd1' -Force" -ForegroundColor White
+if ($Install) {
+    Write-Host "    Import-Module Drover -Force" -ForegroundColor White
+} else {
+    Write-Host "    Import-Module '$root/module/Drover/Drover.psd1' -Force" -ForegroundColor White
+    Write-Host "    (Tip: run './build.ps1 -Install -SkipTests' to install into your user PSModulePath)" -ForegroundColor DarkGray
+}
 Write-Host "    C# CLI binary: '$root/src/Drover.Cli/bin/$Configuration/net10.0/drover'" -ForegroundColor White

@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Azure DevOps &amp; RBAC Permissions — Drover Documentation</title>
+  <meta name="description" content="Deploy Microsoft Sentinel content from Azure DevOps with passwordless WIF OIDC, DroverSentinel@1, PR plan comments, least-privilege Azure RBAC roles, and custom role JSON." />
+  <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('drover-theme');
+        const mode = (saved === 'dark' || saved === 'light')
+          ? saved
+          : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme-mode', mode);
+      } catch {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav__inner">
+      <a href="./index.html" class="nav__brand">
+        <img src="./drover-logo.svg" alt="" width="26" height="26" class="nav__logo" />
+        <span>Drover</span>
+      </a>
+
+      <button type="button" class="searchpill" id="searchpill" aria-label="Search documentation (Command K)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="searchpill__text">Search docs…</span>
+        <span class="searchpill__kbd" aria-hidden="true"><kbd>⌘</kbd><kbd>K</kbd></span>
+      </button>
+
+      <div class="nav__right">
+        <nav class="nav__links" aria-label="Primary navigation">
+          <a href="./getting-started.html" class="nav__link">Get Started</a>
+          <a href="./powershell.html" class="nav__link">PowerShell</a>
+          <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
+          <a href="./azure-devops.html" class="nav__link is-active" aria-current="page">Azure DevOps</a>
+          <a href="./reference.html" class="nav__link">Reference</a>
+        </nav>
+        <button type="button" class="btn btn--sm theme-toggle" id="theme-toggle" aria-label="Toggle dark mode">
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <span id="theme-label">Dark</span>
+        </button>
+        <a href="https://github.com/jusso-dev/drover" class="btn btn--primary btn--sm nav__gh" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Open navigation menu" aria-controls="mobile-nav" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="mobile-nav" class="mobile-drawer" aria-label="Documentation navigation">
+    <div class="mobile-drawer__head">
+      <span class="nav__brand"><img src="./drover-logo.svg" alt="" width="22" height="22" class="nav__logo" /><span>Drover Docs</span></span>
+      <button type="button" class="btn btn--sm" id="mobile-nav-close" aria-label="Close navigation menu">Close</button>
+    </div>
+    <div class="mobile-drawer__body">
+      <div>
+        <p class="mobile-drawer__group">Documentation</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./index.html" class="mobile-drawer__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="mobile-drawer__link">Getting Started (5 min)</a></li>
+          <li><a href="./powershell.html" class="mobile-drawer__link">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./azure-devops.html" class="mobile-drawer__link" aria-current="page">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="mobile-drawer__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="mobile-drawer__group">Resources</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./sample-plan-report.html" class="mobile-drawer__link">Sample HTML Plan Report</a></li>
+          <li><a href="https://github.com/jusso-dev/drover" class="mobile-drawer__link" target="_blank" rel="noopener">GitHub Repository</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <section class="page-head">
+    <div class="wrap">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <a href="./index.html">Home</a>
+        <span aria-hidden="true">/</span>
+        <span>Azure DevOps &amp; RBAC</span>
+      </nav>
+      <h1 class="page-head__title">Azure DevOps CI/CD &amp; least-privilege RBAC</h1>
+      <p class="page-head__lede">
+        Run read-only PR drift plans with passwordless Workload Identity Federation (OIDC), post clean PR comments, gate production deployments behind Environment approvals, and enforce exact Azure RBAC roles.
+      </p>
+      <div class="page-head__pills">
+        <a href="#pipelines" class="jump-pill">Pipeline YAML recipes</a>
+        <a href="#security-model" class="jump-pill">Security boundaries</a>
+        <a href="#permissions" class="jump-pill">RBAC matrix</a>
+        <a href="#custom-role" class="jump-pill">Least-privilege custom role</a>
+      </div>
+    </div>
+  </section>
+
+  <main class="wrap doc-shell">
+    <aside class="doc-side" aria-label="Documentation sidebar">
+      <div class="doc-side__section">
+        <p class="doc-side__label">Guides</p>
+        <ul class="doc-side__list">
+          <li><a href="./index.html" class="doc-side__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="doc-side__link">Getting Started</a></li>
+          <li><a href="./powershell.html" class="doc-side__link">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./azure-devops.html" class="doc-side__link" aria-current="page">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="doc-side__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div class="doc-side__section">
+        <p class="doc-side__label">On This Page</p>
+        <ul class="doc-side__list">
+          <li><a href="#pipelines" class="doc-side__sublink">Pipeline YAML recipes</a></li>
+          <li><a href="#security-model" class="doc-side__sublink">OIDC &amp; security boundary</a></li>
+          <li><a href="#permissions" class="doc-side__sublink">Azure RBAC matrix</a></li>
+          <li><a href="#custom-role" class="doc-side__sublink">Custom role JSON &amp; CLI</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <article class="doc-article">
+      <section class="doc-block" id="pipelines">
+        <span class="doc-eyebrow">01 · Pipeline Recipes</span>
+        <h2>Native Azure DevOps CI/CD without client secrets</h2>
+        <p>Use the cross-platform <code>DroverSentinel@1</code> extension task, reusable two-stage templates, or run the PowerShell module directly inside <code>AzureCLI@2</code>.</p>
+
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Azure DevOps pipeline recipe">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true" data-tab-group="ado-guide" data-tab="task">DroverSentinel@1 Task</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ado-guide" data-tab="templates">Reusable Templates</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ado-guide" data-tab="baseline">Export Baseline / PowerShell</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-group="ado-guide">Copy</button>
+          </div>
+<pre class="code-panel__body" data-panel-group="ado-guide" data-panel="task"><code><span class="tok-c"># Direct analytic rule import in Azure Pipelines (WIF OIDC or Service Principal)</span>
+- <span class="tok-k">task</span>: DroverSentinel@1
+  <span class="tok-k">displayName</span>: Import Sentinel Analytic Rules (Skip Existing Enabled)
+  <span class="tok-k">inputs</span>:
+    <span class="tok-k">connectedServiceNameARM</span>: 'sc-sentinel-deploy-wif'
+    <span class="tok-k">command</span>: 'import-rules'
+    <span class="tok-k">rulesPath</span>: |
+      frameworks/*/sentinel/analytics/*.yaml
+      general/sentinel/analytics/*.yaml
+      deploy/sentinel/artex.json
+    <span class="tok-k">enableRules</span>: 'true'             <span class="tok-c"># keep | true | false</span>
+    <span class="tok-k">skipExistingEnabled</span>: true       <span class="tok-c"># never overwrite or disable live enabled rules</span>
+    <span class="tok-k">checkRbac</span>: true                 <span class="tok-c"># fail fast if service connection lacks permissions</span>
+    <span class="tok-k">resourceGroupName</span>: '$(SENTINEL_RESOURCE_GROUP)'
+    <span class="tok-k">workspaceName</span>: '$(SENTINEL_WORKSPACE_NAME)'
+    <span class="tok-k">junitReportPath</span>: '$(Agent.TempDirectory)/drover-validation.xml'
+    <span class="tok-k">htmlReportPath</span>: '$(Build.ArtifactStagingDirectory)/drover-deploy.html'</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ado-guide" data-panel="templates"><code><span class="tok-c"># Two-stage pipeline: read-only live PR drift plan -&gt; approval-gated deploy</span>
+<span class="tok-k">stages</span>:
+  - <span class="tok-k">stage</span>: ValidateAndPlan
+    <span class="tok-k">jobs</span>:
+      - <span class="tok-k">template</span>: azure-pipelines/templates/drover-validate-plan.yml
+        <span class="tok-k">parameters</span>:
+          <span class="tok-k">rulesPath</span>: 'frameworks/*/sentinel/analytics/*.yaml,general/sentinel/analytics/*.yaml'
+          <span class="tok-k">azureServiceConnection</span>: 'sc-sentinel-plan-wif'  <span class="tok-c"># Microsoft Sentinel Reader</span>
+          <span class="tok-k">subscriptionId</span>: '$(SENTINEL_SUBSCRIPTION_ID)'
+          <span class="tok-k">resourceGroupName</span>: '$(SENTINEL_RESOURCE_GROUP)'
+          <span class="tok-k">workspaceName</span>: '$(SENTINEL_WORKSPACE_NAME)'
+          <span class="tok-k">skipExistingEnabled</span>: true
+          <span class="tok-k">postPrComment</span>: true
+
+  - <span class="tok-k">stage</span>: DeploySentinel
+    <span class="tok-k">dependsOn</span>: ValidateAndPlan
+    <span class="tok-k">condition</span>: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    <span class="tok-k">jobs</span>:
+      - <span class="tok-k">template</span>: azure-pipelines/templates/drover-deploy.yml
+        <span class="tok-k">parameters</span>:
+          <span class="tok-k">environmentName</span>: 'sentinel-production'          <span class="tok-c"># Environment approval gate</span>
+          <span class="tok-k">azureServiceConnection</span>: 'sc-sentinel-deploy-wif' <span class="tok-c"># Sentinel Contributor / custom role</span>
+          <span class="tok-k">rulesPath</span>: 'frameworks/*/sentinel/analytics/*.yaml,general/sentinel/analytics/*.yaml'
+          <span class="tok-k">enableRules</span>: 'true'
+          <span class="tok-k">skipExistingEnabled</span>: true
+          <span class="tok-k">checkRbac</span>: true
+          <span class="tok-k">usePowerShell</span>: false                            <span class="tok-c"># set true for PowerShell cmdlets</span>
+          <span class="tok-k">subscriptionId</span>: '$(SENTINEL_SUBSCRIPTION_ID)'
+          <span class="tok-k">resourceGroupName</span>: '$(SENTINEL_RESOURCE_GROUP)'
+          <span class="tok-k">workspaceName</span>: '$(SENTINEL_WORKSPACE_NAME)'</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ado-guide" data-panel="baseline"><code><span class="tok-c"># Scheduled DevOps job: pull existing enabled analytic rules &amp; publish as artifact</span>
+- <span class="tok-k">task</span>: DroverSentinel@1
+  <span class="tok-k">displayName</span>: Export Enabled Analytic Rules Baseline
+  <span class="tok-k">inputs</span>:
+    <span class="tok-k">connectedServiceNameARM</span>: 'sc-sentinel-plan-wif'
+    <span class="tok-k">command</span>: 'export'
+    <span class="tok-k">enabledOnly</span>: true
+    <span class="tok-k">analyticRulesOnly</span>: true
+    <span class="tok-k">resourceGroupName</span>: '$(SENTINEL_RESOURCE_GROUP)'
+    <span class="tok-k">workspaceName</span>: '$(SENTINEL_WORKSPACE_NAME)'
+    <span class="tok-k">outputDirectory</span>: '$(Build.ArtifactStagingDirectory)/enabled-baseline'
+
+<span class="tok-c"># Or run directly in AzureCLI@2 with PowerShell 7.6+</span>
+<span class="tok-k">$token</span> = az account get-access-token --subscription "$(SENTINEL_SUBSCRIPTION_ID)" --resource https://management.azure.com/ --query accessToken -o tsv
+Write-Host "##vso[task.setsecret]$token"
+<span class="tok-k">Import-Module</span> ./module/Drover/Drover.psd1 -Force
+<span class="tok-k">Connect-DroverSentinel</span> -SubscriptionId "$(SENTINEL_SUBSCRIPTION_ID)" -ResourceGroupName "$(SENTINEL_RESOURCE_GROUP)" -WorkspaceName "$(SENTINEL_WORKSPACE_NAME)" -AccessToken $token | Out-Null
+<span class="tok-k">Import-DroverAnalyticRule</span> -Path './deploy/sentinel/artex.json' -Enable -SkipExistingEnabled</code></pre>
+        </div>
+      </section>
+
+      <section class="doc-block" id="security-model">
+        <span class="doc-eyebrow">02 · Security Boundaries</span>
+        <h2>Built-in Azure Pipelines telemetry &amp; token isolation</h2>
+
+        <div class="asym-grid">
+          <ul class="spec-list">
+            <li>
+              <strong>Automatic Azure Pipelines integration</strong>
+              <p>When <code>TF_BUILD=True</code> or <code>--ado</code> is set, Drover emits inline <code>##vso[task.logissue]</code> annotations, sets output variables, masks acquired tokens via <code>##vso[task.setsecret]</code>, and uploads Markdown summaries.</p>
+            </li>
+            <li>
+              <strong>Zero-secret OIDC + Service Principal fallback</strong>
+              <p><code>DroverSentinel@1</code> natively exchanges Azure Pipelines Workload Identity Federation assertions (or Service Principal credentials) for Entra ID ARM tokens without client secrets or <code>Az.Accounts</code>.</p>
+            </li>
+            <li>
+              <strong>Strict <code>SYSTEM_ACCESSTOKEN</code> security boundary</strong>
+              <p>Untrusted PR validation runs without <code>SYSTEM_ACCESSTOKEN</code> and auto-redacts TLP:RED/AMBER indicators. Only the isolated post-validation <code>drover pr-comment</code> step touches Azure Repos.</p>
+            </li>
+          </ul>
+
+          <aside class="report-callout">
+            <h3>Standalone HTML reports for reviews &amp; CAB sign-off</h3>
+            <p>Every <code>validate</code>, <code>plan</code>, <code>apply</code>, and <code>import</code> run emits a self-contained, Hallmark-styled light/dark HTML artifact with filterable rows, KQL previews, TLP redaction, and clean print-to-PDF layout.</p>
+            <a href="./sample-plan-report.html" class="btn btn--primary">Open sample plan report</a>
+          </aside>
+        </div>
+      </section>
+
+      <section class="doc-block" id="permissions">
+        <span class="doc-eyebrow">03 · Azure RBAC Matrix</span>
+        <h2>Permissions &amp; least-privilege RBAC for Sentinel &amp; DevOps</h2>
+        <p>Grant only the exact Azure RBAC roles and Azure DevOps repository permissions needed for planning, exporting, and deploying content.</p>
+
+        <table class="spec-table">
+          <thead>
+            <tr>
+              <th scope="col">Operation / Content</th>
+              <th scope="col">Minimum Azure Role</th>
+              <th scope="col">Exact ARM Actions</th>
+              <th scope="col">Scope</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-label="Operation"><span class="cmd-name">Plan / PR Drift / Export Enabled Rules</span></td>
+              <td data-label="Role"><span class="surface-tag surface-tag--ps">Microsoft Sentinel Reader</span></td>
+              <td data-label="Actions"><code>Microsoft.SecurityInsights/alertRules/read</code>, <code>Microsoft.OperationalInsights/workspaces/read</code></td>
+              <td data-label="Scope">Workspace or RG</td>
+            </tr>
+            <tr>
+              <td data-label="Operation"><span class="cmd-name">Deploy / Update / Enable Analytic Rules</span></td>
+              <td data-label="Role"><span class="surface-tag surface-tag--ps">Microsoft Sentinel Contributor</span></td>
+              <td data-label="Actions"><code>Microsoft.SecurityInsights/alertRules/read</code>, <code>write</code>, <code>delete</code> (+ Content Hub, Watchlists, TI)</td>
+              <td data-label="Scope">Workspace or RG</td>
+            </tr>
+            <tr>
+              <td data-label="Operation"><span class="cmd-name">Hunting Queries, Parsers, --test-query</span></td>
+              <td data-label="Role"><span class="surface-tag surface-tag--cli">Log Analytics Contributor</span></td>
+              <td data-label="Actions"><code>Microsoft.OperationalInsights/workspaces/savedSearches/*</code>, <code>workspaces/query/read</code></td>
+              <td data-label="Scope">Log Analytics Workspace</td>
+            </tr>
+            <tr>
+              <td data-label="Operation"><span class="cmd-name">Workbooks</span></td>
+              <td data-label="Role"><span class="surface-tag surface-tag--cli">Workbook Contributor</span></td>
+              <td data-label="Actions"><code>Microsoft.Insights/workbooks/read</code>, <code>write</code>, <code>delete</code></td>
+              <td data-label="Scope">Resource Group</td>
+            </tr>
+            <tr>
+              <td data-label="Operation"><span class="cmd-name">Automation Rules + Playbooks</span></td>
+              <td data-label="Role"><span class="surface-tag surface-tag--cli">Sentinel Automation Contributor</span></td>
+              <td data-label="Actions"><code>Microsoft.SecurityInsights/automationRules/*</code> (+ Logic App Contributor on playbook RG)</td>
+              <td data-label="Scope">Resource Group</td>
+            </tr>
+            <tr>
+              <td data-label="Operation"><span class="cmd-name">Azure Repos PR Plan Comments</span></td>
+              <td data-label="Role"><span class="surface-tag surface-tag--ado">Build Service Identity</span></td>
+              <td data-label="Actions">Set <strong>Contribute to pull requests: Allow</strong> (keep <code>Contribute</code> and <code>Force push</code> <strong>Denied</strong>)</td>
+              <td data-label="Scope">Azure Git Repository</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="callout-note">
+          <strong>Common gotcha:</strong> <code>Microsoft Sentinel Responder</code> is <strong>not</strong> sufficient to create, edit, or enable analytic rules—it only grants permissions on Sentinel incidents. Use <code>Microsoft Sentinel Contributor</code> or the least-privilege custom role below, and pass <code>--check-rbac</code> (or <code>checkRbac: true</code>) in DevOps to verify permissions before applying.
+        </div>
+
+        <div class="callout-info">
+          <strong>Recommended Two-Connection DevOps Pattern:</strong> Use a read-only WIF service connection (<code>sc-sentinel-plan-wif</code> with <code>Microsoft Sentinel Reader</code>) for Pull Request drift plans and baseline exports, and a separate write connection (<code>sc-sentinel-deploy-wif</code> with <code>Microsoft Sentinel Contributor</code> or the custom role below) bound to an Azure DevOps <strong>Environment</strong> requiring human approval before deploying to <code>main</code>.
+        </div>
+      </section>
+
+      <section class="doc-block" id="custom-role">
+        <span class="doc-eyebrow">04 · Custom Role</span>
+        <h2>Least-privilege custom role (Analytic Rules only)</h2>
+        <p>Lock down your deploy service connection to strictly Sentinel analytic rules plus RBAC preflight checks.</p>
+
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Least-privilege custom role">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true" data-tab-group="rbac" data-tab="role-json">Custom Role JSON (Analytic Rules Only)</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="rbac" data-tab="role-cli">Assign via Azure CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-group="rbac">Copy</button>
+          </div>
+<pre class="code-panel__body" data-panel-group="rbac" data-panel="role-json"><code>{
+  "Name": "Sentinel Analytic Rules DevOps Deployer",
+  "IsCustom": true,
+  "Description": "Least-privilege role for Drover CI/CD pipelines managing Microsoft Sentinel analytic rules.",
+  "Actions": [
+    "Microsoft.OperationalInsights/workspaces/read",
+    "Microsoft.SecurityInsights/alertRules/read",
+    "Microsoft.SecurityInsights/alertRules/write",
+    "Microsoft.SecurityInsights/alertRules/delete",
+    "Microsoft.Authorization/permissions/read"
+  ],
+  "NotActions": [],
+  "AssignableScopes": [
+    "/subscriptions/&lt;SUBSCRIPTION_ID&gt;/resourceGroups/&lt;RESOURCE_GROUP&gt;"
+  ]
+}</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="rbac" data-panel="role-cli"><code><span class="tok-c"># Create the custom role and assign it to your Azure DevOps WIF service principal</span>
+az role definition create --role-definition sentinel-analytic-rules-deployer.json
+
+az role assignment create \
+  --assignee-object-id "&lt;SERVICE_PRINCIPAL_OBJECT_ID&gt;" \
+  --assignee-principal-type ServicePrincipal \
+  --role "Sentinel Analytic Rules DevOps Deployer" \
+  --scope "/subscriptions/&lt;SUBSCRIPTION_ID&gt;/resourceGroups/&lt;RESOURCE_GROUP&gt;/providers/Microsoft.OperationalInsights/workspaces/&lt;WORKSPACE_NAME&gt;"
+
+<span class="tok-c"># Verify permissions preflight in CI/CD before deploying</span>
+drover plan drover.yaml --check-rbac --subscription "$SUB" --rg "$RG" --workspace "$WS"</code></pre>
+        </div>
+
+        <p style="margin-top: var(--space-md);">Looking for step-by-step Azure DevOps Service Connection screenshots and full YAML templates? Read <a href="https://github.com/jusso-dev/drover/blob/main/docs/azure-devops-setup.md" target="_blank" rel="noopener">docs/azure-devops-setup.md on GitHub</a>.</p>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a href="./analytic-rules.html" class="doc-pager__link">
+          <span class="doc-pager__dir">← Previous</span>
+          <span class="doc-pager__title">Analytic Rules &amp; Converters</span>
+        </a>
+        <a href="./reference.html" class="doc-pager__link doc-pager__link--next">
+          <span class="doc-pager__dir">Next →</span>
+          <span class="doc-pager__title">Cmdlets &amp; CLI Reference</span>
+        </a>
+      </nav>
+    </article>
+  </main>
+
+  <footer class="foot-mast">
+    <div class="wrap">
+      <div class="foot-mast__row">
+        <div>
+          <div class="foot-mast__lockup">
+            <img src="./drover-logo.svg" alt="" width="28" height="28" class="nav__logo" />
+            <div class="foot-mast__brand">Drover</div>
+          </div>
+          <p class="foot-mast__tag">Bulk Microsoft Sentinel content management in C# and PowerShell.</p>
+        </div>
+        <div class="foot-mast__links">
+          <a href="./index.html">Overview</a>
+          <a href="./getting-started.html">Get Started</a>
+          <a href="./powershell.html">PowerShell</a>
+          <a href="./analytic-rules.html">Rules &amp; Converters</a>
+          <a href="./reference.html">Reference</a>
+          <a href="./sample-plan-report.html">Sample Report</a>
+          <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+      <div class="foot-mast__meta">Drover 0.2.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+    </div>
+  </footer>
+
+  <div class="cmdk" id="cmdk" aria-hidden="true">
+    <div class="cmdk__backdrop" data-cmdk-close></div>
+    <div class="cmdk__panel" role="dialog" aria-modal="true" aria-label="Search Drover documentation">
+      <div class="cmdk__field">
+        <input id="cmdk-input" type="search" placeholder="Jump to page, PowerShell cmdlet, RBAC role, or recipe…" autocomplete="off" />
+        <kbd>esc</kbd>
+      </div>
+      <div class="cmdk__results" id="cmdk-results"></div>
+      <div class="cmdk__foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
