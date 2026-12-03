@@ -70,12 +70,13 @@ public static partial class YaraParser
 
     private static void ParseSections(string body, YaraRule rule)
     {
-        var sectionMatches = SectionHeaderRegex().Matches(body);
-        for (var i = 0; i < sectionMatches.Count; i++)
+        // Locate top-level section headers outside strings, regexes, and hex blocks
+        var sections = FindSectionHeaders(body);
+        for (var i = 0; i < sections.Count; i++)
         {
-            var secName = sectionMatches[i].Groups["sec"].Value.ToLowerInvariant();
-            var contentStart = sectionMatches[i].Index + sectionMatches[i].Length;
-            var contentEnd = i + 1 < sectionMatches.Count ? sectionMatches[i + 1].Index : body.Length;
+            var secName = sections[i].Name;
+            var contentStart = sections[i].ContentStart;
+            var contentEnd = i + 1 < sections.Count ? sections[i + 1].HeaderStart : body.Length;
             var content = body[contentStart..contentEnd].Trim();
 
             switch (secName)
@@ -93,6 +94,64 @@ public static partial class YaraParser
         }
     }
 
+    private static List<(string Name, int HeaderStart, int ContentStart)> FindSectionHeaders(string body)
+    {
+        var found = new List<(string Name, int HeaderStart, int ContentStart)>();
+        var inString = false;
+        var inRegex = false;
+        var hexDepth = 0;
+
+        var i = 0;
+        while (i < body.Length)
+        {
+            var c = body[i];
+            if (inString)
+            {
+                if (c == '\\' && i + 1 < body.Length) { i += 2; continue; }
+                if (c == '"') inString = false;
+                i++;
+                continue;
+            }
+            if (inRegex)
+            {
+                if (c == '\\' && i + 1 < body.Length) { i += 2; continue; }
+                if (c == '/') inRegex = false;
+                i++;
+                continue;
+            }
+            if (hexDepth > 0)
+            {
+                if (c == '{') hexDepth++;
+                else if (c == '}') hexDepth--;
+                i++;
+                continue;
+            }
+
+            if (c == '"') { inString = true; i++; continue; }
+            if (c == '/' && IsRegexStart(body, i)) { inRegex = true; i++; continue; }
+            if (c == '{') { hexDepth = 1; i++; continue; }
+
+            // Check for section header at start of line
+            if (i == 0 || body[i - 1] == '\n')
+            {
+                var lineStart = i;
+                var scan = i;
+                while (scan < body.Length && (body[scan] == ' ' || body[scan] == '\t')) scan++;
+                var m = InlineSectionRegex().Match(body, scan);
+                if (m.Success && m.Index == scan)
+                {
+                    found.Add((m.Groups["sec"].Value.ToLowerInvariant(), lineStart, m.Index + m.Length));
+                    i = m.Index + m.Length;
+                    continue;
+                }
+            }
+
+            i++;
+        }
+
+        return found;
+    }
+
     private static void ParseMeta(string content, Dictionary<string, string> meta)
     {
         foreach (Match m in MetaEntryRegex().Matches(content))
@@ -107,61 +166,95 @@ public static partial class YaraParser
         }
     }
 
+    /// <summary>
+    /// Proper scanner for the YARA strings section: handles multi-line hex blocks `{ 4D 5A \n 90 00 }`,
+    /// regexes containing `{n,m}` quantifiers, and multi-modifier text/regex definitions.
+    /// </summary>
     private static void ParseStrings(string content, List<YaraStringDef> strings)
     {
-        var lines = content.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var rawLine in lines)
+        var i = 0;
+        var len = content.Length;
+
+        while (i < len)
         {
-            var line = rawLine.Trim();
-            if (string.IsNullOrWhiteSpace(line) || !line.StartsWith('$')) continue;
+            // Advance to next '$' identifier
+            while (i < len && content[i] != '$') i++;
+            if (i >= len) break;
 
-            var eqIdx = line.IndexOf('=');
-            if (eqIdx < 0) continue;
+            var idStart = i;
+            i++;
+            while (i < len && (char.IsLetterOrDigit(content[i]) || content[i] == '_')) i++;
+            var ident = content[idStart..i];
 
-            var ident = line[..eqIdx].Trim();
-            var rhs = line[(eqIdx + 1)..].Trim();
+            while (i < len && char.IsWhiteSpace(content[i])) i++;
+            if (i >= len || content[i] != '=') continue;
+            i++; // skip '='
 
-            if (rhs.StartsWith('"'))
+            while (i < len && char.IsWhiteSpace(content[i])) i++;
+            if (i >= len) break;
+
+            if (content[i] == '"')
             {
-                var endQuote = FindEndQuote(rhs, 1);
-                if (endQuote < 0) continue;
-                var val = UnescapeYaraString(rhs[1..endQuote]);
-                var mods = rhs[(endQuote + 1)..].Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var endQuote = FindEndQuote(content, i + 1);
+                if (endQuote < 0)
+                {
+                    throw new InvalidOperationException($"Unterminated YARA string literal for '{ident}'.");
+                }
+
+                var val = UnescapeYaraString(content[(i + 1)..endQuote]);
+                i = endQuote + 1;
+                var mods = ReadModifiersUntilNextStringOrEnd(content, ref i);
+
                 strings.Add(new YaraStringDef
                 {
                     Identifier = ident,
                     Kind = YaraStringKind.Text,
                     Value = val,
-                    Modifiers = new HashSet<string>(mods, StringComparer.OrdinalIgnoreCase)
+                    Modifiers = mods
                 });
             }
-            else if (rhs.StartsWith('{'))
+            else if (content[i] == '{')
             {
-                var endBrace = rhs.IndexOf('}');
-                if (endBrace < 0) continue;
-                var hex = rhs[1..endBrace].Trim();
+                // Multi-line hex block: scan to matching '}'
+                var startHex = i + 1;
+                var endBrace = content.IndexOf('}', startHex);
+                if (endBrace < 0)
+                {
+                    throw new InvalidOperationException($"Unterminated YARA hex block for '{ident}'.");
+                }
+
+                var rawHex = content[startHex..endBrace];
+                var normalizedHex = Regex.Replace(rawHex, @"\s+", " ").Trim();
+                i = endBrace + 1;
+                var mods = ReadModifiersUntilNextStringOrEnd(content, ref i);
+
                 strings.Add(new YaraStringDef
                 {
                     Identifier = ident,
                     Kind = YaraStringKind.Hex,
-                    Value = hex
+                    Value = normalizedHex,
+                    Modifiers = mods
                 });
             }
-            else if (rhs.StartsWith('/'))
+            else if (content[i] == '/')
             {
-                var endSlash = FindEndRegexSlash(rhs, 1);
-                if (endSlash < 0) continue;
-                var pattern = rhs[1..endSlash];
-                var rest = rhs[(endSlash + 1)..].Trim();
+                var endSlash = FindEndRegexSlash(content, i + 1);
+                if (endSlash < 0)
+                {
+                    throw new InvalidOperationException($"Unterminated YARA regex literal for '{ident}'.");
+                }
+
+                var pattern = content[(i + 1)..endSlash];
+                i = endSlash + 1;
+
                 var mods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // Immediately attached regex flags (e.g. /foo{2,3}/is)
+                var flagStart = i;
+                while (i < len && char.IsLetter(content[i])) i++;
+                var flags = content[flagStart..i];
+                if (flags.Contains('i')) mods.Add("nocase");
 
-                // Regex flags directly attached after closing slash, e.g. /foo/is
-                var firstSpace = rest.IndexOf(' ');
-                var flagPart = firstSpace >= 0 ? rest[..firstSpace] : rest;
-                var modPart = firstSpace >= 0 ? rest[(firstSpace + 1)..] : string.Empty;
-
-                if (flagPart.Contains('i')) mods.Add("nocase");
-                foreach (var mod in modPart.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
+                foreach (var mod in ReadModifiersUntilNextStringOrEnd(content, ref i))
                 {
                     mods.Add(mod);
                 }
@@ -175,6 +268,45 @@ public static partial class YaraParser
                 });
             }
         }
+    }
+
+    private static HashSet<string> ReadModifiersUntilNextStringOrEnd(string content, ref int i)
+    {
+        var mods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var len = content.Length;
+
+        while (i < len)
+        {
+            while (i < len && (content[i] == ' ' || content[i] == '\t' || content[i] == '\r')) i++;
+            if (i >= len || content[i] == '\n' || content[i] == '$')
+            {
+                if (i < len && content[i] == '\n') i++;
+                break;
+            }
+
+            var start = i;
+            while (i < len && !char.IsWhiteSpace(content[i]) && content[i] != '$')
+            {
+                // Keep parenthesized modifier args like xor(0x01-0xff) intact
+                if (content[i] == '(')
+                {
+                    while (i < len && content[i] != ')') i++;
+                    if (i < len) i++;
+                }
+                else
+                {
+                    i++;
+                }
+            }
+
+            var tok = content[start..i].Trim();
+            if (!string.IsNullOrWhiteSpace(tok))
+            {
+                mods.Add(tok);
+            }
+        }
+
+        return mods;
     }
 
     private static string StripComments(string source)
@@ -258,7 +390,7 @@ public static partial class YaraParser
             {
                 inString = true;
             }
-            else if (c == '/' && i > 0 && (source[i - 1] == '=' || char.IsWhiteSpace(source[i - 1])))
+            else if (c == '/' && IsRegexStart(source, i))
             {
                 inRegex = true;
             }
@@ -269,10 +401,15 @@ public static partial class YaraParser
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Finds the closing rule brace while properly ignoring braces inside string literals ("..."),
+    /// regex literals (/a{2,3}/), and nested hex blocks ({ 4D 5A ... }).
+    /// </summary>
     private static int FindMatchingBrace(string text, int openIndex)
     {
         var depth = 0;
         var inString = false;
+        var inRegex = false;
 
         for (var i = openIndex; i < text.Length; i++)
         {
@@ -284,7 +421,16 @@ public static partial class YaraParser
                 continue;
             }
 
+            if (inRegex)
+            {
+                if (c == '\\' && i + 1 < text.Length) { i++; continue; }
+                if (c == '/') inRegex = false;
+                continue;
+            }
+
             if (c == '"') { inString = true; continue; }
+            if (c == '/' && IsRegexStart(text, i)) { inRegex = true; continue; }
+
             if (c == '{') depth++;
             else if (c == '}')
             {
@@ -294,6 +440,17 @@ public static partial class YaraParser
         }
 
         return -1;
+    }
+
+    private static bool IsRegexStart(string text, int slashIndex)
+    {
+        // A '/' starts a YARA regex literal when preceded by '=' or 'matches' (skipping whitespace)
+        var j = slashIndex - 1;
+        while (j >= 0 && char.IsWhiteSpace(text[j])) j--;
+        if (j < 0) return false;
+        if (text[j] == '=' || text[j] == '(') return true;
+        if (j >= 6 && text.Substring(j - 6, 7).Equals("matches", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     private static int FindEndQuote(string text, int start)
@@ -326,8 +483,8 @@ public static partial class YaraParser
     [GeneratedRegex(@"(?:(?:private|global)\s+)*rule\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*(?<tags>[A-Za-z0-9_\s]+?))?\s*\{")]
     private static partial Regex RuleHeaderRegex();
 
-    [GeneratedRegex(@"(?m)^\s*(?<sec>meta|strings|condition)\s*:")]
-    private static partial Regex SectionHeaderRegex();
+    [GeneratedRegex(@"(?<sec>meta|strings|condition)\s*:")]
+    private static partial Regex InlineSectionRegex();
 
     [GeneratedRegex(@"(?m)^\s*(?<key>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<val>""(?:\\.|[^""])*""|true|false|-?\d+)\s*$")]
     private static partial Regex MetaEntryRegex();

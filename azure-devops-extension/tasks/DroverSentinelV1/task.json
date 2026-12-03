@@ -4,16 +4,27 @@
   "name": "DroverSentinel",
   "friendlyName": "Drover Microsoft Sentinel",
   "description": "Validate, plan, deploy, or export Microsoft Sentinel bulk content bundles (Content Hub, Analytic Rules, Sigma, YARA, Hunting Queries, Threat Intel, Watchlists, Automation Rules, Workbooks, KQL Parsers).",
-  "helpUrl": "https://github.com/jusso-dev/drover",
+  "helpUrl": "https://github.com/jusso-dev/drover/blob/main/docs/azure-devops-setup.md",
   "category": "Deploy",
   "author": "jusso-dev",
   "version": {
     "Major": 1,
-    "Minor": 0,
+    "Minor": 1,
     "Patch": 0
   },
   "instanceNameFormat": "Drover Sentinel: $(command) $(manifestPath)",
   "inputs": [
+    {
+      "name": "connectedServiceNameARM",
+      "aliases": [
+        "azureSubscription"
+      ],
+      "type": "connectedService:AzureRM",
+      "label": "Azure Resource Manager connection (WIF / OIDC)",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Azure Resource Manager service connection using Workload Identity Federation (OIDC) with zero client secrets. Optional for offline validate/plan."
+    },
     {
       "name": "command",
       "type": "pickList",
@@ -21,10 +32,11 @@
       "defaultValue": "plan",
       "required": true,
       "options": {
-        "validate": "Validate (Static + KQL lint)",
+        "validate": "Validate (Static + Kusto KQL)",
         "plan": "Plan (Drift preview)",
         "apply": "Apply (Deploy to Sentinel)",
-        "export": "Export (Snapshot workspace)"
+        "export": "Export (Snapshot workspace)",
+        "schema-export": "Schema Export (Cache workspace tables)"
       }
     },
     {
@@ -39,7 +51,8 @@
       "name": "subscriptionId",
       "type": "string",
       "label": "Azure Subscription ID",
-      "required": false
+      "required": false,
+      "helpMarkDown": "Optional override; defaults to the connectedServiceNameARM subscription when set."
     },
     {
       "name": "resourceGroupName",
@@ -61,9 +74,31 @@
       "required": false
     },
     {
-      "name": "postPrComment",
+      "name": "prune",
       "type": "boolean",
-      "label": "Post/Update PR Plan Comment",
+      "label": "Prune Orphaned Resources",
+      "defaultValue": false,
+      "required": false,
+      "helpMarkDown": "Opt-in deletion of Drover-tracked resources removed from the bundle (requires statePath)."
+    },
+    {
+      "name": "statePath",
+      "type": "string",
+      "label": "State Manifest Path",
+      "required": false,
+      "helpMarkDown": "Optional path to .drover-state.json for rename tracking, orphan detection, and resumable TI uploads."
+    },
+    {
+      "name": "maxChanges",
+      "type": "string",
+      "label": "Max Changes Guardrail",
+      "required": false,
+      "helpMarkDown": "Optional blast-radius limit; abort apply if planned changes exceed this threshold."
+    },
+    {
+      "name": "redactThreatIntel",
+      "type": "boolean",
+      "label": "Redact TLP:RED/AMBER Threat Intel in HTML Reports",
       "defaultValue": true,
       "required": false
     },
@@ -75,6 +110,13 @@
       "required": false
     },
     {
+      "name": "htmlReportPath",
+      "type": "string",
+      "label": "HTML Report Output Path",
+      "defaultValue": "$(Build.ArtifactStagingDirectory)/drover-report.html",
+      "required": false
+    },
+    {
       "name": "outputDirectory",
       "type": "string",
       "label": "Export Output Directory",
@@ -83,13 +125,8 @@
     }
   ],
   "execution": {
-    "PowerShell3": {
-      "target": "run.ps1",
-      "platforms": [
-        "windows",
-        "linux",
-        "macos"
-      ]
+    "Node20_1": {
+      "target": "index.js"
     }
   }
 }

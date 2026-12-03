@@ -167,16 +167,18 @@ function Show-DroverPlan {
             $symbol, $color = switch ($item.Operation.ToString()) {
                 'Create'    { '+', 'Green' }
                 'Update'    { '~', 'Yellow' }
+                'Replace'   { '!', 'DarkYellow' }
+                'Delete'    { '-', 'Red' }
                 'Upload'    { '^', 'Magenta' }
                 'Unchanged' { '=', 'DarkGray' }
-                default     { '-', 'Gray' }
+                default     { '.', 'Gray' }
             }
             Write-Host ("  {0} [{1,-18}] {2} -- {3}" -f $symbol, $item.ResourceType, $item.DisplayName, $item.Reason) -ForegroundColor $color
         }
 
         Write-Host ("-" * 60) -ForegroundColor DarkGray
-        Write-Host ("Summary: +{0} create, ~{1} update, ^{2} upload, ={3} unchanged | Validation: {4} error(s), {5} warning(s)" -f `
-            $Plan.CreateCount, $Plan.UpdateCount, $Plan.UploadCount, $Plan.UnchangedCount, `
+        Write-Host ("Summary: +{0} create, ~{1} update, !{2} replace, -{3} delete, ^{4} upload, ={5} unchanged | Validation: {6} error(s), {7} warning(s)" -f `
+            $Plan.CreateCount, $Plan.UpdateCount, $Plan.ReplaceCount, $Plan.DeleteCount, $Plan.UploadCount, $Plan.UnchangedCount, `
             $Plan.Validation.ErrorCount, $Plan.Validation.WarningCount) -ForegroundColor Cyan
 
         if ($Plan.Validation.Issues.Count -gt 0) {

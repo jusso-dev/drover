@@ -282,10 +282,16 @@ public static class SentinelPayloadBuilder
                 ["labels"] = new JsonArray(labels.Select(x => JsonValue.Create(x)).ToArray())
             };
 
+            var markingRefs = new List<string>(ind.ObjectMarkingRefs);
             var tlpMarking = ResolveTlpMarkingRef(ind.TlpLevel);
-            if (!string.IsNullOrWhiteSpace(tlpMarking))
+            if (!string.IsNullOrWhiteSpace(tlpMarking) &&
+                !markingRefs.Contains(tlpMarking, StringComparer.OrdinalIgnoreCase))
             {
-                obj["object_marking_refs"] = new JsonArray(JsonValue.Create(tlpMarking));
+                markingRefs.Add(tlpMarking);
+            }
+            if (markingRefs.Count > 0)
+            {
+                obj["object_marking_refs"] = new JsonArray(markingRefs.Select(m => JsonValue.Create(m)).ToArray());
             }
 
             if (ind.ValidUntil.HasValue)
@@ -328,7 +334,12 @@ public static class SentinelPayloadBuilder
             _ => null
         };
 
-    public static JsonObject BuildWatchlistPayload(WatchlistDefinition watchlist)
+    /// <summary>
+    /// Sentinel's inline rawContent CSV upload limit (~3.8 MB). Larger watchlists fall back to item PUTs.
+    /// </summary>
+    public const int WatchlistInlineRawContentLimitBytes = 3_800_000;
+
+    public static JsonObject BuildWatchlistPayload(WatchlistDefinition watchlist, bool includeRawContent = false)
     {
         var props = new JsonObject
         {
@@ -345,7 +356,101 @@ public static class SentinelPayloadBuilder
             props["labels"] = new JsonArray(watchlist.Labels.Select(l => JsonValue.Create(l)).ToArray());
         }
 
+        if (includeRawContent && watchlist.Items.Count > 0)
+        {
+            var csv = SerializeWatchlistToCsv(watchlist);
+            if (System.Text.Encoding.UTF8.GetByteCount(csv) <= WatchlistInlineRawContentLimitBytes)
+            {
+                props["contentType"] = "text/csv";
+                props["numberOfLinesToSkip"] = 0;
+                props["rawContent"] = csv;
+            }
+        }
+
         return new JsonObject { ["properties"] = props };
+    }
+
+    public static string SerializeWatchlistToCsv(WatchlistDefinition watchlist)
+    {
+        if (watchlist.Items.Count == 0) return string.Empty;
+
+        var columns = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(watchlist.ItemsSearchKey))
+        {
+            columns.Add(watchlist.ItemsSearchKey);
+            seen.Add(watchlist.ItemsSearchKey);
+        }
+
+        foreach (var row in watchlist.Items)
+        {
+            foreach (var key in row.Keys)
+            {
+                if (seen.Add(key))
+                {
+                    columns.Add(key);
+                }
+            }
+        }
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(string.Join(",", columns.Select(EscapeCsvField)));
+
+        foreach (var row in watchlist.Items)
+        {
+            var values = columns.Select(col =>
+            {
+                if (row.TryGetValue(col, out var val) && val is not null)
+                {
+                    return EscapeCsvField(val.ToString() ?? string.Empty);
+                }
+
+                // Case-insensitive lookup fallback
+                var match = row.FirstOrDefault(k => k.Key.Equals(col, StringComparison.OrdinalIgnoreCase));
+                return EscapeCsvField(match.Value?.ToString() ?? string.Empty);
+            });
+            sb.AppendLine(string.Join(",", values));
+        }
+
+        return sb.ToString();
+    }
+
+    private static string EscapeCsvField(string value)
+    {
+        if (value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r'))
+        {
+            return "\"" + value.Replace("\"", "\"\"") + "\"";
+        }
+        return value;
+    }
+
+    /// <summary>
+    /// Merges desired ARM payload onto an existing fetched resource, carrying over ETag and preserving
+    /// portal-edited properties (such as sentinelEntitiesMappings or alertDynamicProperties) that Drover does not manage.
+    /// </summary>
+    public static JsonObject MergeExistingArmResource(JsonObject? existing, JsonObject desired, params string[] preservePropertyKeys)
+    {
+        var merged = (JsonObject)desired.DeepClone();
+        if (existing is null) return merged;
+
+        if (existing["etag"] is JsonNode etagNode)
+        {
+            merged["etag"] = etagNode.DeepClone();
+        }
+
+        if (existing["properties"] is JsonObject existingProps &&
+            merged["properties"] is JsonObject desiredProps)
+        {
+            foreach (var key in preservePropertyKeys)
+            {
+                if (!desiredProps.ContainsKey(key) && existingProps[key] is JsonNode preserved)
+                {
+                    desiredProps[key] = preserved.DeepClone();
+                }
+            }
+        }
+
+        return merged;
     }
 
     public static JsonObject BuildWatchlistItemPayload(Dictionary<string, object?> item)

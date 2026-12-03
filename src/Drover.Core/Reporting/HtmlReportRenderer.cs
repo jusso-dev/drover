@@ -1,8 +1,15 @@
 using System.Net;
 using System.Text;
 using Drover.Core.Models;
+using Drover.Core.Services;
 
 namespace Drover.Core.Reporting;
+
+public sealed class HtmlReportOptions
+{
+    public bool RedactThreatIntel { get; set; }
+    public bool RedactKql { get; set; }
+}
 
 /// <summary>
 /// Generates self-contained, print-ready HTML reports for Drover validation, drift plans, and deployments.
@@ -13,9 +20,11 @@ public static class HtmlReportRenderer
     public static string RenderPlanReport(
         DroverBundle bundle,
         DeploymentPlan plan,
-        string? manifestLabel = null)
+        string? manifestLabel = null,
+        HtmlReportOptions? options = null)
     {
-        var totalChanges = plan.CreateCount + plan.UpdateCount + plan.UploadCount;
+        options ??= new HtmlReportOptions();
+        var totalChanges = plan.TotalChangeCount;
         var modeLabel = plan.OfflineMode ? "Offline Plan" : $"Workspace · {plan.WorkspaceName}";
         var heroHeadline = totalChanges == 1
             ? $"1 planned change for {bundle.Name}."
@@ -27,14 +36,14 @@ public static class HtmlReportRenderer
         var stats = new List<(string Value, string Label, string Tone)>
         {
             (plan.CreateCount.ToString(), "Create", "ok"),
-            (plan.UpdateCount.ToString(), "Update", "warn"),
+            ((plan.UpdateCount + plan.ReplaceCount).ToString(), "Update / Replace", "warn"),
+            (plan.DeleteCount.ToString(), "Delete", plan.DeleteCount > 0 ? "err" : "muted"),
             (plan.UploadCount.ToString(), "TI Upload", "upload"),
             (plan.UnchangedCount.ToString(), "Unchanged", "muted"),
-            (plan.Validation.ErrorCount.ToString(), "Errors", plan.Validation.ErrorCount > 0 ? "err" : "ok"),
-            (plan.Validation.WarningCount.ToString(), "Warnings", plan.Validation.WarningCount > 0 ? "warn" : "muted")
+            (plan.Validation.ErrorCount.ToString(), "Errors", plan.Validation.ErrorCount > 0 ? "err" : "ok")
         };
 
-        var queryLookup = BuildQueryLookup(bundle);
+        var queryLookup = BuildQueryLookup(bundle, options);
         var rowsHtml = new StringBuilder();
         foreach (var item in plan.Items)
         {
@@ -42,7 +51,8 @@ public static class HtmlReportRenderer
             var badgeClass = item.Operation switch
             {
                 PlanOperation.Create => "badge--ok",
-                PlanOperation.Update => "badge--warn",
+                PlanOperation.Update or PlanOperation.Replace => "badge--warn",
+                PlanOperation.Delete => "badge--err",
                 PlanOperation.Upload => "badge--upload",
                 _ => "badge--muted"
             };
@@ -50,6 +60,8 @@ public static class HtmlReportRenderer
             {
                 PlanOperation.Create => "+ Create",
                 PlanOperation.Update => "~ Update",
+                PlanOperation.Replace => "! Replace",
+                PlanOperation.Delete => "- Delete",
                 PlanOperation.Upload => "^ Upload",
                 PlanOperation.Unchanged => "= In sync",
                 _ => "- Skip"
@@ -84,7 +96,7 @@ public static class HtmlReportRenderer
 
         return RenderDocument(
             pageTitle: $"Drover Plan — {bundle.Name}",
-            modeTag: modeLabel,
+            modeTag: options.RedactThreatIntel ? $"{modeLabel} · TLP Redacted" : modeLabel,
             heroFigure: totalChanges.ToString(),
             heroUnit: plan.Validation.IsValid ? "READY" : "BLOCKED",
             heroUnitTone: plan.Validation.IsValid ? "ok" : "err",
@@ -96,6 +108,8 @@ public static class HtmlReportRenderer
                 ("all", $"All ({plan.Items.Count})"),
                 ("create", $"Create ({plan.CreateCount})"),
                 ("update", $"Update ({plan.UpdateCount})"),
+                ("replace", $"Replace ({plan.ReplaceCount})"),
+                ("delete", $"Delete ({plan.DeleteCount})"),
                 ("upload", $"Upload ({plan.UploadCount})"),
                 ("unchanged", $"Unchanged ({plan.UnchangedCount})")
             ],
@@ -111,8 +125,10 @@ public static class HtmlReportRenderer
     public static string RenderValidationReport(
         DroverBundle bundle,
         ValidationReport report,
-        string? manifestLabel = null)
+        string? manifestLabel = null,
+        HtmlReportOptions? options = null)
     {
+        options ??= new HtmlReportOptions();
         var totalAssets = bundle.AnalyticRules.Count + bundle.HuntingQueries.Count +
                           bundle.ThreatIntelIndicators.Count + bundle.Watchlists.Count +
                           bundle.AutomationRules.Count + bundle.Workbooks.Count +
@@ -171,11 +187,11 @@ public static class HtmlReportRenderer
         }
 
         foreach (var r in bundle.AnalyticRules)
-            AppendAsset("AnalyticRule", r.DisplayName, $"{r.Severity} · {r.Kind} · {r.SourceFormat ?? "Native"}", r.Query);
+            AppendAsset("AnalyticRule", r.DisplayName, $"{r.Severity} · {r.Kind} · {r.SourceFormat ?? "Native"}", options.RedactKql ? "// [REDACTED KQL payload]" : r.Query);
         foreach (var h in bundle.HuntingQueries)
-            AppendAsset("HuntingQuery", h.DisplayName, $"Tactics: {(h.Tactics.Count > 0 ? string.Join(", ", h.Tactics) : "—")}", h.Query);
+            AppendAsset("HuntingQuery", h.DisplayName, $"Tactics: {(h.Tactics.Count > 0 ? string.Join(", ", h.Tactics) : "—")}", options.RedactKql ? "// [REDACTED KQL payload]" : h.Query);
         foreach (var p in bundle.Parsers)
-            AppendAsset("KqlParser", p.FunctionAlias, p.DisplayName, p.Query);
+            AppendAsset("KqlParser", p.FunctionAlias, p.DisplayName, options.RedactKql ? "// [REDACTED KQL payload]" : p.Query);
         foreach (var wl in bundle.Watchlists)
             AppendAsset("Watchlist", wl.Alias, $"{wl.Items.Count} row(s) · key: {wl.ItemsSearchKey}", null);
         foreach (var a in bundle.AutomationRules)
@@ -183,7 +199,16 @@ public static class HtmlReportRenderer
         foreach (var wb in bundle.Workbooks)
             AppendAsset("Workbook", wb.DisplayName, wb.Category, null);
         foreach (var ti in bundle.ThreatIntelIndicators)
-            AppendAsset("ThreatIntel", string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name, $"{ti.IndicatorKind} · confidence {ti.Confidence} · {ti.TlpLevel}", ti.Pattern);
+        {
+            var redactThis = options.RedactThreatIntel && IsSensitiveTlp(ti.TlpLevel);
+            var tiName = redactThis
+                ? $"[REDACTED — {ti.TlpLevel}] ({ti.IndicatorKind})"
+                : (string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name);
+            var tiSnippet = redactThis
+                ? $"[REDACTED STIX pattern — {ti.TlpLevel}]"
+                : ti.Pattern;
+            AppendAsset("ThreatIntel", tiName, $"{ti.IndicatorKind} · confidence {ti.Confidence} · {ti.TlpLevel}", tiSnippet);
+        }
 
         var passCount = totalAssets - report.Issues.Select(i => $"{i.ResourceType}:{i.ResourceName}").Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
@@ -312,27 +337,111 @@ public static class HtmlReportRenderer
         return sb.ToString();
     }
 
-    private static Dictionary<string, string> BuildQueryLookup(DroverBundle bundle)
+    public static string RenderMultiWorkspaceReport(
+        string bundleName,
+        IReadOnlyList<WorkspaceRolloutOutcome> outcomes,
+        bool isPlanOnly,
+        string? manifestLabel = null)
+    {
+        var totalWorkspaces = outcomes.Count;
+        var succeededWorkspaces = outcomes.Count(o => o.Succeeded);
+        var failedWorkspaces = totalWorkspaces - succeededWorkspaces;
+        var totalChanges = outcomes.Sum(o => o.ChangeCount);
+
+        var heroHeadline = failedWorkspaces == 0
+            ? $"{totalWorkspaces} Sentinel workspace(s) {(isPlanOnly ? "planned" : "deployed")} for {bundleName}."
+            : $"{failedWorkspaces} of {totalWorkspaces} workspace(s) failed during {bundleName} rollout.";
+        var heroSub = $"{succeededWorkspaces} succeeded, {failedWorkspaces} failed · {totalChanges} total resource change(s) across fleet.";
+
+        var stats = new List<(string Value, string Label, string Tone)>
+        {
+            (totalWorkspaces.ToString(), "Workspaces", "muted"),
+            (succeededWorkspaces.ToString(), "Succeeded", "ok"),
+            (failedWorkspaces.ToString(), "Failed", failedWorkspaces > 0 ? "err" : "muted"),
+            (totalChanges.ToString(), "Total Changes", "upload"),
+            (outcomes.Count(o => o.IsCanary).ToString(), "Canary", "warn"),
+            (outcomes.Sum(o => o.SkippedCount).ToString(), "In Sync", "muted")
+        };
+
+        var rowsHtml = new StringBuilder();
+        foreach (var o in outcomes)
+        {
+            var stateKey = o.Succeeded ? "ok" : "failed";
+            var badgeClass = o.Succeeded ? "badge--ok" : "badge--err";
+            var badgeText = o.Succeeded ? (o.IsCanary ? "Canary OK" : "Succeeded") : "Failed";
+            var details = !string.IsNullOrWhiteSpace(o.ErrorMessage)
+                ? o.ErrorMessage
+                : $"{o.ChangeCount} change(s), {o.SkippedCount} unchanged ({o.Duration.TotalSeconds:F1}s)";
+
+            rowsHtml.AppendLine($"""
+                <tr data-filter="{stateKey}" data-search="{E((o.TargetName + " " + o.WorkspaceName + " " + details).ToLowerInvariant())}">
+                  <td data-label="Status"><span class="badge {badgeClass}">{E(badgeText)}</span></td>
+                  <td data-label="Target"><span class="res-type">{E(o.TargetName)}</span></td>
+                  <td data-label="Workspace">
+                    <div class="item-name">{E(o.WorkspaceName)}</div>
+                    <span class="mono-sub">{E(o.SubscriptionId)} / {E(o.ResourceGroupName)}</span>
+                  </td>
+                  <td data-label="Outcome" class="cell-reason">{E(details)}</td>
+                </tr>
+                """);
+        }
+
+        var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
+        return RenderDocument(
+            pageTitle: $"Drover Fleet Rollout — {bundleName}",
+            modeTag: isPlanOnly ? "Multi-Workspace Fleet Plan" : "Multi-Workspace Fleet Apply",
+            heroFigure: totalWorkspaces.ToString(),
+            heroUnit: failedWorkspaces == 0 ? "HEALTHY" : "DEGRADED",
+            heroUnitTone: failedWorkspaces == 0 ? "ok" : "err",
+            heroHeadline: heroHeadline,
+            heroSub: heroSub,
+            stats: stats,
+            filters:
+            [
+                ("all", $"All ({totalWorkspaces})"),
+                ("ok", $"Succeeded ({succeededWorkspaces})"),
+                ("failed", $"Failed ({failedWorkspaces})")
+            ],
+            tableHeaders: ["Status", "Target", "Workspace", "Outcome"],
+            tableRowsHtml: rowsHtml.ToString(),
+            issuesSectionHtml: string.Empty,
+            commandBandTitle: "Re-run multi-workspace rollout",
+            cliCommand: $"drover {(isPlanOnly ? "plan" : "apply")} {QuotePosix(manifestArg)} --html fleet-report.html",
+            psCommand: $"Import-DroverBundle -ManifestPath {QuotePowerShell(manifestArg)} -WhatIf",
+            generatedAt: DateTimeOffset.UtcNow);
+    }
+
+    private static bool IsSensitiveTlp(string? tlpLevel)
+    {
+        if (string.IsNullOrWhiteSpace(tlpLevel)) return true;
+        var norm = tlpLevel.Trim().ToUpperInvariant();
+        return norm is "TLP:RED" or "TLP:AMBER" or "TLP:AMBER+STRICT";
+    }
+
+    private static Dictionary<string, string> BuildQueryLookup(DroverBundle bundle, HtmlReportOptions options)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in bundle.AnalyticRules)
         {
             if (!string.IsNullOrWhiteSpace(r.Query))
-                map[$"AnalyticRule:{r.DisplayName}"] = r.Query;
+                map[$"AnalyticRule:{r.DisplayName}"] = options.RedactKql ? "// [REDACTED KQL payload]" : r.Query;
         }
         foreach (var h in bundle.HuntingQueries)
         {
             if (!string.IsNullOrWhiteSpace(h.Query))
-                map[$"HuntingQuery:{h.DisplayName}"] = h.Query;
+                map[$"HuntingQuery:{h.DisplayName}"] = options.RedactKql ? "// [REDACTED KQL payload]" : h.Query;
         }
         foreach (var p in bundle.Parsers)
         {
             if (!string.IsNullOrWhiteSpace(p.Query))
-                map[$"KqlParser:{p.FunctionAlias}"] = p.Query;
+                map[$"KqlParser:{p.FunctionAlias}"] = options.RedactKql ? "// [REDACTED KQL payload]" : p.Query;
         }
         if (bundle.ThreatIntelIndicators.Count > 0)
         {
-            var sample = string.Join("\n", bundle.ThreatIntelIndicators.Take(10).Select(i => $"{i.Pattern}  // {i.TlpLevel}, confidence={i.Confidence}"));
+            var sample = string.Join("\n", bundle.ThreatIntelIndicators.Take(10).Select(i =>
+                options.RedactThreatIntel && IsSensitiveTlp(i.TlpLevel)
+                    ? $"[REDACTED — {i.TlpLevel}]  // kind={i.IndicatorKind}, confidence={i.Confidence}"
+                    : $"{i.Pattern}  // {i.TlpLevel}, confidence={i.Confidence}"));
             if (bundle.ThreatIntelIndicators.Count > 10)
                 sample += $"\n// … and {bundle.ThreatIntelIndicators.Count - 10} more STIX 2.1 indicator(s)";
             map[$"ThreatIntel:{bundle.ThreatIntelIndicators.Count} STIX 2.1 indicator(s)"] = sample;
@@ -405,11 +514,11 @@ public static class HtmlReportRenderer
               --color-muted: oklch(50.5% 0.015 256);
               --color-rule: oklch(88.5% 0.010 254);
               --color-rule-2: oklch(78.0% 0.014 254);
-              --color-accent: oklch(54.0% 0.210 256);
-              --color-accent-hover: oklch(48.0% 0.215 256);
+              --color-accent: oklch(50.0% 0.210 256);
+              --color-accent-hover: oklch(44.5% 0.215 256);
               --color-accent-soft: oklch(94.5% 0.032 256);
               --color-accent-ink: oklch(98.5% 0.004 250);
-              --color-focus: oklch(54.0% 0.210 256);
+              --color-focus: oklch(50.0% 0.210 256);
               --color-graphite: oklch(20.5% 0.018 260);
               --color-graphite-2: oklch(25.0% 0.020 260);
               --color-graphite-rule: oklch(33.0% 0.020 260);

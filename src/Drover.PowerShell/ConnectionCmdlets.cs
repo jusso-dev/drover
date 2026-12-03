@@ -6,7 +6,7 @@ namespace Drover.PowerShell;
 
 [Cmdlet(VerbsCommunications.Connect, "DroverSentinel")]
 [OutputType(typeof(DroverContextInfo))]
-public sealed class ConnectDroverSentinelCmdlet : PSCmdlet
+public sealed class ConnectDroverSentinelCmdlet : DroverCmdletBase
 {
     [Parameter(Mandatory = true)]
     [ValidateNotNullOrEmpty]
@@ -57,7 +57,9 @@ public sealed class ConnectDroverSentinelCmdlet : PSCmdlet
         }
         else
         {
-            tokenProvider = new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(Cloud));
+            tokenProvider = new AzureIdentityTokenProvider(
+                authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(Cloud),
+                subscriptionId: SubscriptionId);
             authMode = "DefaultAzureCredential/AzCLI";
         }
 
@@ -77,7 +79,7 @@ public sealed class ConnectDroverSentinelCmdlet : PSCmdlet
 
 [Cmdlet(VerbsCommon.Get, "DroverContext")]
 [OutputType(typeof(DroverContextInfo))]
-public sealed class GetDroverContextCmdlet : PSCmdlet
+public sealed class GetDroverContextCmdlet : DroverCmdletBase
 {
     protected override void EndProcessing()
     {
@@ -94,7 +96,7 @@ public sealed class GetDroverContextCmdlet : PSCmdlet
 }
 
 [Cmdlet(VerbsCommunications.Disconnect, "DroverSentinel")]
-public sealed class DisconnectDroverSentinelCmdlet : PSCmdlet
+public sealed class DisconnectDroverSentinelCmdlet : DroverCmdletBase
 {
     protected override void EndProcessing()
     {

@@ -27,16 +27,18 @@
     });
   }
 
-  // 1. Hero code tabs (zero scroll-jump)
+  // 1. Hero code tabs (zero scroll-jump + WAI-ARIA roving tabindex & arrow keys)
   const heroTabs = Array.from(document.querySelectorAll('[data-hero-tab]'));
   const heroPanels = Array.from(document.querySelectorAll('[data-hero-panel]'));
   const heroCopy = document.getElementById('hero-copy-btn');
 
-  function setHeroTab(key) {
+  function setHeroTab(key, focusTab = false) {
     for (const tab of heroTabs) {
       const on = tab.dataset.heroTab === key;
       tab.classList.toggle('is-active', on);
       tab.setAttribute('aria-selected', String(on));
+      tab.setAttribute('tabindex', on ? '0' : '-1');
+      if (on && focusTab) tab.focus({ preventScroll: true });
     }
     for (const panel of heroPanels) {
       const on = panel.dataset.heroPanel === key;
@@ -46,25 +48,55 @@
       }
     }
   }
-  for (const tab of heroTabs) {
+  heroTabs.forEach((tab, idx) => {
+    tab.setAttribute('tabindex', tab.classList.contains('is-active') ? '0' : '-1');
     tab.addEventListener('click', () => setHeroTab(tab.dataset.heroTab));
-  }
-
-  // 2. Conversion workbench tabs
-  const wbTabs = Array.from(document.querySelectorAll('[data-wb-tab]'));
-  const wbPanes = Array.from(document.querySelectorAll('[data-wb-pane]'));
-  for (const tab of wbTabs) {
-    tab.addEventListener('click', () => {
-      const key = tab.dataset.wbTab;
-      for (const t of wbTabs) {
-        const on = t === tab;
-        t.classList.toggle('is-active', on);
-        t.setAttribute('aria-selected', String(on));
-      }
-      for (const p of wbPanes) {
-        p.classList.toggle('is-hidden', p.dataset.wbPane !== key);
+    tab.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        const nextIdx = e.key === 'ArrowRight' ? (idx + 1) % heroTabs.length
+          : e.key === 'ArrowLeft' ? (idx - 1 + heroTabs.length) % heroTabs.length
+          : e.key === 'Home' ? 0 : heroTabs.length - 1;
+        setHeroTab(heroTabs[nextIdx].dataset.heroTab, true);
       }
     });
+  });
+
+  // 2. Conversion workbench tabs (roving tabindex + arrow keys)
+  const wbTabs = Array.from(document.querySelectorAll('[data-wb-tab]'));
+  const wbPanes = Array.from(document.querySelectorAll('[data-wb-pane]'));
+  function setWbTab(tab, focusTab = false) {
+    const key = tab.dataset.wbTab;
+    for (const t of wbTabs) {
+      const on = t === tab;
+      t.classList.toggle('is-active', on);
+      t.setAttribute('aria-selected', String(on));
+      t.setAttribute('tabindex', on ? '0' : '-1');
+      if (on && focusTab) t.focus({ preventScroll: true });
+    }
+    for (const p of wbPanes) {
+      p.classList.toggle('is-hidden', p.dataset.wbPane !== key);
+    }
+  }
+  wbTabs.forEach((tab, idx) => {
+    tab.setAttribute('tabindex', tab.classList.contains('is-active') ? '0' : '-1');
+    tab.addEventListener('click', () => setWbTab(tab));
+    tab.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        const nextIdx = e.key === 'ArrowRight' ? (idx + 1) % wbTabs.length
+          : e.key === 'ArrowLeft' ? (idx - 1 + wbTabs.length) % wbTabs.length
+          : e.key === 'Home' ? 0 : wbTabs.length - 1;
+        setWbTab(wbTabs[nextIdx], true);
+      }
+    });
+  });
+
+  // Ensure scrollable code blocks are keyboard focusable (WCAG scrollable-region-focusable)
+  for (const el of document.querySelectorAll('pre, .step__cmd > code')) {
+    if (!el.hasAttribute('tabindex')) {
+      el.setAttribute('tabindex', '0');
+    }
   }
 
   // 3. Copy buttons (silent inline confirmation)

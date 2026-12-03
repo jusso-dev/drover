@@ -8,7 +8,7 @@ namespace Drover.PowerShell;
 
 [Cmdlet(VerbsData.Import, "DroverAnalyticRule", SupportsShouldProcess = true)]
 [OutputType(typeof(ItemDeploymentResult))]
-public sealed class ImportDroverAnalyticRuleCmdlet : PSCmdlet
+public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true)]
     public string[] Path { get; set; } = [];
@@ -22,7 +22,19 @@ public sealed class ImportDroverAnalyticRuleCmdlet : PSCmdlet
     {
         if (ParameterSetName == "Object")
         {
-            _rules.AddRange(InputObject);
+            foreach (var r in InputObject)
+            {
+                if (r is null || string.IsNullOrWhiteSpace(r.DisplayName))
+                {
+                    WriteError(new ErrorRecord(
+                        new ArgumentException("AnalyticRuleDefinition input object is null or missing DisplayName."),
+                        "MalformedAnalyticRule",
+                        ErrorCategory.InvalidData,
+                        r));
+                    continue;
+                }
+                _rules.Add(r);
+            }
         }
         else
         {
@@ -41,6 +53,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : PSCmdlet
     {
         foreach (var rule in _rules)
         {
+            CancellationToken.ThrowIfCancellationRequested();
             var id = rule.ResolveRuleId();
             if (!ShouldProcess($"{rule.DisplayName} ({id})", "Upsert Sentinel Analytic Rule"))
             {
@@ -52,12 +65,14 @@ public sealed class ImportDroverAnalyticRuleCmdlet : PSCmdlet
             var sw = Stopwatch.StartNew();
             try
             {
-                client.UpsertAnalyticRuleAsync(rule).GetAwaiter().GetResult();
+                client.UpsertAnalyticRuleAsync(rule, CancellationToken).GetAwaiter().GetResult();
                 WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Upserted", null, sw.Elapsed));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
+                var failed = new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, false, "Failed", ex.Message, sw.Elapsed);
+                WriteObject(failed);
+                WriteError(new ErrorRecord(ex, "UpsertAnalyticRuleFailed", ErrorCategory.WriteError, rule));
             }
         }
     }
@@ -65,7 +80,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : PSCmdlet
 
 [Cmdlet(VerbsData.Import, "DroverHuntingQuery", SupportsShouldProcess = true)]
 [OutputType(typeof(ItemDeploymentResult))]
-public sealed class ImportDroverHuntingQueryCmdlet : PSCmdlet
+public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true)]
     public string[] Path { get; set; } = [];
@@ -79,7 +94,19 @@ public sealed class ImportDroverHuntingQueryCmdlet : PSCmdlet
     {
         if (ParameterSetName == "Object")
         {
-            _hunts.AddRange(InputObject);
+            foreach (var h in InputObject)
+            {
+                if (h is null || string.IsNullOrWhiteSpace(h.DisplayName))
+                {
+                    WriteError(new ErrorRecord(
+                        new ArgumentException("HuntingQueryDefinition input object is null or missing DisplayName."),
+                        "MalformedHuntingQuery",
+                        ErrorCategory.InvalidData,
+                        h));
+                    continue;
+                }
+                _hunts.Add(h);
+            }
         }
         else
         {
@@ -98,6 +125,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : PSCmdlet
     {
         foreach (var hunt in _hunts)
         {
+            CancellationToken.ThrowIfCancellationRequested();
             var id = hunt.ResolveSearchId();
             if (!ShouldProcess($"{hunt.DisplayName} ({id})", "Upsert Sentinel Hunting Query"))
             {
@@ -109,12 +137,14 @@ public sealed class ImportDroverHuntingQueryCmdlet : PSCmdlet
             var sw = Stopwatch.StartNew();
             try
             {
-                client.UpsertHuntingQueryAsync(hunt).GetAwaiter().GetResult();
+                client.UpsertHuntingQueryAsync(hunt, CancellationToken).GetAwaiter().GetResult();
                 WriteObject(new ItemDeploymentResult("HuntingQuery", id, hunt.DisplayName, true, "Upserted", null, sw.Elapsed));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                WriteObject(new ItemDeploymentResult("HuntingQuery", id, hunt.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
+                var failed = new ItemDeploymentResult("HuntingQuery", id, hunt.DisplayName, false, "Failed", ex.Message, sw.Elapsed);
+                WriteObject(failed);
+                WriteError(new ErrorRecord(ex, "UpsertHuntingQueryFailed", ErrorCategory.WriteError, hunt));
             }
         }
     }
@@ -122,7 +152,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : PSCmdlet
 
 [Cmdlet(VerbsData.Import, "DroverThreatIntel", SupportsShouldProcess = true)]
 [OutputType(typeof(ItemDeploymentResult))]
-public sealed class ImportDroverThreatIntelCmdlet : PSCmdlet
+public sealed class ImportDroverThreatIntelCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true)]
     public string[] Path { get; set; } = [];
@@ -157,7 +187,19 @@ public sealed class ImportDroverThreatIntelCmdlet : PSCmdlet
     {
         if (ParameterSetName == "Object")
         {
-            _indicators.AddRange(InputObject);
+            foreach (var ind in InputObject)
+            {
+                if (ind is null || string.IsNullOrWhiteSpace(ind.Pattern))
+                {
+                    WriteError(new ErrorRecord(
+                        new ArgumentException("ThreatIntelIndicator input object is null or missing Pattern."),
+                        "MalformedThreatIntel",
+                        ErrorCategory.InvalidData,
+                        ind));
+                    continue;
+                }
+                _indicators.Add(ind);
+            }
         }
         else
         {
@@ -185,6 +227,7 @@ public sealed class ImportDroverThreatIntelCmdlet : PSCmdlet
     protected override void EndProcessing()
     {
         if (_indicators.Count == 0) return;
+        CancellationToken.ThrowIfCancellationRequested();
 
         if (!ShouldProcess($"{_indicators.Count} STIX 2.1 indicator(s)", "Upload Sentinel Threat Intelligence"))
         {
@@ -196,19 +239,21 @@ public sealed class ImportDroverThreatIntelCmdlet : PSCmdlet
         var sw = Stopwatch.StartNew();
         try
         {
-            var count = client.UploadThreatIntelIndicatorsAsync(_indicators, Source).GetAwaiter().GetResult();
+            var count = client.UploadThreatIntelIndicatorsAsync(_indicators, Source, CancellationToken).GetAwaiter().GetResult();
             WriteObject(new ItemDeploymentResult("ThreatIntel", "stix-upload", $"{count} indicator(s)", true, "Uploaded", null, sw.Elapsed));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            WriteObject(new ItemDeploymentResult("ThreatIntel", "stix-upload", $"{_indicators.Count} indicator(s)", false, "Failed", ex.Message, sw.Elapsed));
+            var failed = new ItemDeploymentResult("ThreatIntel", "stix-upload", $"{_indicators.Count} indicator(s)", false, "Failed", ex.Message, sw.Elapsed);
+            WriteObject(failed);
+            WriteError(new ErrorRecord(ex, "UploadThreatIntelFailed", ErrorCategory.WriteError, _indicators));
         }
     }
 }
 
 [Cmdlet(VerbsData.Import, "DroverWatchlist", SupportsShouldProcess = true)]
 [OutputType(typeof(ItemDeploymentResult))]
-public sealed class ImportDroverWatchlistCmdlet : PSCmdlet
+public sealed class ImportDroverWatchlistCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)]
     public string Path { get; set; } = string.Empty;
@@ -233,6 +278,7 @@ public sealed class ImportDroverWatchlistCmdlet : PSCmdlet
 
     protected override void EndProcessing()
     {
+        CancellationToken.ThrowIfCancellationRequested();
         var resolved = GetUnresolvedProviderPathFromPSPath(Path);
         var wl = ContentLoaders.LoadWatchlist(new WatchlistSourceConfig
         {
@@ -255,19 +301,21 @@ public sealed class ImportDroverWatchlistCmdlet : PSCmdlet
         var sw = Stopwatch.StartNew();
         try
         {
-            client.UpsertWatchlistAsync(wl).GetAwaiter().GetResult();
+            client.UpsertWatchlistAsync(wl, CancellationToken).GetAwaiter().GetResult();
             WriteObject(new ItemDeploymentResult("Watchlist", wl.Alias, wl.DisplayName, true, $"Upserted ({wl.Items.Count} items)", null, sw.Elapsed));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            WriteObject(new ItemDeploymentResult("Watchlist", wl.Alias, wl.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
+            var failed = new ItemDeploymentResult("Watchlist", wl.Alias, wl.DisplayName, false, "Failed", ex.Message, sw.Elapsed);
+            WriteObject(failed);
+            WriteError(new ErrorRecord(ex, "UpsertWatchlistFailed", ErrorCategory.WriteError, wl));
         }
     }
 }
 
 [Cmdlet(VerbsData.Import, "DroverAutomationRule", SupportsShouldProcess = true)]
 [OutputType(typeof(ItemDeploymentResult))]
-public sealed class ImportDroverAutomationRuleCmdlet : PSCmdlet
+public sealed class ImportDroverAutomationRuleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)]
     public string[] Path { get; set; } = [];
@@ -279,6 +327,7 @@ public sealed class ImportDroverAutomationRuleCmdlet : PSCmdlet
             var resolved = GetUnresolvedProviderPathFromPSPath(p);
             foreach (var file in BundleOrchestrator.ResolveFiles(SessionState.Path.CurrentFileSystemLocation.Path, resolved, ".yaml", ".yml", ".json"))
             {
+                CancellationToken.ThrowIfCancellationRequested();
                 var rule = ContentLoaders.LoadAutomationRule(file);
                 var id = rule.ResolveRuleId();
                 if (!ShouldProcess($"{rule.DisplayName} ({id})", "Upsert Sentinel Automation Rule"))
@@ -291,12 +340,14 @@ public sealed class ImportDroverAutomationRuleCmdlet : PSCmdlet
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    client.UpsertAutomationRuleAsync(rule).GetAwaiter().GetResult();
+                    client.UpsertAutomationRuleAsync(rule, CancellationToken).GetAwaiter().GetResult();
                     WriteObject(new ItemDeploymentResult("AutomationRule", id, rule.DisplayName, true, "Upserted", null, sw.Elapsed));
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    WriteObject(new ItemDeploymentResult("AutomationRule", id, rule.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
+                    var failed = new ItemDeploymentResult("AutomationRule", id, rule.DisplayName, false, "Failed", ex.Message, sw.Elapsed);
+                    WriteObject(failed);
+                    WriteError(new ErrorRecord(ex, "UpsertAutomationRuleFailed", ErrorCategory.WriteError, rule));
                 }
             }
         }
@@ -305,7 +356,7 @@ public sealed class ImportDroverAutomationRuleCmdlet : PSCmdlet
 
 [Cmdlet(VerbsData.Import, "DroverWorkbook", SupportsShouldProcess = true)]
 [OutputType(typeof(ItemDeploymentResult))]
-public sealed class ImportDroverWorkbookCmdlet : PSCmdlet
+public sealed class ImportDroverWorkbookCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)]
     public string[] Path { get; set; } = [];
@@ -317,6 +368,7 @@ public sealed class ImportDroverWorkbookCmdlet : PSCmdlet
             var resolved = GetUnresolvedProviderPathFromPSPath(p);
             foreach (var file in BundleOrchestrator.ResolveFiles(SessionState.Path.CurrentFileSystemLocation.Path, resolved, ".json"))
             {
+                CancellationToken.ThrowIfCancellationRequested();
                 var wb = ContentLoaders.LoadWorkbook(file);
                 var id = wb.ResolveWorkbookId();
                 if (!ShouldProcess($"{wb.DisplayName} ({id})", "Upsert Sentinel Workbook"))
@@ -329,12 +381,14 @@ public sealed class ImportDroverWorkbookCmdlet : PSCmdlet
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    client.UpsertWorkbookAsync(wb).GetAwaiter().GetResult();
+                    client.UpsertWorkbookAsync(wb, CancellationToken).GetAwaiter().GetResult();
                     WriteObject(new ItemDeploymentResult("Workbook", id, wb.DisplayName, true, "Upserted", null, sw.Elapsed));
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    WriteObject(new ItemDeploymentResult("Workbook", id, wb.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
+                    var failed = new ItemDeploymentResult("Workbook", id, wb.DisplayName, false, "Failed", ex.Message, sw.Elapsed);
+                    WriteObject(failed);
+                    WriteError(new ErrorRecord(ex, "UpsertWorkbookFailed", ErrorCategory.WriteError, wb));
                 }
             }
         }
@@ -343,7 +397,7 @@ public sealed class ImportDroverWorkbookCmdlet : PSCmdlet
 
 [Cmdlet(VerbsData.Import, "DroverParser", SupportsShouldProcess = true)]
 [OutputType(typeof(ItemDeploymentResult))]
-public sealed class ImportDroverParserCmdlet : PSCmdlet
+public sealed class ImportDroverParserCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)]
     public string[] Path { get; set; } = [];
@@ -355,6 +409,7 @@ public sealed class ImportDroverParserCmdlet : PSCmdlet
             var resolved = GetUnresolvedProviderPathFromPSPath(p);
             foreach (var file in BundleOrchestrator.ResolveFiles(SessionState.Path.CurrentFileSystemLocation.Path, resolved, ".yaml", ".yml", ".kql"))
             {
+                CancellationToken.ThrowIfCancellationRequested();
                 var parser = ContentLoaders.LoadParser(file);
                 var id = parser.ResolveSearchId();
                 if (!ShouldProcess($"{parser.FunctionAlias} ({id})", "Upsert Sentinel KQL Parser"))
@@ -367,12 +422,14 @@ public sealed class ImportDroverParserCmdlet : PSCmdlet
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    client.UpsertParserAsync(parser).GetAwaiter().GetResult();
+                    client.UpsertParserAsync(parser, CancellationToken).GetAwaiter().GetResult();
                     WriteObject(new ItemDeploymentResult("KqlParser", id, parser.FunctionAlias, true, "Upserted", null, sw.Elapsed));
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    WriteObject(new ItemDeploymentResult("KqlParser", id, parser.FunctionAlias, false, "Failed", ex.Message, sw.Elapsed));
+                    var failed = new ItemDeploymentResult("KqlParser", id, parser.FunctionAlias, false, "Failed", ex.Message, sw.Elapsed);
+                    WriteObject(failed);
+                    WriteError(new ErrorRecord(ex, "UpsertParserFailed", ErrorCategory.WriteError, parser));
                 }
             }
         }

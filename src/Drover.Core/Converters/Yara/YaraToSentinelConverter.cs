@@ -26,6 +26,13 @@ public sealed class YaraConversionResult
 
 public sealed partial class YaraToSentinelConverter
 {
+    // Explicit allowlist of YARA meta keys eligible for file-hash extraction (avoids misclassifying random hex IDs)
+    private static readonly HashSet<string> ExplicitHashMetaKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "hash", "md5", "sha1", "sha256", "sample_hash", "file_hash",
+        "md5_hash", "sha1_hash", "sha256_hash"
+    };
+
     public YaraConversionResult ConvertFile(string filePath, YaraConversionOptions? options = null)
     {
         var source = File.ReadAllText(filePath);
@@ -100,6 +107,7 @@ public sealed partial class YaraToSentinelConverter
                             EntityType = "FileHash",
                             FieldMappings =
                             [
+                                new FieldMappingDefinition { Identifier = "Algorithm", ColumnName = "HashAlgorithm" },
                                 new FieldMappingDefinition { Identifier = "Value", ColumnName = "SHA256" }
                             ]
                         }
@@ -164,7 +172,6 @@ public sealed partial class YaraToSentinelConverter
             sb.AppendLine($"// YARA tags: {string.Join(", ", rule.Tags)}");
         }
 
-        // Convert YARA strings into KQL predicates over a unified TelemetryText column
         var stringPredicates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var hexSkipped = new List<string>();
 
@@ -186,7 +193,6 @@ public sealed partial class YaraToSentinelConverter
             }
             else if (s.Kind == YaraStringKind.Hex)
             {
-                // Try extracting an ASCII printable run >= 4 chars from hex bytes if present
                 var asciiRun = TryExtractAsciiFromHex(s.Value);
                 if (!string.IsNullOrWhiteSpace(asciiRun) && asciiRun.Length >= 5)
                 {
@@ -208,7 +214,7 @@ public sealed partial class YaraToSentinelConverter
 
         var hasStringExpr = stringPredicates.Count > 0;
         var stringCondition = hasStringExpr
-            ? TranslateYaraCondition(rule.Condition, stringPredicates, warnings)
+            ? CompileConditionAst(rule.Name, rule.Condition, stringPredicates, hexSkipped, warnings)
             : null;
 
         var hashClauses = new List<string>();
@@ -255,7 +261,8 @@ public sealed partial class YaraToSentinelConverter
 
         if (isXdr)
         {
-            sb.AppendLine("| project TimeGenerated, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine, SHA256, MD5");
+            sb.AppendLine("| extend HashAlgorithm = case(isnotempty(SHA256), 'SHA256', isnotempty(SHA1), 'SHA1', isnotempty(MD5), 'MD5', 'SHA256')");
+            sb.AppendLine("| project TimeGenerated, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine, HashAlgorithm, SHA256, MD5");
         }
         else
         {
@@ -265,9 +272,18 @@ public sealed partial class YaraToSentinelConverter
         return sb.ToString().TrimEnd();
     }
 
-    private static string TranslateYaraCondition(
+    // -------------------------------------------------------------------------
+    // Fail-Closed YARA Condition Tokenizer & Recursive-Descent AST Compiler
+    // -------------------------------------------------------------------------
+
+    private enum CondTokKind { LParen, RParen, Comma, And, Or, Not, Of, Them, Any, All, Number, StringRef, Eof }
+    private sealed record CondTok(CondTokKind Kind, string Text);
+
+    public static string CompileConditionAst(
+        string ruleName,
         string condition,
         Dictionary<string, string> stringPredicates,
+        List<string> hexSkipped,
         List<string> warnings)
     {
         if (string.IsNullOrWhiteSpace(condition))
@@ -275,77 +291,259 @@ public sealed partial class YaraToSentinelConverter
             return string.Join(" or ", stringPredicates.Values);
         }
 
-        var cond = condition.Trim();
+        var tokens = TokenizeCondition(ruleName, condition);
+        var pos = 0;
 
-        // Common YARA quantifiers: "any of them", "all of them", "2 of them", "2 of ($a*)"
-        var quantMatch = YaraQuantifierRegex().Match(cond);
-        if (quantMatch.Success && quantMatch.Length == cond.Length)
+        string ParseOr()
         {
-            return ExpandYaraQuantifier(
-                quantMatch.Groups["quant"].Value.ToLowerInvariant(),
-                quantMatch.Groups["target"].Value.Trim(),
-                stringPredicates);
+            var left = ParseAnd();
+            while (pos < tokens.Count && tokens[pos].Kind == CondTokKind.Or)
+            {
+                pos++;
+                var right = ParseAnd();
+                left = $"({left} or {right})";
+            }
+            return left;
         }
 
-        // Replace embedded quantifiers inside larger boolean expressions
-        cond = YaraQuantifierRegex().Replace(cond, m =>
-            ExpandYaraQuantifier(
-                m.Groups["quant"].Value.ToLowerInvariant(),
-                m.Groups["target"].Value.Trim(),
-                stringPredicates));
-
-        // Replace individual $var identifiers
-        var replaced = YaraVarRegex().Replace(cond, m =>
+        string ParseAnd()
         {
-            var id = m.Value;
-            if (stringPredicates.TryGetValue(id, out var pred))
+            var left = ParseUnary();
+            while (pos < tokens.Count && tokens[pos].Kind == CondTokKind.And)
             {
-                return $"({pred})";
+                pos++;
+                var right = ParseUnary();
+                left = $"({left} and {right})";
+            }
+            return left;
+        }
+
+        string ParseUnary()
+        {
+            if (pos < tokens.Count && tokens[pos].Kind == CondTokKind.Not)
+            {
+                pos++;
+                var inner = ParseUnary();
+                return $"not({inner})";
+            }
+            return ParsePrimary();
+        }
+
+        string ParsePrimary()
+        {
+            if (pos >= tokens.Count || tokens[pos].Kind == CondTokKind.Eof)
+            {
+                throw new InvalidOperationException($"Unexpected end of YARA condition in rule '{ruleName}'.");
             }
 
-            warnings.Add($"YARA condition references '{id}' which is not telemetry-matchable; substituted 'true' to avoid false negatives.");
-            return "true";
-        });
+            var tok = tokens[pos];
 
-        // Strip PE/file-size YARA-only primitives if present (e.g. "uint16(0) == 0x5A4D and ...")
-        if (YaraBinaryPrimitiveRegex().IsMatch(replaced))
-        {
-            warnings.Add("YARA condition includes binary/file-header primitives (e.g., uint16/filesize/pe.*); simplified to match available telemetry strings.");
-            return string.Join(" or ", stringPredicates.Values.Select(v => $"({v})"));
+            if (tok.Kind == CondTokKind.LParen)
+            {
+                pos++;
+                var expr = ParseOr();
+                if (pos >= tokens.Count || tokens[pos].Kind != CondTokKind.RParen)
+                {
+                    throw new InvalidOperationException($"Missing closing ')' in YARA condition of rule '{ruleName}'.");
+                }
+                pos++;
+                return expr;
+            }
+
+            // Quantifier: (any | all | <number>) of (them | ($a*, $b))
+            if (tok.Kind is CondTokKind.Any or CondTokKind.All or CondTokKind.Number)
+            {
+                var quant = tok.Text.ToLowerInvariant();
+                pos++;
+                if (pos >= tokens.Count || tokens[pos].Kind != CondTokKind.Of)
+                {
+                    throw new InvalidOperationException(
+                        $"Unsupported YARA condition construct near '{tok.Text}' in rule '{ruleName}': expected 'of' quantifier.");
+                }
+                pos++; // consume 'of'
+
+                if (pos < tokens.Count && tokens[pos].Kind == CondTokKind.Them)
+                {
+                    pos++;
+                    return ExpandYaraQuantifier(quant, ["*"], stringPredicates);
+                }
+
+                if (pos < tokens.Count && tokens[pos].Kind == CondTokKind.LParen)
+                {
+                    pos++;
+                    var patterns = new List<string>();
+                    while (pos < tokens.Count && tokens[pos].Kind != CondTokKind.RParen)
+                    {
+                        if (tokens[pos].Kind == CondTokKind.StringRef)
+                        {
+                            patterns.Add(tokens[pos].Text);
+                            pos++;
+                        }
+                        else if (tokens[pos].Kind == CondTokKind.Comma)
+                        {
+                            pos++;
+                        }
+                        else
+                        {
+                            throw new InvalidOperationException(
+                                $"Unexpected token '{tokens[pos].Text}' inside YARA quantifier set in rule '{ruleName}'.");
+                        }
+                    }
+                    if (pos >= tokens.Count || tokens[pos].Kind != CondTokKind.RParen)
+                    {
+                        throw new InvalidOperationException($"Unclosed quantifier set '(' in YARA rule '{ruleName}'.");
+                    }
+                    pos++;
+                    return ExpandYaraQuantifier(quant, patterns, stringPredicates);
+                }
+
+                throw new InvalidOperationException($"Expected 'them' or '(...)' after 'of' in YARA rule '{ruleName}'.");
+            }
+
+            if (tok.Kind == CondTokKind.StringRef)
+            {
+                pos++;
+                if (stringPredicates.TryGetValue(tok.Text, out var pred))
+                {
+                    return $"({pred})";
+                }
+                if (hexSkipped.Contains(tok.Text, StringComparer.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        $"YARA rule '{ruleName}' condition explicitly requires binary-only hex string '{tok.Text}' which cannot be evaluated in log telemetry.");
+                }
+                throw new InvalidOperationException(
+                    $"YARA rule '{ruleName}' condition references undefined string identifier '{tok.Text}'.");
+            }
+
+            throw new InvalidOperationException(
+                $"Unsupported YARA condition token '{tok.Text}' in rule '{ruleName}'.");
         }
 
-        // Convert YARA `not` / `and` / `or` cleanly (KQL already uses `and`, `or`, `not(...)`)
-        replaced = Regex.Replace(replaced, @"\bnot\s+\(", "not(", RegexOptions.IgnoreCase);
-        return replaced;
+        var compiled = ParseOr();
+        if (pos < tokens.Count && tokens[pos].Kind != CondTokKind.Eof)
+        {
+            throw new InvalidOperationException(
+                $"Unsupported trailing YARA condition construct '{tokens[pos].Text}' in rule '{ruleName}'.");
+        }
+        return compiled;
+    }
+
+    private static List<CondTok> TokenizeCondition(string ruleName, string condition)
+    {
+        var tokens = new List<CondTok>();
+        var i = 0;
+        var len = condition.Length;
+
+        while (i < len)
+        {
+            if (char.IsWhiteSpace(condition[i])) { i++; continue; }
+
+            var c = condition[i];
+            if (c == '(') { tokens.Add(new CondTok(CondTokKind.LParen, "(")); i++; continue; }
+            if (c == ')') { tokens.Add(new CondTok(CondTokKind.RParen, ")")); i++; continue; }
+            if (c == ',') { tokens.Add(new CondTok(CondTokKind.Comma, ",")); i++; continue; }
+
+            // Fail closed on binary-only YARA string operators: #a (count), @a (offset), !a (length)
+            if (c is '#' or '@' or '!')
+            {
+                var start = i;
+                i++;
+                while (i < len && (char.IsLetterOrDigit(condition[i]) || condition[i] == '_')) i++;
+                var op = condition[start..i];
+                throw new InvalidOperationException(
+                    $"Unsupported YARA binary-only condition operator '{op}' in rule '{ruleName}' (count/offset/length operators cannot be translated to log telemetry KQL).");
+            }
+
+            if (c == '$')
+            {
+                var start = i;
+                i++;
+                while (i < len && (char.IsLetterOrDigit(condition[i]) || condition[i] == '_' || condition[i] == '*')) i++;
+                tokens.Add(new CondTok(CondTokKind.StringRef, condition[start..i]));
+                continue;
+            }
+
+            if (char.IsDigit(c))
+            {
+                var start = i;
+                while (i < len && (char.IsLetterOrDigit(condition[i]) || condition[i] == 'x' || condition[i] == 'X')) i++;
+                var numText = condition[start..i];
+                if (!int.TryParse(numText, out _))
+                {
+                    throw new InvalidOperationException(
+                        $"Unsupported numeric literal '{numText}' in YARA condition of rule '{ruleName}'.");
+                }
+                tokens.Add(new CondTok(CondTokKind.Number, numText));
+                continue;
+            }
+
+            if (char.IsLetter(c) || c == '_')
+            {
+                var start = i;
+                while (i < len && (char.IsLetterOrDigit(condition[i]) || condition[i] == '_' || condition[i] == '.')) i++;
+                var word = condition[start..i];
+                var lower = word.ToLowerInvariant();
+
+                switch (lower)
+                {
+                    case "and": tokens.Add(new CondTok(CondTokKind.And, word)); break;
+                    case "or": tokens.Add(new CondTok(CondTokKind.Or, word)); break;
+                    case "not": tokens.Add(new CondTok(CondTokKind.Not, word)); break;
+                    case "of": tokens.Add(new CondTok(CondTokKind.Of, word)); break;
+                    case "them": tokens.Add(new CondTok(CondTokKind.Them, word)); break;
+                    case "any": tokens.Add(new CondTok(CondTokKind.Any, word)); break;
+                    case "all": tokens.Add(new CondTok(CondTokKind.All, word)); break;
+                    case "at" or "in" or "filesize" or "entrypoint" or "for" or "uint8" or "uint16" or "uint32" or "int8" or "int16" or "int32":
+                        throw new InvalidOperationException(
+                            $"Unsupported YARA binary/file-offset operator '{word}' in rule '{ruleName}' (fail-closed: cannot accurately map binary-only YARA conditions to KQL).");
+                    default:
+                        if (lower.StartsWith("pe.", StringComparison.Ordinal) ||
+                            lower.StartsWith("elf.", StringComparison.Ordinal) ||
+                            lower.StartsWith("macho.", StringComparison.Ordinal) ||
+                            lower.StartsWith("math.", StringComparison.Ordinal) ||
+                            lower.StartsWith("hash.", StringComparison.Ordinal) ||
+                            lower.StartsWith("dotnet.", StringComparison.Ordinal))
+                        {
+                            throw new InvalidOperationException(
+                                $"Unsupported YARA module operator '{word}' in rule '{ruleName}' (fail-closed: binary module inspection is not available in log telemetry).");
+                        }
+                        throw new InvalidOperationException(
+                            $"Unsupported YARA condition identifier '{word}' in rule '{ruleName}'.");
+                }
+                continue;
+            }
+
+            throw new InvalidOperationException(
+                $"Unsupported operator '{c}' in YARA condition of rule '{ruleName}'.");
+        }
+
+        tokens.Add(new CondTok(CondTokKind.Eof, string.Empty));
+        return tokens;
     }
 
     private static string ExpandYaraQuantifier(
         string quant,
-        string target,
+        List<string> patterns,
         Dictionary<string, string> stringPredicates)
     {
-        List<string> matched;
-        if (target.Equals("them", StringComparison.OrdinalIgnoreCase))
+        var matched = new List<string>();
+        foreach (var pat in patterns)
         {
-            matched = stringPredicates.Values.ToList();
-        }
-        else
-        {
-            // e.g. ($a*, $b*)
-            var patterns = target.Trim('(', ')')
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-            matched = [];
-            foreach (var pat in patterns)
+            if (pat == "*")
             {
-                var rx = new Regex("^" + Regex.Escape(pat).Replace("\\*", ".*") + "$", RegexOptions.IgnoreCase);
-                matched.AddRange(stringPredicates.Where(kvp => rx.IsMatch(kvp.Key)).Select(kvp => kvp.Value));
+                matched.AddRange(stringPredicates.Values);
+                continue;
             }
+            var rx = new Regex("^" + Regex.Escape(pat).Replace("\\*", ".*") + "$", RegexOptions.IgnoreCase);
+            matched.AddRange(stringPredicates.Where(kvp => rx.IsMatch(kvp.Key)).Select(kvp => kvp.Value));
         }
 
+        matched = matched.Distinct().ToList();
         if (matched.Count == 0)
         {
-            return "true";
+            throw new InvalidOperationException(
+                $"YARA quantifier '{quant} of ({string.Join(", ", patterns)})' matched zero telemetry-translatable strings.");
         }
 
         if (quant == "all")
@@ -403,6 +601,8 @@ public sealed partial class YaraToSentinelConverter
 
         foreach (var kvp in rule.Meta)
         {
+            if (!IsExplicitHashMetaKey(kvp.Key)) continue;
+
             var val = kvp.Value.Trim();
             if (Sha256Regex().IsMatch(val)) sha256.Add(val.ToLowerInvariant());
             else if (Sha1Regex().IsMatch(val)) sha1.Add(val.ToLowerInvariant());
@@ -413,6 +613,13 @@ public sealed partial class YaraToSentinelConverter
             sha256.Distinct().ToList(),
             sha1.Distinct().ToList(),
             md5.Distinct().ToList());
+    }
+
+    public static bool IsExplicitHashMetaKey(string key)
+    {
+        var k = key.Trim();
+        if (ExplicitHashMetaKeys.Contains(k)) return true;
+        return HashKeyIndexedRegex().IsMatch(k);
     }
 
     private static List<ThreatIntelIndicator> ExtractStixIndicators(YaraRule rule, ExtractedHashes hashes)
@@ -509,14 +716,8 @@ public sealed partial class YaraToSentinelConverter
             techniques.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
     }
 
-    [GeneratedRegex(@"\b(?<quant>any|all|\d+)\s+of\s+(?<target>them|\([^)]+\))", RegexOptions.IgnoreCase)]
-    private static partial Regex YaraQuantifierRegex();
-
-    [GeneratedRegex(@"\$[A-Za-z0-9_]+")]
-    private static partial Regex YaraVarRegex();
-
-    [GeneratedRegex(@"\b(uint8|uint16|uint32|int16|int32|filesize|pe\.|elf\.|macho\.|math\.|hash\.)", RegexOptions.IgnoreCase)]
-    private static partial Regex YaraBinaryPrimitiveRegex();
+    [GeneratedRegex(@"^(?:hash|md5|sha1|sha256|sample_hash)\d+$", RegexOptions.IgnoreCase)]
+    private static partial Regex HashKeyIndexedRegex();
 
     [GeneratedRegex(@"^[a-fA-F0-9]{64}$")]
     private static partial Regex Sha256Regex();

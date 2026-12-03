@@ -22,11 +22,11 @@
   --color-muted: oklch(50.5% 0.015 256);
   --color-rule: oklch(88.5% 0.010 254);
   --color-rule-2: oklch(78.0% 0.014 254);
-  --color-accent: oklch(54.0% 0.210 256);
-  --color-accent-hover: oklch(48.0% 0.215 256);
+  --color-accent: oklch(50.0% 0.210 256);
+  --color-accent-hover: oklch(44.5% 0.215 256);
   --color-accent-soft: oklch(94.5% 0.032 256);
   --color-accent-ink: oklch(98.5% 0.004 250);
-  --color-focus: oklch(54.0% 0.210 256);
+  --color-focus: oklch(50.0% 0.210 256);
   --color-graphite: oklch(20.5% 0.018 260);
   --color-graphite-2: oklch(25.0% 0.020 260);
   --color-graphite-rule: oklch(33.0% 0.020 260);
@@ -577,7 +577,11 @@ body {
 </div>
 <div class="stat-cell">
   <div class="stat-val stat-val--warn tnum">0</div>
-  <div class="stat-lbl">Update</div>
+  <div class="stat-lbl">Update / Replace</div>
+</div>
+<div class="stat-cell">
+  <div class="stat-val stat-val--muted tnum">0</div>
+  <div class="stat-lbl">Delete</div>
 </div>
 <div class="stat-cell">
   <div class="stat-val stat-val--upload tnum">1</div>
@@ -591,10 +595,6 @@ body {
   <div class="stat-val stat-val--ok tnum">0</div>
   <div class="stat-lbl">Errors</div>
 </div>
-<div class="stat-cell">
-  <div class="stat-val stat-val--warn tnum">1</div>
-  <div class="stat-lbl">Warnings</div>
-</div>
 
       </div>
     </section>
@@ -607,6 +607,8 @@ body {
             <button type="button" class="chip is-active" data-filter-btn="all" aria-pressed="true">All (10)</button>
 <button type="button" class="chip" data-filter-btn="create" aria-pressed="false">Create (9)</button>
 <button type="button" class="chip" data-filter-btn="update" aria-pressed="false">Update (0)</button>
+<button type="button" class="chip" data-filter-btn="replace" aria-pressed="false">Replace (0)</button>
+<button type="button" class="chip" data-filter-btn="delete" aria-pressed="false">Delete (0)</button>
 <button type="button" class="chip" data-filter-btn="upload" aria-pressed="false">Upload (1)</button>
 <button type="button" class="chip" data-filter-btn="unchanged" aria-pressed="false">Unchanged (0)</button>
 
@@ -655,7 +657,7 @@ body {
     <details class="row-detail"><summary>Inspect payload / KQL</summary><pre><code>// Converted from Sigma rule: Suspicious Encoded PowerShell Download Cradle
 // Sigma ID: 9f41c8a2-6e1b-4c29-9b4a-1e82d3f4a501 | Profile: DefenderXDR
 DeviceProcessEvents
-| where (((FolderPath endswith @&#39;\powershell.exe&#39; or FolderPath endswith @&#39;\pwsh.exe&#39;)) and ((((ProcessCommandLine contains &#39;-enc&#39; or ProcessCommandLine contains &#39;/enc&#39; or ProcessCommandLine contains &#39;-EncodedCommand&#39; or ProcessCommandLine contains &#39;/EncodedCommand&#39;)) or ((ProcessCommandLine contains &#39;DownloadString&#39; or ProcessCommandLine contains &#39;IEX&#39; or ProcessCommandLine contains &#39;Invoke-WebRequest&#39;))))) and (not(AccountName startswith @&#39;NT AUTHORITY\SYSTEM&#39;))</code></pre></details>
+| where (((FolderPath endswith @&#39;\powershell.exe&#39; or FolderPath endswith @&#39;\pwsh.exe&#39;)) and ((((ProcessCommandLine contains &#39;-enc&#39; or ProcessCommandLine contains &#39;/enc&#39; or ProcessCommandLine contains &#39;–enc&#39; or ProcessCommandLine contains &#39;—enc&#39; or ProcessCommandLine contains &#39;―enc&#39; or ProcessCommandLine contains &#39;-EncodedCommand&#39; or ProcessCommandLine contains &#39;/EncodedCommand&#39; or ProcessCommandLine contains &#39;–EncodedCommand&#39; or ProcessCommandLine contains &#39;—EncodedCommand&#39; or ProcessCommandLine contains &#39;―EncodedCommand&#39;)) or ((ProcessCommandLine contains &#39;DownloadString&#39; or ProcessCommandLine contains &#39;IEX&#39; or ProcessCommandLine contains &#39;Invoke-WebRequest&#39;))))) and (not(AccountName startswith @&#39;NT AUTHORITY\SYSTEM&#39;))</code></pre></details>
   </td>
   <td data-label="Details" class="cell-reason">New Sigma analytic rule</td>
 </tr>
@@ -673,7 +675,8 @@ union isfuzzy=true
     (DeviceFileEvents | extend TelemetryText = strcat(FileName, &#39; &#39;, FolderPath, &#39; &#39;, InitiatingProcessCommandLine)),
     (DeviceEvents | extend TelemetryText = strcat(FileName, &#39; &#39;, FolderPath, &#39; &#39;, ProcessCommandLine, &#39; &#39;, tostring(AdditionalFields)))
 | where (SHA256 in~ (&#39;e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855&#39;)) or (((toint(TelemetryText contains &#39;ReflectiveLoader&#39;) + toint(TelemetryText contains_cs @&#39;%s as %s\%s: %d&#39;) + toint(TelemetryText matches regex @&#39;(?i)beacon\.(dll|exe)&#39;)) &gt;= 2))
-| project TimeGenerated, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine, SHA256, MD5</code></pre></details>
+| extend HashAlgorithm = case(isnotempty(SHA256), &#39;SHA256&#39;, isnotempty(SHA1), &#39;SHA1&#39;, isnotempty(MD5), &#39;MD5&#39;, &#39;SHA256&#39;)
+| project TimeGenerated, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine, HashAlgorithm, SHA256, MD5</code></pre></details>
   </td>
   <td data-label="Details" class="cell-reason">New Yara analytic rule</td>
 </tr>
@@ -694,7 +697,7 @@ union isfuzzy=true
   </td>
   <td data-label="Details" class="cell-reason">New hunting query</td>
 </tr>
-<tr data-filter="create" data-search="kqlparser droverprocessnormalized upsert kql parser function">
+<tr data-filter="create" data-search="kqlparser droverprocessnormalized new kql parser function">
   <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
   <td data-label="Resource"><span class="res-type">KqlParser</span></td>
   <td data-label="Name">
@@ -711,9 +714,9 @@ union isfuzzy=true
     | project TimeGenerated, HostName = DeviceName, AccountName, ProcessName = FolderPath, CommandLine = ProcessCommandLine
 )</code></pre></details>
   </td>
-  <td data-label="Details" class="cell-reason">Upsert KQL parser function</td>
+  <td data-label="Details" class="cell-reason">New KQL parser function</td>
 </tr>
-<tr data-filter="create" data-search="watchlist vip accounts 3 item(s)">
+<tr data-filter="create" data-search="watchlist vip accounts create with rawcontent csv (3 item(s))">
   <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
   <td data-label="Resource"><span class="res-type">Watchlist</span></td>
   <td data-label="Name">
@@ -721,9 +724,9 @@ union isfuzzy=true
     <span class="mono-sub">./watchlists/vip-accounts.csv</span>
     
   </td>
-  <td data-label="Details" class="cell-reason">3 item(s)</td>
+  <td data-label="Details" class="cell-reason">Create with rawContent CSV (3 item(s))</td>
 </tr>
-<tr data-filter="create" data-search="automationrule auto-tag high severity sigma detections order 10">
+<tr data-filter="create" data-search="automationrule auto-tag high severity sigma detections new automation rule (order 10)">
   <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
   <td data-label="Resource"><span class="res-type">AutomationRule</span></td>
   <td data-label="Name">
@@ -731,9 +734,9 @@ union isfuzzy=true
     <span class="mono-sub">examples/automation-rules/tag-sigma-high.yaml</span>
     
   </td>
-  <td data-label="Details" class="cell-reason">Order 10</td>
+  <td data-label="Details" class="cell-reason">New automation rule (Order 10)</td>
 </tr>
-<tr data-filter="create" data-search="workbook drover detection coverage overview upsert sentinel workbook">
+<tr data-filter="create" data-search="workbook drover detection coverage overview new sentinel workbook">
   <td data-label="Action"><span class="badge badge--ok">+ Create</span></td>
   <td data-label="Resource"><span class="res-type">Workbook</span></td>
   <td data-label="Name">
@@ -741,7 +744,7 @@ union isfuzzy=true
     <span class="mono-sub">examples/workbooks/detection-coverage.json</span>
     
   </td>
-  <td data-label="Details" class="cell-reason">Upsert Sentinel workbook</td>
+  <td data-label="Details" class="cell-reason">New Sentinel workbook</td>
 </tr>
 <tr data-filter="upload" data-search="threatintel 8 stix 2.1 indicator(s) upload in 1 batch(es) of up to 100">
   <td data-label="Action"><span class="badge badge--upload">^ Upload</span></td>
@@ -805,7 +808,7 @@ union isfuzzy=true
 
   <footer class="foot-line">
     <div class="wrap">
-      <p>Drover 0.1.0 · Generated 2026-12-03 04:44:35 UTC · MIT licensed</p>
+      <p>Drover 0.1.0 · Generated 2026-12-03 05:32:00 UTC · MIT licensed</p>
     </div>
   </footer>
 

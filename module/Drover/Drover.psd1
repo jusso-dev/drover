@@ -1,6 +1,6 @@
 @{
     RootModule        = 'Drover.psm1'
-    ModuleVersion     = '0.1.0'
+    ModuleVersion     = '0.2.0'
     GUID              = 'a7e3b92c-8c1f-4e6a-9d51-2b4d90c3f8a1'
     Author            = 'jusso-dev'
     CompanyName       = 'jusso-dev'
@@ -30,6 +30,7 @@
         'Get-DroverPlan'
         'Import-DroverBundle'
         'Export-DroverBundle'
+        'Export-DroverSchema'
         'Export-DroverHtmlReport'
         'Export-DroverJUnitReport'
         'Publish-DroverAdoSummary'

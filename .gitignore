@@ -5,11 +5,15 @@ out/
 dist/
 artifacts/
 TestResults/
+test-results/
+node_modules/
 *.nupkg
 *.snupkg
+*.vsix
 
 # Module staging output
 module/Drover/bin/
+azure-devops-extension/tasks/DroverSentinelV1/bin/
 
 # IDE & OS
 .vs/

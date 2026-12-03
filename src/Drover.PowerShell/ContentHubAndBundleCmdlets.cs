@@ -8,7 +8,7 @@ namespace Drover.PowerShell;
 
 [Cmdlet(VerbsCommon.Get, "DroverContentHubSolution")]
 [OutputType(typeof(ContentHubPackageInfo))]
-public sealed class GetDroverContentHubSolutionCmdlet : PSCmdlet
+public sealed class GetDroverContentHubSolutionCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0)]
     public string? Filter { get; set; }
@@ -20,8 +20,8 @@ public sealed class GetDroverContentHubSolutionCmdlet : PSCmdlet
     {
         var client = DroverSession.RequireClient();
         var packages = InstalledOnly.IsPresent
-            ? client.ListInstalledContentHubPackagesAsync().GetAwaiter().GetResult()
-            : client.ListContentHubCatalogAsync(Filter).GetAwaiter().GetResult();
+            ? client.ListInstalledContentHubPackagesAsync(CancellationToken).GetAwaiter().GetResult()
+            : client.ListContentHubCatalogAsync(Filter, CancellationToken).GetAwaiter().GetResult();
 
         foreach (var pkg in packages)
         {
@@ -38,7 +38,7 @@ public sealed class GetDroverContentHubSolutionCmdlet : PSCmdlet
 
 [Cmdlet(VerbsLifecycle.Install, "DroverContentHubSolution", SupportsShouldProcess = true)]
 [OutputType(typeof(ItemDeploymentResult))]
-public sealed class InstallDroverContentHubSolutionCmdlet : PSCmdlet
+public sealed class InstallDroverContentHubSolutionCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true, ValueFromPipeline = true, ValueFromPipelineByPropertyName = true)]
     public string[] ContentId { get; set; } = [];
@@ -65,6 +65,7 @@ public sealed class InstallDroverContentHubSolutionCmdlet : PSCmdlet
     {
         foreach (var id in ContentId)
         {
+            CancellationToken.ThrowIfCancellationRequested();
             if (!ShouldProcess(id, "Install Sentinel Content Hub Solution"))
             {
                 WriteObject(new ItemDeploymentResult("ContentHubSolution", id, id, true, "WhatIf"));
@@ -75,7 +76,7 @@ public sealed class InstallDroverContentHubSolutionCmdlet : PSCmdlet
             var sw = Stopwatch.StartNew();
             try
             {
-                client.InstallContentHubSolutionAsync(id, Version).GetAwaiter().GetResult();
+                client.InstallContentHubSolutionAsync(id, Version, CancellationToken).GetAwaiter().GetResult();
                 WriteObject(new ItemDeploymentResult("ContentHubSolution", id, id, true, "Installed", null, sw.Elapsed));
 
                 if (DeployAnalyticRules.IsPresent)
@@ -91,25 +92,43 @@ public sealed class InstallDroverContentHubSolutionCmdlet : PSCmdlet
                         ExcludeTemplates = [.. ExcludeTemplate],
                         SeverityOverride = SeverityOverride
                     };
-                    var rules = hub.ExtractAnalyticRulesFromTemplatesAsync(spec).GetAwaiter().GetResult();
+                    var rules = hub.ExtractAnalyticRulesFromTemplatesAsync(spec, CancellationToken).GetAwaiter().GetResult();
                     foreach (var r in rules)
                     {
-                        client.UpsertAnalyticRuleAsync(r).GetAwaiter().GetResult();
+                        client.UpsertAnalyticRuleAsync(r, CancellationToken).GetAwaiter().GetResult();
                         WriteObject(new ItemDeploymentResult("ContentHubAnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Upserted"));
                     }
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 WriteObject(new ItemDeploymentResult("ContentHubSolution", id, id, false, "Failed", ex.Message, sw.Elapsed));
+                WriteError(new ErrorRecord(ex, "InstallContentHubFailed", ErrorCategory.WriteError, id));
             }
         }
     }
 }
 
+[Cmdlet(VerbsData.Export, "DroverSchema")]
+[OutputType(typeof(string))]
+public sealed class ExportDroverSchemaCmdlet : DroverCmdletBase
+{
+    [Parameter(Position = 0, Mandatory = true)]
+    public string OutputPath { get; set; } = string.Empty;
+
+    protected override void EndProcessing()
+    {
+        var client = DroverSession.RequireClient();
+        var cache = client.ExportWorkspaceSchemaAsync(CancellationToken).GetAwaiter().GetResult();
+        var resolved = GetUnresolvedProviderPathFromPSPath(OutputPath);
+        KustoSchemaValidator.SaveSchemaCache(cache, resolved);
+        WriteObject(resolved);
+    }
+}
+
 [Cmdlet(VerbsDiagnostic.Test, "DroverContent")]
 [OutputType(typeof(ValidationReport))]
-public sealed class TestDroverContentCmdlet : PSCmdlet
+public sealed class TestDroverContentCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Manifest", Mandatory = true)]
     public string ManifestPath { get; set; } = string.Empty;
@@ -117,9 +136,14 @@ public sealed class TestDroverContentCmdlet : PSCmdlet
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)]
     public object[] InputObject { get; set; } = [];
 
+    [Parameter]
+    public string? SchemaPath { get; set; }
+
+    [Parameter]
+    public SwitchParameter TestQuery { get; set; }
+
     private readonly DroverBundle _pipedBundle = new() { Name = "piped-content" };
     private readonly BundleOrchestrator _orchestrator = new();
-    private readonly ContentValidator _validator = new();
 
     protected override void ProcessRecord()
     {
@@ -168,14 +192,22 @@ public sealed class TestDroverContentCmdlet : PSCmdlet
             ? _orchestrator.LoadBundleFromManifest(GetUnresolvedProviderPathFromPSPath(ManifestPath))
             : _pipedBundle;
 
-        var report = _validator.ValidateBundle(bundle);
+        var validator = new ContentValidator();
+        if (!string.IsNullOrWhiteSpace(SchemaPath))
+        {
+            validator.SchemaCache = KustoSchemaValidator.LoadSchemaCache(GetUnresolvedProviderPathFromPSPath(SchemaPath));
+        }
+
+        var report = TestQuery.IsPresent
+            ? validator.ValidateBundleAsync(bundle, DroverSession.RequireClient(), testQueries: true, CancellationToken).GetAwaiter().GetResult()
+            : validator.ValidateBundle(bundle);
         WriteObject(report);
     }
 }
 
 [Cmdlet(VerbsCommon.Get, "DroverPlan")]
 [OutputType(typeof(DeploymentPlan))]
-public sealed class GetDroverPlanCmdlet : PSCmdlet
+public sealed class GetDroverPlanCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)]
     public string ManifestPath { get; set; } = string.Empty;
@@ -183,20 +215,40 @@ public sealed class GetDroverPlanCmdlet : PSCmdlet
     [Parameter]
     public SwitchParameter Offline { get; set; }
 
+    [Parameter]
+    public string? StatePath { get; set; }
+
+    [Parameter]
+    public SwitchParameter Prune { get; set; }
+
+    [Parameter]
+    public string? PlanOut { get; set; }
+
     protected override void EndProcessing()
     {
         var orchestrator = new BundleOrchestrator();
         var resolved = GetUnresolvedProviderPathFromPSPath(ManifestPath);
         var bundle = orchestrator.LoadBundleFromManifest(resolved);
         var client = Offline.IsPresent ? null : DroverSession.Client;
-        var plan = orchestrator.BuildPlanAsync(bundle, client).GetAwaiter().GetResult();
+        var state = string.IsNullOrWhiteSpace(StatePath)
+            ? null
+            : ReconciliationEngine.LoadState(GetUnresolvedProviderPathFromPSPath(StatePath));
+
+        var plan = orchestrator.BuildPlanAsync(bundle, client, state, Prune.IsPresent, CancellationToken).GetAwaiter().GetResult();
+
+        if (!string.IsNullOrWhiteSpace(PlanOut))
+        {
+            var wsKey = client is not null ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null;
+            ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, wsKey, GetUnresolvedProviderPathFromPSPath(PlanOut));
+        }
+
         WriteObject(plan);
     }
 }
 
 [Cmdlet(VerbsData.Import, "DroverBundle", SupportsShouldProcess = true)]
 [OutputType(typeof(DeploymentSummary))]
-public sealed class ImportDroverBundleCmdlet : PSCmdlet
+public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)]
     public string ManifestPath { get; set; } = string.Empty;
@@ -208,11 +260,58 @@ public sealed class ImportDroverBundleCmdlet : PSCmdlet
     [Parameter]
     public SwitchParameter SkipValidation { get; set; }
 
+    [Parameter]
+    public SwitchParameter Force { get; set; }
+
+    [Parameter]
+    public SwitchParameter Prune { get; set; }
+
+    [Parameter]
+    public SwitchParameter ForceTarget { get; set; }
+
+    [Parameter]
+    public string? StatePath { get; set; }
+
+    [Parameter]
+    public string? PlanIn { get; set; }
+
+    [Parameter]
+    public int? MaxChanges { get; set; }
+
+    [Parameter]
+    public SwitchParameter SyncRevocations { get; set; }
+
     protected override void EndProcessing()
     {
         var orchestrator = new BundleOrchestrator();
         var resolved = GetUnresolvedProviderPathFromPSPath(ManifestPath);
+        var manifest = orchestrator.LoadManifest(resolved);
         var bundle = orchestrator.LoadBundleFromManifest(resolved);
+
+        // Session / manifest target mismatch protection (Issue #2)
+        if (!ForceTarget.IsPresent && DroverSession.Target is not null && manifest.Workspace is not null)
+        {
+            var sessionTarget = DroverSession.Target;
+            var wsMismatch =
+                (!string.IsNullOrWhiteSpace(manifest.Workspace.WorkspaceName) &&
+                 !manifest.Workspace.WorkspaceName.Equals(sessionTarget.WorkspaceName, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(manifest.Workspace.SubscriptionId) &&
+                 !manifest.Workspace.SubscriptionId.Equals(sessionTarget.SubscriptionId, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(manifest.Workspace.ResourceGroupName) &&
+                 !manifest.Workspace.ResourceGroupName.Equals(sessionTarget.ResourceGroupName, StringComparison.OrdinalIgnoreCase));
+
+            if (wsMismatch)
+            {
+                ThrowTerminatingError(new ErrorRecord(
+                    new InvalidOperationException(
+                        $"Target mismatch: manifest '{ManifestPath}' targets workspace '{manifest.Workspace.SubscriptionId}/{manifest.Workspace.ResourceGroupName}/{manifest.Workspace.WorkspaceName}', " +
+                        $"but active Drover session is connected to '{sessionTarget.SubscriptionId}/{sessionTarget.ResourceGroupName}/{sessionTarget.WorkspaceName}'. Pass -ForceTarget to override."),
+                    "WorkspaceTargetMismatch",
+                    ErrorCategory.InvalidOperation,
+                    manifest.Workspace));
+                return;
+            }
+        }
 
         if (!SkipValidation.IsPresent)
         {
@@ -234,7 +333,10 @@ public sealed class ImportDroverBundleCmdlet : PSCmdlet
         var isWhatIf = !ShouldProcess(bundle.Name, "Deploy Drover Bundle to Microsoft Sentinel");
         if (isWhatIf)
         {
-            var offlinePlan = orchestrator.BuildPlanAsync(bundle, DroverSession.Client).GetAwaiter().GetResult();
+            var state = string.IsNullOrWhiteSpace(StatePath)
+                ? null
+                : ReconciliationEngine.LoadState(GetUnresolvedProviderPathFromPSPath(StatePath));
+            var offlinePlan = orchestrator.BuildPlanAsync(bundle, DroverSession.Client, state, Prune.IsPresent, CancellationToken).GetAwaiter().GetResult();
             var drySummary = new DeploymentSummary
             {
                 DryRun = true,
@@ -246,7 +348,27 @@ public sealed class ImportDroverBundleCmdlet : PSCmdlet
         }
 
         var client = DroverSession.RequireClient();
-        var summary = orchestrator.DeployBundleAsync(bundle, client, dryRun: false, maxConcurrency: MaxConcurrency)
+        DeploymentPlan? reviewedPlan = null;
+        if (!string.IsNullOrWhiteSpace(PlanIn))
+        {
+            var expectedKey = ReconciliationEngine.BuildWorkspaceKey(client.Target);
+            reviewedPlan = ReconciliationEngine.LoadAndVerifySignedPlan(
+                GetUnresolvedProviderPathFromPSPath(PlanIn), expectedKey).Plan;
+        }
+
+        var deployOpts = new DeployOptions
+        {
+            DryRun = false,
+            MaxConcurrency = MaxConcurrency,
+            Force = Force.IsPresent,
+            Prune = Prune.IsPresent,
+            StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : GetUnresolvedProviderPathFromPSPath(StatePath),
+            ReviewedPlan = reviewedPlan,
+            MaxChanges = MaxChanges,
+            SyncThreatIntelRevocations = SyncRevocations.IsPresent
+        };
+
+        var summary = orchestrator.DeployBundleAsync(bundle, client, deployOpts, CancellationToken)
             .GetAwaiter()
             .GetResult();
         WriteObject(summary);
@@ -255,7 +377,7 @@ public sealed class ImportDroverBundleCmdlet : PSCmdlet
 
 [Cmdlet(VerbsData.Export, "DroverBundle")]
 [OutputType(typeof(string))]
-public sealed class ExportDroverBundleCmdlet : PSCmdlet
+public sealed class ExportDroverBundleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)]
     public string OutputDirectory { get; set; } = string.Empty;
@@ -265,7 +387,7 @@ public sealed class ExportDroverBundleCmdlet : PSCmdlet
         var client = DroverSession.RequireClient();
         var resolved = GetUnresolvedProviderPathFromPSPath(OutputDirectory);
         var manifestPath = new BundleOrchestrator()
-            .ExportWorkspaceBundleAsync(client, resolved)
+            .ExportWorkspaceBundleAsync(client, resolved, CancellationToken)
             .GetAwaiter()
             .GetResult();
         WriteObject(manifestPath);

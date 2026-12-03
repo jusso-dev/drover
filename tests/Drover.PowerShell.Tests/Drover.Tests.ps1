@@ -6,6 +6,10 @@ BeforeAll {
 }
 
 Describe 'Drover PowerShell Module' {
+    AfterEach {
+        Disconnect-DroverSentinel
+    }
+
     It 'Exports all core cmdlets and helper functions' {
         $exported = (Get-Module Drover).ExportedCommands.Keys
         $exported | Should -Contain 'Connect-DroverSentinel'
@@ -16,6 +20,7 @@ Describe 'Drover PowerShell Module' {
         $exported | Should -Contain 'Test-DroverContent'
         $exported | Should -Contain 'Get-DroverPlan'
         $exported | Should -Contain 'Install-DroverContentHubSolution'
+        $exported | Should -Contain 'Export-DroverSchema'
         $exported | Should -Contain 'New-DroverBundleScaffold'
         $exported | Should -Contain 'Export-DroverHtmlReport'
         $exported | Should -Contain 'Export-DroverJUnitReport'
@@ -88,7 +93,7 @@ Describe 'Drover PowerShell Module' {
         }
     }
 
-    It 'Exports JUnit XML, standalone HTML report, and handles Azure DevOps PR comment with -WhatIf' {
+    It 'Exports JUnit XML, redacted HTML report, and handles Azure DevOps PR comment with -WhatIf' {
         $manifest = Join-Path $script:ExamplesDir 'drover.yaml'
         $junitPath = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-junit-" + [guid]::NewGuid().ToString('N') + '.xml')
         $htmlPath = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-report-" + [guid]::NewGuid().ToString('N') + '.html')
@@ -98,10 +103,11 @@ Describe 'Drover PowerShell Module' {
             [xml]$xml = Get-Content $written -Raw
             [int]$xml.testsuites.testsuite.failures | Should -Be 0
 
-            $htmlWritten = Export-DroverHtmlReport -ManifestPath $manifest -OutputPath $htmlPath -Offline
+            $htmlWritten = Export-DroverHtmlReport -ManifestPath $manifest -OutputPath $htmlPath -Offline -RedactThreatIntel
             Test-Path $htmlWritten | Should -BeTrue
             $htmlText = Get-Content $htmlWritten -Raw
             $htmlText | Should -Match 'Hallmark'
+            $htmlText | Should -Match 'TLP Redacted'
             $htmlText | Should -Match 'contoso-sentinel-pack'
 
             $plan = Get-DroverPlan -ManifestPath $manifest -Offline
@@ -112,5 +118,105 @@ Describe 'Drover PowerShell Module' {
             if (Test-Path $junitPath) { Remove-Item -Force $junitPath }
             if (Test-Path $htmlPath) { Remove-Item -Force $htmlPath }
         }
+    }
+}
+
+Describe 'Drover Mock Sentinel Client Harness' {
+    AfterEach {
+        Disconnect-DroverSentinel
+    }
+
+    It 'Performs zero writes under -WhatIf when connected to a mock client' {
+        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-1', 'rg-1', 'ws-1')
+        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+
+        $rule = [Drover.Core.Models.AnalyticRuleDefinition]@{
+            DisplayName = 'WhatIf Rule'
+            Query = 'SecurityEvent | take 1'
+        }
+
+        $res = $rule | Import-DroverAnalyticRule -WhatIf
+        $res.Action | Should -Be 'WhatIf'
+        $fake.WriteCalls.Count | Should -Be 0
+    }
+
+    It 'Streams mixed success/failure ErrorRecords and stops on -ErrorAction Stop' {
+        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-1', 'rg-1', 'ws-1')
+        $fake.FailOnDisplayNames.Add('Bad Rule') | Out-Null
+        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+
+        $r1 = [Drover.Core.Models.AnalyticRuleDefinition]@{ DisplayName = 'Good Rule 1'; Query = 'SecurityEvent | take 1' }
+        $r2 = [Drover.Core.Models.AnalyticRuleDefinition]@{ DisplayName = 'Bad Rule'; Query = 'SecurityEvent | take 1' }
+        $r3 = [Drover.Core.Models.AnalyticRuleDefinition]@{ DisplayName = 'Good Rule 2'; Query = 'SecurityEvent | take 1' }
+
+        # Mixed success/failure with ErrorAction Continue streams ErrorRecord AND continues to r3
+        $errs = $null
+        $results = @($r1, $r2, $r3) | Import-DroverAnalyticRule -ErrorVariable errs -ErrorAction SilentlyContinue
+        $results.Count | Should -Be 3
+        ($results | Where-Object Succeeded).Count | Should -Be 2
+        ($results | Where-Object { -not $_.Succeeded }).Count | Should -Be 1
+        $errs.Count | Should -Be 1
+        $errs[0].FullyQualifiedErrorId | Should -Match 'UpsertAnalyticRuleFailed'
+
+        # With -ErrorAction Stop, execution halts on Bad Rule and never writes Good Rule 2
+        $fake.WriteCalls.Clear()
+        { @($r2, $r3) | Import-DroverAnalyticRule -ErrorAction Stop } | Should -Throw '*Simulated Sentinel API rejection*'
+        $fake.WriteCalls | Should -Not -Contain 'AnalyticRule:Good Rule 2'
+    }
+
+    It 'Emits structured ErrorRecords for malformed pipeline items' {
+        $errs = $null
+        $malformed = [Drover.Core.Models.AnalyticRuleDefinition]@{ DisplayName = ''; Query = 'SecurityEvent | take 1' }
+        $malformed | Import-DroverAnalyticRule -WhatIf -ErrorVariable errs -ErrorAction SilentlyContinue
+        $errs.Count | Should -Be 1
+        $errs[0].FullyQualifiedErrorId | Should -Match 'MalformedAnalyticRule'
+
+        $badObjErrs = $null
+        'not-a-drover-object' | Test-DroverContent -ErrorVariable badObjErrs -ErrorAction SilentlyContinue | Out-Null
+        $badObjErrs.Count | Should -Be 1
+        $badObjErrs[0].FullyQualifiedErrorId | Should -Match 'UnsupportedContentType'
+    }
+
+    It 'Refuses mismatched manifest workspace unless -ForceTarget is specified' {
+        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-connected', 'rg-connected', 'ws-connected')
+        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+
+        $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-mismatch-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+        $manifestPath = Join-Path $tempDir 'drover.yaml'
+        @"
+apiVersion: drover/v1
+name: mismatch-test
+workspace:
+  subscriptionId: sub-other
+  resourceGroupName: rg-other
+  workspaceName: ws-other
+"@ | Set-Content -Path $manifestPath -Encoding utf8NoBOM
+
+        try {
+            { Import-DroverBundle -ManifestPath $manifestPath -WhatIf } | Should -Throw '*Target mismatch*'
+
+            $forced = Import-DroverBundle -ManifestPath $manifestPath -ForceTarget -WhatIf
+            $forced.DryRun | Should -BeTrue
+            $fake.WriteCalls.Count | Should -Be 0
+        }
+        finally {
+            if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+        }
+    }
+
+    It 'Isolates DroverSession per PowerShell Runspace safely under parallel execution' {
+        $manifestPath = $script:ModuleManifest
+        $workspaces = @('ws-alpha', 'ws-beta', 'ws-gamma')
+        $observed = $workspaces | ForEach-Object -ThrottleLimit 3 -Parallel {
+            Import-Module $using:manifestPath -Force
+            Connect-DroverSentinel -SubscriptionId 'sub-par' -ResourceGroupName 'rg-par' -WorkspaceName $_ -AccessToken "tok-$_" | Out-Null
+            Start-Sleep -Milliseconds 30
+            $ctx = Get-DroverContext
+            Disconnect-DroverSentinel
+            $ctx.WorkspaceName
+        }
+
+        ($observed | Sort-Object) | Should -Be @('ws-alpha', 'ws-beta', 'ws-gamma')
     }
 }

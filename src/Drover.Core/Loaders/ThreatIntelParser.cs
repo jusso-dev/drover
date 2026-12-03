@@ -10,6 +10,7 @@ public sealed class ThreatIntelParseOptions
 {
     public string Format { get; set; } = "Auto"; // Auto, Stix, Misp, Csv, Txt
     public string Source { get; set; } = "Drover";
+    public string? FeedName { get; set; }
     public string TlpLevel { get; set; } = "TLP:AMBER";
     public int DefaultConfidence { get; set; } = 75;
     public int DefaultValidDays { get; set; } = 90;
@@ -209,6 +210,19 @@ public sealed partial class ThreatIntelParser
             var pattern = el.TryGetProperty("pattern", out var pProp) ? pProp.GetString() : null;
             if (string.IsNullOrWhiteSpace(pattern)) continue;
 
+            var created = el.TryGetProperty("created", out var crProp) && DateTimeOffset.TryParse(crProp.GetString(), out var cr)
+                ? cr : DateTimeOffset.UtcNow;
+            var modified = el.TryGetProperty("modified", out var modProp) && DateTimeOffset.TryParse(modProp.GetString(), out var mod)
+                ? mod : created;
+
+            var objectMarkings = new List<string>();
+            if (el.TryGetProperty("object_marking_refs", out var omrProp) && omrProp.ValueKind == JsonValueKind.Array)
+            {
+                objectMarkings.AddRange(omrProp.EnumerateArray().Select(x => x.GetString()).Where(x => !string.IsNullOrWhiteSpace(x))!);
+            }
+
+            var resolvedTlp = ResolveTlpFromMarkings(objectMarkings) ?? options.TlpLevel;
+
             var ind = new ThreatIntelIndicator
             {
                 Id = el.TryGetProperty("id", out var idProp) ? idProp.GetString() ?? string.Empty : string.Empty,
@@ -217,11 +231,15 @@ public sealed partial class ThreatIntelParser
                 Name = el.TryGetProperty("name", out var nProp) ? nProp.GetString() ?? pattern : pattern,
                 Description = el.TryGetProperty("description", out var dProp) ? dProp.GetString() ?? string.Empty : string.Empty,
                 Confidence = el.TryGetProperty("confidence", out var cProp) && cProp.TryGetInt32(out var cVal) ? cVal : options.DefaultConfidence,
+                Created = created,
+                Modified = modified,
                 Revoked = el.TryGetProperty("revoked", out var rProp) && rProp.ValueKind == JsonValueKind.True,
                 ValidFrom = el.TryGetProperty("valid_from", out var vfProp) && DateTimeOffset.TryParse(vfProp.GetString(), out var vf) ? vf : DateTimeOffset.UtcNow,
                 ValidUntil = el.TryGetProperty("valid_until", out var vuProp) && DateTimeOffset.TryParse(vuProp.GetString(), out var vu) ? vu : DateTimeOffset.UtcNow.AddDays(options.DefaultValidDays),
                 Source = options.Source,
-                TlpLevel = options.TlpLevel,
+                FeedName = options.FeedName,
+                TlpLevel = resolvedTlp,
+                ObjectMarkingRefs = objectMarkings,
                 RawValue = pattern,
                 IndicatorKind = "stix"
             };
@@ -257,12 +275,28 @@ public sealed partial class ThreatIntelParser
         }
 
         var eventInfo = eventObj.TryGetProperty("info", out var infoProp) ? infoProp.GetString() ?? "MISP Event" : "MISP Event";
-        if (!eventObj.TryGetProperty("Attribute", out var attrs) || attrs.ValueKind != JsonValueKind.Array)
+
+        var allAttributes = new List<JsonElement>();
+        if (eventObj.TryGetProperty("Attribute", out var attrs) && attrs.ValueKind == JsonValueKind.Array)
         {
-            return results;
+            allAttributes.AddRange(attrs.EnumerateArray());
         }
 
-        foreach (var attr in attrs.EnumerateArray())
+        // Also extract MISP Object[].Attribute structures (Issue #7)
+        if (eventObj.TryGetProperty("Object", out var objects) && objects.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var mispObj in objects.EnumerateArray())
+            {
+                if (mispObj.ValueKind == JsonValueKind.Object &&
+                    mispObj.TryGetProperty("Attribute", out var objAttrs) &&
+                    objAttrs.ValueKind == JsonValueKind.Array)
+                {
+                    allAttributes.AddRange(objAttrs.EnumerateArray());
+                }
+            }
+        }
+
+        foreach (var attr in allAttributes)
         {
             var value = attr.TryGetProperty("value", out var vProp) ? vProp.GetString() : null;
             if (string.IsNullOrWhiteSpace(value)) continue;
@@ -301,12 +335,27 @@ public sealed partial class ThreatIntelParser
                 ValidFrom = DateTimeOffset.UtcNow,
                 ValidUntil = DateTimeOffset.UtcNow.AddDays(options.DefaultValidDays),
                 Source = options.Source,
+                FeedName = options.FeedName,
                 TlpLevel = options.TlpLevel,
                 Labels = options.DefaultLabels.Concat(["misp"]).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
             });
         }
 
         return results;
+    }
+
+    private static string? ResolveTlpFromMarkings(List<string> markingRefs)
+    {
+        foreach (var m in markingRefs)
+        {
+            var lower = m.Trim().ToLowerInvariant();
+            if (lower == "marking-definition--e828b379-4e03-4974-9ac4-e53a884c97c8") return "TLP:RED";
+            if (lower == "marking-definition--939a9414-2ddd-4d32-a0cd-375ea402b003") return "TLP:AMBER+STRICT";
+            if (lower == "marking-definition--55d920b0-5e8b-4f79-9ee9-91f868d9b421") return "TLP:AMBER";
+            if (lower == "marking-definition--bab4a63c-aed9-4cf5-a766-dfca5abac2bb") return "TLP:GREEN";
+            if (lower == "marking-definition--94868c89-83c2-464b-929b-a1a8aa3c8487") return "TLP:CLEAR";
+        }
+        return null;
     }
 
     private static string? MapMispType(string? mispType) =>
@@ -364,6 +413,7 @@ public sealed partial class ThreatIntelParser
                 ValidFrom = validFrom,
                 ValidUntil = validUntil,
                 Source = source,
+                FeedName = options.FeedName,
                 TlpLevel = tlp,
                 Labels = labels.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
             });
@@ -406,6 +456,7 @@ public sealed partial class ThreatIntelParser
                 ValidFrom = DateTimeOffset.UtcNow,
                 ValidUntil = DateTimeOffset.UtcNow.AddDays(options.DefaultValidDays),
                 Source = options.Source,
+                FeedName = options.FeedName,
                 TlpLevel = options.TlpLevel,
                 Labels = [.. options.DefaultLabels]
             });

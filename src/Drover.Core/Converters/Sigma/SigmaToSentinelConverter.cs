@@ -1,7 +1,9 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Drover.Core.Client;
+using Drover.Core.Loaders;
 using Drover.Core.Models;
+using Drover.Core.Validation;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
 using YamlDotNet.Serialization;
@@ -20,6 +22,13 @@ public sealed class SigmaConversionOptions
 
 public sealed partial class SigmaToSentinelConverter
 {
+    private static readonly HashSet<string> SupportedModifiers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "contains", "startswith", "endswith", "all", "re", "cidr",
+        "windash", "base64", "base64offset", "exists", "cased",
+        "gt", "gte", "lt", "lte"
+    };
+
     private static readonly Dictionary<string, string> MitreTacticMap = new(StringComparer.OrdinalIgnoreCase)
     {
         ["reconnaissance"] = "Reconnaissance",
@@ -106,6 +115,7 @@ public sealed partial class SigmaToSentinelConverter
             ?? throw new InvalidOperationException($"Sigma rule '{title}' has no detection block.");
 
         var conditionRaw = GetString(detection, "condition") ?? string.Empty;
+        var timeframeRaw = GetString(detection, "timeframe");
         var selectionKql = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var kvp in detection)
@@ -166,6 +176,24 @@ public sealed partial class SigmaToSentinelConverter
             kqlBuilder.AppendLine($"| where AggValue {agg.ComparisonOperator} {agg.Threshold}");
         }
 
+        // Map Sigma detection.timeframe -> Sentinel queryPeriod (clamping to Sentinel's valid PT5M..P14D window and queryFrequency <= queryPeriod)
+        var queryPeriod = options.QueryPeriod;
+        var queryFrequency = options.QueryFrequency;
+        if (!string.IsNullOrWhiteSpace(timeframeRaw))
+        {
+            var mappedPeriod = MapSigmaTimeframeToIso(timeframeRaw, warnings);
+            if (!string.IsNullOrWhiteSpace(mappedPeriod))
+            {
+                queryPeriod = mappedPeriod;
+                if (ContentValidator.TryParseIsoDuration(queryFrequency, out var freqTs) &&
+                    ContentValidator.TryParseIsoDuration(queryPeriod, out var periodTs) &&
+                    freqTs > periodTs)
+                {
+                    queryFrequency = queryPeriod;
+                }
+            }
+        }
+
         var (tactics, techniques, subTechniques) = ParseMitreTags(GetStringList(doc, "tags"));
 
         var displayName = string.IsNullOrWhiteSpace(options.NamePrefix)
@@ -181,15 +209,15 @@ public sealed partial class SigmaToSentinelConverter
             Severity = SentinelPayloadBuilder.NormalizeSeverity(level),
             Enabled = options.Enabled,
             Query = kqlBuilder.ToString().TrimEnd(),
-            QueryFrequency = options.QueryFrequency,
-            QueryPeriod = options.QueryPeriod,
+            QueryFrequency = queryFrequency,
+            QueryPeriod = queryPeriod,
             TriggerOperator = "GreaterThan",
             TriggerThreshold = 0,
             Tactics = tactics,
             Techniques = techniques,
             SubTechniques = subTechniques,
             EntityMappings = compiled.Aggregation is not null
-                ? [] // Aggregated summarize output drops ungrouped columns referenced by default entity mappings
+                ? []
                 : mapping.DefaultEntities
                     .Select(e => new EntityMappingDefinition
                     {
@@ -212,8 +240,50 @@ public sealed partial class SigmaToSentinelConverter
         if (!string.IsNullOrWhiteSpace(id)) rule.Metadata["sigmaId"] = id;
         if (!string.IsNullOrWhiteSpace(author)) rule.Metadata["author"] = author;
         if (!string.IsNullOrWhiteSpace(status)) rule.Metadata["sigmaStatus"] = status;
+        if (!string.IsNullOrWhiteSpace(timeframeRaw)) rule.Metadata["sigmaTimeframe"] = timeframeRaw;
 
         return rule;
+    }
+
+    private static string? MapSigmaTimeframeToIso(string rawTimeframe, List<string> warnings)
+    {
+        var m = SigmaTimeframeRegex().Match(rawTimeframe.Trim());
+        if (!m.Success)
+        {
+            warnings.Add($"Unrecognized Sigma timeframe '{rawTimeframe}'; falling back to default queryPeriod.");
+            return null;
+        }
+
+        var n = int.Parse(m.Groups["n"].Value);
+        var unit = m.Groups["u"].Value.ToLowerInvariant();
+        var ts = unit switch
+        {
+            "s" => TimeSpan.FromSeconds(n),
+            "m" => TimeSpan.FromMinutes(n),
+            "h" => TimeSpan.FromHours(n),
+            "d" => TimeSpan.FromDays(n),
+            _ => TimeSpan.Zero
+        };
+
+        if (ts < TimeSpan.FromMinutes(5))
+        {
+            warnings.Add($"Sigma timeframe '{rawTimeframe}' is shorter than Sentinel's 5-minute minimum; clamped to PT5M.");
+            return "PT5M";
+        }
+        if (ts > TimeSpan.FromDays(14))
+        {
+            warnings.Add($"Sigma timeframe '{rawTimeframe}' exceeds Sentinel's 14-day maximum; clamped to P14D.");
+            return "P14D";
+        }
+
+        return unit switch
+        {
+            "s" => $"PT{(int)Math.Ceiling(ts.TotalMinutes)}M",
+            "m" => $"PT{n}M",
+            "h" => $"PT{n}H",
+            "d" => $"P{n}D",
+            _ => ContentLoaders.NormalizeDuration(rawTimeframe, "PT1H")
+        };
     }
 
     private static string CompileSelectionBlock(
@@ -224,7 +294,6 @@ public sealed partial class SigmaToSentinelConverter
     {
         if (block is null) return "true";
 
-        // List of dictionaries OR list of keyword strings
         if (block is List<object?> list)
         {
             if (list.Count == 0) return "true";
@@ -237,7 +306,6 @@ public sealed partial class SigmaToSentinelConverter
                 }
                 else
                 {
-                    // Keyword search (full-row match)
                     items.Add($"* has {QuoteKql(item?.ToString() ?? string.Empty)}");
                 }
             }
@@ -265,7 +333,19 @@ public sealed partial class SigmaToSentinelConverter
         {
             var parts = kvp.Key.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var rawField = parts[0];
-            var modifiers = parts.Skip(1).Select(m => m.ToLowerInvariant()).ToHashSet();
+            var rawModifiers = parts.Skip(1).Select(m => m.ToLowerInvariant()).ToList();
+
+            // Fail closed on unknown Sigma modifiers (e.g. expand, fieldref, wide) so detection semantics are never silently dropped
+            foreach (var mod in rawModifiers)
+            {
+                if (!SupportedModifiers.Contains(mod))
+                {
+                    throw new InvalidOperationException(
+                        $"Unsupported Sigma modifier '|{mod}' on field '{rawField}'. Supported modifiers: {string.Join(", ", SupportedModifiers.OrderBy(x => x))}.");
+                }
+            }
+
+            var modifiers = rawModifiers.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var column = SanitizeKqlIdentifier(profile.MapField(mapping, rawField));
 
             clauses.Add(CompileFieldPredicate(column, modifiers, kvp.Value, warnings));
@@ -295,32 +375,42 @@ public sealed partial class SigmaToSentinelConverter
         var requireAll = modifiers.Contains("all");
         var cased = modifiers.Contains("cased");
 
-        // Expand windash modifier (-arg -> -arg, /arg)
+        // Expand windash modifier with pySigma semantics: leading dash/slash only + Unicode en/em/horizontal dashes
         var expandedValues = new List<object?>();
         foreach (var v in values)
         {
-            expandedValues.Add(v);
             if (modifiers.Contains("windash") && v is string s)
             {
-                if (s.Contains('-')) expandedValues.Add(s.Replace('-', '/'));
-                if (s.Contains('/')) expandedValues.Add(s.Replace('/', '-'));
+                expandedValues.AddRange(ExpandWindash(s));
+            }
+            else
+            {
+                expandedValues.Add(v);
             }
         }
 
-        // Expand base64 / base64offset modifiers
-        if (modifiers.Contains("base64") || modifiers.Contains("base64offset"))
+        // Expand base64 / base64offset with exact pySigma 3-offset trimmed encoding
+        if (modifiers.Contains("base64offset"))
         {
             var b64List = new List<object?>();
             foreach (var v in expandedValues)
             {
                 var str = v?.ToString() ?? string.Empty;
-                var utf8 = Convert.ToBase64String(Encoding.UTF8.GetBytes(str));
-                var utf16 = Convert.ToBase64String(Encoding.Unicode.GetBytes(str));
-                b64List.Add(utf8);
-                if (!utf16.Equals(utf8, StringComparison.Ordinal))
+                foreach (var variant in EncodeBase64Offsets(str))
                 {
-                    b64List.Add(utf16);
+                    b64List.Add(variant);
                 }
+            }
+            expandedValues = b64List;
+            modifiers.Add("contains");
+        }
+        else if (modifiers.Contains("base64"))
+        {
+            var b64List = new List<object?>();
+            foreach (var v in expandedValues)
+            {
+                var str = v?.ToString() ?? string.Empty;
+                b64List.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(str)));
             }
             expandedValues = b64List;
             modifiers.Add("contains");
@@ -329,7 +419,7 @@ public sealed partial class SigmaToSentinelConverter
         // Fast-path clean KQL `in~` when simple exact string equality list without wildcards/modifiers
         var hasSpecialMod = modifiers.Any(m => m is "contains" or "startswith" or "endswith" or "re" or "cidr" or "gt" or "gte" or "lt" or "lte");
         if (!requireAll && !hasSpecialMod && expandedValues.Count > 1 &&
-            expandedValues.All(v => v is not null && !ContainsWildcard(v.ToString()!)))
+            expandedValues.All(v => v is not null && !ContainsUnescapedWildcard(v.ToString()!)))
         {
             var op = cased ? "in" : "in~";
             if (expandedValues.All(IsNumericValue))
@@ -337,7 +427,7 @@ public sealed partial class SigmaToSentinelConverter
                 return $"{column} in ({string.Join(", ", expandedValues.Select(v => v!.ToString()))})";
             }
 
-            return $"{column} {op} ({string.Join(", ", expandedValues.Select(v => QuoteKql(v!.ToString()!)))})";
+            return $"{column} {op} ({string.Join(", ", expandedValues.Select(v => QuoteKql(UnescapeWildcards(v!.ToString()!))))})";
         }
 
         var predicates = expandedValues
@@ -348,6 +438,70 @@ public sealed partial class SigmaToSentinelConverter
         if (predicates.Count == 1) return predicates[0];
         var joiner = requireAll ? " and " : " or ";
         return "(" + string.Join(joiner, predicates) + ")";
+    }
+
+    /// <summary>
+    /// pySigma windash expansion: replaces leading flag switches (- or / at start of string or after whitespace)
+    /// with -, /, en-dash (–), em-dash (—), and horizontal bar (―), leaving mid-word hyphens untouched.
+    /// </summary>
+    public static List<string> ExpandWindash(string value)
+    {
+        if (!WindashFlagRegex().IsMatch(value))
+        {
+            return [value];
+        }
+
+        string[] switches = ["-", "/", "\u2013", "\u2014", "\u2015"];
+        var variants = new List<string>();
+        foreach (var sw in switches)
+        {
+            var replaced = WindashFlagRegex().Replace(value, m => m.Groups["pre"].Value + sw + m.Groups["flag"].Value);
+            if (!variants.Contains(replaced, StringComparer.Ordinal))
+            {
+                variants.Add(replaced);
+            }
+        }
+        return variants;
+    }
+
+    /// <summary>
+    /// pySigma base64offset algorithm: produces the 3 byte-alignment base64 substrings with partial boundary chars trimmed.
+    /// </summary>
+    public static List<string> EncodeBase64Offsets(string value)
+    {
+        var raw = Encoding.UTF8.GetBytes(value);
+        if (raw.Length == 0) return [string.Empty];
+
+        var results = new List<string>(3);
+        for (var offset = 0; offset < 3; offset++)
+        {
+            var padded = new byte[offset + raw.Length];
+            Array.Copy(raw, 0, padded, offset, raw.Length);
+            var b64 = Convert.ToBase64String(padded);
+
+            var startIdx = offset switch
+            {
+                0 => 0,
+                1 => 2,
+                _ => 3
+            };
+
+            var rem = padded.Length % 3;
+            var trimEnd = rem switch
+            {
+                1 => 3,
+                2 => 2,
+                _ => 0
+            };
+
+            var len = b64.Length - startIdx - trimEnd;
+            if (len > 0)
+            {
+                results.Add(b64.Substring(startIdx, len));
+            }
+        }
+
+        return results.Distinct(StringComparer.Ordinal).ToList();
     }
 
     private static string CompileSingleValue(
@@ -371,7 +525,8 @@ public sealed partial class SigmaToSentinelConverter
 
         if (modifiers.Contains("cidr"))
         {
-            return $"ipv4_is_in_range({column}, {QuoteKql(s)})";
+            var fn = s.Contains(':') ? "ipv6_is_in_range" : "ipv4_is_in_range";
+            return $"{fn}({column}, {QuoteKql(s)})";
         }
 
         if (modifiers.Contains("gt")) return $"{column} > {ParseNumericOperand(s, column)}";
@@ -381,48 +536,105 @@ public sealed partial class SigmaToSentinelConverter
 
         if (modifiers.Contains("contains"))
         {
-            return $"{column} {(cased ? "contains_cs" : "contains")} {QuoteKql(s)}";
+            return $"{column} {(cased ? "contains_cs" : "contains")} {QuoteKql(UnescapeWildcards(s))}";
         }
 
         if (modifiers.Contains("startswith"))
         {
-            return $"{column} {(cased ? "startswith_cs" : "startswith")} {QuoteKql(s)}";
+            return $"{column} {(cased ? "startswith_cs" : "startswith")} {QuoteKql(UnescapeWildcards(s))}";
         }
 
         if (modifiers.Contains("endswith"))
         {
-            return $"{column} {(cased ? "endswith_cs" : "endswith")} {QuoteKql(s)}";
+            return $"{column} {(cased ? "endswith_cs" : "endswith")} {QuoteKql(UnescapeWildcards(s))}";
         }
 
-        // Numeric exact match
         if (IsNumericValue(rawValue))
         {
             return $"{column} == {s}";
         }
 
-        // Wildcard translation
-        if (ContainsWildcard(s))
+        // Wildcard translation respecting escaped \* and \?
+        if (ContainsUnescapedWildcard(s))
         {
             var startsWild = s.StartsWith('*');
-            var endsWild = s.EndsWith('*');
-            var trimmed = s.Trim('*');
+            var endsWild = s.EndsWith('*') && !IsEscapedAt(s, s.Length - 1);
+            var innerStart = startsWild ? 1 : 0;
+            var innerEnd = endsWild ? s.Length - 1 : s.Length;
+            var middle = innerEnd > innerStart ? s[innerStart..innerEnd] : string.Empty;
 
-            if (!ContainsWildcard(trimmed) && !string.IsNullOrEmpty(trimmed))
+            if (!ContainsUnescapedWildcard(middle) && !string.IsNullOrEmpty(middle))
             {
+                var literal = UnescapeWildcards(middle);
                 if (startsWild && endsWild)
-                    return $"{column} {(cased ? "contains_cs" : "contains")} {QuoteKql(trimmed)}";
+                    return $"{column} {(cased ? "contains_cs" : "contains")} {QuoteKql(literal)}";
                 if (startsWild)
-                    return $"{column} {(cased ? "endswith_cs" : "endswith")} {QuoteKql(trimmed)}";
+                    return $"{column} {(cased ? "endswith_cs" : "endswith")} {QuoteKql(literal)}";
                 if (endsWild)
-                    return $"{column} {(cased ? "startswith_cs" : "startswith")} {QuoteKql(trimmed)}";
+                    return $"{column} {(cased ? "startswith_cs" : "startswith")} {QuoteKql(literal)}";
             }
 
-            var regex = "^" + Regex.Escape(s).Replace("\\*", ".*").Replace("\\?", ".") + "$";
-            if (!cased) regex = "(?i)" + regex;
+            var regex = WildcardToRegex(s, cased);
             return $"{column} matches regex {QuoteKql(regex)}";
         }
 
-        return $"{column} {(cased ? "==" : "=~")} {QuoteKql(s)}";
+        return $"{column} {(cased ? "==" : "=~")} {QuoteKql(UnescapeWildcards(s))}";
+    }
+
+    private static bool IsEscapedAt(string s, int index)
+    {
+        var backslashes = 0;
+        for (var i = index - 1; i >= 0 && s[i] == '\\'; i--)
+        {
+            backslashes++;
+        }
+        return backslashes % 2 == 1;
+    }
+
+    public static bool ContainsUnescapedWildcard(string s)
+    {
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (s[i] == '\\' && i + 1 < s.Length && (s[i + 1] == '*' || s[i + 1] == '?'))
+            {
+                i++;
+                continue;
+            }
+            if (s[i] == '*' || s[i] == '?') return true;
+        }
+        return false;
+    }
+
+    public static string UnescapeWildcards(string s) =>
+        s.Replace("\\*", "*").Replace("\\?", "?");
+
+    private static string WildcardToRegex(string s, bool cased)
+    {
+        var sb = new StringBuilder();
+        if (!cased) sb.Append("(?i)");
+        sb.Append('^');
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (s[i] == '\\' && i + 1 < s.Length && (s[i + 1] == '*' || s[i + 1] == '?'))
+            {
+                sb.Append(Regex.Escape(s[i + 1].ToString()));
+                i++;
+            }
+            else if (s[i] == '*')
+            {
+                sb.Append(".*");
+            }
+            else if (s[i] == '?')
+            {
+                sb.Append('.');
+            }
+            else
+            {
+                sb.Append(Regex.Escape(s[i].ToString()));
+            }
+        }
+        sb.Append('$');
+        return sb.ToString();
     }
 
     private static (List<string> Tactics, List<string> Techniques, List<string> SubTechniques) ParseMitreTags(List<string> tags)
@@ -478,8 +690,6 @@ public sealed partial class SigmaToSentinelConverter
         return text.Length <= 5000 ? text : text[..4997] + "...";
     }
 
-    private static bool ContainsWildcard(string s) => s.Contains('*') || s.Contains('?');
-
     private static bool IsNumericValue(object? val) =>
         val is int or long or short or byte or double or float or decimal
         || (val is string s && long.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _));
@@ -506,7 +716,6 @@ public sealed partial class SigmaToSentinelConverter
 
     public static string QuoteKql(string value)
     {
-        // Prefer verbatim single-quoted KQL string when backslashes are present (Windows paths, regexes)
         if (value.Contains('\\'))
         {
             return "@'" + value.Replace("'", "''") + "'";
@@ -532,7 +741,7 @@ public sealed partial class SigmaToSentinelConverter
             Dictionary<object, object?> d => NormalizeDictionary(d),
             List<object> l => l.Select(NormalizeValue).ToList(),
             IList<object?> l => l.Select(NormalizeValue).ToList(),
-            string s when int.TryParse(s, out _) => s, // keep YAML string scalars as string
+            string s when int.TryParse(s, out _) => s,
             _ => val
         };
 
@@ -560,4 +769,10 @@ public sealed partial class SigmaToSentinelConverter
 
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*$")]
     private static partial Regex SafeKqlIdentRegex();
+
+    [GeneratedRegex(@"^(?<n>\d+)(?<u>[smhd])$", RegexOptions.IgnoreCase)]
+    private static partial Regex SigmaTimeframeRegex();
+
+    [GeneratedRegex(@"(?<pre>^|\s)[-/\u2013\u2014\u2015](?<flag>[A-Za-z0-9?])")]
+    private static partial Regex WindashFlagRegex();
 }

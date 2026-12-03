@@ -13,7 +13,7 @@ namespace Drover.PowerShell;
 
 [Cmdlet(VerbsData.ConvertFrom, "SigmaRule")]
 [OutputType(typeof(AnalyticRuleDefinition))]
-public sealed class ConvertFromSigmaRuleCmdlet : PSCmdlet
+public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true, ValueFromPipelineByPropertyName = true)]
     [Alias("FullName")]
@@ -135,7 +135,7 @@ public sealed class ConvertFromSigmaRuleCmdlet : PSCmdlet
 
 [Cmdlet(VerbsData.ConvertFrom, "YaraRule")]
 [OutputType(typeof(AnalyticRuleDefinition), typeof(HuntingQueryDefinition), typeof(YaraConversionResult))]
-public sealed class ConvertFromYaraRuleCmdlet : PSCmdlet
+public sealed class ConvertFromYaraRuleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true, ValueFromPipelineByPropertyName = true)]
     [Alias("FullName")]
@@ -229,7 +229,7 @@ public sealed class ConvertFromYaraRuleCmdlet : PSCmdlet
 
 [Cmdlet(VerbsData.ConvertTo, "DroverThreatIntel")]
 [OutputType(typeof(ThreatIntelIndicator))]
-public sealed class ConvertToDroverThreatIntelCmdlet : PSCmdlet
+public sealed class ConvertToDroverThreatIntelCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true, ValueFromPipelineByPropertyName = true)]
     [Alias("FullName")]

@@ -68,7 +68,9 @@ public sealed class ThreatIntelIndicator
     public List<string> Labels { get; set; } = [];
     public List<string> IndicatorTypes { get; set; } = ["malicious-activity"];
     public string TlpLevel { get; set; } = "TLP:AMBER";
+    public List<string> ObjectMarkingRefs { get; set; } = [];
     public string Source { get; set; } = "Drover";
+    public string? FeedName { get; set; }
     public List<string> ExternalReferences { get; set; } = [];
 
     public string ResolveStixId()
@@ -108,6 +110,7 @@ public sealed class AutomationRuleDefinition
     public DateTimeOffset? ExpirationTimeUtc { get; set; }
     public List<AutomationRuleCondition> Conditions { get; set; } = [];
     public List<AutomationRuleAction> Actions { get; set; } = [];
+    public string? Etag { get; set; }
     public string? SourcePath { get; set; }
 
     public string ResolveRuleId()
@@ -155,6 +158,7 @@ public sealed class WorkbookDefinition
     public string SerializedData { get; set; } = "{}";
     public string Version { get; set; } = "Notebook/1.0";
     public Dictionary<string, string> Tags { get; set; } = [];
+    public string? Etag { get; set; }
     public string? SourcePath { get; set; }
 
     public string ResolveWorkbookId()

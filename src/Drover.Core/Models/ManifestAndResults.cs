@@ -6,6 +6,7 @@ public sealed class DroverManifest
     public string Name { get; set; } = "sentinel-content-bundle";
     public string? Description { get; set; }
     public ManifestWorkspaceConfig? Workspace { get; set; }
+    public List<WorkspaceTargetConfig> Targets { get; set; } = [];
     public ManifestDefaults Defaults { get; set; } = new();
     public List<ContentHubSolutionSpec> ContentHub { get; set; } = [];
     public List<string> AnalyticRules { get; set; } = [];
@@ -17,6 +18,31 @@ public sealed class DroverManifest
     public List<string> AutomationRules { get; set; } = [];
     public List<string> Workbooks { get; set; } = [];
     public List<string> Parsers { get; set; } = [];
+}
+
+public sealed class WorkspaceTargetConfig
+{
+    public string Name { get; set; } = string.Empty;
+    public string SubscriptionId { get; set; } = string.Empty;
+    public string ResourceGroupName { get; set; } = string.Empty;
+    public string WorkspaceName { get; set; } = string.Empty;
+    public string? Location { get; set; }
+    public string? Cloud { get; set; }
+    public string? TenantId { get; set; }
+    public bool Canary { get; set; }
+    public List<string> Tags { get; set; } = [];
+    public WorkspaceOverlayConfig? Overlays { get; set; }
+}
+
+public sealed class WorkspaceOverlayConfig
+{
+    public string? SigmaProfile { get; set; }
+    public bool? EnableRules { get; set; }
+    public string? SeverityOverride { get; set; }
+    public Dictionary<string, string> RuleSeverityOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, bool> RuleEnableOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> WatchlistPathOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> ExcludeRules { get; set; } = [];
 }
 
 public sealed class ManifestWorkspaceConfig
@@ -66,8 +92,18 @@ public sealed class YaraSourceConfig
 
 public sealed class ThreatIntelSourceConfig
 {
+    public string Type { get; set; } = "File"; // File, Taxii
     public string Path { get; set; } = string.Empty;
     public string Format { get; set; } = "Auto"; // Auto, Stix, Csv, Txt, Misp
+    public string? FeedName { get; set; }
+    public string? CollectionUrl { get; set; }
+    public string? UsernameEnv { get; set; }
+    public string? PasswordEnv { get; set; }
+    public string? ApiKeyEnv { get; set; }
+    public string? ApiKeyHeader { get; set; }
+    public DateTimeOffset? AddedAfter { get; set; }
+    public int MaxObjects { get; set; } = 10000;
+    public bool SyncRevocations { get; set; } = false;
     public string? Source { get; set; }
     public string? TlpLevel { get; set; }
     public int? Confidence { get; set; }
@@ -127,6 +163,8 @@ public enum PlanOperation
 {
     Create,
     Update,
+    Replace,
+    Delete,
     Unchanged,
     Upload,
     Skip
@@ -150,8 +188,11 @@ public sealed class DeploymentPlan
 
     public int CreateCount => Items.Count(i => i.Operation == PlanOperation.Create);
     public int UpdateCount => Items.Count(i => i.Operation == PlanOperation.Update);
+    public int ReplaceCount => Items.Count(i => i.Operation == PlanOperation.Replace);
+    public int DeleteCount => Items.Count(i => i.Operation == PlanOperation.Delete);
     public int UploadCount => Items.Count(i => i.Operation == PlanOperation.Upload);
     public int UnchangedCount => Items.Count(i => i.Operation == PlanOperation.Unchanged);
+    public int TotalChangeCount => CreateCount + UpdateCount + ReplaceCount + DeleteCount + UploadCount;
 }
 
 public sealed record ItemDeploymentResult(

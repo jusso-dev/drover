@@ -10,6 +10,7 @@ namespace Drover.Core.Client;
 public interface IAccessTokenProvider
 {
     Task<string> GetAccessTokenAsync(string scope, CancellationToken cancellationToken = default);
+    void InvalidateToken(string scope) { }
 }
 
 public sealed class StaticAccessTokenProvider(string accessToken) : IAccessTokenProvider
@@ -32,16 +33,25 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
 {
     private readonly TokenCredential _credential;
     private readonly Uri _authorityHost;
+    private readonly string? _subscriptionId;
+    private readonly string? _tenantId;
     private readonly AzureDevOpsOidcTokenProvider? _adoOidc;
     private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset ExpiresOn)> _cache = new(StringComparer.OrdinalIgnoreCase);
 
-    public AzureIdentityTokenProvider(TokenCredential? credential = null, Uri? authorityHost = null)
+    public AzureIdentityTokenProvider(
+        TokenCredential? credential = null,
+        Uri? authorityHost = null,
+        string? subscriptionId = null,
+        string? tenantId = null)
     {
         _authorityHost = authorityHost ?? AzureAuthorityHosts.AzurePublicCloud;
+        _subscriptionId = subscriptionId;
+        _tenantId = tenantId;
         _credential = credential ?? new DefaultAzureCredential(new DefaultAzureCredentialOptions
         {
             ExcludeInteractiveBrowserCredential = true,
-            AuthorityHost = _authorityHost
+            AuthorityHost = _authorityHost,
+            TenantId = string.IsNullOrWhiteSpace(tenantId) ? null : tenantId
         });
 
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
@@ -60,6 +70,11 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
         return AzureAuthorityHosts.AzurePublicCloud;
     }
 
+    public void InvalidateToken(string scope)
+    {
+        _cache.TryRemove(scope, out _);
+    }
+
     public async Task<string> GetAccessTokenAsync(string scope, CancellationToken cancellationToken = default)
     {
         if (_cache.TryGetValue(scope, out var cached) && cached.ExpiresOn > DateTimeOffset.UtcNow.AddMinutes(5))
@@ -75,6 +90,19 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
             return oidcAccess.Token;
         }
 
+        // When a specific subscriptionId is targeted and no explicit service principal env vars exist,
+        // prefer subscription-scoped Azure CLI token first so multi-tenant developer accounts hit the right tenant.
+        var hasEnvSp = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AZURE_CLIENT_ID"));
+        if (!hasEnvSp && !string.IsNullOrWhiteSpace(_subscriptionId))
+        {
+            var scopedCli = await TryAzureCliTokenAsync(scope, _subscriptionId, _tenantId, cancellationToken);
+            if (scopedCli.HasValue)
+            {
+                _cache[scope] = scopedCli.Value;
+                return scopedCli.Value.Token;
+            }
+        }
+
         try
         {
             var token = await _credential.GetTokenAsync(new TokenRequestContext([scope]), cancellationToken);
@@ -83,7 +111,7 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
         }
         catch (Exception ex)
         {
-            var cliToken = await TryAzureCliTokenAsync(scope, cancellationToken);
+            var cliToken = await TryAzureCliTokenAsync(scope, _subscriptionId, _tenantId, cancellationToken);
             if (cliToken.HasValue)
             {
                 _cache[scope] = cliToken.Value;
@@ -96,7 +124,11 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
         }
     }
 
-    private static async Task<(string Token, DateTimeOffset ExpiresOn)?> TryAzureCliTokenAsync(string scope, CancellationToken cancellationToken)
+    private static async Task<(string Token, DateTimeOffset ExpiresOn)?> TryAzureCliTokenAsync(
+        string scope,
+        string? subscriptionId,
+        string? tenantId,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -105,12 +137,16 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
                 : scope;
 
             var azExe = OperatingSystem.IsWindows() ? "az.cmd" : "az";
+            var scopeArg = !string.IsNullOrWhiteSpace(tenantId)
+                ? $" --tenant {tenantId}"
+                : (!string.IsNullOrWhiteSpace(subscriptionId) ? $" --subscription {subscriptionId}" : string.Empty);
+
             using var process = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
                     FileName = azExe,
-                    Arguments = $"account get-access-token --resource {resource} --output json",
+                    Arguments = $"account get-access-token --resource {resource}{scopeArg} --output json",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,

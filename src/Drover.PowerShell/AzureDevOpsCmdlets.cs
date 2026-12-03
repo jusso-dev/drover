@@ -9,7 +9,7 @@ namespace Drover.PowerShell;
 
 [Cmdlet(VerbsData.Export, "DroverHtmlReport")]
 [OutputType(typeof(string))]
-public sealed class ExportDroverHtmlReportCmdlet : PSCmdlet
+public sealed class ExportDroverHtmlReportCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Manifest", Mandatory = true)]
     public string ManifestPath { get; set; } = string.Empty;
@@ -30,11 +30,23 @@ public sealed class ExportDroverHtmlReportCmdlet : PSCmdlet
     [Parameter(Position = 1, Mandatory = true)]
     public string OutputPath { get; set; } = string.Empty;
 
+    [Parameter]
+    public SwitchParameter RedactThreatIntel { get; set; }
+
+    [Parameter]
+    public SwitchParameter RedactKql { get; set; }
+
     protected override void EndProcessing()
     {
         var output = GetUnresolvedProviderPathFromPSPath(OutputPath);
         var dir = Path.GetDirectoryName(output);
         if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+
+        var htmlOpts = new HtmlReportOptions
+        {
+            RedactThreatIntel = RedactThreatIntel.IsPresent,
+            RedactKql = RedactKql.IsPresent
+        };
 
         string html;
         if (ParameterSetName == "Deployment" && Deployment is not null)
@@ -50,13 +62,13 @@ public sealed class ExportDroverHtmlReportCmdlet : PSCmdlet
             if (ReportType.Equals("Validation", StringComparison.OrdinalIgnoreCase))
             {
                 var report = new ContentValidator().ValidateBundle(bundle);
-                html = HtmlReportRenderer.RenderValidationReport(bundle, report, ManifestPath);
+                html = HtmlReportRenderer.RenderValidationReport(bundle, report, ManifestPath, htmlOpts);
             }
             else
             {
                 var client = Offline.IsPresent ? null : DroverSession.Client;
-                var plan = orchestrator.BuildPlanAsync(bundle, client).GetAwaiter().GetResult();
-                html = HtmlReportRenderer.RenderPlanReport(bundle, plan, ManifestPath);
+                var plan = orchestrator.BuildPlanAsync(bundle, client, CancellationToken).GetAwaiter().GetResult();
+                html = HtmlReportRenderer.RenderPlanReport(bundle, plan, ManifestPath, htmlOpts);
             }
         }
 
@@ -67,7 +79,7 @@ public sealed class ExportDroverHtmlReportCmdlet : PSCmdlet
 
 [Cmdlet(VerbsData.Export, "DroverJUnitReport")]
 [OutputType(typeof(string))]
-public sealed class ExportDroverJUnitReportCmdlet : PSCmdlet
+public sealed class ExportDroverJUnitReportCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)]
     public string ManifestPath { get; set; } = string.Empty;
@@ -93,7 +105,7 @@ public sealed class ExportDroverJUnitReportCmdlet : PSCmdlet
 }
 
 [Cmdlet(VerbsData.Publish, "DroverAdoSummary")]
-public sealed class PublishDroverAdoSummaryCmdlet : PSCmdlet
+public sealed class PublishDroverAdoSummaryCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Plan", Mandatory = true, ValueFromPipeline = true)]
     public DeploymentPlan? Plan { get; set; }
@@ -136,7 +148,7 @@ public sealed class PublishDroverAdoSummaryCmdlet : PSCmdlet
 
 [Cmdlet(VerbsData.Publish, "DroverAdoPrComment", SupportsShouldProcess = true)]
 [OutputType(typeof(string))]
-public sealed class PublishDroverAdoPrCommentCmdlet : PSCmdlet
+public sealed class PublishDroverAdoPrCommentCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Plan", Mandatory = true, ValueFromPipeline = true)]
     public DeploymentPlan? Plan { get; set; }

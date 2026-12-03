@@ -1,11 +1,13 @@
 using System.Text.RegularExpressions;
 using System.Xml;
+using Drover.Core.Client;
 using Drover.Core.Models;
 
 namespace Drover.Core.Validation;
 
 public sealed partial class ContentValidator
 {
+    public WorkspaceSchemaCache? SchemaCache { get; set; }
     private static readonly HashSet<string> ValidTactics = new(StringComparer.OrdinalIgnoreCase)
     {
         "Reconnaissance", "ResourceDevelopment", "InitialAccess", "Execution",
@@ -98,6 +100,59 @@ public sealed partial class ContentValidator
         return report;
     }
 
+    public async Task<ValidationReport> ValidateBundleAsync(
+        DroverBundle bundle,
+        ISentinelClient? liveClient = null,
+        bool testQueries = false,
+        CancellationToken ct = default)
+    {
+        var report = ValidateBundle(bundle);
+        if (!testQueries || liveClient is null) return report;
+
+        foreach (var rule in bundle.AnalyticRules)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(rule.Query)) continue;
+            if (!rule.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) &&
+                !rule.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var res = await liveClient.TestQueryAsync(rule.Query, TimeSpan.FromHours(1), ct);
+            if (!res.Succeeded)
+            {
+                report.Issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "DR-KQL-009",
+                    "AnalyticRule",
+                    rule.DisplayName,
+                    $"Live Log Analytics --test-query failed: {res.ErrorMessage}",
+                    rule.SourcePath));
+            }
+        }
+
+        foreach (var hunt in bundle.HuntingQueries)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(hunt.Query)) continue;
+
+            var res = await liveClient.TestQueryAsync(hunt.Query, TimeSpan.FromHours(1), ct);
+            if (!res.Succeeded)
+            {
+                report.Issues.Add(new ValidationIssue(
+                    ValidationSeverity.Error,
+                    "DR-KQL-009",
+                    "HuntingQuery",
+                    hunt.DisplayName,
+                    $"Live Log Analytics --test-query failed: {res.ErrorMessage}",
+                    hunt.SourcePath));
+            }
+        }
+
+        return report;
+    }
+
     public ValidationReport ValidateAnalyticRule(AnalyticRuleDefinition rule, ValidationReport? existing = null)
     {
         var report = existing ?? new ValidationReport();
@@ -141,7 +196,7 @@ public sealed partial class ContentValidator
                         $"KQL query length ({rule.Query.Length}) exceeds Sentinel's 10,000-character limit.", rule.SourcePath));
                 }
 
-                LintKql(rule.Query, "AnalyticRule", name, rule.SourcePath, report);
+                KustoSchemaValidator.ValidateKql(rule.Query, "AnalyticRule", name, rule.SourcePath, report, SchemaCache, rule.EntityMappings);
             }
         }
 
@@ -205,6 +260,13 @@ public sealed partial class ContentValidator
             }
         }
 
+        foreach (var mitreError in MitreAttackMatrix.ValidateTacticsAndTechniques(rule.Tactics, rule.Techniques, rule.SubTechniques))
+        {
+            report.Issues.Add(new ValidationIssue(
+                ValidationSeverity.Warning, "DR-AR-019", "AnalyticRule", name,
+                mitreError, rule.SourcePath));
+        }
+
         if (rule.EntityMappings.Count > 10)
         {
             report.Issues.Add(new ValidationIssue(
@@ -265,7 +327,7 @@ public sealed partial class ContentValidator
         }
         else
         {
-            LintKql(hunt.Query, "HuntingQuery", name, hunt.SourcePath, report);
+            KustoSchemaValidator.ValidateKql(hunt.Query, "HuntingQuery", name, hunt.SourcePath, report, SchemaCache);
         }
 
         return report;
@@ -404,7 +466,7 @@ public sealed partial class ContentValidator
         }
         else
         {
-            LintKql(parser.Query, "KqlParser", name, parser.SourcePath, report);
+            KustoSchemaValidator.ValidateKql(parser.Query, "KqlParser", name, parser.SourcePath, report, SchemaCache);
         }
 
         return report;

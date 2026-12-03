@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-and-publish-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install Pester & CycloneDX Tool
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable Pester | Where-Object { $_.Version.Major -ge 5 })) {
+            Install-Module -Name Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser
+          }
+          dotnet tool install --global CycloneDX
+
+      - name: Build, Test & Publish Self-Contained Binaries
+        shell: pwsh
+        run: |
+          ./build.ps1 -Configuration Release -Publish -Runtime win-x64,osx-arm64,linux-x64
+
+      - name: Flatten Release Artifacts & Generate SHA-256 Checksums + CycloneDX SBOM
+        shell: pwsh
+        run: |
+          $relDir = Join-Path (Get-Location) 'release-assets'
+          New-Item -ItemType Directory -Path $relDir -Force | Out-Null
+
+          Copy-Item 'dist/drover-win-x64/drover.exe'     (Join-Path $relDir 'drover-win-x64.exe')
+          Copy-Item 'dist/drover-osx-arm64/drover'       (Join-Path $relDir 'drover-osx-arm64')
+          Copy-Item 'dist/drover-linux-x64/drover'       (Join-Path $relDir 'drover-linux-x64')
+          Copy-Item 'dist/Drover-PowerShell-Module.zip'  (Join-Path $relDir 'Drover-PowerShell-Module.zip')
+
+          # Generate CycloneDX SBOM
+          dotnet CycloneDX Drover.slnx -j -o $relDir -fn drover.cdx.json
+
+          # Generate SHA256SUMS.txt
+          Push-Location $relDir
+          try {
+            $hashes = Get-ChildItem -File | Sort-Object Name | ForEach-Object {
+              $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$h  $($_.Name)"
+            }
+            Set-Content -Path 'SHA256SUMS.txt' -Value $hashes -Encoding utf8NoBOM
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Attest Build Provenance (Sigstore / GitHub Attestations)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/drover-win-x64.exe
+            release-assets/drover-osx-arm64
+            release-assets/drover-linux-x64
+            release-assets/Drover-PowerShell-Module.zip
+            release-assets/drover.cdx.json
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

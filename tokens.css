@@ -12,11 +12,11 @@
   --color-rule: oklch(88.5% 0.010 254);
   --color-rule-2: oklch(78.0% 0.014 254);
 
-  --color-accent: oklch(54.0% 0.210 256);
-  --color-accent-hover: oklch(48.0% 0.215 256);
+  --color-accent: oklch(50.0% 0.210 256);
+  --color-accent-hover: oklch(44.5% 0.215 256);
   --color-accent-soft: oklch(94.5% 0.032 256);
   --color-accent-ink: oklch(98.5% 0.004 250);
-  --color-focus: oklch(54.0% 0.210 256);
+  --color-focus: oklch(50.0% 0.210 256);
 
   --color-graphite: oklch(20.5% 0.018 260);
   --color-graphite-2: oklch(25.0% 0.020 260);

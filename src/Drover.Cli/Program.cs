@@ -30,9 +30,16 @@ public static class Program
 
         if (args[0] is "-v" or "--version" or "version")
         {
-            Console.WriteLine("drover 0.1.0");
+            Console.WriteLine("drover 0.2.0");
             return 0;
         }
+
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        };
 
         try
         {
@@ -40,13 +47,20 @@ public static class Program
             {
                 "init" => RunInit(args[1..]),
                 "convert" => RunConvert(args[1..]),
-                "validate" => RunValidate(args[1..]),
-                "plan" => await RunPlanAsync(args[1..]),
-                "apply" => await RunApplyAsync(args[1..]),
-                "export" => await RunExportAsync(args[1..]),
-                "hub" => await RunHubAsync(args[1..]),
+                "validate" => await RunValidateAsync(args[1..], cts.Token),
+                "plan" => await RunPlanAsync(args[1..], cts.Token),
+                "apply" => await RunApplyAsync(args[1..], cts.Token),
+                "export" => await RunExportAsync(args[1..], cts.Token),
+                "hub" => await RunHubAsync(args[1..], cts.Token),
+                "schema" => await RunSchemaAsync(args[1..], cts.Token),
+                "pr-comment" => await RunPrCommentAsync(args[1..], cts.Token),
                 _ => UnknownCommand(args[0])
             };
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("Operation cancelled.");
+            return 130;
         }
         catch (Exception ex)
         {
@@ -239,21 +253,47 @@ public static class Program
         }
     }
 
-    private static int RunValidate(string[] args)
+    private static async Task<int> RunValidateAsync(string[] args, CancellationToken ct)
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("Usage: drover validate <drover.yaml> [--junit <file>] [--ado]");
+            Console.Error.WriteLine("Usage: drover validate <drover.yaml> [--schema <file.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file>] [--html <file>] [--ado]");
             return 1;
         }
 
-        var opts = ParseOptions(args[1..], allowedFlags: ["ado"], allowedValueOptions: ["junit", "html"]);
+        var opts = ParseOptions(
+            args[1..],
+            allowedFlags: ["ado", "test-query", "redact-ti", "redact-kql"],
+            allowedValueOptions: ["junit", "html", "schema", "subscription", "rg", "workspace", "location", "token"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
         var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
 
         var orchestrator = new BundleOrchestrator();
+        var manifest = orchestrator.LoadManifest(args[0]);
         var bundle = orchestrator.LoadBundleFromManifest(args[0]);
-        var report = new ContentValidator().ValidateBundle(bundle);
+
+        var validator = new ContentValidator();
+        if (opts.TryGetValue("schema", out var schemaPath))
+        {
+            validator.SchemaCache = KustoSchemaValidator.LoadSchemaCache(schemaPath);
+        }
+
+        ValidationReport report;
+        if (opts.ContainsKey("test-query"))
+        {
+            var target = BuildTarget(manifest.Workspace, opts);
+            if (!target.IsConfigured)
+            {
+                Console.Error.WriteLine("--test-query requires --subscription, --rg, and --workspace (or workspace in drover.yaml).");
+                return 1;
+            }
+            using var client = CreateClient(target, opts);
+            report = await validator.ValidateBundleAsync(bundle, client, testQueries: true, ct);
+        }
+        else
+        {
+            report = validator.ValidateBundle(bundle);
+        }
 
         Console.WriteLine($"Validated bundle '{bundle.Name}': {bundle.AnalyticRules.Count} analytic rules, {bundle.HuntingQueries.Count} hunting queries, {bundle.ThreatIntelIndicators.Count} TI indicators, {bundle.Watchlists.Count} watchlists, {bundle.AutomationRules.Count} automation rules, {bundle.Workbooks.Count} workbooks, {bundle.Parsers.Count} parsers.");
 
@@ -272,9 +312,14 @@ public static class Program
 
         if (opts.TryGetValue("html", out var htmlPath))
         {
+            var htmlOpts = new HtmlReportOptions
+            {
+                RedactThreatIntel = ResolveBoolFlag(opts, "redact-ti", defaultValue: adoMode),
+                RedactKql = ResolveBoolFlag(opts, "redact-kql", defaultValue: false)
+            };
             var full = Path.GetFullPath(htmlPath);
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, HtmlReportRenderer.RenderValidationReport(bundle, report, args[0]));
+            File.WriteAllText(full, HtmlReportRenderer.RenderValidationReport(bundle, report, args[0], htmlOpts));
             Console.WriteLine($"Wrote HTML validation report -> {full}");
         }
 
@@ -287,107 +332,241 @@ public static class Program
         return report.IsValid ? 0 : 2;
     }
 
-    private static async Task<int> RunPlanAsync(string[] args)
+    private static async Task<int> RunPlanAsync(string[] args, CancellationToken ct)
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("Usage: drover plan <drover.yaml> [--offline] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment] [--subscription <id> --rg <rg> --workspace <ws>]");
+            Console.Error.WriteLine("Usage: drover plan <drover.yaml> [--offline] [--state <file>] [--prune] [--plan-out <file>] [--targets-file <file>] [--canary <ws>] [--check-rbac] [--redact-ti] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment]");
             return 1;
         }
 
         var manifestPath = args[0];
         var opts = ParseOptions(
             args[1..],
-            allowedFlags: ["offline", "ado", "pr-comment"],
-            allowedValueOptions: ["junit", "html", "summary", "subscription", "rg", "workspace", "location", "token"]);
+            allowedFlags: ["offline", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql"],
+            allowedValueOptions: ["junit", "html", "summary", "state", "plan-out", "targets-file", "canary", "subscription", "rg", "workspace", "location", "token"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
         var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
 
         var orchestrator = new BundleOrchestrator();
         var manifest = orchestrator.LoadManifest(manifestPath);
+        var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
+
+        // Multi-workspace fleet plan mode
+        var fleetTargets = ResolveFleetTargets(manifest, opts);
+        if (fleetTargets.Count > 0 && !opts.ContainsKey("offline"))
+        {
+            var multi = new MultiWorkspaceOrchestrator();
+            var outcomes = await multi.ExecuteFleetAsync(
+                manifest, baseDir, fleetTargets,
+                ws => CreateClient(ws, opts),
+                planOnly: true,
+                deployOptions: new DeployOptions { DryRun = true, Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state") },
+                canaryWorkspace: opts.GetValueOrDefault("canary"),
+                checkRbac: opts.ContainsKey("check-rbac"),
+                ct);
+
+            foreach (var o in outcomes)
+            {
+                Console.WriteLine($"  [{(o.Succeeded ? "OK" : "FAIL")}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} unchanged{(o.ErrorMessage is null ? "" : $" — {o.ErrorMessage}")}");
+            }
+
+            if (opts.TryGetValue("html", out var fleetHtml))
+            {
+                var full = Path.GetFullPath(fleetHtml);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, HtmlReportRenderer.RenderMultiWorkspaceReport(manifest.Name, outcomes, isPlanOnly: true, manifestPath));
+                Console.WriteLine($"Wrote multi-workspace HTML plan report -> {full}");
+            }
+
+            return outcomes.All(o => o.Succeeded) ? 0 : 2;
+        }
+
         var bundle = orchestrator.LoadBundleFromManifest(manifestPath);
+        var state = opts.TryGetValue("state", out var statePath) ? ReconciliationEngine.LoadState(statePath) : null;
 
         ISentinelClient? client = null;
+        SentinelWorkspaceTarget? target = null;
         if (!opts.ContainsKey("offline"))
         {
-            var target = BuildTarget(manifest.Workspace, opts);
+            target = BuildTarget(manifest.Workspace, opts);
             if (target.IsConfigured)
             {
                 client = CreateClient(target, opts);
             }
         }
 
-        var plan = await orchestrator.BuildPlanAsync(bundle, client);
-        Console.WriteLine($"Drover Plan ({(plan.OfflineMode ? "OFFLINE" : plan.WorkspaceName)})");
-        foreach (var item in plan.Items)
+        try
         {
-            var sym = item.Operation switch
+            if (client is not null && opts.ContainsKey("check-rbac"))
             {
-                PlanOperation.Create => "+",
-                PlanOperation.Update => "~",
-                PlanOperation.Upload => "^",
-                PlanOperation.Unchanged => "=",
-                _ => "-"
-            };
-            Console.WriteLine($"  {sym} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
-        }
+                var rbac = await client.CheckRbacPermissionsAsync(ct);
+                foreach (var chk in rbac.Checks)
+                {
+                    Console.WriteLine($"  [RBAC {(chk.Allowed ? "OK" : "DENY")}] {chk.RequiredAction} ({chk.Description})");
+                }
+                if (!rbac.AllAllowed)
+                {
+                    Console.Error.WriteLine("RBAC preflight check failed: missing required Sentinel permissions.");
+                    return 3;
+                }
+            }
 
-        if (opts.TryGetValue("junit", out var junitPath))
-        {
-            var full = Path.GetFullPath(junitPath);
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation));
-            Console.WriteLine($"Wrote JUnit validation report -> {full}");
-        }
+            var plan = await orchestrator.BuildPlanAsync(bundle, client, state, opts.ContainsKey("prune"), ct);
+            Console.WriteLine($"Drover Plan ({(plan.OfflineMode ? "OFFLINE" : plan.WorkspaceName)})");
+            foreach (var item in plan.Items)
+            {
+                var sym = item.Operation switch
+                {
+                    PlanOperation.Create => "+",
+                    PlanOperation.Update => "~",
+                    PlanOperation.Replace => "!",
+                    PlanOperation.Delete => "-",
+                    PlanOperation.Upload => "^",
+                    PlanOperation.Unchanged => "=",
+                    _ => "."
+                };
+                Console.WriteLine($"  {sym} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
+            }
 
-        if (opts.TryGetValue("html", out var htmlPath))
-        {
-            var full = Path.GetFullPath(htmlPath);
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath));
-            Console.WriteLine($"Wrote HTML plan report -> {full}");
-        }
+            if (opts.TryGetValue("plan-out", out var planOutPath))
+            {
+                var wsKey = target is not null && target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(target) : null;
+                ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, wsKey, planOutPath);
+                Console.WriteLine($"Wrote signed plan artifact -> {Path.GetFullPath(planOutPath)}");
+            }
 
-        var summaryPath = opts.GetValueOrDefault("summary");
-        if (adoMode)
-        {
-            AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
-        }
-        else if (!string.IsNullOrWhiteSpace(summaryPath))
-        {
-            var full = Path.GetFullPath(summaryPath);
-            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, AzureDevOpsReporter.RenderPlanMarkdown(plan));
-        }
+            if (opts.TryGetValue("junit", out var junitPath))
+            {
+                var full = Path.GetFullPath(junitPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation));
+                Console.WriteLine($"Wrote JUnit validation report -> {full}");
+            }
 
-        if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
-        {
-            var msg = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan));
-            Console.WriteLine($"Azure DevOps PR: {msg}");
-        }
+            if (opts.TryGetValue("html", out var htmlPath))
+            {
+                var htmlOpts = new HtmlReportOptions
+                {
+                    RedactThreatIntel = ResolveBoolFlag(opts, "redact-ti", defaultValue: adoMode),
+                    RedactKql = ResolveBoolFlag(opts, "redact-kql", defaultValue: false)
+                };
+                var full = Path.GetFullPath(htmlPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, htmlOpts));
+                Console.WriteLine($"Wrote HTML plan report -> {full}");
+            }
 
-        Console.WriteLine($"Summary: +{plan.CreateCount} create, ~{plan.UpdateCount} update, ^{plan.UploadCount} upload, ={plan.UnchangedCount} unchanged | Validation: {plan.Validation.ErrorCount} error(s), {plan.Validation.WarningCount} warning(s)");
-        return plan.Validation.IsValid ? 0 : 2;
+            var summaryPath = opts.GetValueOrDefault("summary");
+            if (adoMode)
+            {
+                AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
+            }
+            else if (!string.IsNullOrWhiteSpace(summaryPath))
+            {
+                var full = Path.GetFullPath(summaryPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, AzureDevOpsReporter.RenderPlanMarkdown(plan));
+            }
+
+            if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
+            {
+                var msg = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan), ct: ct);
+                Console.WriteLine($"Azure DevOps PR: {msg}");
+            }
+
+            Console.WriteLine($"Summary: +{plan.CreateCount} create, ~{plan.UpdateCount} update, !{plan.ReplaceCount} replace, -{plan.DeleteCount} delete, ^{plan.UploadCount} upload, ={plan.UnchangedCount} unchanged | Validation: {plan.Validation.ErrorCount} error(s), {plan.Validation.WarningCount} warning(s)");
+            return plan.Validation.IsValid ? 0 : 2;
+        }
+        finally
+        {
+            if (client is IDisposable d) d.Dispose();
+        }
     }
 
-    private static async Task<int> RunApplyAsync(string[] args)
+    private static async Task<int> RunApplyAsync(string[] args, CancellationToken ct)
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("Usage: drover apply <drover.yaml> [--dry-run] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4] [--subscription <id> --rg <rg> --workspace <ws>]");
+            Console.Error.WriteLine("Usage: drover apply <drover.yaml> [--dry-run] [--force] [--prune] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4]");
             return 1;
         }
 
         var manifestPath = args[0];
         var opts = ParseOptions(
             args[1..],
-            allowedFlags: ["dry-run", "ado", "skip-validation"],
-            allowedValueOptions: ["html", "summary", "concurrency", "subscription", "rg", "workspace", "location", "token"]);
+            allowedFlags: ["dry-run", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations"],
+            allowedValueOptions: ["html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes", "subscription", "rg", "workspace", "location", "token"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
         var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
 
         var orchestrator = new BundleOrchestrator();
         var manifest = orchestrator.LoadManifest(manifestPath);
+        var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
+
+        var concurrency = manifest.Defaults.MaxConcurrency;
+        if (opts.TryGetValue("concurrency", out var rawConc))
+        {
+            if (!int.TryParse(rawConc, out concurrency) || concurrency < 1 || concurrency > 16)
+            {
+                Console.Error.WriteLine($"Invalid --concurrency value '{rawConc}'. Expected an integer between 1 and 16.");
+                return 1;
+            }
+        }
+
+        int? maxChanges = null;
+        if (opts.TryGetValue("max-changes", out var rawMax))
+        {
+            if (!int.TryParse(rawMax, out var mc) || mc < 0)
+            {
+                Console.Error.WriteLine($"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer.");
+                return 1;
+            }
+            maxChanges = mc;
+        }
+
+        var dryRun = opts.ContainsKey("dry-run");
+        var deployOptions = new DeployOptions
+        {
+            DryRun = dryRun,
+            MaxConcurrency = concurrency,
+            Force = opts.ContainsKey("force"),
+            Prune = opts.ContainsKey("prune"),
+            StatePath = opts.GetValueOrDefault("state"),
+            MaxChanges = maxChanges,
+            SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations")
+        };
+
+        // Multi-workspace fleet apply mode
+        var fleetTargets = ResolveFleetTargets(manifest, opts);
+        if (fleetTargets.Count > 0)
+        {
+            var multi = new MultiWorkspaceOrchestrator();
+            var outcomes = await multi.ExecuteFleetAsync(
+                manifest, baseDir, fleetTargets,
+                ws => CreateClient(ws, opts),
+                planOnly: false,
+                deployOptions: deployOptions,
+                canaryWorkspace: opts.GetValueOrDefault("canary"),
+                checkRbac: opts.ContainsKey("check-rbac"),
+                ct);
+
+            foreach (var o in outcomes)
+            {
+                Console.WriteLine($"  [{(o.Succeeded ? "OK" : "FAIL")}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} skipped{(o.ErrorMessage is null ? "" : $" — {o.ErrorMessage}")}");
+            }
+
+            if (opts.TryGetValue("html", out var fleetHtml))
+            {
+                var full = Path.GetFullPath(fleetHtml);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, HtmlReportRenderer.RenderMultiWorkspaceReport(manifest.Name, outcomes, isPlanOnly: false, manifestPath));
+                Console.WriteLine($"Wrote multi-workspace HTML deployment report -> {full}");
+            }
+
+            return outcomes.All(o => o.Succeeded) ? 0 : 1;
+        }
+
         var bundle = orchestrator.LoadBundleFromManifest(manifestPath);
 
         var report = new ContentValidator().ValidateBundle(bundle);
@@ -402,7 +581,6 @@ public static class Program
             return 2;
         }
 
-        var dryRun = opts.ContainsKey("dry-run");
         var target = BuildTarget(manifest.Workspace, opts);
         if (!dryRun && !target.IsConfigured)
         {
@@ -410,18 +588,33 @@ public static class Program
             return 1;
         }
 
-        var concurrency = manifest.Defaults.MaxConcurrency;
-        if (opts.TryGetValue("concurrency", out var rawConc))
+        if (opts.TryGetValue("plan-in", out var planInPath))
         {
-            if (!int.TryParse(rawConc, out concurrency) || concurrency < 1 || concurrency > 16)
-            {
-                Console.Error.WriteLine($"Invalid --concurrency value '{rawConc}'. Expected an integer between 1 and 16.");
-                return 1;
-            }
+            var expectedKey = target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(target) : null;
+            var artifact = ReconciliationEngine.LoadAndVerifySignedPlan(planInPath, expectedKey);
+            deployOptions.ReviewedPlan = artifact.Plan;
+            Console.WriteLine($"Verified signed plan artifact '{planInPath}' (SHA-256: {artifact.PayloadSha256[..12]}...).");
         }
 
         using var client = CreateClient(target, opts);
-        var summary = await orchestrator.DeployBundleAsync(bundle, client, dryRun: dryRun, maxConcurrency: concurrency);
+        if (!dryRun && opts.ContainsKey("check-rbac"))
+        {
+            var rbac = await client.CheckRbacPermissionsAsync(ct);
+            if (!rbac.AllAllowed)
+            {
+                var missing = string.Join(", ", rbac.Checks.Where(c => !c.Allowed).Select(c => c.RequiredAction));
+                Console.Error.WriteLine($"RBAC preflight failed: missing permissions: {missing}");
+                return 3;
+            }
+        }
+
+        if (dryRun && !target.IsConfigured)
+        {
+            // Offline dry-run: don't attempt live ARM GETs when workspace isn't configured
+            deployOptions.Force = true;
+        }
+
+        var summary = await orchestrator.DeployBundleAsync(bundle, client, deployOptions, ct);
 
         foreach (var r in summary.Results)
         {
@@ -453,7 +646,7 @@ public static class Program
         return summary.AllSucceeded ? 0 : 1;
     }
 
-    private static async Task<int> RunExportAsync(string[] args)
+    private static async Task<int> RunExportAsync(string[] args, CancellationToken ct)
     {
         if (args.Length == 0)
         {
@@ -474,12 +667,60 @@ public static class Program
         }
 
         using var client = CreateClient(target, opts);
-        var manifestPath = await new BundleOrchestrator().ExportWorkspaceBundleAsync(client, outDir);
+        var manifestPath = await new BundleOrchestrator().ExportWorkspaceBundleAsync(client, outDir, ct);
         Console.WriteLine($"Exported workspace '{target.WorkspaceName}' -> {manifestPath}");
         return 0;
     }
 
-    private static async Task<int> RunHubAsync(string[] args)
+    private static async Task<int> RunSchemaAsync(string[] args, CancellationToken ct)
+    {
+        if (args.Length < 2 || !args[0].Equals("export", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine("Usage: drover schema export <out-schema.json> --subscription <id> --rg <rg> --workspace <ws>");
+            return 1;
+        }
+
+        var outPath = args[1];
+        var opts = ParseOptions(
+            args[2..],
+            allowedFlags: [],
+            allowedValueOptions: ["subscription", "rg", "workspace", "location", "token"]);
+        var target = BuildTarget(null, opts);
+        if (!target.IsConfigured)
+        {
+            Console.Error.WriteLine("Provide --subscription, --rg, and --workspace.");
+            return 1;
+        }
+
+        using var client = CreateClient(target, opts);
+        var cache = await client.ExportWorkspaceSchemaAsync(ct);
+        KustoSchemaValidator.SaveSchemaCache(cache, outPath);
+        Console.WriteLine($"Exported {cache.Tables.Count} table schema(s) from '{target.WorkspaceName}' -> {Path.GetFullPath(outPath)}");
+        return 0;
+    }
+
+    private static async Task<int> RunPrCommentAsync(string[] args, CancellationToken ct)
+    {
+        if (args.Length == 0)
+        {
+            Console.Error.WriteLine("Usage: drover pr-comment <summary-markdown-file>");
+            return 1;
+        }
+
+        var md = await File.ReadAllTextAsync(args[0], ct);
+        var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
+        if (!adoEnv.CanCommentOnPullRequest)
+        {
+            Console.WriteLine("Skipping PR comment (not in an Azure Pipelines PR context or SYSTEM_ACCESSTOKEN is absent).");
+            return 0;
+        }
+
+        var result = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, md, ct: ct);
+        Console.WriteLine($"Azure DevOps PR: {result}");
+        return 0;
+    }
+
+    private static async Task<int> RunHubAsync(string[] args, CancellationToken ct)
     {
         if (args.Length == 0)
         {
@@ -503,8 +744,8 @@ public static class Program
 
             using var client = CreateClient(target, opts);
             var list = opts.ContainsKey("installed")
-                ? await client.ListInstalledContentHubPackagesAsync()
-                : await client.ListContentHubCatalogAsync(opts.GetValueOrDefault("filter"));
+                ? await client.ListInstalledContentHubPackagesAsync(ct)
+                : await client.ListContentHubCatalogAsync(opts.GetValueOrDefault("filter"), ct);
 
             foreach (var p in list)
             {
@@ -526,7 +767,7 @@ public static class Program
             }
 
             using var client = CreateClient(target, opts);
-            await client.InstallContentHubSolutionAsync(contentId, opts.GetValueOrDefault("version"));
+            await client.InstallContentHubSolutionAsync(contentId, opts.GetValueOrDefault("version"), ct);
             Console.WriteLine($"Installed Content Hub solution '{contentId}'.");
 
             if (opts.ContainsKey("deploy-rules"))
@@ -537,11 +778,11 @@ public static class Program
                     ContentId = contentId,
                     DeployAnalyticRuleTemplates = true,
                     EnableDeployedRules = opts.ContainsKey("enable-rules")
-                });
+                }, ct);
 
                 foreach (var r in rules)
                 {
-                    await client.UpsertAnalyticRuleAsync(r);
+                    await client.UpsertAnalyticRuleAsync(r, ct);
                     Console.WriteLine($"  Upserted analytic rule: {r.DisplayName}");
                 }
             }
@@ -550,6 +791,21 @@ public static class Program
 
         Console.Error.WriteLine("Usage: drover hub <list|install> ...");
         return 1;
+    }
+
+    private static List<WorkspaceTargetConfig> ResolveFleetTargets(DroverManifest manifest, Dictionary<string, string> opts)
+    {
+        if (opts.TryGetValue("targets-file", out var tfPath))
+        {
+            return MultiWorkspaceOrchestrator.LoadTargetsFile(tfPath);
+        }
+        return manifest.Targets ?? [];
+    }
+
+    private static bool ResolveBoolFlag(Dictionary<string, string> opts, string key, bool defaultValue)
+    {
+        if (!opts.TryGetValue(key, out var raw)) return defaultValue;
+        return bool.TryParse(raw, out var b) ? b : true;
     }
 
     private static SentinelWorkspaceTarget BuildTarget(ManifestWorkspaceConfig? cfg, Dictionary<string, string> opts) =>
@@ -575,7 +831,9 @@ public static class Program
         var token = opts.GetValueOrDefault("token") ?? Environment.GetEnvironmentVariable("AZURE_ACCESS_TOKEN");
         IAccessTokenProvider provider = !string.IsNullOrWhiteSpace(token)
             ? new StaticAccessTokenProvider(token)
-            : new AzureIdentityTokenProvider();
+            : new AzureIdentityTokenProvider(
+                authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(target.ManagementEndpoint),
+                subscriptionId: target.SubscriptionId);
         return new SentinelRestClient(target, provider);
     }
 
@@ -617,7 +875,7 @@ public static class Program
                     {
                         if (bool.TryParse(inlineVal, out var b))
                         {
-                            if (b) dict[key] = "true";
+                            dict[key] = b ? "true" : "false";
                             continue;
                         }
                         throw new ArgumentException($"Flag '--{key}' expects true/false or no value, got '{inlineVal}'.");
@@ -677,12 +935,14 @@ public static class Program
               drover convert sigma <path> [--profile SentinelNative|DefenderXDR|ASIM] [--mapping <file>] [--out <dir>] [--format yaml|json]
               drover convert yara  <path> [--mode DefenderXDR|SentinelNative] [--kind AnalyticRule|HuntingQuery] [--extract-ti] [--out <dir>]
               drover convert ti    <path> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--tlp TLP:AMBER] [--out <file>]
-              drover validate <drover.yaml> [--junit <file.xml>] [--html <report.html>] [--ado]
-              drover plan     <drover.yaml> [--offline] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment]
-              drover apply    <drover.yaml> [--dry-run] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4]
+              drover schema export <out.json> --subscription <id> --rg <rg> --workspace <ws>
+              drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado]
+              drover plan     <drover.yaml> [--offline] [--state <file.json>] [--prune] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment]
+              drover apply    <drover.yaml> [--dry-run] [--force] [--prune] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4]
               drover export   <out-dir>     --subscription <id> --rg <rg> --workspace <ws>
               drover hub list [--filter <q>] [--installed] --subscription <id> --rg <rg> --workspace <ws>
               drover hub install <content-id> [--deploy-rules] [--enable-rules] --subscription <id> --rg <rg> --workspace <ws>
+              drover pr-comment <summary.md>
             """);
     }
 }

@@ -1,10 +1,11 @@
 # Reusable Azure Pipelines template: Validate & Plan a Drover Microsoft Sentinel bundle
-# Emits native ##vso logging commands, JUnit validation test results, Pipeline Summary tab, and optional PR comment.
+# Security boundary: PR validation/plan runs WITHOUT SYSTEM_ACCESSTOKEN; PR comment publishing
+# runs in a separate trusted post-validation step that reads only the generated Markdown summary.
 
 parameters:
   - name: vmImage
     type: string
-    default: windows-latest
+    default: ubuntu-latest
   - name: manifestPath
     type: string
     default: drover.yaml
@@ -12,6 +13,9 @@ parameters:
     type: boolean
     default: false
   - name: postPrComment
+    type: boolean
+    default: true
+  - name: redactThreatIntel
     type: boolean
     default: true
 
@@ -38,30 +42,41 @@ jobs:
           }
         displayName: Build Drover (and run unit/Pester tests)
 
+      # Step 1: Untrusted PR content validation & drift plan — NEVER receives SYSTEM_ACCESSTOKEN
       - pwsh: |
           $junit = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-validation.xml'
           $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-plan-summary.md'
           $htmlReport = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-plan-report.html'
+          $redactFlag = if ($env:DROVER_REDACT_TI -eq 'False') { '--redact-ti=false' } else { '--redact-ti=true' }
           $argsList = @(
             'run', '--project', 'src/Drover.Cli/Drover.Cli.csproj', '-c', 'Release', '--no-build', '--',
             'plan', $env:DROVER_MANIFEST_PATH,
             '--offline',
             '--ado',
+            $redactFlag,
             '--junit', $junit,
             '--html', $htmlReport,
             '--summary', $summary
           )
-          if ($env:DROVER_POST_PR_COMMENT -eq 'True' -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID) {
-            $argsList += '--pr-comment'
-          }
           & dotnet @argsList
           exit $LASTEXITCODE
-        displayName: Validate & Plan Sentinel Bundle
+        displayName: Validate & Plan Sentinel Bundle (Isolated)
         name: droverPlan
         env:
-          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
           DROVER_MANIFEST_PATH: ${{ parameters.manifestPath }}
-          DROVER_POST_PR_COMMENT: ${{ parameters.postPrComment }}
+          DROVER_REDACT_TI: ${{ parameters.redactThreatIntel }}
+
+      # Step 2: Trusted PR comment publisher — only reads generated Markdown summary, never evaluates PR content
+      - ${{ if eq(parameters.postPrComment, true) }}:
+        - pwsh: |
+            $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-plan-summary.md'
+            if ((Test-Path $summary) -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID) {
+              & dotnet run --project src/Drover.Cli/Drover.Cli.csproj -c Release --no-build -- pr-comment $summary
+            }
+          displayName: Publish Trusted Azure Repos PR Plan Comment
+          condition: and(always(), eq(variables['Build.Reason'], 'PullRequest'))
+          env:
+            SYSTEM_ACCESSTOKEN: $(System.AccessToken)
 
       - task: PublishPipelineArtifact@1
         displayName: Publish Drover HTML Plan Report

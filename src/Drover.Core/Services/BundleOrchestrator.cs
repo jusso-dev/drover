@@ -10,6 +10,18 @@ using YamlDotNet.Serialization.NamingConventions;
 
 namespace Drover.Core.Services;
 
+public sealed class DeployOptions
+{
+    public bool DryRun { get; set; }
+    public int MaxConcurrency { get; set; } = 4;
+    public bool Force { get; set; }
+    public bool Prune { get; set; }
+    public DeploymentPlan? ReviewedPlan { get; set; }
+    public string? StatePath { get; set; }
+    public int? MaxChanges { get; set; }
+    public bool SyncThreatIntelRevocations { get; set; }
+}
+
 public sealed class BundleOrchestrator
 {
     private readonly SigmaToSentinelConverter _sigmaConverter = new();
@@ -42,7 +54,7 @@ public sealed class BundleOrchestrator
         return LoadBundle(manifest, baseDir);
     }
 
-    public DroverBundle LoadBundle(DroverManifest manifest, string baseDir)
+    public DroverBundle LoadBundle(DroverManifest manifest, string baseDir, WorkspaceOverlayConfig? overlay = null)
     {
         var bundle = new DroverBundle
         {
@@ -73,9 +85,9 @@ public sealed class BundleOrchestrator
 
             var opts = new SigmaConversionOptions
             {
-                Profile = sigmaSrc.Profile ?? manifest.Defaults.SigmaProfile,
+                Profile = overlay?.SigmaProfile ?? sigmaSrc.Profile ?? manifest.Defaults.SigmaProfile,
                 CustomMappingYaml = customMapping,
-                Enabled = sigmaSrc.Enabled ?? manifest.Defaults.EnableImportedRules,
+                Enabled = overlay?.EnableRules ?? sigmaSrc.Enabled ?? manifest.Defaults.EnableImportedRules,
                 QueryFrequency = sigmaSrc.QueryFrequency ?? manifest.Defaults.QueryFrequency,
                 QueryPeriod = sigmaSrc.QueryPeriod ?? manifest.Defaults.QueryPeriod,
                 NamePrefix = sigmaSrc.NamePrefix
@@ -95,7 +107,7 @@ public sealed class BundleOrchestrator
                 TargetMode = yaraSrc.TargetMode ?? manifest.Defaults.YaraTargetMode,
                 OutputKind = yaraSrc.OutputKind,
                 ExtractThreatIntel = yaraSrc.ExtractThreatIntel,
-                Enabled = yaraSrc.Enabled ?? manifest.Defaults.EnableImportedRules,
+                Enabled = overlay?.EnableRules ?? yaraSrc.Enabled ?? manifest.Defaults.EnableImportedRules,
                 QueryFrequency = yaraSrc.QueryFrequency ?? manifest.Defaults.QueryFrequency,
                 QueryPeriod = yaraSrc.QueryPeriod ?? manifest.Defaults.QueryPeriod,
                 NamePrefix = yaraSrc.NamePrefix
@@ -122,9 +134,10 @@ public sealed class BundleOrchestrator
             }
         }
 
-        // 5. Threat Intel Feeds
+        // 5. Threat Intel Feeds (File or TAXII 2.1)
         foreach (var tiSrc in manifest.ThreatIntel)
         {
+            var feedName = tiSrc.FeedName ?? tiSrc.Source ?? tiSrc.CollectionUrl ?? tiSrc.Path;
             var opts = new ThreatIntelParseOptions
             {
                 Format = tiSrc.Format,
@@ -132,19 +145,50 @@ public sealed class BundleOrchestrator
                 TlpLevel = tiSrc.TlpLevel ?? manifest.Defaults.ThreatIntelTlp,
                 DefaultConfidence = tiSrc.Confidence ?? manifest.Defaults.ThreatIntelConfidence,
                 DefaultValidDays = tiSrc.ValidDays ?? manifest.Defaults.ThreatIntelValidDays,
-                DefaultLabels = [.. tiSrc.Labels]
+                DefaultLabels = [.. tiSrc.Labels],
+                FeedName = feedName
             };
 
-            foreach (var file in ResolveFiles(baseDir, tiSrc.Path, ".json", ".csv", ".txt", ".stix", ".ioc"))
+            if (tiSrc.Type.Equals("Taxii", StringComparison.OrdinalIgnoreCase))
             {
-                bundle.ThreatIntelIndicators.AddRange(_tiParser.ParseFile(file, opts));
+                if (string.IsNullOrWhiteSpace(tiSrc.CollectionUrl))
+                {
+                    bundle.LoadWarnings.Add("TAXII 2.1 threatIntel source is missing collectionUrl.");
+                    continue;
+                }
+
+                try
+                {
+                    using var taxii = new TaxiiClient();
+                    var pulled = taxii.PullCollectionAsync(tiSrc, opts).GetAwaiter().GetResult();
+                    bundle.ThreatIntelIndicators.AddRange(pulled);
+                }
+                catch (Exception ex)
+                {
+                    bundle.LoadWarnings.Add($"TAXII 2.1 pull from '{tiSrc.CollectionUrl}' failed: {ex.Message}");
+                }
+            }
+            else
+            {
+                foreach (var file in ResolveFiles(baseDir, tiSrc.Path, ".json", ".csv", ".txt", ".stix", ".ioc"))
+                {
+                    bundle.ThreatIntelIndicators.AddRange(_tiParser.ParseFile(file, opts));
+                }
             }
         }
 
-        // 6. Watchlists
+        // 6. Watchlists (with optional per-tenant CSV override)
         foreach (var wlSrc in manifest.Watchlists)
         {
-            var resolved = Path.IsPathRooted(wlSrc.Path) ? wlSrc.Path : Path.Combine(baseDir, wlSrc.Path);
+            var effectivePath = wlSrc.Path;
+            if (overlay?.WatchlistPathOverrides is not null &&
+                overlay.WatchlistPathOverrides.TryGetValue(wlSrc.Alias, out var overridePath) &&
+                !string.IsNullOrWhiteSpace(overridePath))
+            {
+                effectivePath = overridePath;
+            }
+
+            var resolved = Path.IsPathRooted(effectivePath) ? effectivePath : Path.Combine(baseDir, effectivePath);
             if (!File.Exists(resolved))
             {
                 bundle.LoadWarnings.Add($"Watchlist file not found: {resolved}");
@@ -180,12 +224,59 @@ public sealed class BundleOrchestrator
             }
         }
 
+        // Apply per-workspace rule overlays (exclusions, severity overrides, enable overrides)
+        if (overlay is not null)
+        {
+            ApplyWorkspaceOverlay(bundle, overlay);
+        }
+
         return bundle;
     }
 
-    public async Task<DeploymentPlan> BuildPlanAsync(
+    private static void ApplyWorkspaceOverlay(DroverBundle bundle, WorkspaceOverlayConfig overlay)
+    {
+        if (overlay.ExcludeRules.Count > 0)
+        {
+            bundle.AnalyticRules.RemoveAll(r =>
+                overlay.ExcludeRules.Any(ex =>
+                    r.DisplayName.Contains(ex, StringComparison.OrdinalIgnoreCase) ||
+                    r.ResolveRuleId().Equals(ex, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        foreach (var rule in bundle.AnalyticRules)
+        {
+            if (overlay.EnableRules.HasValue)
+            {
+                rule.Enabled = overlay.EnableRules.Value;
+            }
+            if (!string.IsNullOrWhiteSpace(overlay.SeverityOverride))
+            {
+                rule.Severity = SentinelPayloadBuilder.NormalizeSeverity(overlay.SeverityOverride);
+            }
+            if (overlay.RuleSeverityOverrides.TryGetValue(rule.DisplayName, out var sevOv) ||
+                overlay.RuleSeverityOverrides.TryGetValue(rule.ResolveRuleId(), out sevOv))
+            {
+                rule.Severity = SentinelPayloadBuilder.NormalizeSeverity(sevOv);
+            }
+            if (overlay.RuleEnableOverrides.TryGetValue(rule.DisplayName, out var enOv) ||
+                overlay.RuleEnableOverrides.TryGetValue(rule.ResolveRuleId(), out enOv))
+            {
+                rule.Enabled = enOv;
+            }
+        }
+    }
+
+    public Task<DeploymentPlan> BuildPlanAsync(
         DroverBundle bundle,
         ISentinelClient? client = null,
+        CancellationToken ct = default) =>
+        BuildPlanAsync(bundle, client, state: null, includeOrphans: false, ct);
+
+    public async Task<DeploymentPlan> BuildPlanAsync(
+        DroverBundle bundle,
+        ISentinelClient? client,
+        DroverStateManifest? state,
+        bool includeOrphans,
         CancellationToken ct = default)
     {
         var plan = new DeploymentPlan
@@ -199,8 +290,10 @@ public sealed class BundleOrchestrator
         Dictionary<string, HuntingQueryDefinition> existingHunts = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, KqlParserDefinition> existingParsers = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, AutomationRuleDefinition> existingAuto = new(StringComparer.OrdinalIgnoreCase);
-        HashSet<string> existingWatchlists = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, WatchlistMetadataInfo> existingWatchlists = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, WorkbookDefinition> existingWorkbooks = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, ContentHubPackageInfo> installedPackages = new(StringComparer.OrdinalIgnoreCase);
+        List<PlanItem> templateDriftItems = [];
 
         if (client is not null)
         {
@@ -208,19 +301,43 @@ public sealed class BundleOrchestrator
             var huntsTask = client.ListHuntingQueriesAsync(ct);
             var parsersTask = client.ListParsersAsync(ct);
             var autoTask = client.ListAutomationRulesAsync(ct);
-            var wlTask = client.ListWatchlistAliasesAsync(ct);
+            var wlTask = client.ListWatchlistsAsync(ct);
+            var wbTask = client.ListWorkbooksAsync(ct);
             var pkgTask = client.ListInstalledContentHubPackagesAsync(ct);
 
-            await Task.WhenAll(rulesTask, huntsTask, parsersTask, autoTask, wlTask, pkgTask);
+            await Task.WhenAll(rulesTask, huntsTask, parsersTask, autoTask, wlTask, wbTask, pkgTask);
 
             foreach (var r in rulesTask.Result) existingRules[r.Id] = r;
             foreach (var h in huntsTask.Result) existingHunts[h.Id] = h;
             foreach (var p in parsersTask.Result) existingParsers[p.Id] = p;
             foreach (var a in autoTask.Result) existingAuto[a.Id] = a;
-            foreach (var w in wlTask.Result) existingWatchlists.Add(w);
+            foreach (var w in wlTask.Result) existingWatchlists[w.Alias] = w;
+            foreach (var wb in wbTask.Result) existingWorkbooks[wb.Id] = wb;
             foreach (var pkg in pkgTask.Result) installedPackages[pkg.ContentId] = pkg;
+
+            // Fallback to ListWatchlistAliasesAsync if custom mock only implemented ListWatchlistAliasesAsync
+            if (existingWatchlists.Count == 0)
+            {
+                var aliases = await client.ListWatchlistAliasesAsync(ct);
+                foreach (var al in aliases)
+                {
+                    existingWatchlists[al] = new WatchlistMetadataInfo { Alias = al };
+                }
+            }
+
+            // Detect Content Hub template drift on deployed workspace rules
+            try
+            {
+                var hubService = new ContentHubService(client);
+                templateDriftItems = await hubService.DetectTemplateDriftAsync(rulesTask.Result, ct);
+            }
+            catch
+            {
+                // Ignore if mock client or workspace does not support contentTemplates expansion
+            }
         }
 
+        // Content Hub Solutions
         foreach (var sol in bundle.ContentHubSolutions)
         {
             if (installedPackages.TryGetValue(sol.ContentId, out var inst))
@@ -240,20 +357,18 @@ public sealed class BundleOrchestrator
             }
         }
 
+        plan.Items.AddRange(templateDriftItems);
+
+        // Analytic Rules (canonical field-level diff + Kind replace detection)
         foreach (var rule in bundle.AnalyticRules)
         {
             var id = rule.ResolveRuleId();
             if (existingRules.TryGetValue(id, out var current))
             {
-                var changed = !string.Equals(current.Query.Trim(), rule.Query.Trim(), StringComparison.Ordinal) ||
-                              !string.Equals(current.Severity, rule.Severity, StringComparison.OrdinalIgnoreCase) ||
-                              current.Enabled != rule.Enabled ||
-                              !string.Equals(current.DisplayName, rule.DisplayName, StringComparison.Ordinal);
+                var diff = ReconciliationEngine.DiffAnalyticRule(current, rule);
                 plan.Items.Add(new PlanItem(
                     "AnalyticRule", id, rule.DisplayName,
-                    changed ? PlanOperation.Update : PlanOperation.Unchanged,
-                    changed ? "Rule definition differs from workspace" : "In sync",
-                    rule.SourcePath));
+                    diff.Operation, diff.Reason, rule.SourcePath));
             }
             else
             {
@@ -264,18 +379,16 @@ public sealed class BundleOrchestrator
             }
         }
 
+        // Hunting Queries (canonical diff)
         foreach (var hunt in bundle.HuntingQueries)
         {
             var id = hunt.ResolveSearchId();
             if (existingHunts.TryGetValue(id, out var current))
             {
-                var changed = !string.Equals(current.Query.Trim(), hunt.Query.Trim(), StringComparison.Ordinal) ||
-                              !string.Equals(current.DisplayName, hunt.DisplayName, StringComparison.Ordinal);
+                var diff = ReconciliationEngine.DiffHuntingQuery(current, hunt);
                 plan.Items.Add(new PlanItem(
                     "HuntingQuery", id, hunt.DisplayName,
-                    changed ? PlanOperation.Update : PlanOperation.Unchanged,
-                    changed ? "Query modified" : "In sync",
-                    hunt.SourcePath));
+                    diff.Operation, diff.Reason, hunt.SourcePath));
             }
             else
             {
@@ -286,31 +399,66 @@ public sealed class BundleOrchestrator
             }
         }
 
+        // KQL Parsers (canonical diff)
         foreach (var parser in bundle.Parsers)
         {
             var id = parser.ResolveSearchId();
-            var op = existingParsers.ContainsKey(id) ? PlanOperation.Update : PlanOperation.Create;
-            plan.Items.Add(new PlanItem("KqlParser", id, parser.FunctionAlias, op, "Upsert KQL parser function", parser.SourcePath));
+            if (existingParsers.TryGetValue(id, out var current))
+            {
+                var diff = ReconciliationEngine.DiffParser(current, parser);
+                plan.Items.Add(new PlanItem("KqlParser", id, parser.FunctionAlias, diff.Operation, diff.Reason, parser.SourcePath));
+            }
+            else
+            {
+                plan.Items.Add(new PlanItem("KqlParser", id, parser.FunctionAlias, PlanOperation.Create, "New KQL parser function", parser.SourcePath));
+            }
         }
 
+        // Watchlists (including immutable itemsSearchKey Replace detection)
         foreach (var wl in bundle.Watchlists)
         {
-            var op = existingWatchlists.Contains(wl.Alias) ? PlanOperation.Update : PlanOperation.Create;
-            plan.Items.Add(new PlanItem("Watchlist", wl.Alias, wl.DisplayName, op, $"{wl.Items.Count} item(s)", wl.SourcePath));
+            if (existingWatchlists.TryGetValue(wl.Alias, out var current))
+            {
+                var diff = ReconciliationEngine.DiffWatchlist(current, wl);
+                plan.Items.Add(new PlanItem("Watchlist", wl.Alias, wl.DisplayName, diff.Operation, diff.Reason, wl.SourcePath));
+            }
+            else
+            {
+                plan.Items.Add(new PlanItem("Watchlist", wl.Alias, wl.DisplayName, PlanOperation.Create, $"Create with rawContent CSV ({wl.Items.Count} item(s))", wl.SourcePath));
+            }
         }
 
+        // Automation Rules (canonical diff across conditions/actions/order/enabled)
         foreach (var auto in bundle.AutomationRules)
         {
             var id = auto.ResolveRuleId();
-            var op = existingAuto.ContainsKey(id) ? PlanOperation.Update : PlanOperation.Create;
-            plan.Items.Add(new PlanItem("AutomationRule", id, auto.DisplayName, op, $"Order {auto.Order}", auto.SourcePath));
+            if (existingAuto.TryGetValue(id, out var current))
+            {
+                var diff = ReconciliationEngine.DiffAutomationRule(current, auto);
+                plan.Items.Add(new PlanItem("AutomationRule", id, auto.DisplayName, diff.Operation, diff.Reason, auto.SourcePath));
+            }
+            else
+            {
+                plan.Items.Add(new PlanItem("AutomationRule", id, auto.DisplayName, PlanOperation.Create, $"New automation rule (Order {auto.Order})", auto.SourcePath));
+            }
         }
 
+        // Workbooks (canonical diff against existing workspace workbooks)
         foreach (var wb in bundle.Workbooks)
         {
-            plan.Items.Add(new PlanItem("Workbook", wb.ResolveWorkbookId(), wb.DisplayName, PlanOperation.Create, "Upsert Sentinel workbook", wb.SourcePath));
+            var id = wb.ResolveWorkbookId();
+            if (existingWorkbooks.TryGetValue(id, out var current))
+            {
+                var diff = ReconciliationEngine.DiffWorkbook(current, wb, client!.Target);
+                plan.Items.Add(new PlanItem("Workbook", id, wb.DisplayName, diff.Operation, diff.Reason, wb.SourcePath));
+            }
+            else
+            {
+                plan.Items.Add(new PlanItem("Workbook", id, wb.DisplayName, PlanOperation.Create, "New Sentinel workbook", wb.SourcePath));
+            }
         }
 
+        // Threat Intelligence
         if (bundle.ThreatIntelIndicators.Count > 0)
         {
             var batches = (int)Math.Ceiling(bundle.ThreatIntelIndicators.Count / 100.0);
@@ -322,24 +470,94 @@ public sealed class BundleOrchestrator
                 $"Upload in {batches} batch(es) of up to 100"));
         }
 
+        // Orphan & Rename Detection from State Manifest
+        if (state is not null && state.Resources.Count > 0)
+        {
+            var desiredSet = BuildDesiredKeySet(bundle);
+            var desiredByPath = BuildDesiredSourcePathMap(bundle);
+
+            foreach (var tracked in state.Resources)
+            {
+                var key = $"{tracked.ResourceType}:{tracked.ResourceId}";
+                if (desiredSet.Contains(key)) continue;
+
+                var isRenamed = !string.IsNullOrWhiteSpace(tracked.SourcePath) &&
+                                desiredByPath.ContainsKey($"{tracked.ResourceType}:{tracked.SourcePath}");
+                var reason = isRenamed
+                    ? "Renamed resource (old ID replaced by new ID in bundle)"
+                    : "Orphaned resource (removed from bundle)";
+
+                plan.Items.Add(new PlanItem(
+                    tracked.ResourceType,
+                    tracked.ResourceId,
+                    tracked.DisplayName,
+                    includeOrphans ? PlanOperation.Delete : PlanOperation.Skip,
+                    includeOrphans ? $"{reason} [will prune]" : $"{reason} [pass --prune to remove]",
+                    tracked.SourcePath));
+            }
+        }
+
         return plan;
     }
 
-    public async Task<DeploymentSummary> DeployBundleAsync(
+    public Task<DeploymentSummary> DeployBundleAsync(
         DroverBundle bundle,
         ISentinelClient client,
         bool dryRun = false,
         int maxConcurrency = 4,
+        CancellationToken ct = default) =>
+        DeployBundleAsync(bundle, client, new DeployOptions { DryRun = dryRun, MaxConcurrency = maxConcurrency, Force = true }, ct);
+
+    public async Task<DeploymentSummary> DeployBundleAsync(
+        DroverBundle bundle,
+        ISentinelClient client,
+        DeployOptions options,
         CancellationToken ct = default)
     {
         var summary = new DeploymentSummary
         {
-            DryRun = dryRun,
+            DryRun = options.DryRun,
             StartedAt = DateTimeOffset.UtcNow
         };
 
+        var state = !string.IsNullOrWhiteSpace(options.StatePath)
+            ? ReconciliationEngine.LoadState(options.StatePath)
+            : null;
+
+        // Build or reuse reviewed plan to drive apply (skipping Unchanged unless Force == true)
+        DeploymentPlan? plan = options.ReviewedPlan;
+        if (plan is null && (!options.Force || options.Prune || options.MaxChanges.HasValue))
+        {
+            plan = await BuildPlanAsync(bundle, client, state, options.Prune, ct);
+        }
+
+        if (options.MaxChanges.HasValue && plan is not null)
+        {
+            var plannedChanges = plan.TotalChangeCount;
+            if (plannedChanges > options.MaxChanges.Value)
+            {
+                throw new InvalidOperationException(
+                    $"Blast-radius guardrail triggered: plan contains {plannedChanges} change(s), exceeding --max-changes {options.MaxChanges.Value}. Review the plan or raise --max-changes.");
+            }
+        }
+
+        var opLookup = plan?.Items
+            .GroupBy(i => $"{i.ResourceType}:{i.ResourceId}", StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Operation, StringComparer.OrdinalIgnoreCase);
+
+        bool ShouldSkip(string resourceType, string resourceId, out PlanOperation op)
+        {
+            op = PlanOperation.Update;
+            if (options.Force || opLookup is null) return false;
+            if (opLookup.TryGetValue($"{resourceType}:{resourceId}", out op))
+            {
+                return op == PlanOperation.Unchanged || op == PlanOperation.Skip;
+            }
+            return false;
+        }
+
         var hubService = new ContentHubService(client);
-        using var sem = new SemaphoreSlim(Math.Max(1, maxConcurrency));
+        using var sem = new SemaphoreSlim(Math.Max(1, options.MaxConcurrency));
         var lockObj = new object();
 
         void AddResult(ItemDeploymentResult r)
@@ -347,13 +565,20 @@ public sealed class BundleOrchestrator
             lock (lockObj) summary.Results.Add(r);
         }
 
-        // 1. Content Hub solutions first (sequential so templates are registered before rule deployment)
+        // 1. Content Hub solutions first
         foreach (var sol in bundle.ContentHubSolutions)
         {
+            ct.ThrowIfCancellationRequested();
+            if (ShouldSkip("ContentHubSolution", sol.ContentId, out _))
+            {
+                AddResult(new ItemDeploymentResult("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, "Skipped", "In sync"));
+                continue;
+            }
+
             var sw = Stopwatch.StartNew();
             try
             {
-                if (!dryRun)
+                if (!options.DryRun)
                 {
                     await client.InstallContentHubSolutionAsync(sol.ContentId, sol.Version, ct);
                     if (sol.DeployAnalyticRuleTemplates)
@@ -366,127 +591,384 @@ public sealed class BundleOrchestrator
                         }
                     }
                 }
-                AddResult(new ItemDeploymentResult("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, dryRun ? "WouldInstall" : "Installed", null, sw.Elapsed));
+                AddResult(new ItemDeploymentResult("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, options.DryRun ? "WouldInstall" : "Installed", null, sw.Elapsed));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 AddResult(new ItemDeploymentResult("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, false, "Failed", ex.Message, sw.Elapsed));
             }
         }
 
-        // 2. Parsers before rules/hunts (rules may reference parser aliases)
-        await RunParallelAsync(bundle.Parsers, sem, async parser =>
+        // 2. Parsers
+        await RunParallelAsync(bundle.Parsers, sem, async (parser, token) =>
         {
-            var sw = Stopwatch.StartNew();
-            try
+            var id = parser.ResolveSearchId();
+            if (ShouldSkip("KqlParser", id, out _))
             {
-                if (!dryRun) await client.UpsertParserAsync(parser, ct);
-                AddResult(new ItemDeploymentResult("KqlParser", parser.ResolveSearchId(), parser.FunctionAlias, true, dryRun ? "WouldUpsert" : "Upserted", null, sw.Elapsed));
+                AddResult(new ItemDeploymentResult("KqlParser", id, parser.FunctionAlias, true, "Skipped", "In sync"));
+                return;
             }
-            catch (Exception ex)
-            {
-                AddResult(new ItemDeploymentResult("KqlParser", parser.ResolveSearchId(), parser.FunctionAlias, false, "Failed", ex.Message, sw.Elapsed));
-            }
-        });
 
-        // 3. Watchlists before analytic rules (rules may call _GetWatchlist)
-        await RunParallelAsync(bundle.Watchlists, sem, async wl =>
-        {
             var sw = Stopwatch.StartNew();
             try
             {
-                if (!dryRun) await client.UpsertWatchlistAsync(wl, ct);
-                AddResult(new ItemDeploymentResult("Watchlist", wl.Alias, wl.DisplayName, true, dryRun ? "WouldUpsert" : $"Upserted ({wl.Items.Count} items)", null, sw.Elapsed));
+                if (!options.DryRun) await client.UpsertParserAsync(parser, token);
+                AddResult(new ItemDeploymentResult("KqlParser", id, parser.FunctionAlias, true, options.DryRun ? "WouldUpsert" : "Upserted", null, sw.Elapsed));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AddResult(new ItemDeploymentResult("KqlParser", id, parser.FunctionAlias, false, "Failed", ex.Message, sw.Elapsed));
+            }
+        }, ct);
+
+        // 3. Watchlists
+        await RunParallelAsync(bundle.Watchlists, sem, async (wl, token) =>
+        {
+            if (ShouldSkip("Watchlist", wl.Alias, out var op))
+            {
+                AddResult(new ItemDeploymentResult("Watchlist", wl.Alias, wl.DisplayName, true, "Skipped", "In sync"));
+                return;
+            }
+
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                if (!options.DryRun)
+                {
+                    if (op == PlanOperation.Replace)
+                    {
+                        await client.DeleteWatchlistAsync(wl.Alias, token);
+                    }
+                    await client.UpsertWatchlistAsync(wl, token);
+                }
+                var action = options.DryRun
+                    ? (op == PlanOperation.Replace ? "WouldReplace" : "WouldUpsert")
+                    : (op == PlanOperation.Replace ? $"Replaced ({wl.Items.Count} items)" : $"Upserted ({wl.Items.Count} items)");
+                AddResult(new ItemDeploymentResult("Watchlist", wl.Alias, wl.DisplayName, true, action, null, sw.Elapsed));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 AddResult(new ItemDeploymentResult("Watchlist", wl.Alias, wl.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
             }
-        });
+        }, ct);
 
         // 4. Analytic Rules
-        await RunParallelAsync(bundle.AnalyticRules, sem, async rule =>
+        await RunParallelAsync(bundle.AnalyticRules, sem, async (rule, token) =>
         {
+            var id = rule.ResolveRuleId();
+            if (ShouldSkip("AnalyticRule", id, out var op))
+            {
+                AddResult(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", "In sync"));
+                return;
+            }
+
             var sw = Stopwatch.StartNew();
             try
             {
-                if (!dryRun) await client.UpsertAnalyticRuleAsync(rule, ct);
-                AddResult(new ItemDeploymentResult("AnalyticRule", rule.ResolveRuleId(), rule.DisplayName, true, dryRun ? "WouldUpsert" : "Upserted", null, sw.Elapsed));
+                if (!options.DryRun)
+                {
+                    if (op == PlanOperation.Replace)
+                    {
+                        await client.DeleteAnalyticRuleAsync(id, token);
+                    }
+                    await client.UpsertAnalyticRuleAsync(rule, token);
+                }
+                var action = options.DryRun
+                    ? (op == PlanOperation.Replace ? "WouldReplace" : "WouldUpsert")
+                    : (op == PlanOperation.Replace ? "Replaced" : "Upserted");
+                AddResult(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, action, null, sw.Elapsed));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                AddResult(new ItemDeploymentResult("AnalyticRule", rule.ResolveRuleId(), rule.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
+                AddResult(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
             }
-        });
+        }, ct);
 
         // 5. Hunting Queries
-        await RunParallelAsync(bundle.HuntingQueries, sem, async hunt =>
+        await RunParallelAsync(bundle.HuntingQueries, sem, async (hunt, token) =>
         {
+            var id = hunt.ResolveSearchId();
+            if (ShouldSkip("HuntingQuery", id, out _))
+            {
+                AddResult(new ItemDeploymentResult("HuntingQuery", id, hunt.DisplayName, true, "Skipped", "In sync"));
+                return;
+            }
+
             var sw = Stopwatch.StartNew();
             try
             {
-                if (!dryRun) await client.UpsertHuntingQueryAsync(hunt, ct);
-                AddResult(new ItemDeploymentResult("HuntingQuery", hunt.ResolveSearchId(), hunt.DisplayName, true, dryRun ? "WouldUpsert" : "Upserted", null, sw.Elapsed));
+                if (!options.DryRun) await client.UpsertHuntingQueryAsync(hunt, token);
+                AddResult(new ItemDeploymentResult("HuntingQuery", id, hunt.DisplayName, true, options.DryRun ? "WouldUpsert" : "Upserted", null, sw.Elapsed));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                AddResult(new ItemDeploymentResult("HuntingQuery", hunt.ResolveSearchId(), hunt.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
+                AddResult(new ItemDeploymentResult("HuntingQuery", id, hunt.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
             }
-        });
+        }, ct);
 
         // 6. Automation Rules
-        await RunParallelAsync(bundle.AutomationRules, sem, async auto =>
+        await RunParallelAsync(bundle.AutomationRules, sem, async (auto, token) =>
         {
+            var id = auto.ResolveRuleId();
+            if (ShouldSkip("AutomationRule", id, out _))
+            {
+                AddResult(new ItemDeploymentResult("AutomationRule", id, auto.DisplayName, true, "Skipped", "In sync"));
+                return;
+            }
+
             var sw = Stopwatch.StartNew();
             try
             {
-                if (!dryRun) await client.UpsertAutomationRuleAsync(auto, ct);
-                AddResult(new ItemDeploymentResult("AutomationRule", auto.ResolveRuleId(), auto.DisplayName, true, dryRun ? "WouldUpsert" : "Upserted", null, sw.Elapsed));
+                if (!options.DryRun) await client.UpsertAutomationRuleAsync(auto, token);
+                AddResult(new ItemDeploymentResult("AutomationRule", id, auto.DisplayName, true, options.DryRun ? "WouldUpsert" : "Upserted", null, sw.Elapsed));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                AddResult(new ItemDeploymentResult("AutomationRule", auto.ResolveRuleId(), auto.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
+                AddResult(new ItemDeploymentResult("AutomationRule", id, auto.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
             }
-        });
+        }, ct);
 
         // 7. Workbooks
-        await RunParallelAsync(bundle.Workbooks, sem, async wb =>
+        await RunParallelAsync(bundle.Workbooks, sem, async (wb, token) =>
         {
-            var sw = Stopwatch.StartNew();
-            try
+            var id = wb.ResolveWorkbookId();
+            if (ShouldSkip("Workbook", id, out _))
             {
-                if (!dryRun) await client.UpsertWorkbookAsync(wb, ct);
-                AddResult(new ItemDeploymentResult("Workbook", wb.ResolveWorkbookId(), wb.DisplayName, true, dryRun ? "WouldUpsert" : "Upserted", null, sw.Elapsed));
+                AddResult(new ItemDeploymentResult("Workbook", id, wb.DisplayName, true, "Skipped", "In sync"));
+                return;
             }
-            catch (Exception ex)
-            {
-                AddResult(new ItemDeploymentResult("Workbook", wb.ResolveWorkbookId(), wb.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
-            }
-        });
 
-        // 8. Threat Intelligence (batched by client)
-        if (bundle.ThreatIntelIndicators.Count > 0)
-        {
             var sw = Stopwatch.StartNew();
             try
             {
-                var count = dryRun
-                    ? bundle.ThreatIntelIndicators.Count
-                    : await client.UploadThreatIntelIndicatorsAsync(bundle.ThreatIntelIndicators, null, ct);
+                if (!options.DryRun) await client.UpsertWorkbookAsync(wb, token);
+                AddResult(new ItemDeploymentResult("Workbook", id, wb.DisplayName, true, options.DryRun ? "WouldUpsert" : "Upserted", null, sw.Elapsed));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AddResult(new ItemDeploymentResult("Workbook", id, wb.DisplayName, false, "Failed", ex.Message, sw.Elapsed));
+            }
+        }, ct);
+
+        // 8. Threat Intelligence (with feed-diff revocation sync + resumable batch checkpoints)
+        var allTiIndicators = new List<ThreatIntelIndicator>(bundle.ThreatIntelIndicators);
+        if (options.SyncThreatIntelRevocations && state is not null)
+        {
+            var revocations = BuildFeedRevocations(bundle.ThreatIntelIndicators, state);
+            allTiIndicators.AddRange(revocations);
+        }
+
+        if (allTiIndicators.Count > 0)
+        {
+            var sw = Stopwatch.StartNew();
+            var feedKey = $"bundle:{bundle.Name}:ti";
+            var startBatch = 0;
+            if (state is not null &&
+                state.UploadCheckpoints.TryGetValue(feedKey, out var cp) &&
+                cp.TotalCount == allTiIndicators.Count &&
+                cp.LastCompletedBatchIndex >= 0)
+            {
+                startBatch = cp.LastCompletedBatchIndex + 1;
+            }
+
+            try
+            {
+                int count;
+                if (options.DryRun)
+                {
+                    count = allTiIndicators.Count;
+                }
+                else if (client is SentinelRestClient restClient && state is not null && !string.IsNullOrWhiteSpace(options.StatePath))
+                {
+                    count = await restClient.UploadThreatIntelIndicatorsWithCheckpointAsync(
+                        allTiIndicators,
+                        null,
+                        startBatch,
+                        (batchIdx, uploadedSoFar) =>
+                        {
+                            state.UploadCheckpoints[feedKey] = new ThreatIntelUploadCheckpoint
+                            {
+                                FeedKey = feedKey,
+                                LastCompletedBatchIndex = batchIdx,
+                                UploadedCount = uploadedSoFar,
+                                TotalCount = allTiIndicators.Count,
+                                UpdatedAt = DateTimeOffset.UtcNow
+                            };
+                            ReconciliationEngine.SaveState(options.StatePath!, state);
+                        },
+                        ct);
+                    state.UploadCheckpoints.Remove(feedKey);
+                }
+                else
+                {
+                    count = await client.UploadThreatIntelIndicatorsAsync(allTiIndicators, null, ct);
+                }
+
                 AddResult(new ItemDeploymentResult(
                     "ThreatIntel", "stix-upload", $"{count} indicator(s)", true,
-                    dryRun ? "WouldUpload" : "Uploaded", null, sw.Elapsed));
+                    options.DryRun ? "WouldUpload" : "Uploaded", null, sw.Elapsed));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 AddResult(new ItemDeploymentResult(
-                    "ThreatIntel", "stix-upload", $"{bundle.ThreatIntelIndicators.Count} indicator(s)", false,
+                    "ThreatIntel", "stix-upload", $"{allTiIndicators.Count} indicator(s)", false,
                     "Failed", ex.Message, sw.Elapsed));
             }
         }
 
+        // 9. Opt-in Prune of orphaned / renamed resources
+        if (options.Prune && plan is not null)
+        {
+            var toDelete = plan.Items.Where(i => i.Operation == PlanOperation.Delete).ToList();
+            foreach (var item in toDelete)
+            {
+                ct.ThrowIfCancellationRequested();
+                var sw = Stopwatch.StartNew();
+                try
+                {
+                    if (!options.DryRun)
+                    {
+                        await DeleteResourceAsync(client, item.ResourceType, item.ResourceId, ct);
+                    }
+                    AddResult(new ItemDeploymentResult(item.ResourceType, item.ResourceId, item.DisplayName, true, options.DryRun ? "WouldDelete" : "Deleted", item.Reason, sw.Elapsed));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    AddResult(new ItemDeploymentResult(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", ex.Message, sw.Elapsed));
+                }
+            }
+        }
+
+        // Persist updated state manifest on live apply
+        if (!options.DryRun && !string.IsNullOrWhiteSpace(options.StatePath))
+        {
+            var updatedState = BuildUpdatedState(bundle, client.Target, state);
+            ReconciliationEngine.SaveState(options.StatePath, updatedState);
+        }
+
         summary.CompletedAt = DateTimeOffset.UtcNow;
         return summary;
+    }
+
+    public static List<ThreatIntelIndicator> BuildFeedRevocations(
+        List<ThreatIntelIndicator> currentIndicators,
+        DroverStateManifest state)
+    {
+        var revocations = new List<ThreatIntelIndicator>();
+        var currentByFeed = currentIndicators
+            .Where(i => !string.IsNullOrWhiteSpace(i.FeedName) && !i.Revoked)
+            .GroupBy(i => i.FeedName!, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in currentByFeed)
+        {
+            var feedName = group.Key;
+            var currentPatterns = group.Select(i => i.Pattern).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (state.ThreatIntelFeeds.TryGetValue(feedName, out var previousPatterns))
+            {
+                foreach (var removedPattern in previousPatterns)
+                {
+                    if (!currentPatterns.Contains(removedPattern))
+                    {
+                        revocations.Add(new ThreatIntelIndicator
+                        {
+                            Pattern = removedPattern,
+                            RawValue = removedPattern,
+                            Name = $"[Revoked] {removedPattern}",
+                            Description = $"Automatically revoked by Drover after removal from managed feed '{feedName}'.",
+                            Revoked = true,
+                            Confidence = 0,
+                            Source = feedName,
+                            FeedName = feedName,
+                            IndicatorKind = "revocation",
+                            ValidFrom = DateTimeOffset.UtcNow,
+                            ValidUntil = DateTimeOffset.UtcNow.AddDays(1)
+                        });
+                    }
+                }
+            }
+        }
+
+        return revocations;
+    }
+
+    private static async Task DeleteResourceAsync(ISentinelClient client, string resourceType, string resourceId, CancellationToken ct)
+    {
+        switch (resourceType)
+        {
+            case "AnalyticRule":
+                await client.DeleteAnalyticRuleAsync(resourceId, ct);
+                break;
+            case "HuntingQuery":
+            case "KqlParser":
+                await client.DeleteSavedSearchAsync(resourceId, ct);
+                break;
+            case "Watchlist":
+                await client.DeleteWatchlistAsync(resourceId, ct);
+                break;
+            case "AutomationRule":
+                await client.DeleteAutomationRuleAsync(resourceId, ct);
+                break;
+            case "Workbook":
+                await client.DeleteWorkbookAsync(resourceId, ct);
+                break;
+        }
+    }
+
+    private static DroverStateManifest BuildUpdatedState(DroverBundle bundle, SentinelWorkspaceTarget target, DroverStateManifest? previous)
+    {
+        var state = previous ?? new DroverStateManifest();
+        state.WorkspaceKey = ReconciliationEngine.BuildWorkspaceKey(target);
+        state.UpdatedAt = DateTimeOffset.UtcNow;
+        state.Resources.Clear();
+
+        foreach (var r in bundle.AnalyticRules)
+            state.Resources.Add(new TrackedResourceEntry { ResourceType = "AnalyticRule", ResourceId = r.ResolveRuleId(), DisplayName = r.DisplayName, SourcePath = r.SourcePath });
+        foreach (var h in bundle.HuntingQueries)
+            state.Resources.Add(new TrackedResourceEntry { ResourceType = "HuntingQuery", ResourceId = h.ResolveSearchId(), DisplayName = h.DisplayName, SourcePath = h.SourcePath });
+        foreach (var p in bundle.Parsers)
+            state.Resources.Add(new TrackedResourceEntry { ResourceType = "KqlParser", ResourceId = p.ResolveSearchId(), DisplayName = p.FunctionAlias, SourcePath = p.SourcePath });
+        foreach (var w in bundle.Watchlists)
+            state.Resources.Add(new TrackedResourceEntry { ResourceType = "Watchlist", ResourceId = w.Alias, DisplayName = w.DisplayName, SourcePath = w.SourcePath });
+        foreach (var a in bundle.AutomationRules)
+            state.Resources.Add(new TrackedResourceEntry { ResourceType = "AutomationRule", ResourceId = a.ResolveRuleId(), DisplayName = a.DisplayName, SourcePath = a.SourcePath });
+        foreach (var wb in bundle.Workbooks)
+            state.Resources.Add(new TrackedResourceEntry { ResourceType = "Workbook", ResourceId = wb.ResolveWorkbookId(), DisplayName = wb.DisplayName, SourcePath = wb.SourcePath });
+
+        foreach (var feedGroup in bundle.ThreatIntelIndicators
+                     .Where(i => !string.IsNullOrWhiteSpace(i.FeedName) && !i.Revoked)
+                     .GroupBy(i => i.FeedName!, StringComparer.OrdinalIgnoreCase))
+        {
+            state.ThreatIntelFeeds[feedGroup.Key] = feedGroup
+                .Select(i => i.Pattern)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        return state;
+    }
+
+    private static HashSet<string> BuildDesiredKeySet(DroverBundle bundle)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in bundle.AnalyticRules) set.Add($"AnalyticRule:{r.ResolveRuleId()}");
+        foreach (var h in bundle.HuntingQueries) set.Add($"HuntingQuery:{h.ResolveSearchId()}");
+        foreach (var p in bundle.Parsers) set.Add($"KqlParser:{p.ResolveSearchId()}");
+        foreach (var w in bundle.Watchlists) set.Add($"Watchlist:{w.Alias}");
+        foreach (var a in bundle.AutomationRules) set.Add($"AutomationRule:{a.ResolveRuleId()}");
+        foreach (var wb in bundle.Workbooks) set.Add($"Workbook:{wb.ResolveWorkbookId()}");
+        return set;
+    }
+
+    private static Dictionary<string, string> BuildDesiredSourcePathMap(DroverBundle bundle)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in bundle.AnalyticRules) if (!string.IsNullOrWhiteSpace(r.SourcePath)) map[$"AnalyticRule:{r.SourcePath}"] = r.ResolveRuleId();
+        foreach (var h in bundle.HuntingQueries) if (!string.IsNullOrWhiteSpace(h.SourcePath)) map[$"HuntingQuery:{h.SourcePath}"] = h.ResolveSearchId();
+        foreach (var p in bundle.Parsers) if (!string.IsNullOrWhiteSpace(p.SourcePath)) map[$"KqlParser:{p.SourcePath}"] = p.ResolveSearchId();
+        foreach (var w in bundle.Watchlists) if (!string.IsNullOrWhiteSpace(w.SourcePath)) map[$"Watchlist:{w.SourcePath}"] = w.Alias;
+        foreach (var a in bundle.AutomationRules) if (!string.IsNullOrWhiteSpace(a.SourcePath)) map[$"AutomationRule:{a.SourcePath}"] = a.ResolveRuleId();
+        foreach (var wb in bundle.Workbooks) if (!string.IsNullOrWhiteSpace(wb.SourcePath)) map[$"Workbook:{wb.SourcePath}"] = wb.ResolveWorkbookId();
+        return map;
     }
 
     public async Task<string> ExportWorkspaceBundleAsync(
@@ -499,11 +981,13 @@ public sealed class BundleOrchestrator
         var huntsDir = Path.Combine(outputDirectory, "hunting-queries");
         var parsersDir = Path.Combine(outputDirectory, "parsers");
         var autoDir = Path.Combine(outputDirectory, "automation-rules");
+        var wbDir = Path.Combine(outputDirectory, "workbooks");
 
         Directory.CreateDirectory(rulesDir);
         Directory.CreateDirectory(huntsDir);
         Directory.CreateDirectory(parsersDir);
         Directory.CreateDirectory(autoDir);
+        Directory.CreateDirectory(wbDir);
 
         var rules = await client.ListAnalyticRulesAsync(ct);
         foreach (var r in rules)
@@ -537,6 +1021,14 @@ public sealed class BundleOrchestrator
             await File.WriteAllTextAsync(Path.Combine(autoDir, fileName), YamlSerializer.Serialize(a), ct);
         }
 
+        var workbooks = await client.ListWorkbooksAsync(ct);
+        foreach (var wb in workbooks)
+        {
+            var shortId = wb.ResolveWorkbookId()[..8];
+            var fileName = $"{SanitizeFileName(wb.DisplayName)}-{shortId}.json";
+            await File.WriteAllTextAsync(Path.Combine(wbDir, fileName), wb.SerializedData, ct);
+        }
+
         var installed = await client.ListInstalledContentHubPackagesAsync(ct);
 
         var manifest = new DroverManifest
@@ -559,7 +1051,8 @@ public sealed class BundleOrchestrator
             AnalyticRules = rules.Count > 0 ? ["./analytic-rules"] : [],
             HuntingQueries = hunts.Count > 0 ? ["./hunting-queries"] : [],
             Parsers = parsers.Count > 0 ? ["./parsers"] : [],
-            AutomationRules = autos.Count > 0 ? ["./automation-rules"] : []
+            AutomationRules = autos.Count > 0 ? ["./automation-rules"] : [],
+            Workbooks = workbooks.Count > 0 ? ["./workbooks"] : []
         };
 
         var manifestPath = Path.Combine(outputDirectory, "drover.yaml");
@@ -585,7 +1078,6 @@ public sealed class BundleOrchestrator
                 .ToList();
         }
 
-        // Basic wildcard pattern support (e.g. ./rules/*.yaml)
         var dir = Path.GetDirectoryName(full);
         var pattern = Path.GetFileName(full);
         if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) && !string.IsNullOrWhiteSpace(pattern))
@@ -598,14 +1090,15 @@ public sealed class BundleOrchestrator
         return [];
     }
 
-    private static async Task RunParallelAsync<T>(IEnumerable<T> items, SemaphoreSlim sem, Func<T, Task> work)
+    private static async Task RunParallelAsync<T>(IEnumerable<T> items, SemaphoreSlim sem, Func<T, CancellationToken, Task> work, CancellationToken ct)
     {
         var tasks = items.Select(async item =>
         {
-            await sem.WaitAsync();
+            await sem.WaitAsync(ct);
             try
             {
-                await work(item);
+                ct.ThrowIfCancellationRequested();
+                await work(item, ct);
             }
             finally
             {

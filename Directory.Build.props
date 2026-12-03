@@ -7,7 +7,7 @@
     <Authors>jusso-dev</Authors>
     <Company>jusso-dev</Company>
     <Product>Drover</Product>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/jusso-dev/drover</RepositoryUrl>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
