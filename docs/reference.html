@@ -42,6 +42,7 @@
           <a href="./getting-started.html" class="nav__link">Get Started</a>
           <a href="./powershell.html" class="nav__link">PowerShell</a>
           <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
+          <a href="./agents.html" class="nav__link">Agents</a>
           <a href="./azure-devops.html" class="nav__link">Azure DevOps</a>
           <a href="./reference.html" class="nav__link is-active" aria-current="page">Reference</a>
         </nav>
@@ -71,6 +72,7 @@
           <li><a href="./getting-started.html" class="mobile-drawer__link">Getting Started (5 min)</a></li>
           <li><a href="./powershell.html" class="mobile-drawer__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./agents.html" class="mobile-drawer__link">AI Agents &amp; Rapid Response</a></li>
           <li><a href="./azure-devops.html" class="mobile-drawer__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="mobile-drawer__link" aria-current="page">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -108,6 +110,7 @@
           <li><a href="./getting-started.html" class="doc-side__link">Getting Started</a></li>
           <li><a href="./powershell.html" class="doc-side__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./agents.html" class="doc-side__link">AI Agents &amp; Rapid Response</a></li>
           <li><a href="./azure-devops.html" class="doc-side__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="doc-side__link" aria-current="page">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -356,6 +359,18 @@
               <td data-label="Purpose">Pull live workspace content (or only existing enabled analytic rules) into GitOps YAML files.</td>
               <td data-label="Key flags"><code>--enabled-only --analytic-rules-only --subscription --rg --workspace</code></td>
             </tr>
+            <tr data-surface="cli" data-search="drover rules list show enable disable delete incident response agent json">
+              <td data-label="Command"><span class="cmd-name">drover rules</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Targeted live-rule response: list, show, enable, disable, or delete analytic rules by id, exact name, or name wildcard. Delete backs up re-importable YAML first; ambiguous selectors exit 4 without changes.</td>
+              <td data-label="Key flags"><code>--filter --json --dry-run --all-matches --yes --backup-dir</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover ti add revoke ioc indicator threat intel incident">
+              <td data-label="Command"><span class="cmd-name">drover ti add / revoke</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Push IOCs (IP, domain, URL, hash, email; defanged OK) to Sentinel threat intelligence, or revoke them by the same STIX id.</td>
+              <td data-label="Key flags"><code>--file --confidence --valid-days --tlp --source --reason --json --dry-run</code></td>
+            </tr>
             <tr data-surface="cli" data-search="drover schema export pr-comment">
               <td data-label="Command"><span class="cmd-name">drover schema export / pr-comment</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
@@ -407,6 +422,7 @@
           <a href="./index.html">Overview</a>
           <a href="./getting-started.html">Get Started</a>
           <a href="./powershell.html">PowerShell</a>
+          <a href="./agents.html">Agents</a>
           <a href="./analytic-rules.html">Rules &amp; Converters</a>
           <a href="./azure-devops.html">Azure DevOps</a>
           <a href="./sample-plan-report.html">Sample Report</a>

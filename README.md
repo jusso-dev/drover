@@ -163,6 +163,28 @@ dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml -
 dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll apply examples/drover.yaml --skip-existing-enabled --concurrency 4
 ```
 
+### Rapid response (targeted live changes)
+
+```bash
+export SENTINEL_SUBSCRIPTION_ID=... SENTINEL_RESOURCE_GROUP=rg-secops SENTINEL_WORKSPACE_NAME=law-sentinel
+drover rules list --filter "brute force" --json
+drover rules disable "Brute force against Azure Portal" --dry-run    # then without --dry-run
+drover rules delete "<rule-id>" --yes                                # backs up re-importable YAML first
+drover ti add 198.51.100.7 "evil[.]example[.]com" --confidence 90 --valid-days 30 --description "IR-1234"
+drover ti revoke 198.51.100.7 --reason "false positive"
+```
+
+Exit codes: `0` ok, `1` failure, `2` validation failed, `3` RBAC preflight failed, `4` rule selector not found/ambiguous.
+
+---
+
+## AI Agent Skills
+
+[`skills/`](skills/README.md) ships agent skills (Claude Code, Codex, Cursor, ...) that drive the CLI safely:
+`drover-sentinel` (command reference), `drover-threat-response` (add/disable/delete detections, push/revoke IOCs,
+roll back) and `drover-rule-authoring` (rule YAML that validates first time). Install with
+`cp -R skills/drover-* ~/.claude/skills/`. See [AGENTS.md](AGENTS.md).
+
 ---
 
 ## Azure DevOps Pipelines & Required Permissions

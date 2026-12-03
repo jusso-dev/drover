@@ -102,7 +102,7 @@ public sealed class ThreatIntelParser
         return Deduplicate(raw);
     }
 
-    internal static List<ThreatIntelIndicator> Deduplicate(List<ThreatIntelIndicator> raw)
+    public static List<ThreatIntelIndicator> Deduplicate(List<ThreatIntelIndicator> raw)
     {
         var n = raw.Count;
         if (n <= 1) return raw;

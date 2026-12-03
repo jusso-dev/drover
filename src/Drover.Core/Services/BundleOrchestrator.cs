@@ -437,6 +437,8 @@ public sealed class BundleOrchestrator
         return new Regex(sb.Append('$').ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
+    public static string SafeFileName(string name) => SanitizeFileName(name);
+
     private static string SanitizeFileName(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return "item";

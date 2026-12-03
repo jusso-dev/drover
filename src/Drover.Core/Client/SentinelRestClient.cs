@@ -19,6 +19,8 @@ public interface ISentinelClient
     Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default);
     Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default);
     Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>Flips only the enabled flag of a live rule. Default re-upserts the parsed rule; the REST client patches the raw ARM resource so unmodelled properties survive.</summary>
+    Task SetAnalyticRuleEnabledAsync(AnalyticRuleDefinition rule, bool enabled, CancellationToken ct = default) { rule.Enabled = enabled; return UpsertAnalyticRuleAsync(rule, ct); }
     Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default);
     Task UpsertHuntingQueryAsync(HuntingQueryDefinition hunt, CancellationToken ct = default);
     Task DeleteSavedSearchAsync(string searchId, CancellationToken ct = default) => Task.CompletedTask;
@@ -143,6 +145,19 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             kept.Add(s);
         }
         if (kept.Count > 0) props[key] = kept; else props.Remove(key);
+    }
+
+    public async Task SetAnalyticRuleEnabledAsync(AnalyticRuleDefinition rule, bool enabled, CancellationToken ct = default)
+    {
+        var url = SiUrl($"alertRules/{Uri.EscapeDataString(rule.ResolveRuleId())}", preview: true);
+        var existing = await TryGetJsonObjectAsync(url, ct) ?? throw new InvalidOperationException($"Analytic rule '{rule.DisplayName}' ({rule.ResolveRuleId()}) was not found in workspace '{Target.WorkspaceName}'.");
+        if (existing["properties"] is not JsonObject props) throw new InvalidOperationException($"Analytic rule '{rule.ResolveRuleId()}' has no properties object.");
+        // Send back the live resource unchanged except for 'enabled' (etag keeps it optimistic-concurrency safe); drop read-only fields.
+        props["enabled"] = enabled; props.Remove("lastModifiedUtc");
+        var payload = new JsonObject { ["kind"] = existing["kind"]?.DeepClone(), ["properties"] = props.DeepClone() };
+        if (existing["etag"] is { } etag) payload["etag"] = etag.DeepClone();
+        await SendJsonAsync(HttpMethod.Put, url, payload, ct);
+        rule.Enabled = enabled;
     }
 
     public Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"alertRules/{Uri.EscapeDataString(ruleId)}", preview: true), ct);

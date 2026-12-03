@@ -215,6 +215,7 @@
     { group: 'Pages', label: 'Getting Started (5-Minute Quickstart)', meta: 'getting-started.html', href: './getting-started.html' },
     { group: 'Pages', label: 'PowerShell Guide (Install, Connect, Recipes, Troubleshooting)', meta: 'powershell.html', href: './powershell.html' },
     { group: 'Pages', label: 'Analytic Rules & Conversion Workbench', meta: 'analytic-rules.html', href: './analytic-rules.html' },
+    { group: 'Pages', label: 'AI Agents & Rapid Threat Response (Skills, rules, IOCs)', meta: 'agents.html', href: './agents.html' },
     { group: 'Pages', label: 'Azure DevOps Pipelines & RBAC Permissions', meta: 'azure-devops.html', href: './azure-devops.html' },
     { group: 'Pages', label: 'PowerShell Cmdlets & CLI Reference (All 28+ Commands)', meta: 'reference.html', href: './reference.html' },
     { group: 'PowerShell', label: 'Install Drover PowerShell module permanently', meta: 'powershell.html#install', href: './powershell.html#install' },
@@ -228,6 +229,10 @@
     { group: 'Guides', label: 'Conversion Workbench (ARM, Sigma, YARA, TI, Hunts)', meta: 'analytic-rules.html#workbench', href: './analytic-rules.html#workbench' },
     { group: 'Guides', label: 'Permissions & least-privilege RBAC custom role', meta: 'azure-devops.html#permissions', href: './azure-devops.html#permissions' },
     { group: 'CLI', label: 'drover import analytic-rules --skip-existing-enabled', meta: 'Direct import', href: './reference.html?q=drover+import' },
+    { group: 'CLI', label: 'drover rules disable / enable / delete (incident response)', meta: 'agents.html#rules', href: './agents.html#rules' },
+    { group: 'CLI', label: 'drover ti add / revoke (push or revoke IOCs)', meta: 'agents.html#ti', href: './agents.html#ti' },
+    { group: 'Guides', label: 'Install agent skills (Claude Code, Codex, Cursor)', meta: 'agents.html#skills', href: './agents.html#skills' },
+    { group: 'Guides', label: 'Agent JSON output & exit codes', meta: 'agents.html#contract', href: './agents.html#contract' },
     { group: 'Azure DevOps', label: 'DroverSentinel@1 (WIF OIDC + import-rules)', meta: 'Pipeline task', href: './azure-devops.html#pipelines' },
     { group: 'Reports', label: 'Open live sample HTML Plan Report', meta: 'sample-plan-report.html', href: './sample-plan-report.html' }
   ];

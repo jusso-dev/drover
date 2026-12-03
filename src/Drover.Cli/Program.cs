@@ -34,6 +34,7 @@ public static class Program
                 "apply" => await RunApplyAsync(args[1..], cts.Token), "import" => await RunImportAsync(args[1..], cts.Token),
                 "export" => await RunExportAsync(args[1..], cts.Token), "hub" => await RunHubAsync(args[1..], cts.Token),
                 "schema" => await RunSchemaAsync(args[1..], cts.Token), "pr-comment" => await RunPrCommentAsync(args[1..], cts.Token),
+                "rules" => await RunRulesAsync(args[1..], cts.Token), "ti" => await RunTiAsync(args[1..], cts.Token),
                 var u => Err($"Unknown command '{u}'. Run 'drover --help' for usage.")
             };
         }
@@ -261,6 +262,141 @@ public static class Program
         return outcomes.All(o => o.Succeeded) ? 0 : (planOnly ? 2 : 1);
     }
 
+    private static readonly JsonSerializerOptions AgentJson = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static void PrintJson(object value) => Console.WriteLine(JsonSerializer.Serialize(value, AgentJson));
+    private static object RuleSummary(AnalyticRuleDefinition r) => new { id = r.ResolveRuleId(), displayName = r.DisplayName, kind = r.Kind, severity = r.Severity, enabled = r.Enabled, tactics = r.Tactics, techniques = r.Techniques, alertRuleTemplateName = r.AlertRuleTemplateName };
+    private static object ResultJson(ItemDeploymentResult r) => new { resourceType = r.ResourceType, id = r.ResourceId, displayName = r.DisplayName, succeeded = r.Succeeded, action = r.Action, message = r.Message };
+    private static void PrintResults(List<ItemDeploymentResult> results, bool json, bool dryRun)
+    {
+        if (json) { PrintJson(new { dryRun, succeeded = results.Count(r => r.Succeeded), failed = results.Count(r => !r.Succeeded), results = results.Select(ResultJson) }); return; }
+        foreach (var r in results) Console.WriteLine($"  [{(r.Succeeded ? "OK" : "FAIL"),-4}] {r.ResourceType,-14} {r.DisplayName} ({r.ResourceId}) -> {r.Action}{(r.Message is null ? "" : $" ({r.Message})")}");
+        Console.WriteLine($"Completed ({(dryRun ? "DRY-RUN" : "LIVE")}): {results.Count(r => r.Succeeded)} succeeded, {results.Count(r => !r.Succeeded)} failed.");
+    }
+
+    private const string RulesUsage = """
+        Usage:
+          drover rules list    [--filter <name-wildcard>] [--enabled-only|--disabled-only] [--json]
+          drover rules show    <id|name|wildcard> [--json]
+          drover rules enable  <id|name|wildcard...> [--all-matches] [--dry-run] [--json]
+          drover rules disable <id|name|wildcard...> [--all-matches] [--dry-run] [--json]
+          drover rules delete  <id|name|wildcard...> --yes [--all-matches] [--dry-run] [--backup-dir <dir>] [--no-backup] [--json]
+          (workspace: --subscription --rg --workspace, or SENTINEL_SUBSCRIPTION_ID / SENTINEL_RESOURCE_GROUP / SENTINEL_WORKSPACE_NAME)
+        """;
+
+    private static async Task<int> RunRulesAsync(string[] args, CancellationToken ct)
+    {
+        if (args.Length == 0) return Err(RulesUsage);
+        var sub = args[0].ToLowerInvariant(); var selectors = new List<string>(); var idx = 1;
+        while (idx < args.Length && !args[idx].StartsWith("--")) selectors.Add(args[idx++]);
+        var opts = ParseOptions(args[idx..], ["enabled-only", "disabled-only", "json", "all-matches", "dry-run", "yes", "no-backup"], [.. WsOpts, "filter", "backup-dir"]);
+        var json = opts.ContainsKey("json");
+        if (sub is not ("list" or "show" or "enable" or "disable" or "delete")) return Err($"Unknown rules subcommand '{sub}'.\n{RulesUsage}");
+        if (sub != "list" && selectors.Count == 0) return Err($"'drover rules {sub}' needs at least one rule id, display name, or name wildcard.\n{RulesUsage}");
+        if (sub == "show" && selectors.Count != 1) return Err("'drover rules show' takes exactly one selector.");
+        if (sub == "delete" && !opts.ContainsKey("yes") && !opts.ContainsKey("dry-run")) return Err("'drover rules delete' is destructive: re-run with --dry-run to preview, then --yes to confirm.");
+        var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_SUBSCRIPTION_ID / SENTINEL_RESOURCE_GROUP / SENTINEL_WORKSPACE_NAME).");
+        using var client = CreateClient(target, opts);
+        return await RunRulesCoreAsync(client, sub, selectors, opts, ct);
+    }
+
+    internal static async Task<int> RunRulesCoreAsync(ISentinelClient client, string sub, List<string> selectors, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        var json = opts.ContainsKey("json"); var dryRun = opts.ContainsKey("dry-run");
+        var live = await client.ListAnalyticRulesAsync(ct);
+        if (sub == "list")
+        {
+            if (opts.ContainsKey("enabled-only") && opts.ContainsKey("disabled-only")) return Err("Specify either --enabled-only or --disabled-only, not both.");
+            IEnumerable<AnalyticRuleDefinition> q = opts.TryGetValue("filter", out var f) ? AnalyticRuleOperations.Match(live, f.IndexOfAny(['*', '?']) < 0 ? $"*{f}*" : f) : live;
+            if (opts.ContainsKey("enabled-only")) q = q.Where(r => r.Enabled); else if (opts.ContainsKey("disabled-only")) q = q.Where(r => !r.Enabled);
+            var rows = q.OrderBy(r => r.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+            if (json) { PrintJson(rows.Select(RuleSummary)); return 0; }
+            foreach (var r in rows) Console.WriteLine($"  {(r.Enabled ? "ON " : "off")} {r.Severity,-13} {r.Kind,-10} {r.ResolveRuleId()}  {r.DisplayName}");
+            Console.WriteLine($"{rows.Count} of {live.Count} analytic rule(s) in workspace '{client.Target.WorkspaceName}'.");
+            return 0;
+        }
+
+        var sel = AnalyticRuleOperations.Select(live, selectors, sub == "show" ? false : opts.ContainsKey("all-matches"));
+        if (!sel.IsComplete)
+        {
+            if (json) PrintJson(new { error = "selector", notFound = sel.NotFound, ambiguous = sel.Ambiguous });
+            foreach (var n in sel.NotFound) Console.Error.WriteLine($"No analytic rule matches '{n}'. Try 'drover rules list --filter <text>'.");
+            foreach (var (k, v) in sel.Ambiguous) Console.Error.WriteLine($"'{k}' matches {v.Count} rules (pass --all-matches to act on all, or use an id):\n    {string.Join("\n    ", v)}");
+            return 4;
+        }
+        if (sub == "show")
+        {
+            var r = sel.Rules[0];
+            Console.WriteLine(json ? JsonSerializer.Serialize(r, AgentJson) : DroverYaml(r));
+            return 0;
+        }
+        var results = sub == "delete"
+            ? await AnalyticRuleOperations.DeleteAsync(client, sel.Rules, dryRun, opts.ContainsKey("no-backup") ? null : opts.GetValueOrDefault("backup-dir") ?? Path.Combine("drover-backups", $"{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}"), ct)
+            : await AnalyticRuleOperations.SetEnabledAsync(client, sel.Rules, sub == "enable", dryRun, ct);
+        PrintResults(results, json, dryRun);
+        return results.All(r => r.Succeeded) ? 0 : 1;
+    }
+
+    private static string DroverYaml(AnalyticRuleDefinition r) => YamlSer.Serialize(r);
+
+    private const string TiUsage = """
+        Usage:
+          drover ti add    <indicator...> [--file <iocs.txt|csv|stix.json>] [--source <name>] [--tlp TLP:AMBER] [--confidence 80] [--valid-days 30] [--description <text>] [--label <tag>] [--allow-filenames] [--dry-run] [--json]
+          drover ti revoke <indicator...> [--file <path>] [--source <name>] [--reason <text>] [--dry-run] [--json]
+          Indicators: IPv4/IPv6, domains, URLs, MD5/SHA1/SHA256, email. Defanged values (hxxp, [.]) are refanged.
+        """;
+
+    private static async Task<int> RunTiAsync(string[] args, CancellationToken ct)
+    {
+        if (args.Length == 0) return Err(TiUsage);
+        var sub = args[0].ToLowerInvariant(); var values = new List<string>(); var idx = 1;
+        while (idx < args.Length && !args[idx].StartsWith("--")) values.Add(args[idx++]);
+        var opts = ParseOptions(args[idx..], ["dry-run", "json", "allow-filenames"], [.. WsOpts, "file", "source", "tlp", "confidence", "valid-days", "description", "label", "reason"]);
+        if (sub is not ("add" or "revoke")) return Err($"Unknown ti subcommand '{sub}'.\n{TiUsage}");
+        var built = BuildIndicators(sub == "revoke", values, opts, out var err);
+        if (err is not null) return Err(err);
+        var dryRun = opts.ContainsKey("dry-run");
+        var target = BuildTarget(null, opts);
+        if (!dryRun && !target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars), or use --dry-run.");
+        if (dryRun) { PrintIndicators(built, sub, true, opts.ContainsKey("json")); return 0; }
+        using var client = CreateClient(target, opts);
+        var count = await client.UploadThreatIntelIndicatorsAsync(built, opts.GetValueOrDefault("source"), ct);
+        PrintIndicators(built, sub, false, opts.ContainsKey("json"), count);
+        return 0;
+    }
+
+    internal static List<ThreatIntelIndicator> BuildIndicators(bool revoke, List<string> values, Dictionary<string, string> opts, out string? error)
+    {
+        error = null;
+        var conf = opts.TryGetValue("confidence", out var c) ? (int.TryParse(c, out var ci) && ci is >= 0 and <= 100 ? ci : -1) : 80;
+        var days = opts.TryGetValue("valid-days", out var d) ? (int.TryParse(d, out var di) && di is > 0 and <= 3650 ? di : -1) : 30;
+        if (conf < 0) { error = "--confidence must be an integer 0-100."; return []; }
+        if (days < 0) { error = "--valid-days must be an integer 1-3650."; return []; }
+        var pOpts = new ThreatIntelParseOptions { Source = opts.GetValueOrDefault("source") ?? "Drover-IR", TlpLevel = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER", DefaultConfidence = conf, DefaultValidDays = days, DefaultLabels = opts.TryGetValue("label", out var l) ? [.. l.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)] : [] };
+        var parser = new ThreatIntelParser(); var list = new List<ThreatIntelIndicator>();
+        if (values.Count > 0) list.AddRange(parser.ParseContent(string.Join('\n', values), "Txt", pOpts));
+        if (opts.TryGetValue("file", out var file)) { if (!File.Exists(file)) { error = $"Indicator file not found: {file}"; return []; } list.AddRange(parser.ParseFile(file, pOpts)); }
+        list = ThreatIntelParser.Deduplicate(list);
+        // Bare words parse as file-name IOCs; during incident response that is almost always a typo, so require an explicit opt-in.
+        if (!opts.ContainsKey("allow-filenames"))
+            foreach (var fn in list.Where(i => i.IndicatorKind == "filename").ToList()) { Console.Error.WriteLine($"  warning: '{fn.RawValue}' is not an IP/domain/URL/hash/email - ignored (pass --allow-filenames to keep file-name indicators)."); list.Remove(fn); }
+        if (list.Count == 0) { error = "No IP, domain, URL, hash or email indicators found in input."; return []; }
+        var desc = opts.GetValueOrDefault(revoke ? "reason" : "description");
+        foreach (var i in list)
+        {
+            if (!string.IsNullOrWhiteSpace(desc)) i.Description = desc;
+            if (revoke) { i.Revoked = true; i.Confidence = 0; i.Name = $"[Revoked] {i.RawValue}"; i.ValidUntil = DateTimeOffset.UtcNow.AddDays(1); i.Modified = DateTimeOffset.UtcNow; }
+        }
+        return list;
+    }
+
+    private static void PrintIndicators(List<ThreatIntelIndicator> list, string sub, bool dryRun, bool json, int? uploaded = null)
+    {
+        var action = sub == "revoke" ? (dryRun ? "WouldRevoke" : "Revoked") : (dryRun ? "WouldUpload" : "Uploaded");
+        if (json) { PrintJson(new { dryRun, action, count = uploaded ?? list.Count, indicators = list.Select(i => new { stixId = i.ResolveStixId(), value = i.RawValue, type = i.IndicatorKind, pattern = i.Pattern, confidence = i.Confidence, tlp = i.TlpLevel, revoked = i.Revoked, validUntil = i.ValidUntil }) }); return; }
+        foreach (var i in list) Console.WriteLine($"  [{action}] {i.IndicatorKind,-8} {i.RawValue}  ({i.ResolveStixId()})");
+        Console.WriteLine($"Completed ({(dryRun ? "DRY-RUN" : "LIVE")}): {uploaded ?? list.Count} indicator(s) {action.ToLowerInvariant()}.");
+    }
+
     private static async Task<int> RunExportAsync(string[] args, CancellationToken ct)
     {
         if (args.Length == 0) return Err("Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws>");
@@ -373,6 +509,11 @@ public static class Program
           drover export   <out-dir>     [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws>
           drover hub list [--filter <q>] [--installed] --subscription <id> --rg <rg> --workspace <ws>
           drover hub install <content-id> [--deploy-rules] [--enable-rules] --subscription <id> --rg <rg> --workspace <ws>
+          drover rules list|show|enable|disable|delete ...   (targeted live-rule response; 'drover rules' for details)
+          drover ti add|revoke <indicator...> ...              (push or revoke IOCs fast; 'drover ti' for details)
           drover pr-comment <summary.md>
+
+        Exit codes: 0 ok, 1 failure, 2 validation failed, 3 RBAC preflight failed, 4 rule selector not found/ambiguous.
+        Agents: most commands accept --json and --dry-run; see skills/drover-sentinel/SKILL.md.
         """);
 }

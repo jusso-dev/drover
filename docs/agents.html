@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>AI Agents &amp; Rapid Response — Drover Documentation</title>
+  <meta name="description" content="Let AI agents drive the Drover CLI: agent skills, JSON output, exit codes, and fast reversible incident response - add, disable, or delete Sentinel analytic rules and push or revoke IOCs." />
+  <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('drover-theme');
+        const mode = (saved === 'dark' || saved === 'light')
+          ? saved
+          : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme-mode', mode);
+      } catch {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav__inner">
+      <a href="./index.html" class="nav__brand">
+        <img src="./drover-logo.svg" alt="" width="26" height="26" class="nav__logo" />
+        <span>Drover</span>
+      </a>
+
+      <button type="button" class="searchpill" id="searchpill" aria-label="Search documentation (Command K)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="searchpill__text">Search docs…</span>
+        <span class="searchpill__kbd" aria-hidden="true"><kbd>⌘</kbd><kbd>K</kbd></span>
+      </button>
+
+      <div class="nav__right">
+        <nav class="nav__links" aria-label="Primary navigation">
+          <a href="./getting-started.html" class="nav__link">Get Started</a>
+          <a href="./powershell.html" class="nav__link">PowerShell</a>
+          <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
+          <a href="./agents.html" class="nav__link is-active" aria-current="page">Agents</a>
+          <a href="./azure-devops.html" class="nav__link">Azure DevOps</a>
+          <a href="./reference.html" class="nav__link">Reference</a>
+        </nav>
+        <button type="button" class="btn btn--sm theme-toggle" id="theme-toggle" aria-label="Toggle dark mode">
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <span id="theme-label">Dark</span>
+        </button>
+        <a href="https://github.com/jusso-dev/drover" class="btn btn--primary btn--sm nav__gh" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Open navigation menu" aria-controls="mobile-nav" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="mobile-nav" class="mobile-drawer" aria-label="Documentation navigation">
+    <div class="mobile-drawer__head">
+      <span class="nav__brand"><img src="./drover-logo.svg" alt="" width="22" height="22" class="nav__logo" /><span>Drover Docs</span></span>
+      <button type="button" class="btn btn--sm" id="mobile-nav-close" aria-label="Close navigation menu">Close</button>
+    </div>
+    <div class="mobile-drawer__body">
+      <div>
+        <p class="mobile-drawer__group">Documentation</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./index.html" class="mobile-drawer__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="mobile-drawer__link">Getting Started (5 min)</a></li>
+          <li><a href="./powershell.html" class="mobile-drawer__link">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./agents.html" class="mobile-drawer__link" aria-current="page">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./azure-devops.html" class="mobile-drawer__link">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="mobile-drawer__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="mobile-drawer__group">Resources</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./sample-plan-report.html" class="mobile-drawer__link">Sample HTML Plan Report</a></li>
+          <li><a href="https://github.com/jusso-dev/drover" class="mobile-drawer__link" target="_blank" rel="noopener">GitHub Repository</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <section class="page-head">
+    <div class="wrap">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <a href="./index.html">Home</a>
+        <span aria-hidden="true">/</span>
+        <span>AI Agents &amp; Rapid Response</span>
+      </nav>
+      <h1 class="page-head__title">AI agents &amp; rapid threat response</h1>
+      <p class="page-head__lede">
+        Hand Drover to Claude Code, Codex, Cursor, or Copilot. Agent skills teach them to stand up a detection, block IOCs, or silence a noisy rule in minutes, with a dry run before every write and an undo for every change.
+      </p>
+      <div class="page-head__pills">
+        <a href="#skills" class="jump-pill">Agent skills</a>
+        <a href="#rules" class="jump-pill">drover rules</a>
+        <a href="#ti" class="jump-pill">drover ti</a>
+        <a href="#playbooks" class="jump-pill">Response playbooks</a>
+        <a href="#contract" class="jump-pill">JSON &amp; exit codes</a>
+      </div>
+    </div>
+  </section>
+
+  <main class="wrap doc-shell">
+    <aside class="doc-side" aria-label="Documentation sidebar">
+      <div class="doc-side__section">
+        <p class="doc-side__label">Guides</p>
+        <ul class="doc-side__list">
+          <li><a href="./index.html" class="doc-side__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="doc-side__link">Getting Started</a></li>
+          <li><a href="./powershell.html" class="doc-side__link">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./agents.html" class="doc-side__link" aria-current="page">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./azure-devops.html" class="doc-side__link">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="doc-side__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div class="doc-side__section">
+        <p class="doc-side__label">On This Page</p>
+        <ul class="doc-side__list">
+          <li><a href="#skills" class="doc-side__sublink">Install agent skills</a></li>
+          <li><a href="#rules" class="doc-side__sublink">Live rule response</a></li>
+          <li><a href="#ti" class="doc-side__sublink">Push &amp; revoke IOCs</a></li>
+          <li><a href="#playbooks" class="doc-side__sublink">Response playbooks</a></li>
+          <li><a href="#contract" class="doc-side__sublink">JSON output &amp; exit codes</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <article class="doc-article">
+      <section class="doc-block" id="skills">
+        <span class="doc-eyebrow">01 · Agent Skills</span>
+        <h2>Three skills that teach an agent to run Drover safely</h2>
+        <p>The repo ships <a href="https://github.com/jusso-dev/drover/tree/main/skills" target="_blank" rel="noopener"><code>skills/</code></a> in the standard <code>SKILL.md</code> format, plus an <a href="https://github.com/jusso-dev/drover/blob/main/AGENTS.md" target="_blank" rel="noopener"><code>AGENTS.md</code></a> for agents that don't load skills.</p>
+
+        <table class="spec-table">
+          <thead>
+            <tr><th scope="col">Skill</th><th scope="col">What the agent learns</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-label="Skill"><span class="cmd-name">drover-sentinel</span></td>
+              <td data-label="Purpose">Command reference: auth, workspace env vars, <code>--json</code>, <code>--dry-run</code>, exit codes, safety rules.</td>
+            </tr>
+            <tr>
+              <td data-label="Skill"><span class="cmd-name">drover-threat-response</span></td>
+              <td data-label="Purpose">Playbooks for adding a detection, pushing or revoking IOCs, silencing a noisy rule, rolling back, and reporting changes.</td>
+            </tr>
+            <tr>
+              <td data-label="Skill"><span class="cmd-name">drover-rule-authoring</span></td>
+              <td data-label="Purpose">Analytic rule YAML template, valid tactics and entity mappings, and a fix for every <code>DR-AR</code> validation code.</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Install">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">Install</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-c"># Claude Code: all projects</span>
+mkdir -p ~/.claude/skills &amp;&amp; cp -R skills/drover-* ~/.claude/skills/
+
+<span class="tok-c"># Claude Code: this repository only</span>
+mkdir -p .claude/skills &amp;&amp; cp -R skills/drover-* .claude/skills/
+
+<span class="tok-c"># Codex, Cursor, OpenCode and other SKILL.md readers</span>
+mkdir -p ~/.agents/skills &amp;&amp; cp -R skills/drover-* ~/.agents/skills/</code></pre>
+        </div>
+
+        <p>Then ask in plain language, for example <em>"disable the brute force rules in law-sentinel, dry run first"</em> or <em>"add a high-severity detection for sign-ins from 198.51.100.0/24 and block these IOCs"</em>.</p>
+      </section>
+
+      <section class="doc-block" id="rules">
+        <span class="doc-eyebrow">02 · drover rules</span>
+        <h2>Find, enable, disable, or delete live analytic rules</h2>
+        <p>Select rules by <strong>id</strong>, <strong>exact display name</strong> (case-insensitive), or a <strong>name wildcard</strong> (<code>*</code>, <code>?</code>), in that order of precedence. If a selector matches more than one rule, Drover changes nothing and exits <code>4</code> with the candidates, unless you pass <code>--all-matches</code>.</p>
+
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="drover rules">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">drover rules</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code>export SENTINEL_SUBSCRIPTION_ID=... SENTINEL_RESOURCE_GROUP=rg-secops SENTINEL_WORKSPACE_NAME=law-sentinel
+
+<span class="tok-k">drover</span> rules list --filter "brute force" --enabled-only --json
+<span class="tok-k">drover</span> rules show "Brute force against Azure Portal" --json
+
+<span class="tok-c"># Silence a noisy rule (reversible)</span>
+<span class="tok-k">drover</span> rules disable "Brute force*" --all-matches --dry-run
+<span class="tok-k">drover</span> rules disable "Brute force*" --all-matches
+<span class="tok-k">drover</span> rules enable  "11111111-1111-1111-1111-111111111111"
+
+<span class="tok-c"># Remove a rule: --yes is mandatory; a re-importable YAML backup is written first</span>
+<span class="tok-k">drover</span> rules delete "Password spray" --dry-run
+<span class="tok-k">drover</span> rules delete "Password spray" --yes --backup-dir ./drover-backups/ir-1234</code></pre>
+        </div>
+
+        <div class="guide-grid">
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Disable vs delete</span>
+            <h3>Prefer disable during an incident</h3>
+            <p><code>enable</code> and <code>disable</code> change only the on/off flag and send the live resource back otherwise unchanged (etag kept), so entity mappings and other settings survive.</p>
+          </div>
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Undo a delete</span>
+            <h3>Restore from the backup</h3>
+            <p>Each deleted rule is saved to <code>./drover-backups/&lt;UTC timestamp&gt;/</code>. Restore with <code>drover import analytic-rules &lt;backup-dir&gt; --enable</code>.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="doc-block" id="ti">
+        <span class="doc-eyebrow">03 · drover ti</span>
+        <h2>Push or revoke IOCs in seconds</h2>
+        <p>Pass indicators on the command line or with <code>--file</code> (text, CSV, or STIX JSON). Defanged values such as <code>hxxps://evil[.]com</code> are converted back. Bare words are rejected unless you pass <code>--allow-filenames</code>, so a typo is never pushed as an indicator.</p>
+
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="drover ti">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">drover ti</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">drover</span> ti add 198.51.100.7 "evil[.]example[.]com" 44d88612fea8a8f36de82e1278abb02f \
+  --source IR-1234 --confidence 90 --valid-days 30 --description "IR-1234 C2" --dry-run --json
+<span class="tok-k">drover</span> ti add --file iocs.txt --source IR-1234 --tlp TLP:AMBER
+
+<span class="tok-c"># Revoke re-sends the same STIX id with revoked=true</span>
+<span class="tok-k">drover</span> ti revoke 198.51.100.7 --reason "false positive"</code></pre>
+        </div>
+
+      </section>
+
+      <section class="doc-block" id="playbooks">
+        <span class="doc-eyebrow">04 · Playbooks</span>
+        <h2>What the response skill does</h2>
+        <div class="guide-grid">
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Play A</span>
+            <h3>New threat: add a detection</h3>
+            <ul class="guide-card__list">
+              <li>Check for an existing or disabled rule first (<code>rules list</code>, <code>hub list</code>).</li>
+              <li>Write YAML with <code>drover-rule-authoring</code>, then <code>import --dry-run</code> until it validates.</li>
+              <li>Deploy with <code>import --enable</code> and confirm with <code>rules show</code>.</li>
+            </ul>
+          </div>
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Play B</span>
+            <h3>Block and hunt on IOCs</h3>
+            <ul class="guide-card__list">
+              <li><code>ti add</code> with a short <code>--valid-days</code> and the ticket as <code>--source</code>.</li>
+              <li>Check a TI map analytic rule is enabled so matches alert.</li>
+              <li><code>ti revoke</code> for anything wrong.</li>
+            </ul>
+          </div>
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Play C</span>
+            <h3>Noisy or false-positive rule</h3>
+            <ul class="guide-card__list">
+              <li>Find it by alert title, prefer the exact id.</li>
+              <li><code>rules disable</code> after a dry run; re-enable when tuned.</li>
+              <li>Delete only on request, always with a backup.</li>
+            </ul>
+          </div>
+          <div class="guide-card">
+            <span class="guide-card__eyebrow">Play D</span>
+            <h3>Roll back</h3>
+            <ul class="guide-card__list">
+              <li>New rule: <code>rules disable</code>. Disabled rule: <code>rules enable</code>.</li>
+              <li>Deleted rule: <code>import analytic-rules &lt;backup-dir&gt; --enable</code>.</li>
+              <li>IOC: <code>ti revoke</code>. Bundle: <code>git revert</code> then <code>apply</code>.</li>
+            </ul>
+          </div>
+        </div>
+        <p>The skills tell agents to confirm the target workspace, dry-run before every write, prefer disabling over deleting, and never use <code>--yes</code>, <code>--all-matches</code>, <code>--prune</code>, or <code>--skip-validation</code> unless you ask.</p>
+      </section>
+
+      <section class="doc-block" id="contract">
+        <span class="doc-eyebrow">05 · Agent Contract</span>
+        <h2>JSON output and exit codes</h2>
+        <p><code>drover rules</code> and <code>drover ti</code> print structured results with <code>--json</code>. Warnings go to stderr; results go to stdout.</p>
+        <table class="spec-table">
+          <thead><tr><th scope="col">Exit code</th><th scope="col">Meaning</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Code"><span class="cmd-name">0</span></td><td data-label="Meaning">Success (including dry runs)</td></tr>
+            <tr><td data-label="Code"><span class="cmd-name">1</span></td><td data-label="Meaning">An item failed, or bad arguments</td></tr>
+            <tr><td data-label="Code"><span class="cmd-name">2</span></td><td data-label="Meaning">Validation failed; nothing was written</td></tr>
+            <tr><td data-label="Code"><span class="cmd-name">3</span></td><td data-label="Meaning">RBAC preflight failed (<code>--check-rbac</code>)</td></tr>
+            <tr><td data-label="Code"><span class="cmd-name">4</span></td><td data-label="Meaning">Rule selector matched nothing or was ambiguous; nothing was changed</td></tr>
+          </tbody>
+        </table>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="rules disable --json">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">rules disable --json</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code>{
+  "dryRun": false,
+  "succeeded": 2,
+  "failed": 0,
+  "results": [
+    { "resourceType": "AnalyticRule", "id": "11111111-1111-1111-1111-111111111111",
+      "displayName": "Brute force against Azure Portal", "succeeded": true, "action": "Disabled" }
+  ]
+}</code></pre>
+        </div>
+
+        <p>Required role for writes: <strong>Microsoft Sentinel Contributor</strong> on the workspace. Readers can use <code>rules list</code> and <code>rules show</code>. See <a href="./azure-devops.html#permissions">Permissions</a>.</p>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a href="./analytic-rules.html" class="doc-pager__link">
+          <span class="doc-pager__dir">← Previous</span>
+          <span class="doc-pager__title">Analytic Rules &amp; Converters</span>
+        </a>
+        <a href="./azure-devops.html" class="doc-pager__link doc-pager__link--next">
+          <span class="doc-pager__dir">Next →</span>
+          <span class="doc-pager__title">Azure DevOps &amp; RBAC</span>
+        </a>
+      </nav>
+    </article>
+  </main>
+
+  <footer class="foot-mast">
+    <div class="wrap">
+      <div class="foot-mast__row">
+        <div>
+          <div class="foot-mast__lockup">
+            <img src="./drover-logo.svg" alt="" width="28" height="28" class="nav__logo" />
+            <div class="foot-mast__brand">Drover</div>
+          </div>
+          <p class="foot-mast__tag">Bulk Microsoft Sentinel content management in C# and PowerShell.</p>
+        </div>
+        <div class="foot-mast__links">
+          <a href="./index.html">Overview</a>
+          <a href="./getting-started.html">Get Started</a>
+          <a href="./powershell.html">PowerShell</a>
+          <a href="./agents.html">Agents</a>
+          <a href="./azure-devops.html">Azure DevOps</a>
+          <a href="./reference.html">Reference</a>
+          <a href="./sample-plan-report.html">Sample Report</a>
+          <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+      <div class="foot-mast__meta">Drover 0.2.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+    </div>
+  </footer>
+
+  <div class="cmdk" id="cmdk" aria-hidden="true">
+    <div class="cmdk__backdrop" data-cmdk-close></div>
+    <div class="cmdk__panel" role="dialog" aria-modal="true" aria-label="Search Drover documentation">
+      <div class="cmdk__field">
+        <input id="cmdk-input" type="search" placeholder="Jump to page, PowerShell cmdlet, RBAC role, or recipe…" autocomplete="off" />
+        <kbd>esc</kbd>
+      </div>
+      <div class="cmdk__results" id="cmdk-results"></div>
+      <div class="cmdk__foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

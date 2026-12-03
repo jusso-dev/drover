@@ -1,0 +1,130 @@
+---
+name: drover-sentinel
+description: Drive the Drover CLI to manage Microsoft Sentinel content - list, show, import, enable, disable, delete analytic rules; push or revoke threat-intel indicators; validate/plan/apply drover.yaml bundles; export a workspace. Use when the user mentions Drover, Microsoft Sentinel analytic rules, Sentinel detections, hunting queries, IOCs/threat intel in Sentinel, or a drover.yaml manifest. For live incident work load drover-threat-response; for writing a new rule load drover-rule-authoring.
+---
+
+# Drover Sentinel CLI
+
+Drover (`drover`) manages Microsoft Sentinel content from files and from the command line.
+This skill is the command reference. Two companion skills build on it:
+
+- `drover-threat-response` - fast, safe response playbook (contain, detect, block IOCs, roll back).
+- `drover-rule-authoring` - write a new analytic rule YAML that validates first time.
+
+## Setup check (run once per session)
+
+```bash
+drover --version                      # expect "drover 0.x"
+```
+
+If `drover` is missing: build it from the repo with `pwsh ./build.ps1 -SkipTests`
+(binary at `src/Drover.Cli/bin/Release/net10.0/drover`), or download the release asset
+`drover-osx-arm64` / `drover-linux-x64` / `drover-win-x64.exe`.
+
+### Workspace target
+
+Every live command needs a workspace. Prefer env vars so you do not repeat flags:
+
+```bash
+export SENTINEL_SUBSCRIPTION_ID=<sub-guid>
+export SENTINEL_RESOURCE_GROUP=<rg>
+export SENTINEL_WORKSPACE_NAME=<log-analytics-workspace>
+```
+
+Flags `--subscription --rg --workspace` override them. Ask the user for these values if unset;
+never guess a workspace - a wrong target changes production detections.
+
+### Auth
+
+Drover uses, in order: `--token`/`AZURE_ACCESS_TOKEN`, Azure DevOps OIDC, `AZURE_CLIENT_ID`/`AZURE_TENANT_ID`/`AZURE_CLIENT_SECRET`
+service principal, then the Azure CLI login (`az login`). If a command fails with
+"Failed to acquire Azure access token", tell the user to run `az login` (do not run interactive logins yourself
+unless asked). Required role: **Microsoft Sentinel Contributor** on the workspace (reader roles can list/show only).
+Never print or echo tokens.
+
+## Output and exit codes (for agents)
+
+- Add `--json` to `rules` and `ti` commands for machine-readable output. Parse it; do not scrape the text table.
+- Add `--dry-run` to preview any write. Always dry-run first, show the user the result, then run live.
+- Exit codes: `0` ok, `1` failure (some item failed / bad args), `2` validation failed, `3` RBAC preflight failed,
+  `4` rule selector matched nothing or was ambiguous (nothing was changed).
+- Warnings go to stderr (`warning:` / `[DR-..]` codes); results go to stdout.
+
+## Command reference
+
+### Inspect live rules
+
+```bash
+drover rules list --json                                # every analytic rule: id, displayName, kind, severity, enabled, tactics
+drover rules list --filter "brute force" --enabled-only # substring match; use * and ? for explicit wildcards
+drover rules show "<id or exact display name>" --json   # full definition incl. KQL
+```
+
+### Change live rules (targeted)
+
+Selectors are, in priority order: rule id (GUID) > exact display name (case-insensitive) > wildcard (`*`, `?`) on display name.
+A selector that matches more than one rule is refused with exit 4 unless you add `--all-matches`.
+
+```bash
+drover rules disable "<selector>" [more selectors...] --dry-run --json
+drover rules disable "<selector>" --json
+drover rules enable  "<selector>" --json
+drover rules delete  "<selector>" --dry-run --json
+drover rules delete  "<selector>" --yes --json          # --yes is mandatory; backs up YAML first
+```
+
+`delete` writes each rule to `./drover-backups/<UTC timestamp>/` (or `--backup-dir <dir>`) as re-importable YAML before
+deleting. Restore with `drover import analytic-rules <backup-dir> --enable`. Only use `--no-backup` if the user asks.
+Prefer `disable` over `delete` during an incident - it is instantly reversible and keeps rule history.
+
+### Import / update rules from files
+
+```bash
+drover import analytic-rules <file|folder|glob...> --dry-run
+drover import analytic-rules ./rules/new-rule.yaml [--enable|--disable]
+drover import hunting-queries ./hunting/*.yaml
+```
+
+Accepts native Sentinel YAML, ARM JSON, Content Hub `mainTemplate.json`. Globs: `*.yaml`, `dir/*/x/*.yaml`, `**/*.yaml`
+(quote them). Upsert is keyed by rule `id` - re-importing the same file updates the rule in place.
+Retired placeholder files (no `query`) are skipped with a `DR-LD-001` warning. Validation runs before any write;
+`--skip-validation` bypasses it (only if the user insists).
+
+### Threat intel (IOCs)
+
+```bash
+drover ti add 198.51.100.7 "evil[.]example[.]com" <sha256> --confidence 90 --valid-days 30 --description "IR-1234 C2" --dry-run --json
+drover ti add --file iocs.txt --source "IR-1234" --tlp TLP:AMBER --json
+drover ti revoke 198.51.100.7 --reason "false positive" --json
+```
+
+Defanged input (`hxxp`, `[.]`) is refanged. Bare words are rejected unless `--allow-filenames`.
+`revoke` re-sends the same STIX id with `revoked: true`, so it revokes exactly what `add` created.
+
+### Bundles (GitOps)
+
+```bash
+drover validate drover.yaml
+drover plan drover.yaml [--offline]        # diff vs workspace (+ create ~ update - delete)
+drover apply drover.yaml --dry-run
+drover apply drover.yaml [--prune]         # --prune deletes managed content removed from the repo - confirm first
+drover export ./snapshot                   # dump the live workspace to files + drover.yaml
+```
+
+### Content Hub and conversion
+
+```bash
+drover hub list --filter "Microsoft Entra"
+drover hub install <content-id> --deploy-rules [--enable-rules]
+drover convert sigma ./sigma --profile DefenderXDR --out ./converted     # Sigma -> Sentinel YAML
+drover convert yara  ./yara --out ./converted
+```
+
+## Safety rules
+
+1. Confirm the workspace (`SENTINEL_WORKSPACE_NAME`) with the user before the first live write in a session.
+2. Dry-run every write and show the user what will change; then run live.
+3. Never `delete` or `apply --prune` without explicit user approval; prefer `disable`.
+4. If a selector is ambiguous (exit 4), show the candidate list and ask - do not add `--all-matches` on your own
+   unless the user asked to act on "all rules matching X".
+5. Report what changed using the `--json` results (ids, actions, failures), and where backups were written.
