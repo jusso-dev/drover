@@ -29,6 +29,9 @@
         'Get-DroverPlan'
         'Import-DroverBundle'
         'Export-DroverBundle'
+        'Export-DroverJUnitReport'
+        'Publish-DroverAdoSummary'
+        'Publish-DroverAdoPrComment'
     )
     FunctionsToExport = @(
         'Connect-DroverFromAzContext'

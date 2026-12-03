@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Azure.Core;
 using Azure.Identity;
+using Drover.Core.AzureDevOps;
 
 namespace Drover.Core.Client;
 
@@ -40,6 +41,14 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider
 
     public async Task<string> GetAccessTokenAsync(string scope, CancellationToken cancellationToken = default)
     {
+        // Prefer native Azure Pipelines Workload Identity Federation (OIDC) when running in Azure DevOps
+        var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
+        if (adoEnv.CanUseOidcFederation)
+        {
+            using var oidc = new AzureDevOpsOidcTokenProvider(adoEnv);
+            return await oidc.GetAccessTokenAsync(scope, cancellationToken);
+        }
+
         try
         {
             var token = await _credential.GetTokenAsync(new TokenRequestContext([scope]), cancellationToken);

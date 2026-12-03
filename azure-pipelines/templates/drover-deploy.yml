@@ -1,0 +1,77 @@
+# Reusable Azure Pipelines template: Deploy a Drover bundle to Microsoft Sentinel
+# Authenticates using Azure Resource Manager Service Connection (Workload Identity Federation / OIDC — no secrets).
+
+parameters:
+  - name: environmentName
+    type: string
+    default: sentinel-production
+  - name: vmImage
+    type: string
+    default: windows-latest
+  - name: azureServiceConnection
+    type: string
+  - name: manifestPath
+    type: string
+    default: drover.yaml
+  - name: subscriptionId
+    type: string
+  - name: resourceGroupName
+    type: string
+  - name: workspaceName
+    type: string
+  - name: concurrency
+    type: number
+    default: 4
+  - name: dryRun
+    type: boolean
+    default: false
+
+jobs:
+  - deployment: DeploySentinelBundle
+    displayName: Deploy Sentinel Content Bundle
+    environment: ${{ parameters.environmentName }}
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+            - checkout: self
+
+            - task: UseDotNet@2
+              displayName: Install .NET 10 SDK
+              inputs:
+                packageType: sdk
+                version: '10.0.x'
+
+            - pwsh: ./build.ps1 -Configuration Release -SkipTests
+              displayName: Build Drover
+
+            - task: AzureCLI@2
+              displayName: Apply Drover Bundle to Microsoft Sentinel
+              inputs:
+                azureSubscription: ${{ parameters.azureServiceConnection }}
+                scriptType: pscore
+                scriptLocation: inlineScript
+                addSpnToEnvironment: true
+                inlineScript: |
+                  $token = az account get-access-token --resource https://management.azure.com/ --query accessToken -o tsv
+                  $env:AZURE_ACCESS_TOKEN = $token
+                  $summary = Join-Path '$(Agent.TempDirectory)' 'drover-deploy-summary.md'
+
+                  $cliArgs = @(
+                    'run', '--project', 'src/Drover.Cli/Drover.Cli.csproj', '-c', 'Release', '--no-build', '--',
+                    'apply', '${{ parameters.manifestPath }}',
+                    '--ado',
+                    '--summary', $summary,
+                    '--concurrency', '${{ parameters.concurrency }}',
+                    '--subscription', '${{ parameters.subscriptionId }}',
+                    '--rg', '${{ parameters.resourceGroupName }}',
+                    '--workspace', '${{ parameters.workspaceName }}'
+                  )
+                  if ('${{ parameters.dryRun }}' -eq 'True') {
+                    $cliArgs += '--dry-run'
+                  }
+
+                  & dotnet @cliArgs
+                  exit $LASTEXITCODE

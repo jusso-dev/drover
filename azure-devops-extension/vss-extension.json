@@ -1,0 +1,43 @@
+{
+  "manifestVersion": 1,
+  "id": "drover-sentinel-extension",
+  "name": "Drover Microsoft Sentinel Bulk Content Manager",
+  "version": "0.1.0",
+  "publisher": "jusso-dev",
+  "public": true,
+  "targets": [
+    {
+      "id": "Microsoft.VisualStudio.Services"
+    }
+  ],
+  "description": "Bulk manage Microsoft Sentinel Content Hub solutions, Analytic Rules, Sigma & YARA rules, Hunting Queries, STIX 2.1 Threat Intel, Watchlists, Automation Rules, Workbooks, and KQL Parsers natively in Azure Pipelines.",
+  "categories": [
+    "Azure Pipelines"
+  ],
+  "tags": [
+    "Microsoft Sentinel",
+    "SIEM",
+    "Sigma",
+    "YARA",
+    "Threat Intelligence",
+    "KQL",
+    "Security"
+  ],
+  "files": [
+    {
+      "path": "tasks/DroverSentinelV1"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "drover-sentinel-task",
+      "type": "ms.vss-distributed-task.task",
+      "targets": [
+        "ms.vss-distributed-task.tasks"
+      ],
+      "properties": {
+        "name": "tasks/DroverSentinelV1"
+      }
+    }
+  ]
+}

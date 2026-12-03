@@ -17,6 +17,9 @@ Describe 'Drover PowerShell Module' {
         $exported | Should -Contain 'Get-DroverPlan'
         $exported | Should -Contain 'Install-DroverContentHubSolution'
         $exported | Should -Contain 'New-DroverBundleScaffold'
+        $exported | Should -Contain 'Export-DroverJUnitReport'
+        $exported | Should -Contain 'Publish-DroverAdoSummary'
+        $exported | Should -Contain 'Publish-DroverAdoPrComment'
     }
 
     It 'Manages Sentinel session connection context cleanly' {
@@ -81,6 +84,24 @@ Describe 'Drover PowerShell Module' {
         }
         finally {
             if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+        }
+    }
+
+    It 'Exports JUnit XML and handles Azure DevOps PR comment with -WhatIf' {
+        $manifest = Join-Path $script:ExamplesDir 'drover.yaml'
+        $junitPath = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-junit-" + [guid]::NewGuid().ToString('N') + '.xml')
+        try {
+            $written = Export-DroverJUnitReport -ManifestPath $manifest -OutputPath $junitPath
+            Test-Path $written | Should -BeTrue
+            [xml]$xml = Get-Content $written -Raw
+            [int]$xml.testsuites.testsuite.failures | Should -Be 0
+
+            $plan = Get-DroverPlan -ManifestPath $manifest -Offline
+            $prMsg = $plan | Publish-DroverAdoPrComment -WhatIf
+            $prMsg | Should -Match 'WhatIf'
+        }
+        finally {
+            if (Test-Path $junitPath) { Remove-Item -Force $junitPath }
         }
     }
 }

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Drover.Core.AzureDevOps;
 using Drover.Core.Client;
 using Drover.Core.Converters.Sigma;
 using Drover.Core.Converters.Yara;
@@ -241,9 +242,13 @@ public static class Program
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("Usage: drover validate <drover.yaml>");
+            Console.Error.WriteLine("Usage: drover validate <drover.yaml> [--junit <file>] [--ado]");
             return 1;
         }
+
+        var opts = ParseOptions(args[1..]);
+        var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
+        var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
 
         var orchestrator = new BundleOrchestrator();
         var bundle = orchestrator.LoadBundleFromManifest(args[0]);
@@ -256,6 +261,19 @@ public static class Program
             Console.WriteLine($"  [{issue.Severity}] {issue.Code} ({issue.ResourceType}/{issue.ResourceName}): {issue.Message}");
         }
 
+        if (opts.TryGetValue("junit", out var junitPath))
+        {
+            var full = Path.GetFullPath(junitPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, AzureDevOpsReporter.BuildJUnitXml(bundle, report));
+            Console.WriteLine($"Wrote JUnit validation report -> {full}");
+        }
+
+        if (adoMode)
+        {
+            AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+        }
+
         Console.WriteLine($"Result: {(report.IsValid ? "VALID" : "FAILED")} ({report.ErrorCount} error(s), {report.WarningCount} warning(s))");
         return report.IsValid ? 0 : 2;
     }
@@ -264,12 +282,15 @@ public static class Program
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("Usage: drover plan <drover.yaml> [--offline] [--subscription <id> --rg <rg> --workspace <ws>]");
+            Console.Error.WriteLine("Usage: drover plan <drover.yaml> [--offline] [--ado] [--junit <file>] [--summary <file.md>] [--pr-comment] [--subscription <id> --rg <rg> --workspace <ws>]");
             return 1;
         }
 
         var manifestPath = args[0];
         var opts = ParseOptions(args[1..]);
+        var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
+        var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
+
         var orchestrator = new BundleOrchestrator();
         var manifest = orchestrator.LoadManifest(manifestPath);
         var bundle = orchestrator.LoadBundleFromManifest(manifestPath);
@@ -299,6 +320,32 @@ public static class Program
             Console.WriteLine($"  {sym} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
         }
 
+        if (opts.TryGetValue("junit", out var junitPath))
+        {
+            var full = Path.GetFullPath(junitPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation));
+            Console.WriteLine($"Wrote JUnit validation report -> {full}");
+        }
+
+        var summaryPath = opts.GetValueOrDefault("summary");
+        if (adoMode)
+        {
+            AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
+        }
+        else if (!string.IsNullOrWhiteSpace(summaryPath))
+        {
+            var full = Path.GetFullPath(summaryPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, AzureDevOpsReporter.RenderPlanMarkdown(plan));
+        }
+
+        if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
+        {
+            var msg = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan));
+            Console.WriteLine($"Azure DevOps PR: {msg}");
+        }
+
         Console.WriteLine($"Summary: +{plan.CreateCount} create, ~{plan.UpdateCount} update, ^{plan.UploadCount} upload, ={plan.UnchangedCount} unchanged | Validation: {plan.Validation.ErrorCount} error(s), {plan.Validation.WarningCount} warning(s)");
         return plan.Validation.IsValid ? 0 : 2;
     }
@@ -307,12 +354,15 @@ public static class Program
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("Usage: drover apply <drover.yaml> [--dry-run] [--concurrency 4] [--subscription <id> --rg <rg> --workspace <ws>]");
+            Console.Error.WriteLine("Usage: drover apply <drover.yaml> [--dry-run] [--ado] [--summary <file.md>] [--concurrency 4] [--subscription <id> --rg <rg> --workspace <ws>]");
             return 1;
         }
 
         var manifestPath = args[0];
         var opts = ParseOptions(args[1..]);
+        var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
+        var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
+
         var orchestrator = new BundleOrchestrator();
         var manifest = orchestrator.LoadManifest(manifestPath);
         var bundle = orchestrator.LoadBundleFromManifest(manifestPath);
@@ -320,6 +370,7 @@ public static class Program
         var report = new ContentValidator().ValidateBundle(bundle);
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
+            if (adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
             Console.Error.WriteLine($"Validation failed with {report.ErrorCount} error(s):");
             foreach (var issue in report.Issues.Where(i => i.Severity == ValidationSeverity.Error))
             {
@@ -346,6 +397,18 @@ public static class Program
         {
             var tag = r.Succeeded ? "OK" : "FAIL";
             Console.WriteLine($"  [{tag,-4}] {r.ResourceType,-18} {r.DisplayName} -> {r.Action}{(r.Message is null ? "" : $" ({r.Message})")}");
+        }
+
+        var summaryPath = opts.GetValueOrDefault("summary");
+        if (adoMode)
+        {
+            AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
+        }
+        else if (!string.IsNullOrWhiteSpace(summaryPath))
+        {
+            var full = Path.GetFullPath(summaryPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, AzureDevOpsReporter.RenderDeploymentMarkdown(summary));
         }
 
         Console.WriteLine($"Completed ({(dryRun ? "DRY-RUN" : "LIVE")}): {summary.SucceededCount} succeeded, {summary.FailedCount} failed.");

@@ -1,0 +1,95 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Microsoft/azure-pipelines-task-lib/master/tasks.schema.json",
+  "id": "9f6b8a1e-44d2-4a8e-9c2d-7e31c5c4a101",
+  "name": "DroverSentinel",
+  "friendlyName": "Drover Microsoft Sentinel",
+  "description": "Validate, plan, deploy, or export Microsoft Sentinel bulk content bundles (Content Hub, Analytic Rules, Sigma, YARA, Hunting Queries, Threat Intel, Watchlists, Automation Rules, Workbooks, KQL Parsers).",
+  "helpUrl": "https://github.com/jusso-dev/drover",
+  "category": "Deploy",
+  "author": "jusso-dev",
+  "version": {
+    "Major": 1,
+    "Minor": 0,
+    "Patch": 0
+  },
+  "instanceNameFormat": "Drover Sentinel: $(command) $(manifestPath)",
+  "inputs": [
+    {
+      "name": "command",
+      "type": "pickList",
+      "label": "Command",
+      "defaultValue": "plan",
+      "required": true,
+      "options": {
+        "validate": "Validate (Static + KQL lint)",
+        "plan": "Plan (Drift preview)",
+        "apply": "Apply (Deploy to Sentinel)",
+        "export": "Export (Snapshot workspace)"
+      }
+    },
+    {
+      "name": "manifestPath",
+      "type": "filePath",
+      "label": "Drover Manifest Path",
+      "defaultValue": "drover.yaml",
+      "required": false,
+      "helpMarkDown": "Path to drover.yaml manifest (required for validate, plan, apply)."
+    },
+    {
+      "name": "subscriptionId",
+      "type": "string",
+      "label": "Azure Subscription ID",
+      "required": false
+    },
+    {
+      "name": "resourceGroupName",
+      "type": "string",
+      "label": "Resource Group Name",
+      "required": false
+    },
+    {
+      "name": "workspaceName",
+      "type": "string",
+      "label": "Sentinel Workspace Name",
+      "required": false
+    },
+    {
+      "name": "dryRun",
+      "type": "boolean",
+      "label": "Dry Run (WhatIf)",
+      "defaultValue": false,
+      "required": false
+    },
+    {
+      "name": "postPrComment",
+      "type": "boolean",
+      "label": "Post/Update PR Plan Comment",
+      "defaultValue": true,
+      "required": false
+    },
+    {
+      "name": "junitReportPath",
+      "type": "string",
+      "label": "JUnit Report Output Path",
+      "defaultValue": "$(Agent.TempDirectory)/drover-validation.xml",
+      "required": false
+    },
+    {
+      "name": "outputDirectory",
+      "type": "string",
+      "label": "Export Output Directory",
+      "defaultValue": "$(Build.ArtifactStagingDirectory)/sentinel-export",
+      "required": false
+    }
+  ],
+  "execution": {
+    "PowerShell3": {
+      "target": "run.ps1",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    }
+  }
+}

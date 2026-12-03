@@ -23,6 +23,7 @@ Move entire detection packs, Content Hub solutions, Sigma & YARA rules, custom t
 | **Workbooks & KQL/ASIM Parsers** | Bulk import Sentinel Workbook gallery/ARM JSON templates and saved KQL/ASIM function parsers. |
 | **Static Validator & KQL Linter** | Pre-flight validation catching Sentinel API limits (query length, `queryFrequency <= queryPeriod`, valid ISO-8601 durations, entity mapping caps, duplicate IDs) plus a KQL lexer linting unbalanced quotes/parentheses/brackets and `search *` anti-patterns. |
 | **Drift Plan & Workspace Export** | Terraform-style `Get-DroverPlan` / `drover plan` (`+ create`, `~ update`, `^ upload`, `= unchanged`), `-WhatIf` / `--dry-run`, resilient `429`/`5xx` exponential backoff, and `Export-DroverBundle` to snapshot an existing workspace into GitOps YAML. |
+| **Native Azure DevOps Integration** | Auto-detects Azure Pipelines (`TF_BUILD=True`), emits `##vso[task.logissue]`, `##vso[task.setvariable]`, and `##vso[task.uploadsummary]`, supports Workload Identity Federation (OIDC) without secrets, exports JUnit XML for `PublishTestResults@2`, posts/updates Azure Repos PR plan comments, and includes reusable YAML templates + a custom `DroverSentinel@1` pipeline task extension. |
 
 ---
 
@@ -169,6 +170,27 @@ See [examples/drover.yaml](examples/drover.yaml) for a full working manifest cov
 - `threatIntel`: STIX 2.1, MISP, CSV, or plain-text IoC feeds
 - `watchlists`: CSV/JSON watchlists with `itemsSearchKey`
 - `automationRules`, `workbooks`, and `parsers`
+
+---
+
+## Native Azure DevOps Pipelines Integration
+
+Drover works natively in **Azure DevOps** on both **Windows (`windows-latest`)** and **Linux (`ubuntu-latest`)** agents:
+
+- **Automatic Azure Pipelines Detection (`TF_BUILD=True` or `--ado`)**:
+  - Emits inline `##vso[task.logissue]` annotations for validation errors & KQL warnings.
+  - Publishes pipeline output variables (`DROVER_CREATE_COUNT`, `DROVER_UPDATE_COUNT`, `DROVER_UPLOAD_COUNT`, `DROVER_ERROR_COUNT`, `DROVER_SUCCEEDED_COUNT`, `DROVER_FAILED_COUNT`).
+  - Uploads a rich Markdown summary directly to the Azure Pipelines Summary tab via `##vso[task.uploadsummary]`.
+- **Zero-Secret Workload Identity Federation (OIDC)**:
+  - Automatically exchanges Azure DevOps OIDC assertions (`SYSTEM_OIDCREQUESTURI` + `SYSTEM_ACCESSTOKEN`) for Entra ID ARM tokens, or works seamlessly inside `AzureCLI@2` and `AzurePowerShell@5`.
+- **Azure Repos PR Plan Comments**:
+  - Pass `--pr-comment` (CLI) or pipe into `Publish-DroverAdoPrComment` (PowerShell) to post or update a single clean plan comment on every Pull Request.
+- **JUnit Validation Results (`PublishTestResults@2`)**:
+  - Pass `--junit <path>` (CLI) or run `Export-DroverJUnitReport` (PowerShell) so every Analytic Rule, Sigma/YARA rule, Hunting Query, Watchlist, and TI indicator appears in the Azure DevOps **Tests** tab.
+- **Ready-to-Use Templates & Extension**:
+  - [azure-pipelines.yml](azure-pipelines.yml) — complete multi-stage PR validation + environment-gated Sentinel deployment pipeline.
+  - [azure-pipelines/templates/drover-validate-plan.yml](azure-pipelines/templates/drover-validate-plan.yml) & [azure-pipelines/templates/drover-deploy.yml](azure-pipelines/templates/drover-deploy.yml) — reusable pipeline templates.
+  - [azure-devops-extension/](azure-devops-extension/) — custom `DroverSentinel@1` Azure DevOps Marketplace task scaffold (`vss-extension.json` + `task.json` + `run.ps1`).
 
 ---
 

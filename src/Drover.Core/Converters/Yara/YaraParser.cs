@@ -31,7 +31,8 @@ public static partial class YaraParser
 {
     public static List<YaraRule> Parse(string yaraSource)
     {
-        var cleaned = StripComments(yaraSource);
+        var normalized = yaraSource.Replace("\r\n", "\n").Replace("\r", "\n");
+        var cleaned = StripComments(normalized);
         var rules = new List<YaraRule>();
         var idx = 0;
 

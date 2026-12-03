@@ -565,7 +565,7 @@ public sealed class BundleOrchestrator
 
     public static List<string> ResolveFiles(string baseDir, string pathSpec, params string[] extensions)
     {
-        var full = Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec);
+        var full = Path.GetFullPath(Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec));
 
         if (File.Exists(full))
         {

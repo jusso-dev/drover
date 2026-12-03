@@ -1,0 +1,69 @@
+# Reusable Azure Pipelines template: Validate & Plan a Drover Microsoft Sentinel bundle
+# Emits native ##vso logging commands, JUnit validation test results, Pipeline Summary tab, and optional PR comment.
+
+parameters:
+  - name: vmImage
+    type: string
+    default: windows-latest
+  - name: manifestPath
+    type: string
+    default: drover.yaml
+  - name: runSelfTests
+    type: boolean
+    default: false
+  - name: postPrComment
+    type: boolean
+    default: true
+
+jobs:
+  - job: ValidateAndPlan
+    displayName: Validate & Plan Sentinel Content
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    steps:
+      - task: UseDotNet@2
+        displayName: Install .NET 10 SDK
+        inputs:
+          packageType: sdk
+          version: '10.0.x'
+
+      - pwsh: |
+          if (-not (Get-Module -ListAvailable Pester | Where-Object { $_.Version.Major -ge 5 })) {
+            Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser
+          }
+          if ('${{ parameters.runSelfTests }}' -eq 'True') {
+            ./build.ps1 -Configuration Release
+          } else {
+            ./build.ps1 -Configuration Release -SkipTests
+          }
+        displayName: Build Drover (and run unit/Pester tests)
+
+      - pwsh: |
+          $junit = Join-Path '$(Agent.TempDirectory)' 'drover-validation.xml'
+          $summary = Join-Path '$(Agent.TempDirectory)' 'drover-plan-summary.md'
+          $argsList = @(
+            'run', '--project', 'src/Drover.Cli/Drover.Cli.csproj', '-c', 'Release', '--no-build', '--',
+            'plan', '${{ parameters.manifestPath }}',
+            '--offline',
+            '--ado',
+            '--junit', $junit,
+            '--summary', $summary
+          )
+          if ('${{ parameters.postPrComment }}' -eq 'True' -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID) {
+            $argsList += '--pr-comment'
+          }
+          & dotnet @argsList
+          exit $LASTEXITCODE
+        displayName: Validate & Plan Sentinel Bundle
+        name: droverPlan
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+      - task: PublishTestResults@2
+        displayName: Publish Drover Validation Results (JUnit)
+        condition: always()
+        inputs:
+          testResultsFormat: JUnit
+          testResultsFiles: '$(Agent.TempDirectory)/drover-validation.xml'
+          testRunTitle: 'Drover Sentinel Content Validation'
+          failTaskOnFailedTests: true

@@ -1,0 +1,59 @@
+# Azure Pipelines CI/CD for Drover Microsoft Sentinel Content Management
+# Supports Windows (windows-latest) and Linux (ubuntu-latest) hosted or self-hosted agents.
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+parameters:
+  - name: manifestPath
+    displayName: Path to drover.yaml manifest
+    type: string
+    default: examples/drover.yaml
+  - name: deployToSentinel
+    displayName: Deploy bundle to Sentinel on main
+    type: boolean
+    default: false
+  - name: azureServiceConnection
+    displayName: Azure Resource Manager Service Connection (Workload Identity Federation)
+    type: string
+    default: sentinel-wif-connection
+  - name: sentinelEnvironment
+    displayName: Azure DevOps Environment name (for approval gates)
+    type: string
+    default: sentinel-production
+
+variables:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+
+stages:
+  - stage: BuildAndValidate
+    displayName: Build, Test & Validate Sentinel Bundle
+    jobs:
+      - template: azure-pipelines/templates/drover-validate-plan.yml
+        parameters:
+          manifestPath: ${{ parameters.manifestPath }}
+          postPrComment: true
+          runSelfTests: true
+
+  - stage: DeploySentinel
+    displayName: Deploy Content Bundle to Microsoft Sentinel
+    dependsOn: BuildAndValidate
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(${{ parameters.deployToSentinel }}, true))
+    jobs:
+      - template: azure-pipelines/templates/drover-deploy.yml
+        parameters:
+          environmentName: ${{ parameters.sentinelEnvironment }}
+          azureServiceConnection: ${{ parameters.azureServiceConnection }}
+          manifestPath: ${{ parameters.manifestPath }}
+          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+          workspaceName: $(SENTINEL_WORKSPACE_NAME)
+          dryRun: false
