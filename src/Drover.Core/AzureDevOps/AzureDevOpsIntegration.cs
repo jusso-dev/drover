@@ -68,10 +68,12 @@ public sealed class AzureDevOpsOidcTokenProvider : IAccessTokenProvider, IDispos
     private readonly AzureDevOpsEnvironment _env;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private readonly Uri _authorityHost;
 
-    public AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = null, HttpClient? httpClient = null)
+    public AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = null, HttpClient? httpClient = null, Uri? authorityHost = null)
     {
         _env = env ?? AzureDevOpsEnvironment.FromEnvironmentVariables();
+        _authorityHost = authorityHost ?? new Uri("https://login.microsoftonline.com/");
         if (httpClient is not null)
         {
             _http = httpClient;
@@ -85,6 +87,12 @@ public sealed class AzureDevOpsOidcTokenProvider : IAccessTokenProvider, IDispos
     }
 
     public async Task<string> GetAccessTokenAsync(string scope, CancellationToken cancellationToken = default)
+    {
+        var (token, _) = await GetAccessTokenWithExpiryAsync(scope, cancellationToken);
+        return token;
+    }
+
+    public async Task<(string Token, DateTimeOffset ExpiresOn)> GetAccessTokenWithExpiryAsync(string scope, CancellationToken cancellationToken = default)
     {
         if (!_env.CanUseOidcFederation)
         {
@@ -110,7 +118,8 @@ public sealed class AzureDevOpsOidcTokenProvider : IAccessTokenProvider, IDispos
             ?? throw new InvalidOperationException("Azure DevOps OIDC response did not contain 'oidcToken'.");
 
         // Step 2: Exchange OIDC JWT for an Entra ID access token via client_assertion
-        var tokenEndpoint = $"https://login.microsoftonline.com/{Uri.EscapeDataString(_env.TenantId!)}/oauth2/v2.0/token";
+        var authBase = _authorityHost.ToString().TrimEnd('/');
+        var tokenEndpoint = $"{authBase}/{Uri.EscapeDataString(_env.TenantId!)}/oauth2/v2.0/token";
         using var form = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["client_id"] = _env.ClientId!,
@@ -128,8 +137,11 @@ public sealed class AzureDevOpsOidcTokenProvider : IAccessTokenProvider, IDispos
         }
 
         using var tokenDoc = JsonDocument.Parse(tokenBody);
-        return tokenDoc.RootElement.GetProperty("access_token").GetString()
+        var accessToken = tokenDoc.RootElement.GetProperty("access_token").GetString()
             ?? throw new InvalidOperationException("Entra ID response did not contain 'access_token'.");
+        var expiresIn = tokenDoc.RootElement.TryGetProperty("expires_in", out var exp) && exp.TryGetInt32(out var secs)
+            ? secs : 3600;
+        return (accessToken, DateTimeOffset.UtcNow.AddSeconds(expiresIn));
     }
 
     public void Dispose()
@@ -149,6 +161,17 @@ public static class AzureDevOpsReporter
              .Replace("]", "%5D")
              .Replace(";", "%3B");
 
+    public static string EscapeVsoData(string input) =>
+        input.Replace("%", "%AZP25")
+             .Replace("\r", "%0D")
+             .Replace("\n", "%0A")
+             .Replace("##vso[", "##vso%5B", StringComparison.OrdinalIgnoreCase);
+
+    public static string SanitizeLogLine(string input) =>
+        input.Replace("\r", " ")
+             .Replace("\n", " ")
+             .Replace("##vso[", "[vso-escaped:", StringComparison.OrdinalIgnoreCase);
+
     public static void WriteValidationLoggingCommands(ValidationReport report, TextWriter output)
     {
         foreach (var issue in report.Issues)
@@ -166,7 +189,8 @@ public static class AzureDevOpsReporter
                 props.Add($"sourcepath={EscapeVsoValue(issue.SourcePath)}");
             }
 
-            output.WriteLine($"##vso[task.logissue {string.Join(';', props)}]{issue.ResourceType}/{issue.ResourceName}: {issue.Message}");
+            var safeMessage = EscapeVsoData($"{issue.ResourceType}/{issue.ResourceName}: {issue.Message}");
+            output.WriteLine($"##vso[task.logissue {string.Join(';', props)}]{safeMessage}");
         }
 
         output.WriteLine($"##vso[task.setvariable variable=DROVER_ERROR_COUNT;isOutput=true]{report.ErrorCount}");
@@ -186,7 +210,7 @@ public static class AzureDevOpsReporter
             var fullPath = Path.GetFullPath(summaryMarkdownPath);
             Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
             File.WriteAllText(fullPath, RenderPlanMarkdown(plan));
-            output.WriteLine($"##vso[task.uploadsummary]{fullPath}");
+            output.WriteLine($"##vso[task.uploadsummary]{EscapeVsoData(fullPath)}");
         }
     }
 
@@ -194,7 +218,8 @@ public static class AzureDevOpsReporter
     {
         foreach (var r in summary.Results.Where(x => !x.Succeeded))
         {
-            output.WriteLine($"##vso[task.logissue type=error]{r.ResourceType}/{r.DisplayName}: {r.Message ?? "Deployment failed"}");
+            var safeMsg = EscapeVsoData($"{r.ResourceType}/{r.DisplayName}: {r.Message ?? "Deployment failed"}");
+            output.WriteLine($"##vso[task.logissue type=error]{safeMsg}");
         }
 
         output.WriteLine($"##vso[task.setvariable variable=DROVER_SUCCEEDED_COUNT;isOutput=true]{summary.SucceededCount}");
@@ -205,7 +230,7 @@ public static class AzureDevOpsReporter
             var fullPath = Path.GetFullPath(summaryMarkdownPath);
             Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
             File.WriteAllText(fullPath, RenderDeploymentMarkdown(summary));
-            output.WriteLine($"##vso[task.uploadsummary]{fullPath}");
+            output.WriteLine($"##vso[task.uploadsummary]{EscapeVsoData(fullPath)}");
         }
     }
 
@@ -240,7 +265,7 @@ public static class AzureDevOpsReporter
             sb.AppendLine("### Validation Notes");
             foreach (var issue in plan.Validation.Issues)
             {
-                sb.AppendLine($"- **[{issue.Severity}] `{issue.Code}`** `{issue.ResourceType}/{issue.ResourceName}`: {issue.Message}");
+                sb.AppendLine($"- **[{issue.Severity}] `{EscapeMd(issue.Code)}`** `{EscapeMd(issue.ResourceType)}/{EscapeMd(issue.ResourceName)}`: {EscapeMd(issue.Message)}");
             }
         }
 
@@ -276,10 +301,12 @@ public static class AzureDevOpsReporter
             .GroupBy(i => $"{i.ResourceType}:{i.ResourceName}", StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
+        var matchedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var testCases = new List<XElement>();
 
-        void AddCase(string resourceType, string name)
+        void AddCase(string resourceType, string rawName)
         {
+            var name = string.IsNullOrWhiteSpace(rawName) ? "(unnamed)" : rawName;
             var key = $"{resourceType}:{name}";
             var tc = new XElement("testcase",
                 new XAttribute("classname", $"Drover.{resourceType}"),
@@ -287,6 +314,7 @@ public static class AzureDevOpsReporter
 
             if (issuesByKey.TryGetValue(key, out var issues))
             {
+                matchedKeys.Add(key);
                 var errors = issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
                 var warnings = issues.Where(i => i.Severity == ValidationSeverity.Warning).ToList();
 
@@ -314,6 +342,14 @@ public static class AzureDevOpsReporter
         foreach (var a in bundle.AutomationRules) AddCase("AutomationRule", a.DisplayName);
         foreach (var wb in bundle.Workbooks) AddCase("Workbook", wb.DisplayName);
         foreach (var p in bundle.Parsers) AddCase("KqlParser", p.FunctionAlias);
+
+        // Emit explicit failing/warning testcases for any unmatched validation issues (e.g. bundle load errors)
+        foreach (var kvp in issuesByKey)
+        {
+            if (matchedKeys.Contains(kvp.Key)) continue;
+            var first = kvp.Value[0];
+            AddCase(first.ResourceType, first.ResourceName);
+        }
 
         var failureCount = testCases.Count(tc => tc.Element("failure") is not null);
         var suite = new XElement("testsuite",

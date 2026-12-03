@@ -79,8 +79,8 @@ public static class HtmlReportRenderer
 
         var issuesHtml = RenderIssuesSection(plan.Validation);
         var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
-        var cliCmd = $"drover apply {manifestArg} --subscription <sub-id> --rg <resource-group> --workspace <workspace>";
-        var psCmd = $"Import-DroverBundle -ManifestPath '{manifestArg}' -WhatIf";
+        var cliCmd = $"drover apply {QuotePosix(manifestArg)} --dry-run --subscription <sub-id> --rg <resource-group> --workspace <workspace>";
+        var psCmd = $"Import-DroverBundle -ManifestPath {QuotePowerShell(manifestArg)} -WhatIf";
 
         return RenderDocument(
             pageTitle: $"Drover Plan — {bundle.Name}",
@@ -441,6 +441,62 @@ public static class HtmlReportRenderer
               --dur-fast: 140ms;
               --dur-med: 240ms;
               --shadow-subtle: 0 1px 2px oklch(23.5% 0.020 258 / 0.06);
+            }
+
+            :root[data-theme-mode="dark"] {
+              --color-paper: oklch(17.5% 0.016 260);
+              --color-paper-2: oklch(21.5% 0.018 260);
+              --color-paper-3: oklch(26.0% 0.020 260);
+              --color-ink: oklch(94.5% 0.008 250);
+              --color-ink-2: oklch(82.0% 0.012 252);
+              --color-muted: oklch(68.0% 0.014 254);
+              --color-rule: oklch(29.0% 0.018 260);
+              --color-rule-2: oklch(38.0% 0.020 258);
+              --color-accent: oklch(68.0% 0.175 254);
+              --color-accent-hover: oklch(74.0% 0.165 254);
+              --color-accent-soft: oklch(26.0% 0.055 256);
+              --color-accent-ink: oklch(14.5% 0.016 260);
+              --color-focus: oklch(72.0% 0.165 254);
+              --color-graphite: oklch(13.5% 0.016 262);
+              --color-graphite-2: oklch(18.0% 0.018 260);
+              --color-graphite-rule: oklch(27.0% 0.018 260);
+              --color-ok: oklch(74.0% 0.145 152);
+              --color-ok-soft: oklch(24.0% 0.045 152);
+              --color-warn: oklch(78.0% 0.135 72);
+              --color-warn-soft: oklch(25.0% 0.045 72);
+              --color-err: oklch(72.0% 0.165 24);
+              --color-err-soft: oklch(25.0% 0.050 24);
+              --color-upload: oklch(74.0% 0.145 292);
+              --color-upload-soft: oklch(25.0% 0.050 292);
+            }
+
+            @media (prefers-color-scheme: dark) {
+              :root:not([data-theme-mode="light"]) {
+                --color-paper: oklch(17.5% 0.016 260);
+                --color-paper-2: oklch(21.5% 0.018 260);
+                --color-paper-3: oklch(26.0% 0.020 260);
+                --color-ink: oklch(94.5% 0.008 250);
+                --color-ink-2: oklch(82.0% 0.012 252);
+                --color-muted: oklch(68.0% 0.014 254);
+                --color-rule: oklch(29.0% 0.018 260);
+                --color-rule-2: oklch(38.0% 0.020 258);
+                --color-accent: oklch(68.0% 0.175 254);
+                --color-accent-hover: oklch(74.0% 0.165 254);
+                --color-accent-soft: oklch(26.0% 0.055 256);
+                --color-accent-ink: oklch(14.5% 0.016 260);
+                --color-focus: oklch(72.0% 0.165 254);
+                --color-graphite: oklch(13.5% 0.016 262);
+                --color-graphite-2: oklch(18.0% 0.018 260);
+                --color-graphite-rule: oklch(27.0% 0.018 260);
+                --color-ok: oklch(74.0% 0.145 152);
+                --color-ok-soft: oklch(24.0% 0.045 152);
+                --color-warn: oklch(78.0% 0.135 72);
+                --color-warn-soft: oklch(25.0% 0.045 72);
+                --color-err: oklch(72.0% 0.165 24);
+                --color-err-soft: oklch(25.0% 0.050 24);
+                --color-upload: oklch(74.0% 0.145 292);
+                --color-upload-soft: oklch(25.0% 0.050 292);
+              }
             }
 
             *, *::before, *::after { box-sizing: border-box; }
@@ -865,6 +921,7 @@ public static class HtmlReportRenderer
             @media print {
               .topbar .btn, .toolbar, .graphite-band { display: none !important; }
               body { background: var(--color-paper); }
+              #drover-table tr.is-hidden { display: table-row !important; }
               .row-detail { display: block; }
             }
               </style>
@@ -875,6 +932,7 @@ public static class HtmlReportRenderer
                   <span class="brand"><span class="brand__mark" aria-hidden="true"></span>Drover</span>
                   <div class="topbar__meta">
                     <span class="mode-tag">{{E(modeTag)}}</span>
+                    <button type="button" class="btn" id="report-theme-toggle" aria-label="Toggle dark mode">Dark</button>
                     <button type="button" class="btn" onclick="window.print()">Print PDF</button>
                   </div>
                 </div>
@@ -953,6 +1011,22 @@ public static class HtmlReportRenderer
 
               <script>
               (() => {
+                const themeBtn = document.getElementById('report-theme-toggle');
+                const rootEl = document.documentElement;
+                const mediaDark = window.matchMedia('(prefers-color-scheme: dark)');
+                function setMode(m) {
+                  rootEl.setAttribute('data-theme-mode', m);
+                  if (themeBtn) themeBtn.textContent = m === 'dark' ? 'Light' : 'Dark';
+                }
+                setMode(localStorage.getItem('drover-theme') || (mediaDark.matches ? 'dark' : 'light'));
+                if (themeBtn) {
+                  themeBtn.addEventListener('click', () => {
+                    const next = rootEl.getAttribute('data-theme-mode') === 'dark' ? 'light' : 'dark';
+                    localStorage.setItem('drover-theme', next);
+                    setMode(next);
+                  });
+                }
+
                 let activeFilter = 'all';
                 const rows = Array.from(document.querySelectorAll('#drover-table tbody tr'));
                 const buttons = Array.from(document.querySelectorAll('[data-filter-btn]'));
@@ -1001,6 +1075,10 @@ public static class HtmlReportRenderer
     }
 
     private static string E(string? s) => WebUtility.HtmlEncode(s ?? string.Empty);
+
+    private static string QuotePosix(string s) => "'" + s.Replace("'", "'\"'\"'") + "'";
+
+    private static string QuotePowerShell(string s) => "'" + s.Replace("'", "''") + "'";
 
     private static string ShortPath(string path)
     {

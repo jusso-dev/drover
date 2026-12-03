@@ -89,6 +89,12 @@ public sealed partial class ContentValidator
             ValidateParser(parser, report);
         }
 
+        foreach (var warn in bundle.LoadWarnings)
+        {
+            report.Issues.Add(new ValidationIssue(
+                ValidationSeverity.Warning, "DR-LD-001", "Bundle", bundle.Name, warn));
+        }
+
         return report;
     }
 

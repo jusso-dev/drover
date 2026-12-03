@@ -11,7 +11,11 @@ param(
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
 
-    [switch]$SkipTests
+    [switch]$SkipTests,
+
+    [switch]$Publish,
+
+    [string[]]$Runtime = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,13 +51,39 @@ if (-not $SkipTests) {
         $pesterConfig = New-PesterConfiguration
         $pesterConfig.Run.Path = $pesterPath
         $pesterConfig.Run.Exit = $false
+        $pesterConfig.Run.PassThru = $true
         $pesterConfig.Output.Verbosity = 'Detailed'
         $result = Invoke-Pester -Configuration $pesterConfig
+        if (-not $result -or $result.TotalCount -eq 0) {
+            throw "Pester discovered 0 tests or returned no result object."
+        }
         if ($result.FailedCount -gt 0) {
             throw "Pester tests failed: $($result.FailedCount) failed."
         }
     }
 }
 
+if ($Publish) {
+    $distRoot = Join-Path $root 'dist'
+    New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
+
+    if ($Runtime.Count -eq 0) {
+        $Runtime = if ($IsWindows) { @('win-x64') } elseif ($IsMacOS) { @('osx-arm64') } else { @('linux-x64') }
+    }
+
+    foreach ($rid in $Runtime) {
+        $pubDir = Join-Path $distRoot "drover-$rid"
+        Write-Host "==> Publishing self-contained C# CLI ($rid) -> $pubDir..." -ForegroundColor Cyan
+        dotnet publish (Join-Path $root 'src/Drover.Cli/Drover.Cli.csproj') -c $Configuration -r $rid --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $pubDir
+        if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $rid" }
+    }
+
+    $zipPath = Join-Path $distRoot 'Drover-PowerShell-Module.zip'
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    Compress-Archive -Path (Join-Path $root 'module/Drover/*') -DestinationPath $zipPath -Force
+    Write-Host "==> Packaged PowerShell module -> $zipPath" -ForegroundColor Green
+}
+
 Write-Host "==> Build complete! Import the PowerShell module with:" -ForegroundColor Green
 Write-Host "    Import-Module '$root/module/Drover/Drover.psd1' -Force" -ForegroundColor White
+Write-Host "    C# CLI binary: '$root/src/Drover.Cli/bin/$Configuration/net10.0/drover'" -ForegroundColor White

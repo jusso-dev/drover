@@ -56,22 +56,34 @@ jobs:
                 addSpnToEnvironment: true
                 inlineScript: |
                   $token = az account get-access-token --resource https://management.azure.com/ --query accessToken -o tsv
+                  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($token)) {
+                    throw "Failed to acquire ARM access token from AzureCLI@2 service connection."
+                  }
                   $env:AZURE_ACCESS_TOKEN = $token
-                  $summary = Join-Path '$(Agent.TempDirectory)' 'drover-deploy-summary.md'
+                  $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-deploy-summary.md'
+                  $htmlReport = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-deploy-report.html'
 
                   $cliArgs = @(
                     'run', '--project', 'src/Drover.Cli/Drover.Cli.csproj', '-c', 'Release', '--no-build', '--',
-                    'apply', '${{ parameters.manifestPath }}',
+                    'apply', $env:DROVER_MANIFEST_PATH,
                     '--ado',
                     '--summary', $summary,
-                    '--concurrency', '${{ parameters.concurrency }}',
-                    '--subscription', '${{ parameters.subscriptionId }}',
-                    '--rg', '${{ parameters.resourceGroupName }}',
-                    '--workspace', '${{ parameters.workspaceName }}'
+                    '--html', $htmlReport,
+                    '--concurrency', $env:DROVER_CONCURRENCY,
+                    '--subscription', $env:DROVER_SUBSCRIPTION_ID,
+                    '--rg', $env:DROVER_RESOURCE_GROUP,
+                    '--workspace', $env:DROVER_WORKSPACE_NAME
                   )
-                  if ('${{ parameters.dryRun }}' -eq 'True') {
+                  if ($env:DROVER_DRY_RUN -eq 'True') {
                     $cliArgs += '--dry-run'
                   }
 
                   & dotnet @cliArgs
                   exit $LASTEXITCODE
+              env:
+                DROVER_MANIFEST_PATH: ${{ parameters.manifestPath }}
+                DROVER_CONCURRENCY: ${{ parameters.concurrency }}
+                DROVER_SUBSCRIPTION_ID: ${{ parameters.subscriptionId }}
+                DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
+                DROVER_WORKSPACE_NAME: ${{ parameters.workspaceName }}
+                DROVER_DRY_RUN: ${{ parameters.dryRun }}

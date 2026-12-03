@@ -188,14 +188,16 @@ public sealed partial class SigmaToSentinelConverter
             Tactics = tactics,
             Techniques = techniques,
             SubTechniques = subTechniques,
-            EntityMappings = mapping.DefaultEntities
-                .Select(e => new EntityMappingDefinition
-                {
-                    EntityType = e.EntityType,
-                    FieldMappings = e.FieldMappings
-                        .Select(f => new FieldMappingDefinition { Identifier = f.Identifier, ColumnName = f.ColumnName })
-                        .ToList()
-                }).ToList(),
+            EntityMappings = compiled.Aggregation is not null
+                ? [] // Aggregated summarize output drops ungrouped columns referenced by default entity mappings
+                : mapping.DefaultEntities
+                    .Select(e => new EntityMappingDefinition
+                    {
+                        EntityType = e.EntityType,
+                        FieldMappings = e.FieldMappings
+                            .Select(f => new FieldMappingDefinition { Identifier = f.Identifier, ColumnName = f.ColumnName })
+                            .ToList()
+                    }).ToList(),
             SourceFormat = "Sigma",
             SourcePath = sourcePath,
             Warnings = warnings
@@ -264,7 +266,7 @@ public sealed partial class SigmaToSentinelConverter
             var parts = kvp.Key.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var rawField = parts[0];
             var modifiers = parts.Skip(1).Select(m => m.ToLowerInvariant()).ToHashSet();
-            var column = profile.MapField(mapping, rawField);
+            var column = SanitizeKqlIdentifier(profile.MapField(mapping, rawField));
 
             clauses.Add(CompileFieldPredicate(column, modifiers, kvp.Value, warnings));
         }
@@ -372,10 +374,10 @@ public sealed partial class SigmaToSentinelConverter
             return $"ipv4_is_in_range({column}, {QuoteKql(s)})";
         }
 
-        if (modifiers.Contains("gt")) return $"{column} > {s}";
-        if (modifiers.Contains("gte")) return $"{column} >= {s}";
-        if (modifiers.Contains("lt")) return $"{column} < {s}";
-        if (modifiers.Contains("lte")) return $"{column} <= {s}";
+        if (modifiers.Contains("gt")) return $"{column} > {ParseNumericOperand(s, column)}";
+        if (modifiers.Contains("gte")) return $"{column} >= {ParseNumericOperand(s, column)}";
+        if (modifiers.Contains("lt")) return $"{column} < {ParseNumericOperand(s, column)}";
+        if (modifiers.Contains("lte")) return $"{column} <= {ParseNumericOperand(s, column)}";
 
         if (modifiers.Contains("contains"))
         {
@@ -479,7 +481,28 @@ public sealed partial class SigmaToSentinelConverter
     private static bool ContainsWildcard(string s) => s.Contains('*') || s.Contains('?');
 
     private static bool IsNumericValue(object? val) =>
-        val is int or long or short or byte or double or float or decimal;
+        val is int or long or short or byte or double or float or decimal
+        || (val is string s && long.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _));
+
+    private static string ParseNumericOperand(string raw, string column)
+    {
+        if (decimal.TryParse(raw.Trim(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var num))
+        {
+            return num.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        throw new InvalidOperationException($"Sigma numeric comparison on '{column}' received non-numeric value '{raw}'.");
+    }
+
+    private static string SanitizeKqlIdentifier(string identifier)
+    {
+        if (SafeKqlIdentRegex().IsMatch(identifier))
+        {
+            return identifier;
+        }
+
+        return $"['{identifier.Replace("'", "\\'")}']";
+    }
 
     public static string QuoteKql(string value)
     {
@@ -534,4 +557,7 @@ public sealed partial class SigmaToSentinelConverter
 
     [GeneratedRegex(@"^t\d{4}\.\d{3}$", RegexOptions.IgnoreCase)]
     private static partial Regex MitreSubTechRegex();
+
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*$")]
+    private static partial Regex SafeKqlIdentRegex();
 }

@@ -137,6 +137,11 @@ public sealed class TestDroverContentCmdlet : PSCmdlet
                 case AutomationRuleDefinition ar: _pipedBundle.AutomationRules.Add(ar); break;
                 case WorkbookDefinition wb: _pipedBundle.Workbooks.Add(wb); break;
                 case KqlParserDefinition kp: _pipedBundle.Parsers.Add(kp); break;
+                case Drover.Core.Converters.Yara.YaraConversionResult yaraRes:
+                    _pipedBundle.AnalyticRules.AddRange(yaraRes.AnalyticRules);
+                    _pipedBundle.HuntingQueries.AddRange(yaraRes.HuntingQueries);
+                    _pipedBundle.ThreatIntelIndicators.AddRange(yaraRes.ExtractedIndicators);
+                    break;
                 case DroverBundle b:
                     _pipedBundle.AnalyticRules.AddRange(b.AnalyticRules);
                     _pipedBundle.HuntingQueries.AddRange(b.HuntingQueries);
@@ -145,6 +150,13 @@ public sealed class TestDroverContentCmdlet : PSCmdlet
                     _pipedBundle.AutomationRules.AddRange(b.AutomationRules);
                     _pipedBundle.Workbooks.AddRange(b.Workbooks);
                     _pipedBundle.Parsers.AddRange(b.Parsers);
+                    break;
+                default:
+                    WriteError(new ErrorRecord(
+                        new ArgumentException($"Unsupported input type '{obj?.GetType().FullName ?? "null"}' passed to Test-DroverContent."),
+                        "UnsupportedContentType",
+                        ErrorCategory.InvalidData,
+                        raw));
                     break;
             }
         }

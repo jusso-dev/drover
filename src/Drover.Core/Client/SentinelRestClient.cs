@@ -141,7 +141,53 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
         var ruleId = rule.ResolveRuleId();
         var url = BuildUrl($"{Target.SecurityInsightsBasePath}/alertRules/{ruleId}", Target.SecurityInsightsApiVersion);
         var payload = SentinelPayloadBuilder.BuildAnalyticRulePayload(rule);
-        await SendJsonAsync(HttpMethod.Put, url, payload, ct);
+        try
+        {
+            await SendJsonAsync(HttpMethod.Put, url, payload, ct);
+        }
+        catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.BadRequest &&
+            ex.ResponseBody.Contains("No valid tactic corresponding to the technique", StringComparison.OrdinalIgnoreCase))
+        {
+            // Sentinel's backend MITRE ATT&CK matrix occasionally lags newer ATT&CK techniques (e.g., T1699).
+            // Strip rejected techniques and retry once so valid detections can still deploy cleanly.
+            var rejected = System.Text.RegularExpressions.Regex.Matches(
+                    ex.ResponseBody, @"technique\s+(T\d{4}(?:\.\d{3})?)", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                .Select(m => m.Groups[1].Value)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            if (rejected.Count == 0) throw;
+
+            var adjusted = new AnalyticRuleDefinition
+            {
+                Id = rule.Id,
+                DisplayName = rule.DisplayName,
+                Description = rule.Description,
+                Kind = rule.Kind,
+                Severity = rule.Severity,
+                Enabled = rule.Enabled,
+                Query = rule.Query,
+                QueryFrequency = rule.QueryFrequency,
+                QueryPeriod = rule.QueryPeriod,
+                TriggerOperator = rule.TriggerOperator,
+                TriggerThreshold = rule.TriggerThreshold,
+                SuppressionDuration = rule.SuppressionDuration,
+                SuppressionEnabled = rule.SuppressionEnabled,
+                Tactics = [.. rule.Tactics],
+                Techniques = rule.Techniques.Where(t => !rejected.Contains(t.Trim())).ToList(),
+                SubTechniques = rule.SubTechniques.Where(t => !rejected.Contains(t.Trim())).ToList(),
+                EntityMappings = rule.EntityMappings,
+                CustomDetails = new Dictionary<string, string>(rule.CustomDetails),
+                AlertDetailsOverride = rule.AlertDetailsOverride,
+                IncidentConfiguration = rule.IncidentConfiguration,
+                EventGroupingAggregationKind = rule.EventGroupingAggregationKind,
+                AlertRuleTemplateName = rule.AlertRuleTemplateName,
+                TemplateVersion = rule.TemplateVersion,
+                ProductFilter = rule.ProductFilter
+            };
+
+            var retryPayload = SentinelPayloadBuilder.BuildAnalyticRulePayload(adjusted);
+            await SendJsonAsync(HttpMethod.Put, url, retryPayload, ct);
+        }
     }
 
     public async Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default)
@@ -233,25 +279,69 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
         await SendJsonAsync(HttpMethod.Put, url, payload, ct);
     }
 
+    public async Task<string> ResolveWorkspaceIdAsync(CancellationToken ct = default)
+    {
+        if (!string.IsNullOrWhiteSpace(Target.WorkspaceId))
+        {
+            return Target.WorkspaceId;
+        }
+
+        var wsUrl = BuildUrl(Target.WorkspaceResourcePath, Target.OperationalInsightsApiVersion);
+        var node = await SendJsonAsync(HttpMethod.Get, wsUrl, null, ct);
+        var customerId = (node?["properties"] as JsonObject)?["customerId"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(customerId))
+        {
+            throw new InvalidOperationException(
+                $"Could not resolve Log Analytics WorkspaceId (properties.customerId) for workspace '{Target.WorkspaceName}'.");
+        }
+
+        Target.WorkspaceId = customerId;
+        return customerId;
+    }
+
     public async Task<int> UploadThreatIntelIndicatorsAsync(
         IEnumerable<ThreatIntelIndicator> indicators,
         string? sourceSystem = null,
         CancellationToken ct = default)
     {
-        // Sentinel Upload Indicators API allows up to 100 indicators per request.
+        // Microsoft Sentinel STIX Objects Upload API supports up to 100 STIX objects per request.
         const int batchSize = 100;
         var list = indicators.ToList();
+        if (list.Count == 0) return 0;
+
+        var workspaceId = await ResolveWorkspaceIdAsync(ct);
+        var tiBase = Target.ManagementEndpoint.Contains("usgov", StringComparison.OrdinalIgnoreCase)
+            ? "https://api.ti.sentinel.azure.us"
+            : "https://api.ti.sentinel.azure.com";
+        var url = $"{tiBase}/workspaces/{Uri.EscapeDataString(workspaceId)}/threat-intelligence-stix-objects:upload?api-version=2024-02-01-preview";
+
         var uploaded = 0;
-        var url = BuildUrl(
-            $"{Target.SecurityInsightsBasePath}/threatIntelligence/main/uploadIndicators",
-            Target.ThreatIntelApiVersion);
+        var rejectedErrors = new List<string>();
 
         for (var i = 0; i < list.Count; i += batchSize)
         {
             var batch = list.Skip(i).Take(batchSize).ToList();
             var payload = SentinelPayloadBuilder.BuildThreatIntelUploadPayload(batch, sourceSystem);
-            await SendJsonAsync(HttpMethod.Post, url, payload, ct);
-            uploaded += batch.Count;
+            var resp = await SendJsonAsync(HttpMethod.Post, url, payload, ct);
+
+            var batchErrors = (resp?["errors"] as JsonArray)?.Count ?? 0;
+            if (batchErrors > 0 && resp?["errors"] is JsonArray errArr)
+            {
+                foreach (var err in errArr.OfType<JsonObject>())
+                {
+                    var idx = err["recordIndex"]?.ToString() ?? "?";
+                    var msgs = err["errorMessages"]?.ToJsonString() ?? err.ToJsonString();
+                    rejectedErrors.Add($"batch[{i / batchSize}] record[{idx}]: {msgs}");
+                }
+            }
+
+            uploaded += Math.Max(0, batch.Count - batchErrors);
+        }
+
+        if (rejectedErrors.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Threat intelligence upload rejected {rejectedErrors.Count} indicator(s) ({uploaded} succeeded): {string.Join("; ", rejectedErrors.Take(5))}");
         }
 
         return uploaded;
@@ -398,7 +488,8 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
 
     public async Task<List<ContentTemplateInfo>> ListContentTemplatesAsync(string? packageId = null, CancellationToken ct = default)
     {
-        var url = BuildUrl($"{Target.SecurityInsightsBasePath}/contentTemplates", Target.SecurityInsightsApiVersion);
+        var url = BuildUrl($"{Target.SecurityInsightsBasePath}/contentTemplates", Target.SecurityInsightsApiVersion)
+            + "&$expand=properties/mainTemplate";
         var items = await GetPagedArrayAsync(url, ct);
         var templates = new List<ContentTemplateInfo>();
 
@@ -468,9 +559,10 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
         await SendJsonAsync(HttpMethod.Put, installUrl, installPayload, ct);
 
         // Step 3: Fetch product templates for this solution and install contentTemplates into workspace
+        var escapedODataId = Uri.EscapeDataString($"properties/packageId eq '{contentId.Replace("'", "''")}'");
         var productTemplatesUrl = BuildUrl(
             $"{Target.SecurityInsightsBasePath}/contentProductTemplates",
-            Target.SecurityInsightsApiVersion) + $"&$filter=properties/packageId eq '{contentId}'";
+            Target.SecurityInsightsApiVersion) + $"&$filter={escapedODataId}";
 
         var productTemplates = await GetPagedArrayAsync(productTemplatesUrl, ct);
         foreach (var tpl in productTemplates.OfType<JsonObject>())
@@ -501,11 +593,21 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
     private async Task<List<JsonNode?>> GetPagedArrayAsync(string initialUrl, CancellationToken ct)
     {
         var results = new List<JsonNode?>();
+        var allowedHost = new Uri(Target.ManagementEndpoint).Host;
         string? nextUrl = initialUrl;
+        var pageCount = 0;
 
-        while (!string.IsNullOrWhiteSpace(nextUrl))
+        while (!string.IsNullOrWhiteSpace(nextUrl) && pageCount < 200)
         {
+            var nextUri = new Uri(nextUrl);
+            if (!nextUri.Host.Equals(allowedHost, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to follow nextLink to unexpected host '{nextUri.Host}' (expected '{allowedHost}').");
+            }
+
             var node = await SendJsonAsync(HttpMethod.Get, nextUrl, null, ct);
+            pageCount++;
             if (node is JsonObject obj)
             {
                 if (obj["value"] is JsonArray arr)

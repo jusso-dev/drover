@@ -339,7 +339,7 @@ public sealed class BundleOrchestrator
         };
 
         var hubService = new ContentHubService(client);
-        var sem = new SemaphoreSlim(Math.Max(1, maxConcurrency));
+        using var sem = new SemaphoreSlim(Math.Max(1, maxConcurrency));
         var lockObj = new object();
 
         void AddResult(ItemDeploymentResult r)
@@ -508,28 +508,32 @@ public sealed class BundleOrchestrator
         var rules = await client.ListAnalyticRulesAsync(ct);
         foreach (var r in rules)
         {
-            var fileName = SanitizeFileName(r.DisplayName) + ".yaml";
+            var shortId = r.ResolveRuleId()[..8];
+            var fileName = $"{SanitizeFileName(r.DisplayName)}-{shortId}.yaml";
             await File.WriteAllTextAsync(Path.Combine(rulesDir, fileName), YamlSerializer.Serialize(r), ct);
         }
 
         var hunts = await client.ListHuntingQueriesAsync(ct);
         foreach (var h in hunts)
         {
-            var fileName = SanitizeFileName(h.DisplayName) + ".yaml";
+            var shortId = DeterministicGuid.FromString(h.ResolveSearchId()).ToString("N")[..8];
+            var fileName = $"{SanitizeFileName(h.DisplayName)}-{shortId}.yaml";
             await File.WriteAllTextAsync(Path.Combine(huntsDir, fileName), YamlSerializer.Serialize(h), ct);
         }
 
         var parsers = await client.ListParsersAsync(ct);
         foreach (var p in parsers)
         {
-            var fileName = SanitizeFileName(p.FunctionAlias) + ".yaml";
+            var shortId = DeterministicGuid.FromString(p.ResolveSearchId()).ToString("N")[..8];
+            var fileName = $"{SanitizeFileName(p.FunctionAlias)}-{shortId}.yaml";
             await File.WriteAllTextAsync(Path.Combine(parsersDir, fileName), YamlSerializer.Serialize(p), ct);
         }
 
         var autos = await client.ListAutomationRulesAsync(ct);
         foreach (var a in autos)
         {
-            var fileName = SanitizeFileName(a.DisplayName) + ".yaml";
+            var shortId = a.ResolveRuleId()[..8];
+            var fileName = $"{SanitizeFileName(a.DisplayName)}-{shortId}.yaml";
             await File.WriteAllTextAsync(Path.Combine(autoDir, fileName), YamlSerializer.Serialize(a), ct);
         }
 

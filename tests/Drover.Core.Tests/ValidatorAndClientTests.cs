@@ -67,7 +67,7 @@ public sealed class ValidatorAndClientTests
                 return throttled;
             }
 
-            if (req.RequestUri!.AbsolutePath.Contains("uploadIndicators"))
+            if (req.RequestUri!.AbsolutePath.Contains("threat-intelligence-stix-objects:upload"))
             {
                 uploadBatches.Add(body ?? string.Empty);
             }
@@ -83,7 +83,8 @@ public sealed class ValidatorAndClientTests
         {
             SubscriptionId = "00000000-0000-0000-0000-000000000001",
             ResourceGroupName = "rg-test",
-            WorkspaceName = "ws-test"
+            WorkspaceName = "ws-test",
+            WorkspaceId = "11111111-1111-1111-1111-111111111111"
         };
 
         using var client = new SentinelRestClient(target, new StaticAccessTokenProvider("fake-token"), http);

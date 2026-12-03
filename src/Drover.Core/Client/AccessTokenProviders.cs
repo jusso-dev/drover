@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Azure.Core;
@@ -27,40 +28,66 @@ public sealed class DelegateAccessTokenProvider(Func<string, CancellationToken, 
         _getter(scope, cancellationToken);
 }
 
-public sealed class AzureIdentityTokenProvider : IAccessTokenProvider
+public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposable
 {
     private readonly TokenCredential _credential;
+    private readonly Uri _authorityHost;
+    private readonly AzureDevOpsOidcTokenProvider? _adoOidc;
+    private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset ExpiresOn)> _cache = new(StringComparer.OrdinalIgnoreCase);
 
-    public AzureIdentityTokenProvider(TokenCredential? credential = null)
+    public AzureIdentityTokenProvider(TokenCredential? credential = null, Uri? authorityHost = null)
     {
+        _authorityHost = authorityHost ?? AzureAuthorityHosts.AzurePublicCloud;
         _credential = credential ?? new DefaultAzureCredential(new DefaultAzureCredentialOptions
         {
-            ExcludeInteractiveBrowserCredential = true
+            ExcludeInteractiveBrowserCredential = true,
+            AuthorityHost = _authorityHost
         });
+
+        var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
+        if (adoEnv.CanUseOidcFederation)
+        {
+            _adoOidc = new AzureDevOpsOidcTokenProvider(adoEnv, authorityHost: _authorityHost);
+        }
+    }
+
+    public static Uri ResolveAuthorityHost(string? cloudOrEndpoint)
+    {
+        if (string.IsNullOrWhiteSpace(cloudOrEndpoint)) return AzureAuthorityHosts.AzurePublicCloud;
+        var v = cloudOrEndpoint.Trim().ToLowerInvariant();
+        if (v.Contains("usgov") || v == "azureusgovernment") return AzureAuthorityHosts.AzureGovernment;
+        if (v.Contains("chinacloud") || v == "azurechina") return AzureAuthorityHosts.AzureChina;
+        return AzureAuthorityHosts.AzurePublicCloud;
     }
 
     public async Task<string> GetAccessTokenAsync(string scope, CancellationToken cancellationToken = default)
     {
-        // Prefer native Azure Pipelines Workload Identity Federation (OIDC) when running in Azure DevOps
-        var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
-        if (adoEnv.CanUseOidcFederation)
+        if (_cache.TryGetValue(scope, out var cached) && cached.ExpiresOn > DateTimeOffset.UtcNow.AddMinutes(5))
         {
-            using var oidc = new AzureDevOpsOidcTokenProvider(adoEnv);
-            return await oidc.GetAccessTokenAsync(scope, cancellationToken);
+            return cached.Token;
+        }
+
+        // Prefer native Azure Pipelines Workload Identity Federation (OIDC) when running in Azure DevOps
+        if (_adoOidc is not null)
+        {
+            var oidcAccess = await _adoOidc.GetAccessTokenWithExpiryAsync(scope, cancellationToken);
+            _cache[scope] = oidcAccess;
+            return oidcAccess.Token;
         }
 
         try
         {
             var token = await _credential.GetTokenAsync(new TokenRequestContext([scope]), cancellationToken);
+            _cache[scope] = (token.Token, token.ExpiresOn);
             return token.Token;
         }
         catch (Exception ex)
         {
-            // Fallback to az CLI if installed
             var cliToken = await TryAzureCliTokenAsync(scope, cancellationToken);
-            if (!string.IsNullOrWhiteSpace(cliToken))
+            if (cliToken.HasValue)
             {
-                return cliToken;
+                _cache[scope] = cliToken.Value;
+                return cliToken.Value.Token;
             }
 
             throw new InvalidOperationException(
@@ -69,7 +96,7 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider
         }
     }
 
-    private static async Task<string?> TryAzureCliTokenAsync(string scope, CancellationToken cancellationToken)
+    private static async Task<(string Token, DateTimeOffset ExpiresOn)?> TryAzureCliTokenAsync(string scope, CancellationToken cancellationToken)
     {
         try
         {
@@ -77,11 +104,12 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider
                 ? scope[..^"/.default".Length]
                 : scope;
 
+            var azExe = OperatingSystem.IsWindows() ? "az.cmd" : "az";
             using var process = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
-                    FileName = "az",
+                    FileName = azExe,
                     Arguments = $"account get-access-token --resource {resource} --output json",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
@@ -103,11 +131,23 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider
             }
 
             using var doc = JsonDocument.Parse(output);
-            return doc.RootElement.TryGetProperty("accessToken", out var prop) ? prop.GetString() : null;
+            var token = doc.RootElement.TryGetProperty("accessToken", out var prop) ? prop.GetString() : null;
+            if (string.IsNullOrWhiteSpace(token)) return null;
+
+            var expiresOn = doc.RootElement.TryGetProperty("expires_on", out var expNum) && expNum.TryGetInt64(out var unix)
+                ? DateTimeOffset.FromUnixTimeSeconds(unix)
+                : DateTimeOffset.UtcNow.AddMinutes(30);
+
+            return (token, expiresOn);
         }
         catch
         {
             return null;
         }
+    }
+
+    public void Dispose()
+    {
+        _adoOidc?.Dispose();
     }
 }

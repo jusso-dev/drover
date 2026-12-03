@@ -39,7 +39,8 @@ public static partial class SigmaConditionCompiler
         {
             boolPart = condition[..pipeIdx].Trim();
             var aggPart = condition[(pipeIdx + 1)..].Trim();
-            agg = ParseAggregation(aggPart);
+            agg = ParseAggregation(aggPart)
+                ?? throw new InvalidOperationException($"Unsupported or malformed Sigma aggregation expression: '| {aggPart}'.");
         }
         else
         {
@@ -49,6 +50,7 @@ public static partial class SigmaConditionCompiler
         var tokens = Tokenize(boolPart);
         var parser = new Parser(tokens, selectionExpressions);
         var kql = parser.ParseOr();
+        parser.ExpectEnd();
         return new SigmaConditionResult(kql, agg);
     }
 
@@ -162,13 +164,25 @@ public static partial class SigmaConditionCompiler
             return ParsePrimary();
         }
 
+        public void ExpectEnd()
+        {
+            if (Current.Kind != TokKind.Eof)
+            {
+                throw new InvalidOperationException($"Unexpected trailing token '{Current.Value}' in Sigma condition.");
+            }
+        }
+
         private string ParsePrimary()
         {
             if (Current.Kind == TokKind.LParen)
             {
                 _pos++;
                 var expr = ParseOr();
-                if (Current.Kind == TokKind.RParen) _pos++;
+                if (Current.Kind != TokKind.RParen)
+                {
+                    throw new InvalidOperationException($"Missing closing ')' in Sigma condition near '{Current.Value}'.");
+                }
+                _pos++;
                 return $"({expr})";
             }
 
@@ -207,7 +221,7 @@ public static partial class SigmaConditionCompiler
         private string ExpandQuantifier(string quant, string pattern)
         {
             var matched = pattern.Equals("them", StringComparison.OrdinalIgnoreCase)
-                ? selections.Values.ToList()
+                ? selections.Where(kvp => !kvp.Key.StartsWith('_')).Select(kvp => kvp.Value).ToList()
                 : MatchSelectionPattern(pattern);
 
             if (matched.Count == 0)

@@ -32,10 +32,10 @@ public sealed class ConnectDroverSentinelCmdlet : PSCmdlet
 
     protected override void EndProcessing()
     {
-        var endpoint = Cloud switch
+        var endpoint = Cloud.ToLowerInvariant() switch
         {
-            "AzureUSGovernment" => "https://management.usgovcloudapi.net",
-            "AzureChina" => "https://management.chinacloudapi.cn",
+            "azureusgovernment" => "https://management.usgovcloudapi.net",
+            "azurechina" => "https://management.chinacloudapi.cn",
             _ => "https://management.azure.com"
         };
 
@@ -57,7 +57,7 @@ public sealed class ConnectDroverSentinelCmdlet : PSCmdlet
         }
         else
         {
-            tokenProvider = new AzureIdentityTokenProvider();
+            tokenProvider = new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(Cloud));
             authMode = "DefaultAzureCredential/AzCLI";
         }
 

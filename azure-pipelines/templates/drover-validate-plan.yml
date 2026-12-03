@@ -39,19 +39,19 @@ jobs:
         displayName: Build Drover (and run unit/Pester tests)
 
       - pwsh: |
-          $junit = Join-Path '$(Agent.TempDirectory)' 'drover-validation.xml'
-          $summary = Join-Path '$(Agent.TempDirectory)' 'drover-plan-summary.md'
-          $htmlReport = Join-Path '$(Build.ArtifactStagingDirectory)' 'drover-plan-report.html'
+          $junit = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-validation.xml'
+          $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-plan-summary.md'
+          $htmlReport = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-plan-report.html'
           $argsList = @(
             'run', '--project', 'src/Drover.Cli/Drover.Cli.csproj', '-c', 'Release', '--no-build', '--',
-            'plan', '${{ parameters.manifestPath }}',
+            'plan', $env:DROVER_MANIFEST_PATH,
             '--offline',
             '--ado',
             '--junit', $junit,
             '--html', $htmlReport,
             '--summary', $summary
           )
-          if ('${{ parameters.postPrComment }}' -eq 'True' -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID) {
+          if ($env:DROVER_POST_PR_COMMENT -eq 'True' -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID) {
             $argsList += '--pr-comment'
           }
           & dotnet @argsList
@@ -60,6 +60,8 @@ jobs:
         name: droverPlan
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          DROVER_MANIFEST_PATH: ${{ parameters.manifestPath }}
+          DROVER_POST_PR_COMMENT: ${{ parameters.postPrComment }}
 
       - task: PublishPipelineArtifact@1
         displayName: Publish Drover HTML Plan Report

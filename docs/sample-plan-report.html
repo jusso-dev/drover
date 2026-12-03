@@ -60,6 +60,62 @@
   --shadow-subtle: 0 1px 2px oklch(23.5% 0.020 258 / 0.06);
 }
 
+:root[data-theme-mode="dark"] {
+  --color-paper: oklch(17.5% 0.016 260);
+  --color-paper-2: oklch(21.5% 0.018 260);
+  --color-paper-3: oklch(26.0% 0.020 260);
+  --color-ink: oklch(94.5% 0.008 250);
+  --color-ink-2: oklch(82.0% 0.012 252);
+  --color-muted: oklch(68.0% 0.014 254);
+  --color-rule: oklch(29.0% 0.018 260);
+  --color-rule-2: oklch(38.0% 0.020 258);
+  --color-accent: oklch(68.0% 0.175 254);
+  --color-accent-hover: oklch(74.0% 0.165 254);
+  --color-accent-soft: oklch(26.0% 0.055 256);
+  --color-accent-ink: oklch(14.5% 0.016 260);
+  --color-focus: oklch(72.0% 0.165 254);
+  --color-graphite: oklch(13.5% 0.016 262);
+  --color-graphite-2: oklch(18.0% 0.018 260);
+  --color-graphite-rule: oklch(27.0% 0.018 260);
+  --color-ok: oklch(74.0% 0.145 152);
+  --color-ok-soft: oklch(24.0% 0.045 152);
+  --color-warn: oklch(78.0% 0.135 72);
+  --color-warn-soft: oklch(25.0% 0.045 72);
+  --color-err: oklch(72.0% 0.165 24);
+  --color-err-soft: oklch(25.0% 0.050 24);
+  --color-upload: oklch(74.0% 0.145 292);
+  --color-upload-soft: oklch(25.0% 0.050 292);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme-mode="light"]) {
+    --color-paper: oklch(17.5% 0.016 260);
+    --color-paper-2: oklch(21.5% 0.018 260);
+    --color-paper-3: oklch(26.0% 0.020 260);
+    --color-ink: oklch(94.5% 0.008 250);
+    --color-ink-2: oklch(82.0% 0.012 252);
+    --color-muted: oklch(68.0% 0.014 254);
+    --color-rule: oklch(29.0% 0.018 260);
+    --color-rule-2: oklch(38.0% 0.020 258);
+    --color-accent: oklch(68.0% 0.175 254);
+    --color-accent-hover: oklch(74.0% 0.165 254);
+    --color-accent-soft: oklch(26.0% 0.055 256);
+    --color-accent-ink: oklch(14.5% 0.016 260);
+    --color-focus: oklch(72.0% 0.165 254);
+    --color-graphite: oklch(13.5% 0.016 262);
+    --color-graphite-2: oklch(18.0% 0.018 260);
+    --color-graphite-rule: oklch(27.0% 0.018 260);
+    --color-ok: oklch(74.0% 0.145 152);
+    --color-ok-soft: oklch(24.0% 0.045 152);
+    --color-warn: oklch(78.0% 0.135 72);
+    --color-warn-soft: oklch(25.0% 0.045 72);
+    --color-err: oklch(72.0% 0.165 24);
+    --color-err-soft: oklch(25.0% 0.050 24);
+    --color-upload: oklch(74.0% 0.145 292);
+    --color-upload-soft: oklch(25.0% 0.050 292);
+  }
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; overflow-x: clip; }
 body {
@@ -482,6 +538,7 @@ body {
 @media print {
   .topbar .btn, .toolbar, .graphite-band { display: none !important; }
   body { background: var(--color-paper); }
+  #drover-table tr.is-hidden { display: table-row !important; }
   .row-detail { display: block; }
 }
   </style>
@@ -492,6 +549,7 @@ body {
       <span class="brand"><span class="brand__mark" aria-hidden="true"></span>Drover</span>
       <div class="topbar__meta">
         <span class="mode-tag">Offline Plan</span>
+        <button type="button" class="btn" id="report-theme-toggle" aria-label="Toggle dark mode">Dark</button>
         <button type="button" class="btn" onclick="window.print()">Print PDF</button>
       </div>
     </div>
@@ -729,9 +787,9 @@ union isfuzzy=true
           <div class="cmd-frame">
             <div class="cmd-head">
               <span class="cmd-lbl">CLI · cross-platform</span>
-              <button type="button" class="copy-btn" data-copy="drover apply examples/drover.yaml --subscription &lt;sub-id&gt; --rg &lt;resource-group&gt; --workspace &lt;workspace&gt;">Copy</button>
+              <button type="button" class="copy-btn" data-copy="drover apply &#39;examples/drover.yaml&#39; --dry-run --subscription &lt;sub-id&gt; --rg &lt;resource-group&gt; --workspace &lt;workspace&gt;">Copy</button>
             </div>
-            <pre><code>drover apply examples/drover.yaml --subscription &lt;sub-id&gt; --rg &lt;resource-group&gt; --workspace &lt;workspace&gt;</code></pre>
+            <pre><code>drover apply &#39;examples/drover.yaml&#39; --dry-run --subscription &lt;sub-id&gt; --rg &lt;resource-group&gt; --workspace &lt;workspace&gt;</code></pre>
           </div>
           <div class="cmd-frame">
             <div class="cmd-head">
@@ -747,12 +805,28 @@ union isfuzzy=true
 
   <footer class="foot-line">
     <div class="wrap">
-      <p>Drover 0.1.0 · Generated 2026-12-03 03:56:30 UTC · MIT licensed</p>
+      <p>Drover 0.1.0 · Generated 2026-12-03 04:44:35 UTC · MIT licensed</p>
     </div>
   </footer>
 
   <script>
   (() => {
+    const themeBtn = document.getElementById('report-theme-toggle');
+    const rootEl = document.documentElement;
+    const mediaDark = window.matchMedia('(prefers-color-scheme: dark)');
+    function setMode(m) {
+      rootEl.setAttribute('data-theme-mode', m);
+      if (themeBtn) themeBtn.textContent = m === 'dark' ? 'Light' : 'Dark';
+    }
+    setMode(localStorage.getItem('drover-theme') || (mediaDark.matches ? 'dark' : 'light'));
+    if (themeBtn) {
+      themeBtn.addEventListener('click', () => {
+        const next = rootEl.getAttribute('data-theme-mode') === 'dark' ? 'light' : 'dark';
+        localStorage.setItem('drover-theme', next);
+        setMode(next);
+      });
+    }
+
     let activeFilter = 'all';
     const rows = Array.from(document.querySelectorAll('#drover-table tbody tr'));
     const buttons = Array.from(document.querySelectorAll('[data-filter-btn]'));

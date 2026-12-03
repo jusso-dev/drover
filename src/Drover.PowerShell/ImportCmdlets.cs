@@ -39,7 +39,6 @@ public sealed class ImportDroverAnalyticRuleCmdlet : PSCmdlet
 
     protected override void EndProcessing()
     {
-        var client = ShouldProcess("Sentinel", "Connect") ? DroverSession.Client : null;
         foreach (var rule in _rules)
         {
             var id = rule.ResolveRuleId();
@@ -49,7 +48,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : PSCmdlet
                 continue;
             }
 
-            client ??= DroverSession.RequireClient();
+            var client = DroverSession.RequireClient();
             var sw = Stopwatch.StartNew();
             try
             {

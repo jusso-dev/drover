@@ -247,7 +247,7 @@ public static class Program
             return 1;
         }
 
-        var opts = ParseOptions(args[1..]);
+        var opts = ParseOptions(args[1..], allowedFlags: ["ado"], allowedValueOptions: ["junit", "html"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
         var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
 
@@ -291,12 +291,15 @@ public static class Program
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("Usage: drover plan <drover.yaml> [--offline] [--ado] [--junit <file>] [--summary <file.md>] [--pr-comment] [--subscription <id> --rg <rg> --workspace <ws>]");
+            Console.Error.WriteLine("Usage: drover plan <drover.yaml> [--offline] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment] [--subscription <id> --rg <rg> --workspace <ws>]");
             return 1;
         }
 
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..]);
+        var opts = ParseOptions(
+            args[1..],
+            allowedFlags: ["offline", "ado", "pr-comment"],
+            allowedValueOptions: ["junit", "html", "summary", "subscription", "rg", "workspace", "location", "token"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
         var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
 
@@ -371,12 +374,15 @@ public static class Program
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("Usage: drover apply <drover.yaml> [--dry-run] [--ado] [--summary <file.md>] [--concurrency 4] [--subscription <id> --rg <rg> --workspace <ws>]");
+            Console.Error.WriteLine("Usage: drover apply <drover.yaml> [--dry-run] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4] [--subscription <id> --rg <rg> --workspace <ws>]");
             return 1;
         }
 
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..]);
+        var opts = ParseOptions(
+            args[1..],
+            allowedFlags: ["dry-run", "ado", "skip-validation"],
+            allowedValueOptions: ["html", "summary", "concurrency", "subscription", "rg", "workspace", "location", "token"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
         var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
 
@@ -404,8 +410,15 @@ public static class Program
             return 1;
         }
 
-        var concurrency = int.TryParse(opts.GetValueOrDefault("concurrency"), out var c)
-            ? c : manifest.Defaults.MaxConcurrency;
+        var concurrency = manifest.Defaults.MaxConcurrency;
+        if (opts.TryGetValue("concurrency", out var rawConc))
+        {
+            if (!int.TryParse(rawConc, out concurrency) || concurrency < 1 || concurrency > 16)
+            {
+                Console.Error.WriteLine($"Invalid --concurrency value '{rawConc}'. Expected an integer between 1 and 16.");
+                return 1;
+            }
+        }
 
         using var client = CreateClient(target, opts);
         var summary = await orchestrator.DeployBundleAsync(bundle, client, dryRun: dryRun, maxConcurrency: concurrency);
@@ -449,7 +462,10 @@ public static class Program
         }
 
         var outDir = args[0];
-        var opts = ParseOptions(args[1..]);
+        var opts = ParseOptions(
+            args[1..],
+            allowedFlags: [],
+            allowedValueOptions: ["subscription", "rg", "workspace", "location", "token"]);
         var target = BuildTarget(null, opts);
         if (!target.IsConfigured)
         {
@@ -474,7 +490,10 @@ public static class Program
         var sub = args[0].ToLowerInvariant();
         if (sub == "list")
         {
-            var opts = ParseOptions(args[1..]);
+            var opts = ParseOptions(
+                args[1..],
+                allowedFlags: ["installed"],
+                allowedValueOptions: ["filter", "subscription", "rg", "workspace", "location", "token"]);
             var target = BuildTarget(null, opts);
             if (!target.IsConfigured)
             {
@@ -560,23 +579,85 @@ public static class Program
         return new SentinelRestClient(target, provider);
     }
 
-    private static Dictionary<string, string> ParseOptions(string[] args)
+    private static Dictionary<string, string> ParseOptions(
+        string[] args,
+        string[]? allowedFlags = null,
+        string[]? allowedValueOptions = null)
     {
+        var flagSet = allowedFlags is null ? null : new HashSet<string>(allowedFlags, StringComparer.OrdinalIgnoreCase);
+        var valSet = allowedValueOptions is null ? null : new HashSet<string>(allowedValueOptions, StringComparer.OrdinalIgnoreCase);
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         for (var i = 0; i < args.Length; i++)
         {
-            if (!args[i].StartsWith("--")) continue;
-            var key = args[i][2..];
-            if (i + 1 < args.Length && !args[i + 1].StartsWith("--"))
+            var tok = args[i];
+            if (!tok.StartsWith("--"))
             {
-                dict[key] = args[i + 1];
-                i++;
+                throw new ArgumentException($"Unexpected argument '{tok}'. Run 'drover --help' for valid syntax.");
+            }
+
+            string key;
+            string? inlineVal = null;
+            var eqIdx = tok.IndexOf('=');
+            if (eqIdx > 2)
+            {
+                key = tok[2..eqIdx];
+                inlineVal = tok[(eqIdx + 1)..];
+            }
+            else
+            {
+                key = tok[2..];
+            }
+
+            if (flagSet is not null && valSet is not null)
+            {
+                if (flagSet.Contains(key))
+                {
+                    if (inlineVal is not null)
+                    {
+                        if (bool.TryParse(inlineVal, out var b))
+                        {
+                            if (b) dict[key] = "true";
+                            continue;
+                        }
+                        throw new ArgumentException($"Flag '--{key}' expects true/false or no value, got '{inlineVal}'.");
+                    }
+                    dict[key] = "true";
+                    continue;
+                }
+
+                if (valSet.Contains(key))
+                {
+                    if (inlineVal is not null)
+                    {
+                        dict[key] = inlineVal;
+                        continue;
+                    }
+                    if (i + 1 >= args.Length || args[i + 1].StartsWith("--"))
+                    {
+                        throw new ArgumentException($"Option '--{key}' requires a value.");
+                    }
+                    dict[key] = args[++i];
+                    continue;
+                }
+
+                throw new ArgumentException($"Unknown option '--{key}'. Run 'drover --help' for valid options.");
+            }
+
+            if (inlineVal is not null)
+            {
+                dict[key] = inlineVal;
+            }
+            else if (i + 1 < args.Length && !args[i + 1].StartsWith("--"))
+            {
+                dict[key] = args[++i];
             }
             else
             {
                 dict[key] = "true";
             }
         }
+
         return dict;
     }
 

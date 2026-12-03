@@ -99,4 +99,17 @@ public sealed class ThreatIntelParserTests
         Assert.Contains(indicators, i => i.Pattern == "[ipv4-addr:value = '198.51.100.88']");
         Assert.Contains(indicators, i => i.IndicatorKind == "sha256");
     }
+
+    [Fact]
+    public void ClassifiesFilenamesAndStrictIpsWithoutFalseDomains()
+    {
+        var (kindExe, patExe) = ThreatIntelParser.InferStixPattern("evil.exe");
+        Assert.Equal("filename", kindExe);
+        Assert.Equal("[file:name = 'evil.exe']", patExe);
+
+        var (kindPort, _) = ThreatIntelParser.InferStixPattern("443");
+        Assert.NotEqual("ipv4", kindPort);
+
+        Assert.Equal("https://evil.example/a", ThreatIntelParser.Refang("hxxps[:]//evil[.]example/a"));
+    }
 }

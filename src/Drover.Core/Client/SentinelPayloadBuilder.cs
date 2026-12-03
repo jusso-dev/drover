@@ -57,14 +57,32 @@ public static class SentinelPayloadBuilder
             props["tactics"] = new JsonArray(rule.Tactics.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
         }
 
-        if (rule.Techniques.Count > 0)
+        var techniques = new List<string>();
+        var subTechniques = new List<string>(rule.SubTechniques);
+
+        foreach (var t in rule.Techniques)
         {
-            props["techniques"] = new JsonArray(rule.Techniques.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
+            var trimmed = t.Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(trimmed)) continue;
+            if (trimmed.Contains('.'))
+            {
+                subTechniques.Add(trimmed);
+                techniques.Add(trimmed.Split('.')[0]);
+            }
+            else
+            {
+                techniques.Add(trimmed);
+            }
         }
 
-        if (rule.SubTechniques.Count > 0)
+        if (techniques.Count > 0)
         {
-            props["subTechniques"] = new JsonArray(rule.SubTechniques.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
+            props["techniques"] = new JsonArray(techniques.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
+        }
+
+        if (subTechniques.Count > 0)
+        {
+            props["subTechniques"] = new JsonArray(subTechniques.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => JsonValue.Create(t)).ToArray());
         }
 
         if (rule.EntityMappings.Count > 0)
@@ -188,6 +206,7 @@ public static class SentinelPayloadBuilder
 
         return new JsonObject
         {
+            ["etag"] = "*",
             ["properties"] = new JsonObject
             {
                 ["category"] = string.IsNullOrWhiteSpace(hunt.Category) ? "Hunting Queries" : hunt.Category,
@@ -223,7 +242,11 @@ public static class SentinelPayloadBuilder
             };
         }
 
-        return new JsonObject { ["properties"] = props };
+        return new JsonObject
+        {
+            ["etag"] = "*",
+            ["properties"] = props
+        };
     }
 
     public static JsonObject BuildThreatIntelUploadPayload(IEnumerable<ThreatIntelIndicator> indicators, string? sourceSystem = null)
@@ -236,7 +259,6 @@ public static class SentinelPayloadBuilder
             resolvedSource ??= ind.Source;
 
             var labels = ind.Labels
-                .Concat(string.IsNullOrWhiteSpace(ind.TlpLevel) ? [] : [ind.TlpLevel])
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
@@ -259,6 +281,12 @@ public static class SentinelPayloadBuilder
                     .Select(x => JsonValue.Create(x)).ToArray()),
                 ["labels"] = new JsonArray(labels.Select(x => JsonValue.Create(x)).ToArray())
             };
+
+            var tlpMarking = ResolveTlpMarkingRef(ind.TlpLevel);
+            if (!string.IsNullOrWhiteSpace(tlpMarking))
+            {
+                obj["object_marking_refs"] = new JsonArray(JsonValue.Create(tlpMarking));
+            }
 
             if (ind.ValidUntil.HasValue)
             {
@@ -285,9 +313,20 @@ public static class SentinelPayloadBuilder
         return new JsonObject
         {
             ["sourcesystem"] = string.IsNullOrWhiteSpace(resolvedSource) ? "Drover" : resolvedSource,
-            ["indicators"] = indicatorArray
+            ["stixobjects"] = indicatorArray
         };
     }
+
+    public static string? ResolveTlpMarkingRef(string? tlpLevel) =>
+        (tlpLevel?.Trim().ToUpperInvariant()) switch
+        {
+            "TLP:CLEAR" or "TLP:WHITE" => "marking-definition--94868c89-83c2-464b-929b-a1a8aa3c8487",
+            "TLP:GREEN" => "marking-definition--bab4a63c-aed9-4cf5-a766-dfca5abac2bb",
+            "TLP:AMBER" => "marking-definition--55d920b0-5e8b-4f79-9ee9-91f868d9b421",
+            "TLP:AMBER+STRICT" => "marking-definition--939a9414-2ddd-4d32-a0cd-375ea402b003",
+            "TLP:RED" => "marking-definition--e828b379-4e03-4974-9ac4-e53a884c97c8",
+            _ => null
+        };
 
     public static JsonObject BuildWatchlistPayload(WatchlistDefinition watchlist)
     {

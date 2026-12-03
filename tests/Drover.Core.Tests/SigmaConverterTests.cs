@@ -143,4 +143,38 @@ public sealed class SigmaConverterTests
         Assert.Contains("EventType_s == 'Auth'", rule.Query);
         Assert.Contains("ActorUpn_s endswith '@corp.example'", rule.Query);
     }
+
+    [Fact]
+    public void EmitsNumericEqualityForUnquotedEventIdAndRejectsUnknownAggregation()
+    {
+        var sigma = """
+            title: Failed Windows Logon
+            logsource:
+              product: windows
+              service: security
+            detection:
+              selection:
+                EventID: 4625
+              condition: selection
+            level: medium
+            """;
+
+        var rule = Assert.Single(new SigmaToSentinelConverter().ConvertYaml(sigma));
+        Assert.Contains("EventID == 4625", rule.Query);
+        Assert.DoesNotContain("EventID =~ '4625'", rule.Query);
+
+        var badAgg = """
+            title: Bad Agg
+            logsource:
+              product: windows
+              service: security
+            detection:
+              selection:
+                EventID: 4625
+              condition: selection | near(TargetUserName) > 3
+            level: medium
+            """;
+
+        Assert.Throws<InvalidOperationException>(() => new SigmaToSentinelConverter().ConvertYaml(badAgg));
+    }
 }

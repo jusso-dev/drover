@@ -213,6 +213,32 @@ public sealed class AzureDevOpsTests
         Assert.Contains("Sample Rule", deployHtml);
     }
 
+    [Fact]
+    public void EscapesVsoCommandInjectionInMessagesAndFailsJUnitOnUnnamedRule()
+    {
+        var bundle = new DroverBundle
+        {
+            Name = "broken-bundle",
+            AnalyticRules = [new AnalyticRuleDefinition { DisplayName = "", Query = "" }]
+        };
+        var report = new ContentValidator().ValidateBundle(bundle);
+        Assert.False(report.IsValid);
+
+        var xml = AzureDevOpsReporter.BuildJUnitXml(bundle, report);
+        var doc = XDocument.Parse(xml);
+        Assert.True(int.Parse(doc.Root!.Attribute("failures")!.Value) >= 1);
+
+        var injectedReport = new ValidationReport();
+        injectedReport.Issues.Add(new ValidationIssue(
+            ValidationSeverity.Error, "DR-TEST", "AnalyticRule", "Evil\n##vso[task.setvariable variable=PWN]1",
+            "Bad\r\n##vso[task.prependpath]/tmp"));
+        using var sw = new StringWriter();
+        AzureDevOpsReporter.WriteValidationLoggingCommands(injectedReport, sw);
+        var lines = sw.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.DoesNotContain(lines, l => l.TrimStart().StartsWith("##vso[task.setvariable variable=PWN]", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(lines, l => l.TrimStart().StartsWith("##vso[task.prependpath]", StringComparison.OrdinalIgnoreCase));
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

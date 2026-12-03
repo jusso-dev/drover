@@ -1,4 +1,32 @@
 (() => {
+  // 0. Theme mode toggle (respects prefers-color-scheme + persists choice)
+  const themeBtn = document.getElementById('theme-toggle');
+  const rootEl = document.documentElement;
+  const mediaDark = window.matchMedia('(prefers-color-scheme: dark)');
+
+  function currentTheme() {
+    const saved = localStorage.getItem('drover-theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+    return mediaDark.matches ? 'dark' : 'light';
+  }
+
+  function applyTheme(mode) {
+    rootEl.setAttribute('data-theme-mode', mode);
+    if (themeBtn) {
+      themeBtn.textContent = mode === 'dark' ? 'Light' : 'Dark';
+      themeBtn.setAttribute('aria-pressed', String(mode === 'dark'));
+    }
+  }
+
+  applyTheme(currentTheme());
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const next = rootEl.getAttribute('data-theme-mode') === 'dark' ? 'light' : 'dark';
+      localStorage.setItem('drover-theme', next);
+      applyTheme(next);
+    });
+  }
+
   // 1. Hero code tabs (zero scroll-jump)
   const heroTabs = Array.from(document.querySelectorAll('[data-hero-tab]'));
   const heroPanels = Array.from(document.querySelectorAll('[data-hero-panel]'));
@@ -127,7 +155,11 @@
         btn.type = 'button';
         btn.className = 'cmdk__item' + (idx === activeIndex ? ' is-active' : '');
         btn.dataset.idx = String(idx);
-        btn.innerHTML = `<span>${item.label}</span><code>${item.meta}</code>`;
+        const lblSpan = document.createElement('span');
+        lblSpan.textContent = item.label;
+        const metaCode = document.createElement('code');
+        metaCode.textContent = item.meta;
+        btn.append(lblSpan, metaCode);
         btn.addEventListener('click', () => activate(item));
         resultsEl.appendChild(btn);
       }

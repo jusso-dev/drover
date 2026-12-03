@@ -5,8 +5,9 @@
     Author            = 'jusso-dev'
     CompanyName       = 'jusso-dev'
     Copyright         = '(c) jusso-dev. MIT License.'
-    Description       = 'Bulk Microsoft Sentinel content management in PowerShell & C#: Content Hub solutions, Analytic Rules, Sigma & YARA to KQL compilation, Threat Hunting queries, STIX 2.1 Threat Intelligence, Watchlists, Automation Rules, Workbooks, KQL Parsers, and GitOps drift planning.'
-    PowerShellVersion = '7.4'
+    Description          = 'Bulk Microsoft Sentinel content management in PowerShell & C#: Content Hub solutions, Analytic Rules, Sigma & YARA to KQL compilation, Threat Hunting queries, STIX 2.1 Threat Intelligence, Watchlists, Automation Rules, Workbooks, KQL Parsers, and GitOps drift planning.'
+    PowerShellVersion    = '7.6'
+    CompatiblePSEditions = @('Core')
     NestedModules     = @('bin/Drover.PowerShell.dll')
     FormatsToProcess  = @('Drover.Format.ps1xml')
     CmdletsToExport   = @(

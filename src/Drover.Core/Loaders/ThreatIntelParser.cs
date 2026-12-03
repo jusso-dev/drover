@@ -59,10 +59,17 @@ public sealed partial class ThreatIntelParser
         return deduped;
     }
 
+    private static readonly HashSet<string> FileExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "exe", "dll", "sys", "bat", "cmd", "ps1", "vbs", "js", "hta", "scr", "msi", "msp",
+        "jar", "apk", "elf", "bin", "sh", "py", "rb", "pl", "doc", "docx", "docm", "xls",
+        "xlsx", "xlsm", "ppt", "pptx", "pdf", "rtf", "zip", "rar", "7z", "tar", "gz", "iso",
+        "img", "lnk", "cab", "vhd", "vhdx", "txt", "log", "cfg", "ini", "yaml", "yml", "json", "xml"
+    };
+
     public static string Refang(string raw)
     {
         var s = raw.Trim();
-        s = Regex.Replace(s, @"^hxxps?://", m => m.Value.StartsWith("hxxps", StringComparison.OrdinalIgnoreCase) ? "https://" : "http://", RegexOptions.IgnoreCase);
         s = s.Replace("[.]", ".")
              .Replace("(.)", ".")
              .Replace("{.}", ".")
@@ -70,6 +77,7 @@ public sealed partial class ThreatIntelParser
              .Replace("[:]", ":")
              .Replace("[@]", "@")
              .Replace("[at]", "@", StringComparison.OrdinalIgnoreCase);
+        s = Regex.Replace(s, @"^hxxps?://", m => m.Value.StartsWith("hxxps", StringComparison.OrdinalIgnoreCase) ? "https://" : "http://", RegexOptions.IgnoreCase);
         return s.Trim();
     }
 
@@ -78,6 +86,9 @@ public sealed partial class ThreatIntelParser
         var value = Refang(rawValue);
         var escaped = value.Replace("\\", "\\\\").Replace("'", "\\'");
         var typeHint = explicitType?.Trim().ToLowerInvariant();
+
+        if (typeHint is "filename" or "file" or "file:name")
+            return ("filename", $"[file:name = '{escaped}']");
 
         if (typeHint is "sha256" or "sha-256" or "file:sha256" || (typeHint is null && Sha256Regex().IsMatch(value)))
             return ("sha256", $"[file:hashes.'SHA-256' = '{value.ToLowerInvariant()}']");
@@ -94,27 +105,49 @@ public sealed partial class ThreatIntelParser
         if (typeHint is "email" or "email-addr" or "email-src" or "email-dst" || (typeHint is null && EmailRegex().IsMatch(value)))
             return ("email", $"[email-addr:value = '{escaped.ToLowerInvariant()}']");
 
-        if (typeHint is "cidr" || (value.Contains('/') && IPAddress.TryParse(value.Split('/')[0], out var cidrIp)))
+        if (typeHint is "cidr" || (value.Contains('/') && TryParseStrictIp(value.Split('/')[0], out _)))
         {
             var ipPart = value.Split('/')[0];
-            if (IPAddress.TryParse(ipPart, out var parsedCidr))
+            if (TryParseStrictIp(ipPart, out var parsedCidr))
             {
                 var stixObj = parsedCidr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "ipv6-addr" : "ipv4-addr";
                 return ("cidr", $"[{stixObj}:value = '{escaped}']");
             }
         }
 
-        if (IPAddress.TryParse(value, out var ip))
+        if (typeHint is "ipv4" or "ipv6" or "ip" || TryParseStrictIp(value, out _))
         {
-            return ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
-                ? ("ipv6", $"[ipv6-addr:value = '{escaped}']")
-                : ("ipv4", $"[ipv4-addr:value = '{escaped}']");
+            if (TryParseStrictIp(value, out var ip))
+            {
+                return ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+                    ? ("ipv6", $"[ipv6-addr:value = '{escaped}']")
+                    : ("ipv4", $"[ipv4-addr:value = '{escaped}']");
+            }
         }
 
-        if (typeHint is "domain" or "domain-name" or "hostname" || DomainRegex().IsMatch(value))
+        if (typeHint is "domain" or "domain-name" or "hostname")
             return ("domain", $"[domain-name:value = '{escaped.ToLowerInvariant()}']");
 
+        if (DomainRegex().IsMatch(value))
+        {
+            var tld = value.Split('.')[^1];
+            if (!FileExtensions.Contains(tld))
+            {
+                return ("domain", $"[domain-name:value = '{escaped.ToLowerInvariant()}']");
+            }
+        }
+
         return ("filename", $"[file:name = '{escaped}']");
+    }
+
+    private static bool TryParseStrictIp(string value, out IPAddress address)
+    {
+        address = IPAddress.None;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        // Require either dotted-quad (IPv4) or colon notation (IPv6) so bare integers like "443" are rejected.
+        if (!value.Contains('.') && !value.Contains(':')) return false;
+        if (value.Contains('.') && value.Count(c => c == '.') != 3) return false;
+        return IPAddress.TryParse(value, out address!);
     }
 
     private static string DetectFormat(string content, string ext)
@@ -239,13 +272,21 @@ public sealed partial class ThreatIntelParser
             var toIds = !attr.TryGetProperty("to_ids", out var tiProp) || tiProp.ValueKind != JsonValueKind.False;
             if (!toIds) continue;
 
-            // Handle composite MISP attributes like filename|sha256
+            // Handle composite MISP attributes: filename|sha256 takes hash (part 1); ip-dst|port takes IP (part 0)
             if (value.Contains('|') && mispType?.Contains('|') == true)
             {
                 var parts = value.Split('|', 2);
                 var typeParts = mispType.Split('|', 2);
-                value = parts[1];
-                mispType = typeParts[1];
+                if (typeParts[1].Equals("port", StringComparison.OrdinalIgnoreCase))
+                {
+                    value = parts[0];
+                    mispType = typeParts[0];
+                }
+                else
+                {
+                    value = parts[1];
+                    mispType = typeParts[1];
+                }
             }
 
             var (kind, pattern) = InferStixPattern(value, MapMispType(mispType));
