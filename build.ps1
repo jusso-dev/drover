@@ -24,6 +24,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 
+# Drover targets .NET 10, which only PowerShell 7.6+ (pwsh) runs on. Under Windows PowerShell 5.1
+# (the default console on many Windows machines) $IsWindows is undefined, so -Install would silently
+# copy the module to a folder no PowerShell searches and 'Import-Module Drover' then fails with
+# "no valid module file was found in any module directory". Refuse to run there instead.
+if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.6') {
+    throw ("build.ps1 must run in PowerShell 7.6+ (pwsh), but this is $($PSVersionTable.PSEdition) PowerShell $($PSVersionTable.PSVersion). " +
+        "Drover is a .NET 10 module and cannot load in Windows PowerShell 5.1 or PowerShell 7.5 and older. " +
+        "Install it with 'winget install Microsoft.PowerShell' (Windows) or see https://aka.ms/powershell, " +
+        "then open a new 'PowerShell 7' (pwsh) window and run: pwsh ./build.ps1 -Install -SkipTests")
+}
+
 Write-Host "==> Building Drover solution ($Configuration)..." -ForegroundColor Cyan
 dotnet build (Join-Path $root 'Drover.slnx') -c $Configuration
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }

@@ -69,6 +69,8 @@ Import-Module Drover
 Get-Command -Module Drover
 ```
 
+> **Windows:** run both commands in **PowerShell 7** (`pwsh`), not the default *Windows PowerShell* 5.1 console. `build.ps1` stops with an error under 5.1. A module installed by `pwsh` lives in `Documents\PowerShell\Modules`, so 5.1 reports *"no valid module file was found in any module directory"*.
+
 *(Prefer not to copy into `PSModulePath`? Run `./build.ps1 -Configuration Release -SkipTests` and `Import-Module ./module/Drover/Drover.psd1 -Force` instead.)*
 
 ### 3. Try It Offline First (No Azure Subscription Needed)

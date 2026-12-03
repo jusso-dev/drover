@@ -477,6 +477,15 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
           </details>
 
           <details class="faq-item">
+            <summary>“The specified module 'Drover' was not loaded because no valid module file was found in any module directory”</summary>
+            <div class="faq-item__body">
+              <p>The usual cause is running <code>build.ps1</code> or <code>Import-Module Drover</code> from Windows PowerShell 5.1, which is still the default terminal profile on many Windows machines. <code>./build.ps1 -Install</code> installs into the PowerShell 7 module folder (<code>Documents\PowerShell\Modules</code>), which Windows PowerShell 5.1 never searches. Current versions of <code>build.ps1</code> refuse to run outside <code>pwsh</code> 7.6+. Older versions silently installed to the wrong folder under 5.1.</p>
+              <p>The same message, naming <code>bin/Drover.PowerShell.dll</code> under <code>NestedModules</code>, means the module was imported straight from a fresh clone before it was built. <code>module/Drover/bin</code> is created by <code>build.ps1</code>.</p>
+              <p><strong>Fix:</strong> Open <strong>PowerShell 7</strong> (<code>pwsh</code>), check that <code>$PSVersionTable.PSVersion</code> is <code>7.6</code> or higher, then run <code>./build.ps1 -Install -SkipTests</code> and <code>Import-Module Drover</code> in that same <code>pwsh</code> window.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
             <summary>“File cannot be loaded because running scripts is disabled” or DLL blocked on Windows</summary>
             <div class="faq-item__body">
               <p>Windows marks files extracted from browser-downloaded ZIPs with a Zone.Identifier (Mark of the Web), and may restrict unsigned local scripts.</p>
