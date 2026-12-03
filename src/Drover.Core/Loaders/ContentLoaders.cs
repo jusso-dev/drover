@@ -96,6 +96,34 @@ public static partial class ContentLoaders
             rule.EventGroupingAggregationKind = GetStr(egDict, "aggregationKind") ?? "SingleAlert";
         }
 
+        if (dict.TryGetValue("alertDetailsOverride", out var adoRaw) && adoRaw is Dictionary<string, object?> adoDict)
+        {
+            rule.AlertDetailsOverride = new AlertDetailsOverrideDefinition
+            {
+                AlertDisplayNameFormat = GetStr(adoDict, "alertDisplayNameFormat"),
+                AlertDescriptionFormat = GetStr(adoDict, "alertDescriptionFormat"),
+                AlertTacticsColumnName = GetStr(adoDict, "alertTacticsColumnName"),
+                AlertSeverityColumnName = GetStr(adoDict, "alertSeverityColumnName")
+            };
+        }
+
+        if (dict.TryGetValue("incidentConfiguration", out var incRaw) && incRaw is Dictionary<string, object?> incDict)
+        {
+            rule.IncidentConfiguration.CreateIncident = GetBool(incDict, "createIncident", true);
+            if (incDict.TryGetValue("groupingConfiguration", out var grpRaw) && grpRaw is Dictionary<string, object?> grpDict)
+            {
+                rule.IncidentConfiguration.GroupingConfiguration.Enabled = GetBool(grpDict, "enabled", false);
+                rule.IncidentConfiguration.GroupingConfiguration.ReopenClosedIncident = GetBool(grpDict, "reopenClosedIncident", false);
+                rule.IncidentConfiguration.GroupingConfiguration.LookbackDuration = NormalizeDuration(GetStr(grpDict, "lookbackDuration"), "PT5H");
+                rule.IncidentConfiguration.GroupingConfiguration.MatchingMethod = GetStr(grpDict, "matchingMethod") ?? "AllEntities";
+                rule.IncidentConfiguration.GroupingConfiguration.GroupByEntities = GetStrList(grpDict, "groupByEntities");
+                rule.IncidentConfiguration.GroupingConfiguration.GroupByAlertDetails = GetStrList(grpDict, "groupByAlertDetails");
+                rule.IncidentConfiguration.GroupingConfiguration.GroupByCustomDetails = GetStrList(grpDict, "groupByCustomDetails");
+            }
+        }
+
+        rule.ProductFilter = GetStr(dict, "productFilter");
+
         return rule;
     }
 
@@ -116,12 +144,13 @@ public static partial class ContentLoaders
             // Support ARM template with resources[] containing alertRules / alertRuleTemplates
             if (obj["resources"] is JsonArray resources)
             {
+                var (armParams, armVars) = ExtractArmTemplateContext(obj);
                 foreach (var res in resources.OfType<JsonObject>())
                 {
                     var type = res["type"]?.GetValue<string>() ?? string.Empty;
                     if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase))
                     {
-                        results.Add(ParseAnalyticRuleJsonObject(res, sourcePath));
+                        results.Add(ParseAnalyticRuleJsonObject(res, sourcePath, armParams, armVars));
                     }
                 }
             }
@@ -134,36 +163,48 @@ public static partial class ContentLoaders
         return results;
     }
 
-    public static AnalyticRuleDefinition ParseAnalyticRuleJsonObject(JsonObject obj, string? sourcePath = null)
+    public static AnalyticRuleDefinition ParseAnalyticRuleJsonObject(JsonObject obj, string? sourcePath = null) =>
+        ParseAnalyticRuleJsonObject(obj, sourcePath, armParams: null, armVars: null);
+
+    private static AnalyticRuleDefinition ParseAnalyticRuleJsonObject(
+        JsonObject obj,
+        string? sourcePath,
+        Dictionary<string, JsonNode?>? armParams,
+        Dictionary<string, JsonNode?>? armVars)
     {
         var props = obj["properties"] as JsonObject ?? obj;
+        var rawId = GetJsonStr(props["id"], armParams, armVars)
+                    ?? ExtractArmResourceLeafName(GetJsonStr(obj["name"], armParams, armVars))
+                    ?? string.Empty;
+
         var rule = new AnalyticRuleDefinition
         {
-            Id = props["id"]?.GetValue<string>() ?? obj["name"]?.GetValue<string>() ?? string.Empty,
-            Kind = NormalizeKind(obj["kind"]?.GetValue<string>() ?? props["kind"]?.GetValue<string>()),
-            DisplayName = props["displayName"]?.GetValue<string>() ?? props["name"]?.GetValue<string>() ?? "Analytic Rule",
-            Description = props["description"]?.GetValue<string>() ?? string.Empty,
-            Severity = SentinelPayloadBuilder.NormalizeSeverity(props["severity"]?.GetValue<string>()),
-            Enabled = props["enabled"]?.GetValue<bool>() ?? true,
-            Query = props["query"]?.GetValue<string>() ?? string.Empty,
-            QueryFrequency = NormalizeDuration(props["queryFrequency"]?.GetValue<string>(), "PT1H"),
-            QueryPeriod = NormalizeDuration(props["queryPeriod"]?.GetValue<string>(), "PT1H"),
-            TriggerOperator = NormalizeTriggerOp(props["triggerOperator"]?.GetValue<string>()),
-            TriggerThreshold = props["triggerThreshold"]?.GetValue<int>() ?? 0,
-            SuppressionDuration = NormalizeDuration(props["suppressionDuration"]?.GetValue<string>(), "PT5H"),
-            SuppressionEnabled = props["suppressionEnabled"]?.GetValue<bool>() ?? false,
-            AlertRuleTemplateName = props["alertRuleTemplateName"]?.GetValue<string>(),
-            TemplateVersion = props["templateVersion"]?.GetValue<string>() ?? props["version"]?.GetValue<string>(),
+            Id = rawId,
+            Kind = NormalizeKind(GetJsonStr(obj["kind"], armParams, armVars) ?? GetJsonStr(props["kind"], armParams, armVars)),
+            DisplayName = GetJsonStr(props["displayName"], armParams, armVars) ?? GetJsonStr(props["name"], armParams, armVars) ?? "Analytic Rule",
+            Description = GetJsonStr(props["description"], armParams, armVars) ?? string.Empty,
+            Severity = SentinelPayloadBuilder.NormalizeSeverity(GetJsonStr(props["severity"], armParams, armVars)),
+            Enabled = GetJsonBool(props["enabled"], true, armParams, armVars),
+            Query = GetJsonStr(props["query"], armParams, armVars) ?? string.Empty,
+            QueryFrequency = NormalizeDuration(GetJsonStr(props["queryFrequency"], armParams, armVars), "PT1H"),
+            QueryPeriod = NormalizeDuration(GetJsonStr(props["queryPeriod"], armParams, armVars), "PT1H"),
+            TriggerOperator = NormalizeTriggerOp(GetJsonStr(props["triggerOperator"], armParams, armVars)),
+            TriggerThreshold = GetJsonInt(props["triggerThreshold"], 0, armParams, armVars),
+            SuppressionDuration = NormalizeDuration(GetJsonStr(props["suppressionDuration"], armParams, armVars), "PT5H"),
+            SuppressionEnabled = GetJsonBool(props["suppressionEnabled"], false, armParams, armVars),
+            AlertRuleTemplateName = GetJsonStr(props["alertRuleTemplateName"], armParams, armVars),
+            TemplateVersion = GetJsonStr(props["templateVersion"], armParams, armVars) ?? GetJsonStr(props["version"], armParams, armVars),
+            ProductFilter = GetJsonStr(props["productFilter"], armParams, armVars),
             SourceFormat = "Json",
             SourcePath = sourcePath
         };
 
         if (props["tactics"] is JsonArray tArr)
-            rule.Tactics.AddRange(tArr.Select(x => x?.GetValue<string>()).Where(x => !string.IsNullOrWhiteSpace(x))!);
+            rule.Tactics.AddRange(tArr.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
         if (props["techniques"] is JsonArray techArr)
-            rule.Techniques.AddRange(techArr.Select(x => x?.GetValue<string>()).Where(x => !string.IsNullOrWhiteSpace(x))!);
+            rule.Techniques.AddRange(techArr.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
         if (props["subTechniques"] is JsonArray subArr)
-            rule.SubTechniques.AddRange(subArr.Select(x => x?.GetValue<string>()).Where(x => !string.IsNullOrWhiteSpace(x))!);
+            rule.SubTechniques.AddRange(subArr.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
 
         if (props["entityMappings"] is JsonArray emArr)
         {
@@ -171,7 +212,7 @@ public static partial class ContentLoaders
             {
                 var em = new EntityMappingDefinition
                 {
-                    EntityType = emNode["entityType"]?.GetValue<string>() ?? string.Empty
+                    EntityType = GetJsonStr(emNode["entityType"], armParams, armVars) ?? string.Empty
                 };
                 if (emNode["fieldMappings"] is JsonArray fmArr)
                 {
@@ -179,12 +220,55 @@ public static partial class ContentLoaders
                     {
                         em.FieldMappings.Add(new FieldMappingDefinition
                         {
-                            Identifier = fmNode["identifier"]?.GetValue<string>() ?? string.Empty,
-                            ColumnName = fmNode["columnName"]?.GetValue<string>() ?? string.Empty
+                            Identifier = GetJsonStr(fmNode["identifier"], armParams, armVars) ?? string.Empty,
+                            ColumnName = GetJsonStr(fmNode["columnName"], armParams, armVars) ?? string.Empty
                         });
                     }
                 }
                 rule.EntityMappings.Add(em);
+            }
+        }
+
+        if (props["customDetails"] is JsonObject cdObj)
+        {
+            foreach (var kvp in cdObj)
+            {
+                var val = GetJsonStr(kvp.Value, armParams, armVars);
+                if (val is not null) rule.CustomDetails[kvp.Key] = val;
+            }
+        }
+
+        if (props["eventGroupingSettings"] is JsonObject egObj)
+        {
+            rule.EventGroupingAggregationKind = GetJsonStr(egObj["aggregationKind"], armParams, armVars) ?? "SingleAlert";
+        }
+
+        if (props["alertDetailsOverride"] is JsonObject adoObj)
+        {
+            rule.AlertDetailsOverride = new AlertDetailsOverrideDefinition
+            {
+                AlertDisplayNameFormat = GetJsonStr(adoObj["alertDisplayNameFormat"], armParams, armVars),
+                AlertDescriptionFormat = GetJsonStr(adoObj["alertDescriptionFormat"], armParams, armVars),
+                AlertTacticsColumnName = GetJsonStr(adoObj["alertTacticsColumnName"], armParams, armVars),
+                AlertSeverityColumnName = GetJsonStr(adoObj["alertSeverityColumnName"], armParams, armVars)
+            };
+        }
+
+        if (props["incidentConfiguration"] is JsonObject incObj)
+        {
+            rule.IncidentConfiguration.CreateIncident = GetJsonBool(incObj["createIncident"], true, armParams, armVars);
+            if (incObj["groupingConfiguration"] is JsonObject grpObj)
+            {
+                rule.IncidentConfiguration.GroupingConfiguration.Enabled = GetJsonBool(grpObj["enabled"], false, armParams, armVars);
+                rule.IncidentConfiguration.GroupingConfiguration.ReopenClosedIncident = GetJsonBool(grpObj["reopenClosedIncident"], false, armParams, armVars);
+                rule.IncidentConfiguration.GroupingConfiguration.LookbackDuration = NormalizeDuration(GetJsonStr(grpObj["lookbackDuration"], armParams, armVars), "PT5H");
+                rule.IncidentConfiguration.GroupingConfiguration.MatchingMethod = GetJsonStr(grpObj["matchingMethod"], armParams, armVars) ?? "AllEntities";
+                if (grpObj["groupByEntities"] is JsonArray gbe)
+                    rule.IncidentConfiguration.GroupingConfiguration.GroupByEntities.AddRange(gbe.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
+                if (grpObj["groupByAlertDetails"] is JsonArray gba)
+                    rule.IncidentConfiguration.GroupingConfiguration.GroupByAlertDetails.AddRange(gba.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
+                if (grpObj["groupByCustomDetails"] is JsonArray gbc)
+                    rule.IncidentConfiguration.GroupingConfiguration.GroupByCustomDetails.AddRange(gbc.Select(x => GetJsonStr(x, armParams, armVars)).Where(x => !string.IsNullOrWhiteSpace(x))!);
             }
         }
 
@@ -193,38 +277,171 @@ public static partial class ContentLoaders
 
     public static HuntingQueryDefinition LoadHuntingQuery(string filePath)
     {
+        var list = LoadHuntingQueries(filePath);
+        if (list.Count == 0)
+        {
+            throw new InvalidOperationException($"No hunting query found in '{filePath}'.");
+        }
+        return list[0];
+    }
+
+    public static List<HuntingQueryDefinition> LoadHuntingQueries(string filePath)
+    {
         var content = File.ReadAllText(filePath);
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
 
         if (ext == ".kql")
         {
-            return ParseKqlHuntingFile(content, filePath);
+            return ParseKqlHuntingQueries(content, filePath);
         }
 
         if (ext == ".json")
         {
-            var hunt = JsonSerializer.Deserialize<HuntingQueryDefinition>(content, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-                ?? throw new InvalidOperationException($"Invalid hunting query JSON '{filePath}'.");
-            hunt.SourcePath = filePath;
-            return hunt;
+            return ParseHuntingQueryJson(content, filePath);
         }
 
         var raw = new DeserializerBuilder().Build().Deserialize<Dictionary<object, object?>>(content)
             ?? throw new InvalidOperationException($"Invalid hunting query YAML '{filePath}'.");
         var dict = NormalizeDict(raw);
 
-        return new HuntingQueryDefinition
+        return
+        [
+            new HuntingQueryDefinition
+            {
+                Id = GetStr(dict, "id") ?? string.Empty,
+                DisplayName = GetStr(dict, "displayName") ?? GetStr(dict, "name") ?? Path.GetFileNameWithoutExtension(filePath),
+                Description = GetStr(dict, "description") ?? string.Empty,
+                Query = GetStr(dict, "query") ?? string.Empty,
+                Category = GetStr(dict, "category") ?? "Hunting Queries",
+                Tactics = GetStrList(dict, "tactics"),
+                Techniques = GetStrList(dict, "relevantTechniques").Concat(GetStrList(dict, "techniques")).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                Author = GetStr(dict, "author"),
+                SourcePath = filePath
+            }
+        ];
+    }
+
+    public static List<HuntingQueryDefinition> ParseHuntingQueryJson(string json, string? sourcePath = null)
+    {
+        var node = JsonNode.Parse(json);
+        if (node is JsonObject obj && obj["resources"] is JsonArray resources)
         {
-            Id = GetStr(dict, "id") ?? string.Empty,
-            DisplayName = GetStr(dict, "displayName") ?? GetStr(dict, "name") ?? Path.GetFileNameWithoutExtension(filePath),
-            Description = GetStr(dict, "description") ?? string.Empty,
-            Query = GetStr(dict, "query") ?? string.Empty,
-            Category = GetStr(dict, "category") ?? "Hunting Queries",
-            Tactics = GetStrList(dict, "tactics"),
-            Techniques = GetStrList(dict, "relevantTechniques").Concat(GetStrList(dict, "techniques")).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-            Author = GetStr(dict, "author"),
-            SourcePath = filePath
-        };
+            var (armParams, armVars) = ExtractArmTemplateContext(obj);
+            var results = new List<HuntingQueryDefinition>();
+            foreach (var res in resources.OfType<JsonObject>())
+            {
+                var type = res["type"]?.GetValue<string>() ?? string.Empty;
+                if (!type.Contains("savedSearches", StringComparison.OrdinalIgnoreCase)) continue;
+                var props = res["properties"] as JsonObject;
+                if (props is null) continue;
+                var category = GetJsonStr(props["category"], armParams, armVars) ?? string.Empty;
+                if (!category.Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase)) continue;
+
+                var hunt = new HuntingQueryDefinition
+                {
+                    Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], armParams, armVars)) ?? string.Empty,
+                    DisplayName = GetJsonStr(props["displayName"], armParams, armVars) ?? Path.GetFileNameWithoutExtension(sourcePath ?? "HuntingQuery"),
+                    Category = category,
+                    Query = GetJsonStr(props["query"], armParams, armVars) ?? string.Empty,
+                    SourcePath = sourcePath
+                };
+
+                if (props["tags"] is JsonArray tags)
+                {
+                    foreach (var tag in tags.OfType<JsonObject>())
+                    {
+                        var name = GetJsonStr(tag["name"], armParams, armVars) ?? string.Empty;
+                        var value = GetJsonStr(tag["value"], armParams, armVars) ?? string.Empty;
+                        if (name.Equals("description", StringComparison.OrdinalIgnoreCase))
+                            hunt.Description = value;
+                        else if (name.Equals("tactics", StringComparison.OrdinalIgnoreCase))
+                            hunt.Tactics.AddRange(value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                        else if (name.Equals("techniques", StringComparison.OrdinalIgnoreCase))
+                            hunt.Techniques.AddRange(value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                        else if (name.Equals("createdBy", StringComparison.OrdinalIgnoreCase))
+                            hunt.Author = value;
+                        else if (!string.IsNullOrWhiteSpace(name))
+                            hunt.Tags[name] = value;
+                    }
+                }
+
+                results.Add(hunt);
+            }
+            return results;
+        }
+
+        var single = JsonSerializer.Deserialize<HuntingQueryDefinition>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+            ?? throw new InvalidOperationException($"Invalid hunting query JSON '{sourcePath}'.");
+        single.SourcePath = sourcePath;
+        return [single];
+    }
+
+    public static List<HuntingQueryDefinition> ParseKqlHuntingQueries(string content, string? sourcePath = null)
+    {
+        var normalized = content.Replace("\r\n", "\n");
+        var lines = normalized.Split('\n');
+        var exampleIndices = new List<int>();
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (KqlExampleHeadingRegex().IsMatch(lines[i].Trim()))
+            {
+                exampleIndices.Add(i);
+            }
+        }
+
+        if (exampleIndices.Count < 2)
+        {
+            return [ParseKqlHuntingFile(content, sourcePath)];
+        }
+
+        // Collect leading header comments before the first non-comment line
+        var headerLines = new List<string>();
+        foreach (var line in lines)
+        {
+            if (!line.TrimStart().StartsWith("//")) break;
+            headerLines.Add(line);
+        }
+
+        // Verify there are no executable KQL lines before the first // Example:
+        var hasCodeBeforeExamples = lines
+            .Skip(headerLines.Count)
+            .Take(Math.Max(0, exampleIndices[0] - headerLines.Count))
+            .Any(l => !string.IsNullOrWhiteSpace(l) && !l.TrimStart().StartsWith("//"));
+
+        if (hasCodeBeforeExamples)
+        {
+            return [ParseKqlHuntingFile(content, sourcePath)];
+        }
+
+        var headerBlock = string.Join("\n", headerLines);
+        var baseMeta = ParseKqlHuntingFile(headerBlock + "\n", sourcePath);
+        var parts = new List<HuntingQueryDefinition>();
+
+        for (var idx = 0; idx < exampleIndices.Count; idx++)
+        {
+            var start = exampleIndices[idx];
+            var end = idx + 1 < exampleIndices.Count ? exampleIndices[idx + 1] : lines.Length;
+            var headingMatch = KqlExampleHeadingRegex().Match(lines[start].Trim());
+            var exampleTitle = headingMatch.Groups["title"].Value.Trim();
+            var block = string.Join("\n", lines[start..end]).Trim();
+
+            var part = new HuntingQueryDefinition
+            {
+                Id = string.IsNullOrWhiteSpace(baseMeta.Id) ? string.Empty : $"{baseMeta.Id}-part-{idx + 1}",
+                DisplayName = $"{baseMeta.DisplayName}, part {idx + 1}: {exampleTitle}",
+                Description = baseMeta.Description,
+                Author = baseMeta.Author,
+                Category = baseMeta.Category,
+                Tactics = [.. baseMeta.Tactics],
+                Techniques = [.. baseMeta.Techniques],
+                Tags = new Dictionary<string, string>(baseMeta.Tags, StringComparer.OrdinalIgnoreCase),
+                Query = string.IsNullOrWhiteSpace(headerBlock) ? block : $"{headerBlock}\n\n{block}",
+                SourcePath = sourcePath
+            };
+            parts.Add(part);
+        }
+
+        return parts;
     }
 
     public static HuntingQueryDefinition ParseKqlHuntingFile(string content, string? sourcePath = null)
@@ -237,6 +454,9 @@ public static partial class ContentLoaders
 
         var lines = content.Split('\n');
         var queryLines = new List<string>();
+        var proseHeaderLines = new List<string>();
+        var hasExplicitName = false;
+        var hasExplicitDesc = false;
         var inHeader = true;
 
         foreach (var rawLine in lines)
@@ -245,6 +465,19 @@ public static partial class ContentLoaders
             if (inHeader && trimmed.StartsWith("//"))
             {
                 var commentBody = trimmed[2..].Trim();
+                if (commentBody.StartsWith("ATT&CK:", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (Match m in MitreTechniqueExtractRegex().Matches(commentBody))
+                    {
+                        var tech = m.Value.ToUpperInvariant();
+                        if (!hunt.Techniques.Contains(tech, StringComparer.OrdinalIgnoreCase))
+                        {
+                            hunt.Techniques.Add(tech);
+                        }
+                    }
+                    continue;
+                }
+
                 var metaMatch = KqlMetaRegex().Match(commentBody);
                 if (metaMatch.Success)
                 {
@@ -253,15 +486,31 @@ public static partial class ContentLoaders
                     switch (key)
                     {
                         case "id": hunt.Id = val; break;
-                        case "name" or "title" or "displayname": hunt.DisplayName = val; break;
-                        case "description": hunt.Description = val; break;
+                        case "name" or "title" or "displayname": hunt.DisplayName = val; hasExplicitName = true; break;
+                        case "description": hunt.Description = val; hasExplicitDesc = true; break;
                         case "author": hunt.Author = val; break;
                         case "tactics": hunt.Tactics.AddRange(val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
                         case "techniques": hunt.Techniques.AddRange(val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
-                        default: hunt.Tags[key] = val; break;
+                        default:
+                            // Only store short metadata keys as tags (avoid prose sentences with colons)
+                            if (key.Length <= 24 && !commentBody.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hunt.Tags[key] = val;
+                            }
+                            else
+                            {
+                                proseHeaderLines.Add(commentBody);
+                            }
+                            break;
                     }
                     continue;
                 }
+
+                if (!string.IsNullOrWhiteSpace(commentBody))
+                {
+                    proseHeaderLines.Add(commentBody);
+                }
+                continue;
             }
             else if (!string.IsNullOrWhiteSpace(trimmed))
             {
@@ -269,6 +518,16 @@ public static partial class ContentLoaders
             }
 
             queryLines.Add(rawLine.TrimEnd('\r'));
+        }
+
+        if (!hasExplicitName && proseHeaderLines.Count > 0)
+        {
+            hunt.DisplayName = proseHeaderLines[0];
+        }
+
+        if (!hasExplicitDesc && proseHeaderLines.Count > 1)
+        {
+            hunt.Description = string.Join(" ", proseHeaderLines.Skip(hasExplicitName ? 0 : 1)).Trim();
         }
 
         hunt.Query = string.Join("\n", queryLines).Trim();
@@ -462,9 +721,143 @@ public static partial class ContentLoaders
         return [v.ToString()!];
     }
 
+    private static (Dictionary<string, JsonNode?> Params, Dictionary<string, JsonNode?> Vars) ExtractArmTemplateContext(JsonObject template)
+    {
+        var armParams = new Dictionary<string, JsonNode?>(StringComparer.OrdinalIgnoreCase);
+        if (template["parameters"] is JsonObject pObj)
+        {
+            foreach (var kvp in pObj)
+            {
+                if (kvp.Value is JsonObject def && def.TryGetPropertyValue("defaultValue", out var defaultVal))
+                {
+                    armParams[kvp.Key] = defaultVal;
+                }
+            }
+        }
+
+        var armVars = new Dictionary<string, JsonNode?>(StringComparer.OrdinalIgnoreCase);
+        if (template["variables"] is JsonObject vObj)
+        {
+            foreach (var kvp in vObj)
+            {
+                armVars[kvp.Key] = kvp.Value;
+            }
+        }
+
+        return (armParams, armVars);
+    }
+
+    private static JsonNode? ResolveArmNode(
+        JsonNode? node,
+        Dictionary<string, JsonNode?>? armParams,
+        Dictionary<string, JsonNode?>? armVars)
+    {
+        if (node is not JsonValue val || !val.TryGetValue<string>(out var raw)) return node;
+        var trimmed = raw.Trim();
+        if (!trimmed.StartsWith('[') || !trimmed.EndsWith(']')) return node;
+
+        var paramMatch = ArmParameterExprRegex().Match(trimmed);
+        if (paramMatch.Success && armParams is not null &&
+            armParams.TryGetValue(paramMatch.Groups["name"].Value, out var resolvedParam))
+        {
+            return resolvedParam;
+        }
+
+        var varMatch = ArmVariableExprRegex().Match(trimmed);
+        if (varMatch.Success && armVars is not null &&
+            armVars.TryGetValue(varMatch.Groups["name"].Value, out var resolvedVar))
+        {
+            return resolvedVar;
+        }
+
+        return node;
+    }
+
+    private static string? GetJsonStr(
+        JsonNode? node,
+        Dictionary<string, JsonNode?>? armParams,
+        Dictionary<string, JsonNode?>? armVars)
+    {
+        var resolved = ResolveArmNode(node, armParams, armVars);
+        if (resolved is null) return null;
+        if (resolved is JsonValue val)
+        {
+            if (val.TryGetValue<string>(out var s)) return s;
+            if (val.TryGetValue<bool>(out var b)) return b ? "true" : "false";
+            if (val.TryGetValue<int>(out var i)) return i.ToString();
+            if (val.TryGetValue<long>(out var l)) return l.ToString();
+            return val.ToString();
+        }
+        return null;
+    }
+
+    private static bool GetJsonBool(
+        JsonNode? node,
+        bool defaultValue,
+        Dictionary<string, JsonNode?>? armParams,
+        Dictionary<string, JsonNode?>? armVars)
+    {
+        var resolved = ResolveArmNode(node, armParams, armVars);
+        if (resolved is JsonValue val)
+        {
+            if (val.TryGetValue<bool>(out var b)) return b;
+            if (val.TryGetValue<string>(out var s) && bool.TryParse(s.Trim(), out var parsed)) return parsed;
+        }
+        return defaultValue;
+    }
+
+    private static int GetJsonInt(
+        JsonNode? node,
+        int defaultValue,
+        Dictionary<string, JsonNode?>? armParams,
+        Dictionary<string, JsonNode?>? armVars)
+    {
+        var resolved = ResolveArmNode(node, armParams, armVars);
+        if (resolved is JsonValue val)
+        {
+            if (val.TryGetValue<int>(out var i)) return i;
+            if (val.TryGetValue<long>(out var l)) return (int)l;
+            if (val.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), out var parsed)) return parsed;
+        }
+        return defaultValue;
+    }
+
+    private static string? ExtractArmResourceLeafName(string? rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName)) return null;
+        var trimmed = rawName.Trim();
+        if (trimmed.StartsWith('[') && trimmed.EndsWith(']'))
+        {
+            // E.g. "[concat(parameters('workspace'), '/61e4719c-845e-5608-a9e7-7cc538da360b')]" -> "61e4719c-..."
+            var m = ArmConcatTailRegex().Match(trimmed);
+            if (m.Success)
+            {
+                return m.Groups["tail"].Value.Trim('/');
+            }
+            return null;
+        }
+        var slashIdx = trimmed.LastIndexOf('/');
+        return slashIdx >= 0 && slashIdx < trimmed.Length - 1 ? trimmed[(slashIdx + 1)..] : trimmed;
+    }
+
     [GeneratedRegex(@"^(?<n>\d+)(?<u>[mhd])$", RegexOptions.IgnoreCase)]
     private static partial Regex ShorthandDurationRegex();
 
     [GeneratedRegex(@"^(?<k>[A-Za-z0-9_]+)\s*:\s*(?<v>.+)$")]
     private static partial Regex KqlMetaRegex();
+
+    [GeneratedRegex(@"^//\s*Example:\s*(?<title>.+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex KqlExampleHeadingRegex();
+
+    [GeneratedRegex(@"\bT\d{4}(?:\.\d{3})?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex MitreTechniqueExtractRegex();
+
+    [GeneratedRegex(@"^\[\s*parameters\(\s*'?(?<name>[^')]+)'?\s*\)\s*\]$", RegexOptions.IgnoreCase)]
+    private static partial Regex ArmParameterExprRegex();
+
+    [GeneratedRegex(@"^\[\s*variables\(\s*'?(?<name>[^')]+)'?\s*\)\s*\]$", RegexOptions.IgnoreCase)]
+    private static partial Regex ArmVariableExprRegex();
+
+    [GeneratedRegex(@"'/(?<tail>[^']+)'\s*\)\s*\]$", RegexOptions.IgnoreCase)]
+    private static partial Regex ArmConcatTailRegex();
 }

@@ -360,8 +360,8 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
             SuppressionDuration = rule.SuppressionDuration,
             SuppressionEnabled = rule.SuppressionEnabled,
             Tactics = [.. rule.Tactics],
-            Techniques = rule.Techniques.Where(t => !rejected.Contains(t.Trim())).ToList(),
-            SubTechniques = rule.SubTechniques.Where(t => !rejected.Contains(t.Trim())).ToList(),
+            Techniques = rule.Techniques.Where(t => !IsRejectedTechnique(t, rejected)).ToList(),
+            SubTechniques = rule.SubTechniques.Where(t => !IsRejectedTechnique(t, rejected)).ToList(),
             EntityMappings = rule.EntityMappings,
             CustomDetails = new Dictionary<string, string>(rule.CustomDetails),
             AlertDetailsOverride = rule.AlertDetailsOverride,
@@ -371,6 +371,14 @@ public sealed class SentinelRestClient : ISentinelClient, IDisposable
             TemplateVersion = rule.TemplateVersion,
             ProductFilter = rule.ProductFilter
         };
+
+    private static bool IsRejectedTechnique(string technique, HashSet<string> rejected)
+    {
+        var trimmed = technique.Trim();
+        if (rejected.Contains(trimmed)) return true;
+        var dot = trimmed.IndexOf('.');
+        return dot > 0 && rejected.Contains(trimmed[..dot]);
+    }
 
     // -------------------------------------------------------------------------
     // Hunting Queries & Parsers (Saved Searches)

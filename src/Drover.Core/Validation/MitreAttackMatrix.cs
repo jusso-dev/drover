@@ -41,10 +41,14 @@ public static partial class MitreAttackMatrix
         ["T1140"] = ["DefenseEvasion"],
         ["T1190"] = ["InitialAccess"],
         ["T1204"] = ["Execution"],
+        ["T1213"] = ["Collection"],
         ["T1218"] = ["DefenseEvasion"],
+        ["T1219"] = ["CommandAndControl"],
         ["T1486"] = ["Impact"],
         ["T1490"] = ["Impact"],
+        ["T1505"] = ["Persistence"],
         ["T1543"] = ["Persistence", "PrivilegeEscalation"],
+        ["T1546"] = ["Persistence", "PrivilegeEscalation"],
         ["T1547"] = ["Persistence", "PrivilegeEscalation"],
         ["T1550"] = ["DefenseEvasion", "LateralMovement"],
         ["T1552"] = ["CredentialAccess"],
@@ -55,11 +59,25 @@ public static partial class MitreAttackMatrix
         ["T1569"] = ["Execution"],
         ["T1572"] = ["CommandAndControl"],
         ["T1574"] = ["Persistence", "PrivilegeEscalation", "DefenseEvasion"],
+        ["T1580"] = ["Discovery"],
         ["T1588"] = ["ResourceDevelopment"],
+        ["T1592"] = ["Reconnaissance"],
+        ["T1594"] = ["Reconnaissance"],
         ["T1595"] = ["Reconnaissance"],
+        ["T1611"] = ["PrivilegeEscalation"],
+        ["T1620"] = ["DefenseEvasion"],
         ["T1621"] = ["CredentialAccess"],
         ["T1651"] = ["Execution"]
     };
+
+    public static bool IsSentinelSupportedTechniqueId(string? technique)
+    {
+        if (string.IsNullOrWhiteSpace(technique)) return false;
+        var m = TechniqueFormatRegex().Match(technique.Trim());
+        if (!m.Success) return false;
+        var num = int.Parse(m.Groups["num"].Value);
+        return num >= MinSentinelSupportedTechniqueId && num <= MaxSentinelSupportedTechniqueId;
+    }
 
     public static IEnumerable<string> ValidateTacticsAndTechniques(IReadOnlyList<string> tactics, IReadOnlyList<string> techniques, IReadOnlyList<string> subTechniques)
     {

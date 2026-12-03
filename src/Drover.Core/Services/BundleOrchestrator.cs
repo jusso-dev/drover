@@ -130,7 +130,7 @@ public sealed class BundleOrchestrator
         {
             foreach (var file in ResolveFiles(baseDir, pathSpec, ".yaml", ".yml", ".json", ".kql"))
             {
-                bundle.HuntingQueries.Add(ContentLoaders.LoadHuntingQuery(file));
+                bundle.HuntingQueries.AddRange(ContentLoaders.LoadHuntingQueries(file));
             }
         }
 
@@ -1062,32 +1062,116 @@ public sealed class BundleOrchestrator
 
     public static List<string> ResolveFiles(string baseDir, string pathSpec, params string[] extensions)
     {
-        var full = Path.GetFullPath(Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec));
+        if (string.IsNullOrWhiteSpace(pathSpec)) return [];
 
-        if (File.Exists(full))
+        var hasGlob = pathSpec.Contains('*') || pathSpec.Contains('?');
+        if (!hasGlob)
         {
-            return [full];
+            var full = Path.GetFullPath(Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec));
+
+            if (File.Exists(full))
+            {
+                return [full];
+            }
+
+            if (Directory.Exists(full))
+            {
+                var extSet = new HashSet<string>(extensions, StringComparer.OrdinalIgnoreCase);
+                return Directory.EnumerateFiles(full, "*.*", SearchOption.AllDirectories)
+                    .Where(f => extSet.Count == 0 || extSet.Contains(Path.GetExtension(f)))
+                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            return [];
         }
 
-        if (Directory.Exists(full))
+        // Normalize separators and split into rooted prefix + glob pattern
+        var combined = Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec);
+        var normalized = combined.Replace('\\', '/');
+        var firstWildcardIdx = normalized.IndexOfAny(['*', '?']);
+        var prefixEnd = normalized.LastIndexOf('/', firstWildcardIdx);
+
+        string searchRoot;
+        string relativeGlob;
+        if (prefixEnd < 0)
         {
-            var extSet = new HashSet<string>(extensions, StringComparer.OrdinalIgnoreCase);
-            return Directory.EnumerateFiles(full, "*.*", SearchOption.AllDirectories)
-                .Where(f => extSet.Count == 0 || extSet.Contains(Path.GetExtension(f)))
-                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            searchRoot = Path.GetFullPath(baseDir);
+            relativeGlob = normalized;
+        }
+        else if (prefixEnd == 0)
+        {
+            searchRoot = "/";
+            relativeGlob = normalized[1..];
+        }
+        else
+        {
+            var rawRoot = normalized[..prefixEnd];
+            // Handle Windows drive letter root like "C:"
+            if (rawRoot.Length == 2 && rawRoot[1] == ':') rawRoot += "/";
+            searchRoot = Path.GetFullPath(rawRoot);
+            relativeGlob = normalized[(prefixEnd + 1)..];
         }
 
-        var dir = Path.GetDirectoryName(full);
-        var pattern = Path.GetFileName(full);
-        if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) && !string.IsNullOrWhiteSpace(pattern))
+        if (!Directory.Exists(searchRoot)) return [];
+
+        // Fast path: single-level wildcard with no directory separators (preserves prior AllDirectories behavior for patterns like "dir/*.yaml")
+        var regex = GlobToRegex(relativeGlob);
+        var results = new List<string>();
+        var isSingleSegment = !relativeGlob.Contains('/');
+
+        foreach (var file in Directory.EnumerateFiles(searchRoot, "*.*", SearchOption.AllDirectories))
         {
-            return Directory.EnumerateFiles(dir, pattern, SearchOption.AllDirectories)
-                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var rel = Path.GetRelativePath(searchRoot, file).Replace('\\', '/');
+            var candidate = isSingleSegment ? Path.GetFileName(file) : rel;
+            if (regex.IsMatch(candidate))
+            {
+                results.Add(Path.GetFullPath(file));
+            }
         }
 
-        return [];
+        return results.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static System.Text.RegularExpressions.Regex GlobToRegex(string glob)
+    {
+        var sb = new System.Text.StringBuilder("^");
+        for (var i = 0; i < glob.Length; i++)
+        {
+            if (glob[i] == '*')
+            {
+                if (i + 1 < glob.Length && glob[i + 1] == '*')
+                {
+                    // "**/" matches zero or more directory segments
+                    if (i + 2 < glob.Length && glob[i + 2] == '/')
+                    {
+                        sb.Append("(?:.+/)?");
+                        i += 2;
+                    }
+                    else
+                    {
+                        sb.Append(".*");
+                        i++;
+                    }
+                }
+                else
+                {
+                    sb.Append("[^/]*");
+                }
+            }
+            else if (glob[i] == '?')
+            {
+                sb.Append("[^/]");
+            }
+            else
+            {
+                sb.Append(System.Text.RegularExpressions.Regex.Escape(glob[i].ToString()));
+            }
+        }
+        sb.Append('$');
+        return new System.Text.RegularExpressions.Regex(
+            sb.ToString(),
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     }
 
     private static async Task RunParallelAsync<T>(IEnumerable<T> items, SemaphoreSlim sem, Func<T, CancellationToken, Task> work, CancellationToken ct)

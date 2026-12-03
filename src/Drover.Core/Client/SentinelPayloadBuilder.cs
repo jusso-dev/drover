@@ -58,7 +58,15 @@ public static class SentinelPayloadBuilder
         }
 
         var techniques = new List<string>();
-        var subTechniques = new List<string>(rule.SubTechniques);
+        var subTechniques = new List<string>();
+
+        foreach (var st in rule.SubTechniques)
+        {
+            var trimmed = st.Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(trimmed)) continue;
+            subTechniques.Add(trimmed);
+            techniques.Add(trimmed.Split('.')[0]);
+        }
 
         foreach (var t in rule.Techniques)
         {
@@ -160,14 +168,15 @@ public static class SentinelPayloadBuilder
             };
         }
 
+        // Sentinel only accepts templateVersion alongside alertRuleTemplateName (Content Hub template);
+        // sending templateVersion alone causes the portal to block editing/enabling the saved rule.
         if (!string.IsNullOrWhiteSpace(rule.AlertRuleTemplateName))
         {
             props["alertRuleTemplateName"] = rule.AlertRuleTemplateName;
-        }
-
-        if (!string.IsNullOrWhiteSpace(rule.TemplateVersion))
-        {
-            props["templateVersion"] = rule.TemplateVersion;
+            if (!string.IsNullOrWhiteSpace(rule.TemplateVersion))
+            {
+                props["templateVersion"] = rule.TemplateVersion;
+            }
         }
 
         return new JsonObject
@@ -177,31 +186,37 @@ public static class SentinelPayloadBuilder
         };
     }
 
+    private const int MaxSavedSearchTagValueLength = 256;
+
     public static JsonObject BuildHuntingQueryPayload(HuntingQueryDefinition hunt)
     {
         var tags = new JsonArray
         {
-            new JsonObject { ["name"] = "description", ["value"] = hunt.Description ?? string.Empty }
+            new JsonObject { ["name"] = "description", ["value"] = TruncateTagValue(hunt.Description ?? string.Empty) }
         };
 
         if (hunt.Tactics.Count > 0)
         {
-            tags.Add(new JsonObject { ["name"] = "tactics", ["value"] = string.Join(",", hunt.Tactics) });
+            tags.Add(new JsonObject { ["name"] = "tactics", ["value"] = TruncateTagValue(string.Join(",", hunt.Tactics)) });
         }
 
         if (hunt.Techniques.Count > 0)
         {
-            tags.Add(new JsonObject { ["name"] = "techniques", ["value"] = string.Join(",", hunt.Techniques) });
+            var parentTechs = hunt.Techniques
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .Select(t => t.Trim().ToUpperInvariant().Split('.')[0])
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            tags.Add(new JsonObject { ["name"] = "techniques", ["value"] = TruncateTagValue(string.Join(",", parentTechs)) });
         }
 
         if (!string.IsNullOrWhiteSpace(hunt.Author))
         {
-            tags.Add(new JsonObject { ["name"] = "createdBy", ["value"] = hunt.Author });
+            tags.Add(new JsonObject { ["name"] = "createdBy", ["value"] = TruncateTagValue(hunt.Author) });
         }
 
         foreach (var kvp in hunt.Tags)
         {
-            tags.Add(new JsonObject { ["name"] = kvp.Key, ["value"] = kvp.Value });
+            tags.Add(new JsonObject { ["name"] = kvp.Key, ["value"] = TruncateTagValue(kvp.Value) });
         }
 
         return new JsonObject
@@ -216,6 +231,19 @@ public static class SentinelPayloadBuilder
                 ["tags"] = tags
             }
         };
+    }
+
+    internal static string TruncateTagValue(string value, int maxLength = MaxSavedSearchTagValueLength)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length <= maxLength) return value;
+        var limit = Math.Max(1, maxLength - 1);
+        var slice = value[..limit];
+        var lastSpace = slice.LastIndexOf(' ');
+        if (lastSpace > limit / 2)
+        {
+            slice = slice[..lastSpace].TrimEnd(' ', ',', ';', ':', '(');
+        }
+        return slice + "…";
     }
 
     public static JsonObject BuildKqlParserPayload(KqlParserDefinition parser)

@@ -10,13 +10,32 @@ namespace Drover.PowerShell;
 [OutputType(typeof(ItemDeploymentResult))]
 public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true)]
+    [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true, ValueFromPipelineByPropertyName = true)]
+    [Alias("FullName")]
     public string[] Path { get; set; } = [];
 
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)]
     public AnalyticRuleDefinition[] InputObject { get; set; } = [];
 
+    [Parameter]
+    public SwitchParameter Enable { get; set; }
+
+    [Parameter]
+    public SwitchParameter Disable { get; set; }
+
     private readonly List<AnalyticRuleDefinition> _rules = [];
+
+    protected override void BeginProcessing()
+    {
+        if (Enable.IsPresent && Disable.IsPresent)
+        {
+            ThrowTerminatingError(new ErrorRecord(
+                new ArgumentException("Specify either -Enable or -Disable, not both."),
+                "ConflictingEnableFlags",
+                ErrorCategory.InvalidArgument,
+                null));
+        }
+    }
 
     protected override void ProcessRecord()
     {
@@ -33,6 +52,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
                         r));
                     continue;
                 }
+                ApplyEnableOverride(r);
                 _rules.Add(r);
             }
         }
@@ -43,10 +63,20 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
                 var resolved = GetUnresolvedProviderPathFromPSPath(p);
                 foreach (var file in BundleOrchestrator.ResolveFiles(SessionState.Path.CurrentFileSystemLocation.Path, resolved, ".yaml", ".yml", ".json"))
                 {
-                    _rules.AddRange(ContentLoaders.LoadAnalyticRules(file));
+                    foreach (var rule in ContentLoaders.LoadAnalyticRules(file))
+                    {
+                        ApplyEnableOverride(rule);
+                        _rules.Add(rule);
+                    }
                 }
             }
         }
+    }
+
+    private void ApplyEnableOverride(AnalyticRuleDefinition rule)
+    {
+        if (Enable.IsPresent) rule.Enabled = true;
+        else if (Disable.IsPresent) rule.Enabled = false;
     }
 
     protected override void EndProcessing()
@@ -82,7 +112,8 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
 [OutputType(typeof(ItemDeploymentResult))]
 public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true)]
+    [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true, ValueFromPipelineByPropertyName = true)]
+    [Alias("FullName")]
     public string[] Path { get; set; } = [];
 
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)]
@@ -115,7 +146,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
                 var resolved = GetUnresolvedProviderPathFromPSPath(p);
                 foreach (var file in BundleOrchestrator.ResolveFiles(SessionState.Path.CurrentFileSystemLocation.Path, resolved, ".kql", ".yaml", ".yml", ".json"))
                 {
-                    _hunts.Add(ContentLoaders.LoadHuntingQuery(file));
+                    _hunts.AddRange(ContentLoaders.LoadHuntingQueries(file));
                 }
             }
         }

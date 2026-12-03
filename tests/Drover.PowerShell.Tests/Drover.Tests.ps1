@@ -219,4 +219,125 @@ workspace:
 
         ($observed | Sort-Object) | Should -Be @('ws-alpha', 'ws-beta', 'ws-gamma')
     }
+
+    It 'Imports ARM template analytic rules, recursive globs, -Enable override, and multi-example KQL hunting queries' {
+        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-1', 'rg-1', 'ws-1')
+        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+
+        $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-aad-ps-" + [guid]::NewGuid().ToString('N'))
+        $fwDir = Join-Path $tempDir 'frameworks/artex/sentinel/analytics'
+        New-Item -ItemType Directory -Path $fwDir -Force | Out-Null
+
+        $yamlPath = Join-Path $fwDir 'artex-shell.yaml'
+        @"
+id: 7638a76d-d1fc-59e0-b917-31c87e9421a1
+name: ARTEX agent shell test
+description: Detects ARTEX shell.
+severity: High
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Execution
+relevantTechniques:
+  - T1059.004
+query: |
+  DeviceProcessEvents | where FolderPath contains "/artex-exec-"
+version: 1.0.0
+kind: Scheduled
+"@ | Set-Content -Path $yamlPath -Encoding utf8NoBOM
+
+        $armPath = Join-Path $tempDir 'artex.json'
+        @'
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": { "type": "string" },
+    "enableRules": { "type": "bool", "defaultValue": false }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "255cc5dc-0859-568e-bf73-22a5cf2b5c26",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "ARTEX user agent ARM",
+        "description": "Detects ARTEX user agent.",
+        "severity": "High",
+        "enabled": "[parameters('enableRules')]",
+        "query": "SigninLogs | where UserAgent contains \"artex\"",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "PT1H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": ["Reconnaissance"],
+        "techniques": ["T1595"]
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2020-08-01",
+      "name": "[concat(parameters('workspace'), '/61e4719c-845e-5608-a9e7-7cc538da360b')]",
+      "properties": {
+        "category": "Hunting Queries",
+        "displayName": "Indicator sweep (artex)",
+        "query": "SigninLogs | take 5",
+        "version": 2,
+        "tags": [
+          { "name": "description", "value": "Sweep for ARTEX indicators" }
+        ]
+      }
+    }
+  ]
+}
+'@ | Set-Content -Path $armPath -Encoding utf8NoBOM
+
+        $multiKqlPath = Join-Path $tempDir 'multi-hunt.kql'
+        @"
+// Multi-query hunt
+// ATT&CK: T1595
+
+// Example: First block
+SigninLogs | take 1
+
+// Example: Second block
+AuditLogs | take 1
+"@ | Set-Content -Path $multiKqlPath -Encoding utf8NoBOM
+
+        try {
+            # Recursive glob import via PowerShell
+            $globRes = Import-DroverAnalyticRule -Path (Join-Path $tempDir 'frameworks/*/sentinel/analytics/*.yaml')
+            $globRes.Succeeded | Should -BeTrue
+            ($fake.AnalyticRules | Where-Object Id -eq '7638a76d-d1fc-59e0-b917-31c87e9421a1').Enabled | Should -BeTrue
+
+            # Pipeline Get-ChildItem -> Import-DroverAnalyticRule with -Disable
+            $pipeRes = Get-ChildItem -Path $fwDir -Filter '*.yaml' | Import-DroverAnalyticRule -Disable
+            $pipeRes.Succeeded | Should -BeTrue
+            ($fake.AnalyticRules | Where-Object Id -eq '7638a76d-d1fc-59e0-b917-31c87e9421a1').Enabled | Should -BeFalse
+
+            # ARM JSON import respects defaultValue=false, then -Enable flips to true
+            $armRes = Import-DroverAnalyticRule -Path $armPath
+            $armRes.Succeeded | Should -BeTrue
+            ($fake.AnalyticRules | Where-Object Id -eq '255cc5dc-0859-568e-bf73-22a5cf2b5c26').Enabled | Should -BeFalse
+
+            $armEnableRes = Import-DroverAnalyticRule -Path $armPath -Enable
+            $armEnableRes.Succeeded | Should -BeTrue
+            ($fake.AnalyticRules | Where-Object Id -eq '255cc5dc-0859-568e-bf73-22a5cf2b5c26').Enabled | Should -BeTrue
+
+            # ARM JSON + multi-example .kql hunting queries import cleanly
+            $huntArmRes = Import-DroverHuntingQuery -Path $armPath
+            $huntArmRes.Succeeded | Should -BeTrue
+            ($fake.HuntingQueries | Where-Object Id -eq '61e4719c-845e-5608-a9e7-7cc538da360b').DisplayName | Should -Be 'Indicator sweep (artex)'
+
+            $huntMultiRes = Import-DroverHuntingQuery -Path $multiKqlPath
+            $huntMultiRes.Count | Should -Be 2
+            ($huntMultiRes | Where-Object Succeeded).Count | Should -Be 2
+        }
+        finally {
+            if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+        }
+    }
 }

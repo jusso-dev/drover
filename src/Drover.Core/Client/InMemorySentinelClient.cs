@@ -56,6 +56,8 @@ public sealed class InMemorySentinelClient : ISentinelClient
     public Task UpsertHuntingQueryAsync(HuntingQueryDefinition hunt, CancellationToken ct = default)
     {
         WriteCalls.Add($"HuntingQuery:{hunt.DisplayName}");
+        HuntingQueries.RemoveAll(h => h.ResolveSearchId().Equals(hunt.ResolveSearchId(), StringComparison.OrdinalIgnoreCase));
+        HuntingQueries.Add(hunt);
         return Task.CompletedTask;
     }
 

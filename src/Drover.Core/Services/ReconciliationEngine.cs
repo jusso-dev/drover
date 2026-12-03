@@ -33,10 +33,39 @@ public static class ReconciliationEngine
         var curPayload = SentinelPayloadBuilder.BuildAnalyticRulePayload(current);
         var desPayload = SentinelPayloadBuilder.BuildAnalyticRulePayload(desired);
 
+        // Sentinel API 2024-03-01 stores parent techniques only and drops subTechniques on save;
+        // ignore subTechniques when the remote rule has none so rules with sub-techniques don't falsely drift.
+        string[] ignoreKeys = current.SubTechniques.Count == 0
+            ? ["alertRuleTemplateName", "templateVersion", "subTechniques"]
+            : ["alertRuleTemplateName", "templateVersion"];
+
+        // Also ignore desired techniques outside Sentinel's supported ATT&CK range (e.g. T1699) when the remote
+        // rule does not contain them, since SentinelRestClient automatically strips unsupported techniques on PUT.
+        if (curPayload["properties"] is JsonObject curProps &&
+            desPayload["properties"] is JsonObject desProps &&
+            desProps["techniques"] is JsonArray desTechs)
+        {
+            var curTechSet = (curProps["techniques"] as JsonArray)?
+                .Select(x => x?.GetValue<string>())
+                .OfType<string>()
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var filteredDesTechs = desTechs
+                .Select(x => x?.GetValue<string>())
+                .OfType<string>()
+                .Where(x => !string.IsNullOrWhiteSpace(x) &&
+                            (curTechSet.Contains(x) || Validation.MitreAttackMatrix.IsSentinelSupportedTechniqueId(x)))
+                .Select(x => JsonValue.Create(x))
+                .ToArray();
+
+            desProps["techniques"] = new JsonArray(filteredDesTechs);
+        }
+
         var changedFields = ComparePropertyMaps(
             curPayload["properties"] as JsonObject,
             desPayload["properties"] as JsonObject,
-            ignoreKeys: ["alertRuleTemplateName", "templateVersion"]);
+            ignoreKeys: ignoreKeys);
 
         if (changedFields.Count == 0)
         {
