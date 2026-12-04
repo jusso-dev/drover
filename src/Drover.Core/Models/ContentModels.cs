@@ -68,7 +68,16 @@ public sealed class AutomationRuleDefinition
     public string ResolveRuleId() => AnalyticRuleDefinition.IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var p) ? p.ToString() : DeterministicGuid.FromString($"automation-rule:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString();
 }
 
-public sealed class AutomationRuleCondition { public string PropertyName { get; set; } = ""; public string Operator { get; set; } = "Contains"; public List<string> PropertyValues { get; set; } = []; }
+public sealed class AutomationRuleCondition
+{
+    /// <summary><c>Property</c> (default) or <c>PropertyChanged</c>. Other condition types (PropertyArray, PropertyArrayChanged, Boolean) round-trip verbatim through <see cref="RawJson"/>.</summary>
+    public string? ConditionType { get; set; }
+    public string PropertyName { get; set; } = ""; public string Operator { get; set; } = "Contains"; public List<string> PropertyValues { get; set; } = [];
+    /// <summary>PropertyChanged only: <c>ChangedFrom</c> or <c>ChangedTo</c>.</summary>
+    public string? ChangeType { get; set; }
+    /// <summary>Complete condition JSON, sent as-is. Used for condition shapes Drover does not model so they are never silently dropped.</summary>
+    public string? RawJson { get; set; }
+}
 
 public sealed class AutomationRuleAction
 {

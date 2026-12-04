@@ -1,6 +1,6 @@
 @{
     RootModule        = 'Drover.psm1'
-    ModuleVersion     = '0.2.0'
+    ModuleVersion     = '0.3.0'
     GUID              = 'a7e3b92c-8c1f-4e6a-9d51-2b4d90c3f8a1'
     Author            = 'jusso-dev'
     CompanyName       = 'jusso-dev'
@@ -36,6 +36,21 @@
         'Export-DroverJUnitReport'
         'Publish-DroverAdoSummary'
         'Publish-DroverAdoPrComment'
+        'Get-DroverDrift'
+        'Backup-DroverWorkspace'
+        'Restore-DroverWorkspace'
+        'Get-DroverRuleHealth'
+        'Set-DroverAnalyticRule'
+        'Update-DroverRuleTemplate'
+        'Test-DroverDefenderReadiness'
+        'Export-DroverCoverage'
+        'Get-DroverSourceHealth'
+        'Test-DroverUpstreamContent'
+        'Test-DroverRuleBacktest'
+        'Get-DroverTableUsage'
+        'Find-DroverTableMigration'
+        'Test-DroverWorkspaceDoctor'
+        'Get-DroverFalsePositiveFix'
     )
     FunctionsToExport = @(
         'Connect-DroverFromAzContext'
@@ -48,7 +63,7 @@
             Tags         = @('MicrosoftSentinel', 'Sentinel', 'SIEM', 'Sigma', 'YARA', 'ThreatIntel', 'STIX', 'KQL', 'ContentHub', 'Security', 'BlueTeam')
             LicenseUri   = 'https://github.com/jusso-dev/drover/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/jusso-dev/drover'
-            ReleaseNotes = 'Initial open-source release of Drover.'
+            ReleaseNotes = '0.3.0: drift detection with absorb and attribution, workspace backup/restore/migrate (Azure Storage via Entra ID), rule health, bulk rule edits, Content Hub template upgrades that keep tuning, MITRE coverage, Defender portal readiness lint, upstream content QA gate, tuning overlays and a false-positive catalogue, solutions.lock pinning, playbook/install doctor, table dependency map, retired-table migration assistant, alert backtests, and log source health for newly added sources.'
         }
     }
 }

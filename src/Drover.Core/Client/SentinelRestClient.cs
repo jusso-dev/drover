@@ -44,12 +44,50 @@ public interface ISentinelClient
     Task<WorkspaceSchemaCache> ExportWorkspaceSchemaAsync(CancellationToken ct = default) => Task.FromResult(new WorkspaceSchemaCache { WorkspaceName = Target.WorkspaceName });
     Task<QueryTestResult> TestQueryAsync(string kqlQuery, TimeSpan? timespan = null, CancellationToken ct = default) => Task.FromResult(new QueryTestResult(true, kqlQuery, 0, TimeSpan.Zero));
     Task<RbacPreflightResult> CheckRbacPermissionsAsync(CancellationToken ct = default) => Task.FromResult(new RbacPreflightResult { WorkspaceName = Target.WorkspaceName });
+
+    /// <summary>Runs a Log Analytics query and returns the first result table.</summary>
+    Task<KqlQueryResult> QueryLogsAsync(string kql, TimeSpan? timespan = null, CancellationToken ct = default) => throw new NotSupportedException("This client cannot run Log Analytics queries.");
+    /// <summary>Lists raw ARM resources of a <see cref="RawResourceKinds"/> kind exactly as the API returns them (lossless, used by backup).</summary>
+    Task<List<JsonObject>> ListRawResourcesAsync(string kind, CancellationToken ct = default) => throw new NotSupportedException($"This client cannot list raw '{kind}' resources.");
+    /// <summary>PUTs a raw ARM resource body of a <see cref="RawResourceKinds"/> kind (used by restore / migrate).</summary>
+    Task PutRawResourceAsync(string kind, string name, JsonObject body, CancellationToken ct = default) => throw new NotSupportedException($"This client cannot write raw '{kind}' resources.");
+    /// <summary>GETs any ARM resource by id (e.g. a playbook referenced by an automation rule). Null when not found.</summary>
+    Task<JsonObject?> GetArmResourceAsync(string resourceId, string apiVersion, CancellationToken ct = default) => Task.FromResult<JsonObject?>(null);
+    Task<List<Dictionary<string, object?>>> ListWatchlistItemsAsync(string alias, CancellationToken ct = default) => Task.FromResult(new List<Dictionary<string, object?>>());
+    /// <summary>Runs a Log Analytics query over an explicit UTC window (used by backtests).</summary>
+    Task<KqlQueryResult> QueryLogsRangeAsync(string kql, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default) => QueryLogsAsync(kql, to - from, ct);
+    /// <summary>Lists GET collection items under any ARM path (paged). Used for role assignments, permissions, alert rule actions, Logic Apps.</summary>
+    Task<List<JsonObject>> ListArmCollectionAsync(string path, string apiVersion, string? extraQuery = null, CancellationToken ct = default) => Task.FromResult(new List<JsonObject>());
+    /// <summary>Workspace tables with plan and sub type (Classic = Data Collector API / legacy custom log).</summary>
+    Task<List<TableInfo>> ListTablesAsync(CancellationToken ct = default) => Task.FromResult(new List<TableInfo>());
+    /// <summary>A Content Hub catalog package with its packagedContent ARM template, or null.</summary>
+    Task<JsonObject?> GetContentProductPackageAsync(string contentId, CancellationToken ct = default) => Task.FromResult<JsonObject?>(null);
+    /// <summary>Read-modify-writes a live rule's ARM <c>properties</c>. Default re-upserts the parsed model; the REST client patches the raw resource so unmodelled properties survive.</summary>
+    async Task UpdateAnalyticRuleRawAsync(AnalyticRuleDefinition rule, Action<JsonObject> mutateProperties, CancellationToken ct = default)
+    {
+        var payload = SentinelPayloadBuilder.BuildAnalyticRulePayload(rule);
+        mutateProperties((JsonObject)payload["properties"]!);
+        var updated = ContentLoaders.ParseAnalyticRuleJsonObject(payload, rule.SourcePath);
+        updated.Id = rule.ResolveRuleId();
+        await UpsertAnalyticRuleAsync(updated, ct);
+    }
+}
+
+/// <summary>Raw ARM collections Drover can back up and restore. <c>watchlistItems:&lt;alias&gt;</c> addresses one watchlist's items.</summary>
+public static class RawResourceKinds
+{
+    public const string AlertRules = "alertRules", AutomationRules = "automationRules", Watchlists = "watchlists", SavedSearches = "savedSearches",
+        Workbooks = "workbooks", Metadata = "metadata", Settings = "settings", DataConnectors = "dataConnectors", ContentPackages = "contentPackages";
+    public const string WatchlistItemsPrefix = "watchlistItems:";
+    /// <summary>Backed-up collections in restore order: parsers before the rules that call them, watchlists before rules that read them, rules before the automation rules that reference them.</summary>
+    public static readonly string[] All = [ContentPackages, SavedSearches, Watchlists, AlertRules, AutomationRules, Workbooks, Settings, Metadata, DataConnectors];
+    public static string WatchlistItems(string alias) => WatchlistItemsPrefix + alias;
 }
 
 public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 {
     private static readonly MediaTypeWithQualityHeaderValue JsonAccept = new("application/json");
-    private static readonly ProductInfoHeaderValue UserAgent = new("Drover-Sentinel", "0.2.0");
+    private static readonly ProductInfoHeaderValue UserAgent = new("Drover-Sentinel", "0.3.0");
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
@@ -149,15 +187,20 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 
     public async Task SetAnalyticRuleEnabledAsync(AnalyticRuleDefinition rule, bool enabled, CancellationToken ct = default)
     {
+        await UpdateAnalyticRuleRawAsync(rule, props => props["enabled"] = enabled, ct);
+        rule.Enabled = enabled;
+    }
+
+    public async Task UpdateAnalyticRuleRawAsync(AnalyticRuleDefinition rule, Action<JsonObject> mutateProperties, CancellationToken ct = default)
+    {
         var url = SiUrl($"alertRules/{Uri.EscapeDataString(rule.ResolveRuleId())}", preview: true);
         var existing = await TryGetJsonObjectAsync(url, ct) ?? throw new InvalidOperationException($"Analytic rule '{rule.DisplayName}' ({rule.ResolveRuleId()}) was not found in workspace '{Target.WorkspaceName}'.");
         if (existing["properties"] is not JsonObject props) throw new InvalidOperationException($"Analytic rule '{rule.ResolveRuleId()}' has no properties object.");
-        // Send back the live resource unchanged except for 'enabled' (etag keeps it optimistic-concurrency safe); drop read-only fields.
-        props["enabled"] = enabled; props.Remove("lastModifiedUtc");
+        // Send back the live resource with only the requested change (etag keeps it optimistic-concurrency safe); drop read-only fields.
+        mutateProperties(props); props.Remove("lastModifiedUtc");
         var payload = new JsonObject { ["kind"] = existing["kind"]?.DeepClone(), ["properties"] = props.DeepClone() };
         if (existing["etag"] is { } etag) payload["etag"] = etag.DeepClone();
         await SendJsonAsync(HttpMethod.Put, url, payload, ct);
-        rule.Enabled = enabled;
     }
 
     public Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"alertRules/{Uri.EscapeDataString(ruleId)}", preview: true), ct);
@@ -321,9 +364,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
                 Enabled = logic?["isEnabled"]?.GetValue<bool>() ?? true, TriggersOn = Str(logic, "triggersOn") ?? "Incidents", TriggersWhen = Str(logic, "triggersWhen") ?? "Created",
                 ExpirationTimeUtc = Str(logic, "expirationTimeUtc") is { } s && DateTimeOffset.TryParse(s, out var dt) ? dt : null
             };
-            if (logic?["conditions"] is JsonArray conds)
-                foreach (var cp in conds.OfType<JsonObject>().Select(c => c["conditionProperties"] as JsonObject).OfType<JsonObject>())
-                    rule.Conditions.Add(new() { PropertyName = Str(cp, "propertyName") ?? "", Operator = Str(cp, "operator") ?? "Contains", PropertyValues = StrArr(cp["propertyValues"]) });
+            if (logic?["conditions"] is JsonArray conds) foreach (var c in conds.OfType<JsonObject>()) rule.Conditions.Add(ParseAutomationCondition(c));
             if (p["actions"] is JsonArray acts)
                 foreach (var a in acts.OfType<JsonObject>())
                 {
@@ -341,6 +382,15 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             rules.Add(rule);
         }
         return rules;
+    }
+
+    /// <summary>Models Property / PropertyChanged conditions; anything else is kept verbatim so a round trip never widens the rule.</summary>
+    public static AutomationRuleCondition ParseAutomationCondition(JsonObject c)
+    {
+        var type = Str(c, "conditionType") ?? "Property"; var cp = c["conditionProperties"] as JsonObject;
+        var modelled = cp is not null && (type.Equals("Property", StringComparison.OrdinalIgnoreCase) || type.Equals("PropertyChanged", StringComparison.OrdinalIgnoreCase)) && Str(cp, "propertyName") is { Length: > 0 };
+        if (!modelled) return new() { ConditionType = type, PropertyName = Str(cp, "propertyName") ?? Str(cp, "arrayType") ?? "", RawJson = c.ToJsonString() };
+        return new() { ConditionType = type.Equals("Property", StringComparison.OrdinalIgnoreCase) ? null : type, PropertyName = Str(cp, "propertyName") ?? "", Operator = Str(cp, "operator") ?? "Contains", ChangeType = Str(cp, "changeType"), PropertyValues = StrArr(cp!["propertyValues"]) };
     }
 
     public async Task UpsertAutomationRuleAsync(AutomationRuleDefinition rule, CancellationToken ct = default)
@@ -468,18 +518,123 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         return cache;
     }
 
+    private string LogAnalyticsEndpoint => Target.ManagementEndpoint.Contains("usgov", StringComparison.OrdinalIgnoreCase) ? "https://api.loganalytics.us" : "https://api.loganalytics.io";
+
+    private async Task<JsonObject?> PostLogAnalyticsQueryAsync(string kql, string timespan, CancellationToken ct)
+    {
+        var wsId = await ResolveWorkspaceIdAsync(ct); var la = LogAnalyticsEndpoint;
+        return await SendJsonAsync(HttpMethod.Post, $"{la}/v1/workspaces/{Uri.EscapeDataString(wsId)}/query", new JsonObject { ["query"] = kql, ["timespan"] = timespan }, ct, scopeOverride: $"{la}/.default", applyArmWriteLimiter: false) as JsonObject;
+    }
+
     public async Task<QueryTestResult> TestQueryAsync(string kqlQuery, TimeSpan? timespan = null, CancellationToken ct = default)
     {
-        var sw = Stopwatch.StartNew(); var wsId = await ResolveWorkspaceIdAsync(ct);
-        var la = Target.ManagementEndpoint.Contains("usgov", StringComparison.OrdinalIgnoreCase) ? "https://api.loganalytics.us" : "https://api.loganalytics.io";
+        var sw = Stopwatch.StartNew();
         var trimmed = kqlQuery.TrimEnd().TrimEnd(';');
         var dryRun = TailTakeOrRenderRegex().IsMatch(trimmed) ? trimmed : $"{trimmed}\n| take 1";
         try
         {
-            var resp = await SendJsonAsync(HttpMethod.Post, $"{la}/v1/workspaces/{Uri.EscapeDataString(wsId)}/query", new JsonObject { ["query"] = dryRun, ["timespan"] = timespan.HasValue ? System.Xml.XmlConvert.ToString(timespan.Value) : "PT1H" }, ct, scopeOverride: $"{la}/.default", applyArmWriteLimiter: false);
+            var resp = await PostLogAnalyticsQueryAsync(dryRun, timespan.HasValue ? System.Xml.XmlConvert.ToString(timespan.Value) : "PT1H", ct);
             return new(true, dryRun, (((resp?["tables"] as JsonArray)?.FirstOrDefault() as JsonObject)?["rows"] as JsonArray)?.Count ?? 0, sw.Elapsed);
         }
         catch (SentinelApiException ex) { return new(false, dryRun, 0, sw.Elapsed, ExtractLogAnalyticsError(ex.ResponseBody)); }
+    }
+
+    public Task<KqlQueryResult> QueryLogsAsync(string kql, TimeSpan? timespan = null, CancellationToken ct = default) =>
+        QueryLogsCoreAsync(kql, System.Xml.XmlConvert.ToString(timespan ?? TimeSpan.FromDays(1)), ct);
+
+    public Task<KqlQueryResult> QueryLogsRangeAsync(string kql, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default) =>
+        QueryLogsCoreAsync(kql, $"{from.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}/{to.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}", ct);
+
+    public async Task<List<JsonObject>> ListArmCollectionAsync(string path, string apiVersion, string? extraQuery = null, CancellationToken ct = default)
+    {
+        if (!path.StartsWith('/')) throw new ArgumentException("ARM path must start with '/'.", nameof(path));
+        try { return (await GetPagedArrayAsync(BuildUrl(path.TrimEnd('/'), apiVersion, extraQuery ?? ""), ct)).OfType<JsonObject>().ToList(); }
+        catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return []; }
+    }
+
+    public async Task<List<TableInfo>> ListTablesAsync(CancellationToken ct = default)
+    {
+        var list = new List<TableInfo>();
+        foreach (var obj in (await GetPagedArrayAsync(WsUrl("tables", "2022-10-01"), ct)).OfType<JsonObject>())
+        {
+            if (Str(obj, "name") is not { Length: > 0 } name || obj["properties"] is not JsonObject p) continue;
+            var schema = p["schema"] as JsonObject;
+            var t = new TableInfo { Name = name, Plan = Str(p, "plan") ?? "Analytics", SubType = Str(schema, "tableSubType") ?? "", TableType = Str(schema, "tableType") ?? "", RetentionInDays = p["retentionInDays"]?.GetValue<int>(), TotalRetentionInDays = p["totalRetentionInDays"]?.GetValue<int>() };
+            foreach (var arr in new[] { "standardColumns", "columns" })
+                if (schema?[arr] is JsonArray cols) foreach (var c in cols.OfType<JsonObject>()) if (Str(c, "name") is { Length: > 0 } cn && !t.Columns.Contains(cn, StringComparer.OrdinalIgnoreCase)) t.Columns.Add(cn);
+            list.Add(t);
+        }
+        return list;
+    }
+
+    public Task<JsonObject?> GetContentProductPackageAsync(string contentId, CancellationToken ct = default) => ResolveContentProductPackageAsync(contentId, ct);
+
+    private async Task<KqlQueryResult> QueryLogsCoreAsync(string kql, string timespan, CancellationToken ct)
+    {
+        JsonObject? resp;
+        try { resp = await PostLogAnalyticsQueryAsync(kql, timespan, ct); }
+        catch (SentinelApiException ex) { throw new InvalidOperationException($"Log Analytics query failed: {ExtractLogAnalyticsError(ex.ResponseBody)}", ex); }
+        var result = new KqlQueryResult();
+        if ((resp?["tables"] as JsonArray)?.FirstOrDefault() is not JsonObject table) return result;
+        if (table["columns"] is JsonArray cols) result.Columns = cols.OfType<JsonObject>().Select(c => Str(c, "name") ?? "").ToList();
+        if (table["rows"] is JsonArray rows)
+            foreach (var row in rows.OfType<JsonArray>())
+            {
+                var d = new Dictionary<string, string?>(result.Columns.Count, StringComparer.OrdinalIgnoreCase);
+                for (var i = 0; i < result.Columns.Count && i < row.Count; i++)
+                    d[result.Columns[i]] = row[i] switch { null => null, JsonValue v when v.TryGetValue<string>(out var s) => s, var n => n.ToJsonString() };
+                result.Rows.Add(d);
+            }
+        return result;
+    }
+
+    // --- Raw resources (backup / restore / migrate) ---
+    private string RawCollectionUrl(string kind) => kind switch
+    {
+        RawResourceKinds.AlertRules or RawResourceKinds.DataConnectors => SiUrl(kind, preview: true),
+        RawResourceKinds.AutomationRules or RawResourceKinds.Watchlists or RawResourceKinds.Metadata or RawResourceKinds.Settings or RawResourceKinds.ContentPackages => SiUrl(kind),
+        RawResourceKinds.SavedSearches => WsUrl("savedSearches"),
+        RawResourceKinds.Workbooks => WbUrl("", $"&category=sentinel&canFetchContent=true&sourceId={Uri.EscapeDataString(Target.WorkspaceResourcePath)}"),
+        _ when kind.StartsWith(RawResourceKinds.WatchlistItemsPrefix, StringComparison.Ordinal) => SiUrl($"watchlists/{Uri.EscapeDataString(kind[RawResourceKinds.WatchlistItemsPrefix.Length..])}/watchlistItems"),
+        _ => throw new ArgumentException($"Unsupported raw resource kind '{kind}'.", nameof(kind))
+    };
+
+    private string RawItemUrl(string kind, string name)
+    {
+        var n = Uri.EscapeDataString(name);
+        return kind switch
+        {
+            RawResourceKinds.AlertRules or RawResourceKinds.DataConnectors => SiUrl($"{kind}/{n}", preview: true),
+            RawResourceKinds.AutomationRules or RawResourceKinds.Watchlists or RawResourceKinds.Metadata or RawResourceKinds.Settings or RawResourceKinds.ContentPackages => SiUrl($"{kind}/{n}"),
+            RawResourceKinds.SavedSearches => WsUrl($"savedSearches/{n}"),
+            RawResourceKinds.Workbooks => WbUrl($"/{n}"),
+            _ when kind.StartsWith(RawResourceKinds.WatchlistItemsPrefix, StringComparison.Ordinal) => SiUrl($"watchlists/{Uri.EscapeDataString(kind[RawResourceKinds.WatchlistItemsPrefix.Length..])}/watchlistItems/{n}"),
+            _ => throw new ArgumentException($"Unsupported raw resource kind '{kind}'.", nameof(kind))
+        };
+    }
+
+    public async Task<List<JsonObject>> ListRawResourcesAsync(string kind, CancellationToken ct = default) => (await GetPagedArrayAsync(RawCollectionUrl(kind), ct)).OfType<JsonObject>().ToList();
+
+    public async Task PutRawResourceAsync(string kind, string name, JsonObject body, CancellationToken ct = default)
+    {
+        var url = RawItemUrl(kind, name);
+        var resp = await SendJsonAsync(HttpMethod.Put, url, body, ct) as JsonObject;
+        if (kind == RawResourceKinds.Watchlists) await WaitForWatchlistProvisioningAsync(url, resp, ct);
+    }
+
+    public async Task<JsonObject?> GetArmResourceAsync(string resourceId, string apiVersion, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(resourceId) || !resourceId.StartsWith('/')) return null;
+        return await TryGetJsonObjectAsync(BuildUrl(resourceId.TrimEnd('/'), apiVersion), ct);
+    }
+
+    public async Task<List<Dictionary<string, object?>>> ListWatchlistItemsAsync(string alias, CancellationToken ct = default)
+    {
+        var items = new List<Dictionary<string, object?>>();
+        foreach (var obj in await ListRawResourcesAsync(RawResourceKinds.WatchlistItems(alias), ct))
+            if ((obj["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
+                items.Add(kvp.ToDictionary(k => k.Key, v => (object?)(v.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : v.Value?.ToJsonString()), StringComparer.OrdinalIgnoreCase));
+        return items;
     }
 
     private static string ExtractLogAnalyticsError(string body)

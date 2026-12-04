@@ -43,6 +43,7 @@
           <a href="./powershell.html" class="nav__link is-active" aria-current="page">PowerShell</a>
           <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
           <a href="./agents.html" class="nav__link">Agents</a>
+          <a href="./operations.html" class="nav__link">Operations</a>
           <a href="./azure-devops.html" class="nav__link">Azure DevOps</a>
           <a href="./reference.html" class="nav__link">Reference</a>
         </nav>
@@ -73,6 +74,7 @@
           <li><a href="./powershell.html" class="mobile-drawer__link" aria-current="page">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="mobile-drawer__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="mobile-drawer__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="mobile-drawer__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="mobile-drawer__link">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -120,6 +122,7 @@
           <li><a href="./powershell.html" class="doc-side__link" aria-current="page">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="doc-side__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="doc-side__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="doc-side__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="doc-side__link">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -140,7 +143,6 @@
 
     <article class="doc-article">
       <section class="doc-block" id="pwsh-version">
-        <span class="doc-eyebrow">Step 1 · Version Check</span>
         <h2>Make sure you are running PowerShell 7.6+ (<code>pwsh</code>)</h2>
         <p>Drover is a compiled <strong>.NET 10</strong> binary module (<code>PowerShellVersion = '7.6'</code>). It does <strong>not</strong> run in legacy Windows PowerShell 5.1 (<code>powershell.exe</code>) or PowerShell 7.4/7.5.</p>
 
@@ -161,7 +163,6 @@
       </section>
 
       <section class="doc-block" id="install">
-        <span class="doc-eyebrow">Step 2 · Install the Module</span>
         <h2>Three ways to install and load <code>Drover</code></h2>
         <p>Installing into your user <code>PSModulePath</code> is the easiest option: once installed, <code>Import-Module Drover</code> works from any folder without remembering a file path.</p>
 
@@ -205,12 +206,11 @@ Expand-Archive -Path ./Drover-PowerShell-Module.zip -DestinationPath $dest -Forc
         </div>
 
         <div class="callout-ok">
-          <strong>Sanity check:</strong> <code>(Get-Command -Module Drover).Count</code> should return <strong>28</strong> (25 compiled cmdlets + 3 helper functions: <code>Connect-DroverFromAzContext</code>, <code>New-DroverBundleScaffold</code>, and <code>Show-DroverPlan</code>).
+          <strong>Sanity check:</strong> <code>(Get-Command -Module Drover).Count</code> should return <strong>43</strong> (40 compiled cmdlets + 3 helper functions: <code>Connect-DroverFromAzContext</code>, <code>New-DroverBundleScaffold</code>, and <code>Show-DroverPlan</code>).
         </div>
       </section>
 
       <section class="doc-block" id="offline">
-        <span class="doc-eyebrow">Step 3 · Practice Offline</span>
         <h2>Try Drover locally with zero Azure permissions</h2>
         <p>Every converter, KQL validator, offline planner, and HTML report generator runs 100% locally. Try these four commands inside the cloned repo before you even sign in to Azure:</p>
 
@@ -235,7 +235,6 @@ Expand-Archive -Path ./Drover-PowerShell-Module.zip -DestinationPath $dest -Forc
       </section>
 
       <section class="doc-block" id="connect">
-        <span class="doc-eyebrow">Step 4 · Authenticate</span>
         <h2>Connect PowerShell to Microsoft Sentinel</h2>
         <p>Pick the sign-in method you already use. Connections are stored per PowerShell Runspace, so parallel jobs stay isolated.</p>
 
@@ -297,7 +296,6 @@ $token = az account get-access-token --resource https://management.azure.com/ --
       </section>
 
       <section class="doc-block" id="recipes">
-        <span class="doc-eyebrow">Step 5 · Everyday Recipes</span>
         <h2>Copy-paste PowerShell workflows</h2>
         <p>Every write cmdlet supports PowerShell's native <code>-WhatIf</code> switch. Run with <code>-WhatIf</code> first, review the output, then remove <code>-WhatIf</code> to apply.</p>
 
@@ -426,7 +424,6 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
       </section>
 
       <section class="doc-block" id="safety">
-        <span class="doc-eyebrow">Step 6 · Guardrails</span>
         <h2>PowerShell safety switches cheat sheet</h2>
         <p>Drover is designed to fail closed and keep production workspaces safe by default.</p>
 
@@ -467,7 +464,6 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
       </section>
 
       <section class="doc-block" id="troubleshooting">
-        <span class="doc-eyebrow">Step 7 · Troubleshooting</span>
         <h2>Common PowerShell issues &amp; quick fixes</h2>
         <p>Hit an error during setup? Expand the matching symptom below.</p>
 
@@ -560,13 +556,14 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
           <a href="./getting-started.html">Get Started</a>
           <a href="./analytic-rules.html">Rules &amp; Converters</a>
           <a href="./agents.html">Agents</a>
+          <a href="./operations.html">Operations</a>
           <a href="./azure-devops.html">Azure DevOps</a>
           <a href="./reference.html">Reference</a>
           <a href="./sample-plan-report.html">Sample Report</a>
           <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
         </div>
       </div>
-      <div class="foot-mast__meta">Drover 0.2.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+      <div class="foot-mast__meta">Drover 0.3.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
     </div>
   </footer>
 

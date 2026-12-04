@@ -13,7 +13,7 @@ using YamlDotNet.Serialization.NamingConventions;
 
 namespace Drover.Cli;
 
-public static class Program
+public static partial class Program
 {
     private static readonly ISerializer YamlSer = new SerializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull).Build();
     private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
@@ -22,7 +22,7 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         if (args.Length == 0 || args[0] is "-h" or "--help" or "help") { PrintUsage(); return 0; }
-        if (args[0] is "-v" or "--version" or "version") { Console.WriteLine("drover 0.2.0"); return 0; }
+        if (args[0] is "-v" or "--version" or "version") { Console.WriteLine($"drover {DroverVersion}"); return 0; }
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         try
@@ -35,6 +35,14 @@ public static class Program
                 "export" => await RunExportAsync(args[1..], cts.Token), "hub" => await RunHubAsync(args[1..], cts.Token),
                 "schema" => await RunSchemaAsync(args[1..], cts.Token), "pr-comment" => await RunPrCommentAsync(args[1..], cts.Token),
                 "rules" => await RunRulesAsync(args[1..], cts.Token), "ti" => await RunTiAsync(args[1..], cts.Token),
+                "backup" => await RunBackupAsync(args[1..], cts.Token), "restore" => await RunRestoreAsync(args[1..], cts.Token),
+                "migrate" => await RunMigrateAsync(args[1..], cts.Token), "drift" => await RunDriftAsync(args[1..], cts.Token),
+                "templates" => await RunTemplatesAsync(args[1..], cts.Token), "coverage" => await RunCoverageAsync(args[1..], cts.Token),
+                "lint" => await RunLintAsync(args[1..], cts.Token),
+                "doctor" => await RunDoctorAsync(args[1..], cts.Token), "sources" => await RunSourcesAsync(args[1..], cts.Token),
+                "tables" => await RunTablesAsync(args[1..], cts.Token), "migrate-tables" => await RunMigrateTablesAsync(args[1..], cts.Token),
+                "backtest" => await RunBacktestAsync(args[1..], cts.Token), "tuning" => await RunTuningAsync(args[1..], cts.Token),
+                "adopt" => await RunAdoptAsync(args[1..], cts.Token), "promote" => await RunPromoteAsync(args[1..], cts.Token),
                 var u => Err($"Unknown command '{u}'. Run 'drover --help' for usage.")
             };
         }
@@ -278,8 +286,17 @@ public static class Program
           drover rules list    [--filter <name-wildcard>] [--enabled-only|--disabled-only] [--json]
           drover rules show    <id|name|wildcard> [--json]
           drover rules enable  <id|name|wildcard...> [--all-matches] [--dry-run] [--json]
+          drover rules enable  --from-solution <content-id> [--profile baseline|all] [--days 7] [--dry-run] [--json]
+                               baseline = High/Medium templates whose tables have data and that backtest under 20 alerts/day
           drover rules disable <id|name|wildcard...> [--all-matches] [--dry-run] [--json]
           drover rules delete  <id|name|wildcard...> --yes [--all-matches] [--dry-run] [--backup-dir <dir>] [--no-backup] [--json]
+          drover rules health  [--days 30] [--flag <name>] [--all] [--no-deps] [--csv <file>] [--json]
+                               flags: auto-disabled, failing, never-fired, noisy, high-false-positive, no-data, missing-table, missing-dependency
+          drover rules set     [<id|name|wildcard...>] [filters] <changes> [--all-matches] [--dry-run] [--json]
+                               filters: --where-severity --where-kind --where-tactic --where-technique --where-source contenthub|custom
+                                        --where-query <text> --enabled-only|--disabled-only   (filters narrow selectors; alone they select)
+                               changes: --severity --frequency PT1H --period P1D --suppression on|off --suppression-duration PT5H
+                                        --create-incident true|false --add-tactic X,Y --remove-tactic X --append-query "| where ..."
           (workspace: --subscription --rg --workspace, or SENTINEL_SUBSCRIPTION_ID / SENTINEL_RESOURCE_GROUP / SENTINEL_WORKSPACE_NAME)
         """;
 
@@ -288,12 +305,21 @@ public static class Program
         if (args.Length == 0) return Err(RulesUsage);
         var sub = args[0].ToLowerInvariant(); var selectors = new List<string>(); var idx = 1;
         while (idx < args.Length && !args[idx].StartsWith("--")) selectors.Add(args[idx++]);
-        var opts = ParseOptions(args[idx..], ["enabled-only", "disabled-only", "json", "all-matches", "dry-run", "yes", "no-backup"], [.. WsOpts, "filter", "backup-dir"]);
-        var json = opts.ContainsKey("json");
-        if (sub is not ("list" or "show" or "enable" or "disable" or "delete")) return Err($"Unknown rules subcommand '{sub}'.\n{RulesUsage}");
-        if (sub != "list" && selectors.Count == 0) return Err($"'drover rules {sub}' needs at least one rule id, display name, or name wildcard.\n{RulesUsage}");
+        var opts = ParseOptions(args[idx..], ["enabled-only", "disabled-only", "json", "all-matches", "dry-run", "yes", "no-backup", "all", "no-deps"], [.. WsOpts, "filter", "backup-dir", "days", "flag", "csv",
+            "where-severity", "where-kind", "where-tactic", "where-technique", "where-source", "where-query", "from-solution", "profile",
+            "severity", "frequency", "period", "suppression", "suppression-duration", "create-incident", "add-tactic", "remove-tactic", "append-query"]);
+        if (sub is not ("list" or "show" or "enable" or "disable" or "delete" or "health" or "set")) return Err($"Unknown rules subcommand '{sub}'.\n{RulesUsage}");
+        if (sub == "enable" && opts.TryGetValue("from-solution", out var fromSolution))
+        {
+            if (selectors.Count > 0) return Err("Use either rule selectors or --from-solution, not both.");
+            var t0 = BuildTarget(null, opts); if (!t0.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars).");
+            using var c0 = CreateClient(t0, opts);
+            return await RunEnableFromSolutionAsync(c0, fromSolution, opts, ct);
+        }
+        if (sub is not ("list" or "health" or "set") && selectors.Count == 0) return Err($"'drover rules {sub}' needs at least one rule id, display name, or name wildcard.\n{RulesUsage}");
         if (sub == "show" && selectors.Count != 1) return Err("'drover rules show' takes exactly one selector.");
         if (sub == "delete" && !opts.ContainsKey("yes") && !opts.ContainsKey("dry-run")) return Err("'drover rules delete' is destructive: re-run with --dry-run to preview, then --yes to confirm.");
+        if (sub == "set" && ValidateRulesSet(selectors, opts) is { } setErr) return Err(setErr);
         var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_SUBSCRIPTION_ID / SENTINEL_RESOURCE_GROUP / SENTINEL_WORKSPACE_NAME).");
         using var client = CreateClient(target, opts);
         return await RunRulesCoreAsync(client, sub, selectors, opts, ct);
@@ -302,7 +328,9 @@ public static class Program
     internal static async Task<int> RunRulesCoreAsync(ISentinelClient client, string sub, List<string> selectors, Dictionary<string, string> opts, CancellationToken ct)
     {
         var json = opts.ContainsKey("json"); var dryRun = opts.ContainsKey("dry-run");
+        if (sub == "health") return await RunRulesHealthAsync(client, opts, ct);
         var live = await client.ListAnalyticRulesAsync(ct);
+        if (sub == "set") return await RunRulesSetAsync(client, live, selectors, opts, ct);
         if (sub == "list")
         {
             if (opts.ContainsKey("enabled-only") && opts.ContainsKey("disabled-only")) return Err("Specify either --enabled-only or --disabled-only, not both.");
@@ -337,6 +365,37 @@ public static class Program
     }
 
     private static string DroverYaml(AnalyticRuleDefinition r) => YamlSer.Serialize(r);
+
+    private static string? ValidateRulesSet(List<string> selectors, Dictionary<string, string> opts)
+    {
+        BuildRuleEdit(opts, out var editErr); if (editErr is not null) return editErr;
+        var filter = BuildRuleFilter(opts, out var filterErr); if (filterErr is not null) return filterErr;
+        return selectors.Count == 0 && filter.IsEmpty ? "'drover rules set' needs rule selectors and/or --where-* filters; refusing to edit every rule in the workspace." : null;
+    }
+
+    private static async Task<int> RunRulesSetAsync(ISentinelClient client, List<AnalyticRuleDefinition> live, List<string> selectors, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        if (ValidateRulesSet(selectors, opts) is { } err) return Err(err);
+        var edit = BuildRuleEdit(opts, out _); var filter = BuildRuleFilter(opts, out _);
+        List<AnalyticRuleDefinition> rules;
+        if (selectors.Count > 0)
+        {
+            var sel = AnalyticRuleOperations.Select(live, selectors, opts.ContainsKey("all-matches"));
+            if (!sel.IsComplete)
+            {
+                if (opts.ContainsKey("json")) PrintJson(new { error = "selector", notFound = sel.NotFound, ambiguous = sel.Ambiguous });
+                foreach (var n in sel.NotFound) Console.Error.WriteLine($"No analytic rule matches '{n}'.");
+                foreach (var (k, v) in sel.Ambiguous) Console.Error.WriteLine($"'{k}' matches {v.Count} rules (pass --all-matches to act on all, or use an id):\n    {string.Join("\n    ", v)}");
+                return 4;
+            }
+            rules = sel.Rules.Where(filter.Matches).ToList();
+        }
+        else rules = live.Where(filter.Matches).ToList();
+        if (rules.Count == 0) return Err("No analytic rules matched the selectors and filters.", 4);
+        var results = await BulkRuleEditor.ApplyAsync(client, rules, edit, opts.ContainsKey("dry-run"), ct);
+        PrintResults(results, opts.ContainsKey("json"), opts.ContainsKey("dry-run"));
+        return results.All(r => r.Succeeded) ? 0 : 1;
+    }
 
     private const string TiUsage = """
         Usage:
@@ -468,7 +527,13 @@ public static class Program
     private static List<WorkspaceTargetConfig> ResolveFleetTargets(DroverManifest m, Dictionary<string, string> opts) => opts.TryGetValue("targets-file", out var p) ? MultiWorkspaceOrchestrator.LoadTargetsFile(p) : m.Targets ?? [];
     private static HtmlReportOptions HtmlOpts(Dictionary<string, string> opts, bool adoMode) => new() { RedactThreatIntel = opts.TryGetValue("redact-ti", out var rt) ? (!bool.TryParse(rt, out var b1) || b1) : adoMode, RedactKql = opts.TryGetValue("redact-kql", out var rk) && (!bool.TryParse(rk, out var b2) || b2) };
     private static SentinelWorkspaceTarget BuildTarget(ManifestWorkspaceConfig? cfg, Dictionary<string, string> opts) => new() { SubscriptionId = opts.GetValueOrDefault("subscription") ?? Environment.GetEnvironmentVariable("SENTINEL_SUBSCRIPTION_ID") ?? cfg?.SubscriptionId ?? "", ResourceGroupName = opts.GetValueOrDefault("rg") ?? Environment.GetEnvironmentVariable("SENTINEL_RESOURCE_GROUP") ?? cfg?.ResourceGroupName ?? "", WorkspaceName = opts.GetValueOrDefault("workspace") ?? Environment.GetEnvironmentVariable("SENTINEL_WORKSPACE_NAME") ?? cfg?.WorkspaceName ?? "", Location = opts.GetValueOrDefault("location") ?? cfg?.Location };
-    private static SentinelRestClient CreateClient(SentinelWorkspaceTarget target, Dictionary<string, string> opts) { var token = opts.GetValueOrDefault("token") ?? Environment.GetEnvironmentVariable("AZURE_ACCESS_TOKEN"); return new(target, !string.IsNullOrWhiteSpace(token) ? new StaticAccessTokenProvider(token) : new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(target.ManagementEndpoint), subscriptionId: target.SubscriptionId)); }
+    private static SentinelRestClient CreateClient(SentinelWorkspaceTarget target, Dictionary<string, string> opts) => new(target, CreateTokenProvider(opts, target));
+    // A --token / AZURE_ACCESS_TOKEN is a single-audience ARM token, so blob storage always uses the identity chain.
+    private static IAccessTokenProvider CreateTokenProvider(Dictionary<string, string> opts, SentinelWorkspaceTarget? target, bool forStorage = false)
+    {
+        var token = forStorage ? null : opts.GetValueOrDefault("token") ?? Environment.GetEnvironmentVariable("AZURE_ACCESS_TOKEN");
+        return !string.IsNullOrWhiteSpace(token) ? new StaticAccessTokenProvider(token) : new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(target?.ManagementEndpoint), subscriptionId: string.IsNullOrWhiteSpace(target?.SubscriptionId) ? null : target.SubscriptionId);
+    }
 
     private static Dictionary<string, string> ParseOptions(string[] args, string[]? allowedFlags = null, string[]? allowedValueOptions = null)
     {
@@ -513,7 +578,25 @@ public static class Program
           drover ti add|revoke <indicator...> ...              (push or revoke IOCs fast; 'drover ti' for details)
           drover pr-comment <summary.md>
 
-        Exit codes: 0 ok, 1 failure, 2 validation failed, 3 RBAC preflight failed, 4 rule selector not found/ambiguous.
+        Operations:
+          drover drift    <drover.yaml> [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--junit <f>] [--summary <f.md>] [--json]
+          drover backup   create|list|verify ...   (zip of every content type; local file or Azure Storage via Entra ID; 'drover backup')
+          drover restore  <backup.zip|blob-url> [--kinds ...] [--overwrite] [--disable-rules] [--rewrite old=new] [--dry-run]
+          drover migrate  --to-workspace <ws> [--to-subscription <id>] [--to-rg <rg>] [--kinds ...] [--disable-rules] [--dry-run]
+          drover rules    health|set ...           (rule health report; bulk edit by filter)
+          drover templates outdated|upgrade ...     (Content Hub template upgrades that keep your tuning)
+          drover coverage [<drover.yaml>] [--navigator <layer.json>] [--summary <f.md>] [--enabled-only] [--json]
+          drover lint     [<drover.yaml>] --defender-portal | --upstream <src> | --asim   ('drover lint' for details)
+          drover doctor   unified | install <content-id>      (Defender portal playbook wiring; Content Hub install preflight)
+          drover sources  health [--table <t>] [--new-since 7]   (log source health, deep checks on newly added sources)
+          drover tables   usage [--table <t>]                 (which content reads each table; safe tier moves)
+          drover migrate-tables [--catalog <f>] [--playbook-rg <rg>] [--out <dir>]   (retired tables / Data Collector API)
+          drover backtest <rules|drover.yaml|contenthub:<id>> [--days 7] [--max-per-day 20]   (estimate alerts/day before enabling)
+          drover tuning   show <drover.yaml> | catalog list|export|match   (overlays; community false-positive fixes)
+          drover adopt    <drover.yaml> [--into <dir>]         (portal-created rules -> repo YAML)
+          drover promote  <rule...> --to-workspace <ws> [--overlays <f>]   (dev -> prod with per-workspace overlays)
+
+        Exit codes: 0 ok, 1 failure, 2 validation/lint failed, 3 RBAC preflight failed, 4 rule selector not found/ambiguous, 5 drift found.
         Agents: most commands accept --json and --dry-run; see skills/drover-sentinel/SKILL.md.
         """);
 }

@@ -224,6 +224,38 @@ Both templates publish their reports as a pipeline artifact (`drover-plan-*` / `
 
 ---
 
+## 3a. Scheduled Backup and Drift Check
+
+[`azure-pipelines/examples/sentinel-operations.yml`](../azure-pipelines/examples/sentinel-operations.yml) runs nightly on a schedule
+(`always: true`, so it runs even when the repo did not change):
+
+- **Backup** (`templates/drover-backup.yml`): `drover backup create --storage-account <acct> --container <c> --keep 30`. Writes
+  `<subscription>/<rg>/<workspace>/<UTC timestamp>.zip` with a SHA-256 manifest and deletes backups beyond `keep`.
+- **Drift** (`templates/drover-drift.yml`): `drover drift drover.yaml --unmanaged --attribute`. Publishes a JUnit run (one failure per
+  drifted resource) and a markdown summary tab, and fails the job (exit 5) so normal pipeline-failure notifications fire.
+
+Grant the schedule's service connection (workload identity federation, no secrets):
+
+```bash
+SP=<service-connection-app-id>
+WS=/subscriptions/$SUB/resourceGroups/$RG/providers/Microsoft.OperationalInsights/workspaces/$WS_NAME
+az role assignment create --assignee $SP --role "Microsoft Sentinel Reader" --scope $WS
+az role assignment create --assignee $SP --role "Log Analytics Reader"      --scope $WS   # health, attribution, watchlist items
+az role assignment create --assignee $SP --role "Storage Blob Data Contributor" \
+  --scope /subscriptions/$SUB/resourceGroups/$BACKUP_RG/providers/Microsoft.Storage/storageAccounts/$ACCT/blobServices/default/containers/$CONTAINER
+```
+
+Turn on blob soft delete (and, for ransomware resistance, a time-based immutability policy longer than `keep` days) on the
+container. Drover never uses account keys, SAS tokens or connection strings; a blob URL with a query string is rejected.
+
+Restore or migrate from a pipeline the same way as locally, behind an approval-gated environment and a Contributor connection:
+
+```bash
+drover backup verify https://$ACCT.blob.core.windows.net/$CONTAINER/<blob>.zip
+drover restore https://$ACCT.blob.core.windows.net/$CONTAINER/<blob>.zip --dry-run
+drover migrate --to-workspace law-sentinel-dr --to-rg rg-secops-dr --disable-rules --dry-run
+```
+
 ## 4. Azure Repos Branch Policy & PR Comment Permissions
 
 To run Drover automatically on every Pull Request and post/update a single drift plan comment:

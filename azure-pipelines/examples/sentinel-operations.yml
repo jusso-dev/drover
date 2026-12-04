@@ -1,0 +1,65 @@
+# Scheduled Sentinel operations: nightly backup to Azure Storage, a daily drift check, and log source health.
+# Copy into the repo that holds your drover.yaml, change the values marked <-, and create a pipeline from it.
+# Runs on GitHub-hosted-style Microsoft agents (ubuntu-latest); nothing here needs a self-hosted agent.
+#
+# One-time setup (details in docs/azure-devops-setup.md):
+#   1. Service connection sc-sentinel-plan (workload identity federation) with Microsoft Sentinel Reader +
+#      Log Analytics Reader on the workspace, and Storage Blob Data Contributor on the backup container.
+#   2. A storage account + container for backups. Turn on soft delete (and optionally a time-based immutability policy).
+#   3. Pipeline variables SENTINEL_SUBSCRIPTION_ID, SENTINEL_RESOURCE_GROUP, SENTINEL_WORKSPACE_NAME.
+
+trigger: none
+pr: none
+
+schedules:
+  - cron: '0 2 * * *'          # 02:00 UTC daily
+    displayName: Nightly backup and drift check
+    branches:
+      include: [main]
+    always: true                # run even when the repo did not change: the workspace might have
+
+resources:
+  repositories:
+    - repository: drover
+      type: github
+      name: jusso-dev/drover
+      endpoint: github                    # <- your GitHub service connection
+      ref: refs/heads/main
+
+stages:
+  - stage: Backup
+    jobs:
+      - template: azure-pipelines/templates/drover-backup.yml@drover
+        parameters:
+          azureServiceConnection: sc-sentinel-plan        # <- read connection with blob write on the container
+          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+          workspaceName: $(SENTINEL_WORKSPACE_NAME)
+          storageAccount: stsentinelbackups               # <- storage account name
+          container: sentinel-backups                     # <- container name
+          keep: 30
+
+  - stage: Drift
+    dependsOn: []                                        # independent of the backup
+    jobs:
+      - template: azure-pipelines/templates/drover-drift.yml@drover
+        parameters:
+          azureServiceConnection: sc-sentinel-plan
+          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+          workspaceName: $(SENTINEL_WORKSPACE_NAME)
+          manifestPath: drover.yaml                       # <- your bundle
+          includeUnmanaged: true
+          failOnUnmanaged: false
+          attribute: true
+
+  - stage: SourceHealth
+    dependsOn: []
+    jobs:
+      - template: azure-pipelines/templates/drover-source-health.yml@drover
+        parameters:
+          azureServiceConnection: sc-sentinel-plan
+          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+          workspaceName: $(SENTINEL_WORKSPACE_NAME)
+          newSinceDays: 7

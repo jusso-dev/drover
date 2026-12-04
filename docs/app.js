@@ -217,7 +217,7 @@
     { group: 'Pages', label: 'Analytic Rules & Conversion Workbench', meta: 'analytic-rules.html', href: './analytic-rules.html' },
     { group: 'Pages', label: 'AI Agents & Rapid Threat Response (Skills, rules, IOCs)', meta: 'agents.html', href: './agents.html' },
     { group: 'Pages', label: 'Azure DevOps Pipelines & RBAC Permissions', meta: 'azure-devops.html', href: './azure-devops.html' },
-    { group: 'Pages', label: 'PowerShell Cmdlets & CLI Reference (All 28+ Commands)', meta: 'reference.html', href: './reference.html' },
+    { group: 'Pages', label: 'PowerShell Cmdlets & CLI Reference (All 65 Commands)', meta: 'reference.html', href: './reference.html' },
     { group: 'PowerShell', label: 'Install Drover PowerShell module permanently', meta: 'powershell.html#install', href: './powershell.html#install' },
     { group: 'PowerShell', label: 'Connect to Sentinel (Az.Accounts, az login, Token)', meta: 'powershell.html#connect', href: './powershell.html#connect' },
     { group: 'PowerShell', label: 'Try Drover offline (zero Azure credentials)', meta: 'powershell.html#offline', href: './powershell.html#offline' },
@@ -235,6 +235,18 @@
     { group: 'Guides', label: 'Agent JSON output & exit codes', meta: 'agents.html#contract', href: './agents.html#contract' },
     { group: 'Azure DevOps', label: 'Starter pipeline & templates (validate PRs, approval-gated deploy)', meta: 'azure-devops.html#pipelines', href: './azure-devops.html#pipelines' },
     { group: 'Azure DevOps', label: 'DroverSentinel@1 (WIF OIDC + import-rules)', meta: 'Pipeline task', href: './azure-devops.html#pipelines' },
+    { group: 'Pages', label: 'Operations & Health (drift, backup, source health, upgrades)', meta: 'operations.html', href: './operations.html' },
+    { group: 'Operations', label: 'drover drift: catch portal edits', meta: 'operations.html#drift', href: './operations.html#drift' },
+    { group: 'Operations', label: 'Back up to Azure Storage, restore, migrate', meta: 'operations.html#backup', href: './operations.html#backup' },
+    { group: 'Operations', label: 'Check a newly added log source (sources health)', meta: 'operations.html#sources', href: './operations.html#sources' },
+    { group: 'Operations', label: 'Find broken, silent and noisy rules (rules health)', meta: 'operations.html#rule-health', href: './operations.html#rule-health' },
+    { group: 'Operations', label: 'Vet vendor rules before deploying (lint --upstream)', meta: 'operations.html#quality', href: './operations.html#quality' },
+    { group: 'Operations', label: 'Tuning overlays & false-positive catalogue', meta: 'operations.html#tuning', href: './operations.html#tuning' },
+    { group: 'Operations', label: 'Upgrade Content Hub templates & solutions.lock', meta: 'operations.html#upgrade', href: './operations.html#upgrade' },
+    { group: 'Operations', label: 'Backtest rules & enable a solution baseline', meta: 'operations.html#enable', href: './operations.html#enable' },
+    { group: 'Operations', label: 'Defender portal readiness (doctor unified)', meta: 'operations.html#defender', href: './operations.html#defender' },
+    { group: 'Operations', label: 'Table usage & retired-table migration', meta: 'operations.html#tables', href: './operations.html#tables' },
+    { group: 'Operations', label: 'Nightly backup, drift & health pipelines', meta: 'operations.html#schedule', href: './operations.html#schedule' },
     { group: 'Reports', label: 'Open live sample HTML Plan Report', meta: 'sample-plan-report.html', href: './sample-plan-report.html' }
   ];
 

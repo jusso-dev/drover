@@ -1,0 +1,110 @@
+using Drover.Core.Client;
+using Drover.Core.Models;
+using Drover.Core.Validation;
+
+namespace Drover.Core.Services;
+
+public sealed class BacktestOptions
+{
+    public int Days { get; set; } = 7;
+    /// <summary>Hold rules estimated above this many alerts per day.</summary>
+    public double MaxAlertsPerDay { get; set; } = 20;
+    /// <summary>Hold rules whose source tables have no data in the window.</summary>
+    public bool RequireData { get; set; } = true;
+    /// <summary>Cap on query windows per rule (each window is one Log Analytics query).</summary>
+    public int MaxWindowsPerRule { get; set; } = 48;
+}
+
+public sealed record BacktestResult(string RuleId, string DisplayName, int Windows, int Alerts, int Results, double AlertsPerDay, bool HasData, string Verdict, string? Note, string? Error);
+
+/// <summary>
+/// Replays a rule's query over past windows using its own schedule (queryPeriod lookback every queryFrequency, sampled when the
+/// window count would exceed <see cref="BacktestOptions.MaxWindowsPerRule"/>) and estimates alerts per day before it is enabled.
+/// Each window runs the query over an explicit [end - queryPeriod, end] timespan with <c>now()</c>/<c>ago()</c> pinned to the
+/// window end, so relative filters see the same data the scheduler would have. NRT rules (which run every minute) count the
+/// distinct minutes with results. Estimates, not guarantees: suppression, entity grouping and late-arriving data are not modelled.
+/// </summary>
+public static class BacktestService
+{
+    public const string VerdictOk = "ok", VerdictNoisy = "noisy", VerdictNoData = "no-data", VerdictError = "error", VerdictSkipped = "skipped";
+
+    public static async Task<List<BacktestResult>> RunAsync(ISentinelClient client, IEnumerable<AnalyticRuleDefinition> rules, BacktestOptions o, DateTimeOffset? now = null, CancellationToken ct = default)
+    {
+        if (o.Days < 1) throw new ArgumentOutOfRangeException(nameof(o), "Backtest needs at least 1 day.");
+        var end = (now ?? DateTimeOffset.UtcNow).ToUniversalTime();
+        var results = new List<BacktestResult>();
+        HashSet<string>? tablesWithData = null;
+        var list = rules.ToList();
+        if (o.RequireData)
+        {
+            var tables = list.SelectMany(r => KqlDependencyExtractor.Extract(r.Query).Tables).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (tables.Count > 0)
+            {
+                tablesWithData = new(StringComparer.OrdinalIgnoreCase);
+                foreach (var chunk in tables.Chunk(40))
+                {
+                    try { foreach (var row in (await client.QueryLogsAsync(RuleHealthService.TableFreshnessQuery(chunk, o.Days), TimeSpan.FromDays(o.Days + 1), ct)).Rows) if (row.GetValueOrDefault("_DroverTable") is { Length: > 0 } t) tablesWithData.Add(t); }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { tablesWithData = null; break; }
+                }
+            }
+        }
+
+        foreach (var r in list)
+        {
+            var id = r.ResolveRuleId();
+            var scheduled = r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase); var nrt = r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase);
+            if ((!scheduled && !nrt) || string.IsNullOrWhiteSpace(r.Query)) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, true, VerdictSkipped, $"{r.Kind} rules have no query to replay.", null)); continue; }
+            var deps = KqlDependencyExtractor.Extract(r.Query).Tables;
+            var hasData = tablesWithData is null || deps.Count == 0 || deps.Any(tablesWithData.Contains);
+            if (!hasData) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, false, VerdictNoData, $"No data in the last {o.Days}d for: {string.Join(", ", deps)}.", null)); continue; }
+
+            // NRT rules run every minute over the last minute: replay hourly windows and count distinct minutes with results.
+            var freq = nrt ? TimeSpan.FromHours(1) : Parse(r.QueryFrequency, TimeSpan.FromHours(1));
+            var period = nrt ? TimeSpan.FromHours(1) : Parse(r.QueryPeriod, freq);
+            var span = TimeSpan.FromDays(o.Days);
+            var total = Math.Max(1, (int)(span.Ticks / freq.Ticks));
+            var stride = Math.Max(1, (int)Math.Ceiling(total / (double)o.MaxWindowsPerRule));
+            int windows = 0, alerts = 0, rows = 0; string? error = null;
+            for (var i = 0; i < total; i += stride)
+            {
+                ct.ThrowIfCancellationRequested();
+                var wEnd = end - freq * i; var wStart = wEnd - period;
+                try
+                {
+                    var body = KqlText.TrimTail(KqlText.PinNow(r.Query, wEnd));
+                    if (nrt)
+                    {
+                        var res = await client.QueryLogsRangeAsync($"{body}\n| summarize _n = count() by _m = bin(TimeGenerated, 1m)\n| summarize Minutes = count(), Rows = sum(_n)", wStart, wEnd, ct);
+                        var row = res.Rows.FirstOrDefault();
+                        var minutes = row is not null && long.TryParse(row.GetValueOrDefault("Minutes"), out var mm) ? (int)mm : 0;
+                        var nr = row is not null && long.TryParse(row.GetValueOrDefault("Rows"), out var rr) ? (int)Math.Min(rr, int.MaxValue) : 0;
+                        windows++; rows += nr;
+                        alerts += r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? nr : minutes;
+                    }
+                    else
+                    {
+                        var res = await client.QueryLogsRangeAsync($"{body}\n| count", wStart, wEnd, ct);
+                        var n = res.Rows.Count > 0 && long.TryParse(res.Rows[0].Values.FirstOrDefault(), out var c) ? (int)Math.Min(c, int.MaxValue) : 0;
+                        windows++; rows += n;
+                        if (Fires(n, r.TriggerOperator, r.TriggerThreshold)) alerts += r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? Math.Max(1, n) : 1;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException) { error = ex.Message.Split('\n')[0]; break; }
+            }
+            if (error is not null) { results.Add(new(id, r.DisplayName, windows, alerts, rows, 0, true, VerdictError, null, error)); continue; }
+            // Scale sampled windows back up to the full schedule.
+            var perDay = windows == 0 ? 0 : Math.Round(alerts * (double)total / windows / o.Days, 2);
+            var verdict = perDay > o.MaxAlertsPerDay ? VerdictNoisy : VerdictOk;
+            results.Add(new(id, r.DisplayName, windows, alerts, rows, perDay, true, verdict,
+                stride > 1 ? $"Sampled {windows} of {total} windows (every {stride})." : null, null));
+        }
+        return results;
+    }
+
+    internal static bool Fires(int n, string op, int threshold) => op switch
+    {
+        "LessThan" => n < threshold, "Equal" => n == threshold, "NotEqual" => n != threshold, _ => n > threshold
+    };
+
+    private static TimeSpan Parse(string? iso, TimeSpan fallback) => ContentValidator.TryParseIsoDuration(iso, out var t) && t > TimeSpan.Zero ? t : fallback;
+}

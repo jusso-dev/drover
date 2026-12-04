@@ -43,6 +43,7 @@
           <a href="./powershell.html" class="nav__link">PowerShell</a>
           <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
           <a href="./agents.html" class="nav__link is-active" aria-current="page">Agents</a>
+          <a href="./operations.html" class="nav__link">Operations</a>
           <a href="./azure-devops.html" class="nav__link">Azure DevOps</a>
           <a href="./reference.html" class="nav__link">Reference</a>
         </nav>
@@ -73,6 +74,7 @@
           <li><a href="./powershell.html" class="mobile-drawer__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="mobile-drawer__link" aria-current="page">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="mobile-drawer__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="mobile-drawer__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="mobile-drawer__link">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -118,6 +120,7 @@
           <li><a href="./powershell.html" class="doc-side__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="doc-side__link" aria-current="page">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="doc-side__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="doc-side__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="doc-side__link">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -136,7 +139,6 @@
 
     <article class="doc-article">
       <section class="doc-block" id="skills">
-        <span class="doc-eyebrow">01 · Agent Skills</span>
         <h2>Three skills that teach an agent to run Drover safely</h2>
         <p>The repo ships <a href="https://github.com/jusso-dev/drover/tree/main/skills" target="_blank" rel="noopener"><code>skills/</code></a> in the standard <code>SKILL.md</code> format, plus an <a href="https://github.com/jusso-dev/drover/blob/main/AGENTS.md" target="_blank" rel="noopener"><code>AGENTS.md</code></a> for agents that don't load skills.</p>
 
@@ -181,7 +183,6 @@ mkdir -p ~/.agents/skills &amp;&amp; cp -R skills/drover-* ~/.agents/skills/</co
       </section>
 
       <section class="doc-block" id="rules">
-        <span class="doc-eyebrow">02 · drover rules</span>
         <h2>Find, enable, disable, or delete live analytic rules</h2>
         <p>Select rules by <strong>id</strong>, <strong>exact display name</strong> (case-insensitive), or a <strong>name wildcard</strong> (<code>*</code>, <code>?</code>), in that order of precedence. If a selector matches more than one rule, Drover changes nothing and exits <code>4</code> with the candidates, unless you pass <code>--all-matches</code>.</p>
 
@@ -222,7 +223,6 @@ mkdir -p ~/.agents/skills &amp;&amp; cp -R skills/drover-* ~/.agents/skills/</co
       </section>
 
       <section class="doc-block" id="ti">
-        <span class="doc-eyebrow">03 · drover ti</span>
         <h2>Push or revoke IOCs in seconds</h2>
         <p>Pass indicators on the command line or with <code>--file</code> (text, CSV, or STIX JSON). Defanged values such as <code>hxxps://evil[.]com</code> are converted back. Bare words are rejected unless you pass <code>--allow-filenames</code>, so a typo is never pushed as an indicator.</p>
 
@@ -244,7 +244,6 @@ mkdir -p ~/.agents/skills &amp;&amp; cp -R skills/drover-* ~/.agents/skills/</co
       </section>
 
       <section class="doc-block" id="playbooks">
-        <span class="doc-eyebrow">04 · Playbooks</span>
         <h2>What the response skill does</h2>
         <div class="guide-grid">
           <div class="guide-card">
@@ -288,7 +287,6 @@ mkdir -p ~/.agents/skills &amp;&amp; cp -R skills/drover-* ~/.agents/skills/</co
       </section>
 
       <section class="doc-block" id="contract">
-        <span class="doc-eyebrow">05 · Agent Contract</span>
         <h2>JSON output and exit codes</h2>
         <p><code>drover rules</code> and <code>drover ti</code> print structured results with <code>--json</code>. Warnings go to stderr; results go to stdout.</p>
         <table class="spec-table">
@@ -327,9 +325,9 @@ mkdir -p ~/.agents/skills &amp;&amp; cp -R skills/drover-* ~/.agents/skills/</co
           <span class="doc-pager__dir">← Previous</span>
           <span class="doc-pager__title">Analytic Rules &amp; Converters</span>
         </a>
-        <a href="./azure-devops.html" class="doc-pager__link doc-pager__link--next">
+        <a href="./operations.html" class="doc-pager__link doc-pager__link--next">
           <span class="doc-pager__dir">Next →</span>
-          <span class="doc-pager__title">Azure DevOps &amp; RBAC</span>
+          <span class="doc-pager__title">Operations &amp; Health</span>
         </a>
       </nav>
     </article>
@@ -350,13 +348,14 @@ mkdir -p ~/.agents/skills &amp;&amp; cp -R skills/drover-* ~/.agents/skills/</co
           <a href="./getting-started.html">Get Started</a>
           <a href="./powershell.html">PowerShell</a>
           <a href="./agents.html">Agents</a>
+          <a href="./operations.html">Operations</a>
           <a href="./azure-devops.html">Azure DevOps</a>
           <a href="./reference.html">Reference</a>
           <a href="./sample-plan-report.html">Sample Report</a>
           <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
         </div>
       </div>
-      <div class="foot-mast__meta">Drover 0.2.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+      <div class="foot-mast__meta">Drover 0.3.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
     </div>
   </footer>
 

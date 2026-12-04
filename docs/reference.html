@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Cmdlets &amp; CLI Reference — Drover Documentation</title>
-  <meta name="description" content="Complete searchable reference for all 28 Drover PowerShell cmdlets and functions, C# CLI commands, and Azure DevOps task inputs." />
+  <meta name="description" content="Complete searchable reference for all 43 Drover PowerShell cmdlets and functions, C# CLI commands, and Azure DevOps task inputs." />
   <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
   <script>
     (() => {
@@ -43,6 +43,7 @@
           <a href="./powershell.html" class="nav__link">PowerShell</a>
           <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
           <a href="./agents.html" class="nav__link">Agents</a>
+          <a href="./operations.html" class="nav__link">Operations</a>
           <a href="./azure-devops.html" class="nav__link">Azure DevOps</a>
           <a href="./reference.html" class="nav__link is-active" aria-current="page">Reference</a>
         </nav>
@@ -73,6 +74,7 @@
           <li><a href="./powershell.html" class="mobile-drawer__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="mobile-drawer__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="mobile-drawer__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="mobile-drawer__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="mobile-drawer__link" aria-current="page">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -96,7 +98,7 @@
       </nav>
       <h1 class="page-head__title">PowerShell cmdlets &amp; CLI reference</h1>
       <p class="page-head__lede">
-        Every exported PowerShell command (28 total), standalone C# CLI subcommand, and Azure DevOps task surface in one searchable index.
+        Every exported PowerShell command (43 total), standalone C# CLI subcommand, and Azure DevOps task surface in one searchable index.
       </p>
     </div>
   </section>
@@ -111,6 +113,7 @@
           <li><a href="./powershell.html" class="doc-side__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="doc-side__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="doc-side__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="doc-side__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="doc-side__link" aria-current="page">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -118,8 +121,8 @@
       <div class="doc-side__section">
         <p class="doc-side__label">Quick Filters</p>
         <ul class="doc-side__list">
-          <li><a href="./reference.html?surface=ps" class="doc-side__sublink">PowerShell (28)</a></li>
-          <li><a href="./reference.html?surface=cli" class="doc-side__sublink">C# CLI (6)</a></li>
+          <li><a href="./reference.html?surface=ps" class="doc-side__sublink">PowerShell (43)</a></li>
+          <li><a href="./reference.html?surface=cli" class="doc-side__sublink">C# CLI (20)</a></li>
           <li><a href="./reference.html?surface=ado" class="doc-side__sublink">Azure DevOps (2)</a></li>
         </ul>
       </div>
@@ -136,7 +139,7 @@
           </div>
           <input type="search" id="ref-search" class="ref-search" placeholder="Filter commands or flags…" aria-label="Filter commands" />
         </div>
-        <p id="ref-count" class="hero__meta" style="margin: 0 0 var(--space-md);">36 of 36 commands</p>
+        <p id="ref-count" class="hero__meta" style="margin: 0 0 var(--space-md);">65 of 65 commands</p>
 
         <table class="spec-table" id="ref-table">
           <thead>
@@ -328,7 +331,98 @@
               <td data-label="Key flags"><code>-Plan|-Deployment|-Markdown -WhatIf</code></td>
             </tr>
 
-            <!-- C# CLI (6) -->
+            <!-- PowerShell: Operations & content quality (15) -->
+            <tr data-surface="ps" data-search="get-droverdrift drift portal edits absorb attribute">
+              <td data-label="Command"><span class="cmd-name">Get-DroverDrift</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Compare a bundle with the live workspace: modified, missing, replaced and unmanaged content. <a href="./operations.html#drift">Guide</a></td>
+              <td data-label="Key flags"><code>-ManifestPath -IncludeUnmanaged -Absorb -Attribute</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="backup-droverworkspace backup zip azure storage blob">
+              <td data-label="Command"><span class="cmd-name">Backup-DroverWorkspace</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Back up every content type to a zip file or Azure Blob Storage (Entra ID auth). <a href="./operations.html#backup">Guide</a></td>
+              <td data-label="Key flags"><code>-OutputPath | -StorageAccount -Container -Prefix -Keep</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="restore-droverworkspace restore migrate overwrite rewrite">
+              <td data-label="Command"><span class="cmd-name">Restore-DroverWorkspace</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Restore a verified backup (file or blob URL). Never deletes; skips existing items unless -Overwrite.</td>
+              <td data-label="Key flags"><code>-Path -Kind -Overwrite -DisableRules -Rewrite -WhatIf</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="get-droverrulehealth health failing noisy never fired no data">
+              <td data-label="Command"><span class="cmd-name">Get-DroverRuleHealth</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Per-rule failures, alert volume, false-positive rate and data dependencies. <a href="./operations.html#rule-health">Guide</a></td>
+              <td data-label="Key flags"><code>-Days -SkipDependencies -FlaggedOnly</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="set-droveranalyticrule bulk edit severity append query filter">
+              <td data-label="Command"><span class="cmd-name">Set-DroverAnalyticRule</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Bulk-edit live rules by name or filter, patching only the fields you set.</td>
+              <td data-label="Key flags"><code>-Name -WhereSource -WhereTactic -Severity -AppendQuery -WhatIf</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="update-droverruletemplate template upgrade overlay content hub">
+              <td data-label="Command"><span class="cmd-name">Update-DroverRuleTemplate</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Upgrade template-based rules, keeping local settings and re-applying overlays. <a href="./operations.html#upgrade">Guide</a></td>
+              <td data-label="Key flags"><code>-OverlayPath -AcceptTemplateQuery -WhatIf</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="test-droverdefenderreadiness defender portal unified lint">
+              <td data-label="Command"><span class="cmd-name">Test-DroverDefenderReadiness</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Flag rules and automation that change behaviour in the Defender portal.</td>
+              <td data-label="Key flags"><code>-ManifestPath</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="export-drovercoverage mitre att&ck navigator coverage">
+              <td data-label="Command"><span class="cmd-name">Export-DroverCoverage</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">MITRE ATT&amp;CK coverage per technique, with an ATT&amp;CK Navigator layer.</td>
+              <td data-label="Key flags"><code>-ManifestPath -NavigatorLayerPath -EnabledOnly</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="get-droversourcehealth log source health new table latency empty columns connector">
+              <td data-label="Command"><span class="cmd-name">Get-DroverSourceHealth</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Health of log sources, with in-depth checks for newly added ones. <a href="./operations.html#sources">Guide</a></td>
+              <td data-label="Key flags"><code>-Table -NewSinceDays -Days -DeepAll -IncludeConnectors</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="test-droverupstreamcontent upstream vendor content hub lint skip list">
+              <td data-label="Command"><span class="cmd-name">Test-DroverUpstreamContent</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Check vendor rules against the workspace schema before deploying. <a href="./operations.html#quality">Guide</a></td>
+              <td data-label="Key flags"><code>-Path -SchemaPath -Gcc -SkipListPath</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="test-droverrulebacktest backtest alerts per day noisy">
+              <td data-label="Command"><span class="cmd-name">Test-DroverRuleBacktest</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Estimate alerts per day by replaying rules over past windows.</td>
+              <td data-label="Key flags"><code>-InputObject -Days -MaxAlertsPerDay -AllowNoData</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="get-drovertableusage table usage dependency plan basic auxiliary">
+              <td data-label="Command"><span class="cmd-name">Get-DroverTableUsage</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Which rules, hunts, parsers and workbooks read each table, with plan and volume.</td>
+              <td data-label="Key flags"><code>-Table -Days</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="find-drovertablemigration retired table data collector api migrate">
+              <td data-label="Command"><span class="cmd-name">Find-DroverTableMigration</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Content on retired tables, and Logic Apps still using the HTTP Data Collector API.</td>
+              <td data-label="Key flags"><code>-CatalogPath -PlaybookResourceGroup</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="test-droverworkspacedoctor doctor playbook trigger role install preflight">
+              <td data-label="Command"><span class="cmd-name">Test-DroverWorkspaceDoctor</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Playbook wiring for the Defender portal, or a Content Hub install preflight.</td>
+              <td data-label="Key flags"><code>-Unified | -InstallContentId</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="get-droverfalsepositivefix false positive catalog overlay">
+              <td data-label="Command"><span class="cmd-name">Get-DroverFalsePositiveFix</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Community false-positive fixes as overlays, each linked to its upstream issue.</td>
+              <td data-label="Key flags"><code>-Id -ExportPath</code></td>
+            </tr>
+            <!-- C# CLI (20) -->
             <tr data-surface="cli" data-search="drover validate kql lint html junit">
               <td data-label="Command"><span class="cmd-name">drover validate</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
@@ -379,6 +473,78 @@
             </tr>
 
             <!-- Azure DevOps (2) -->
+            <tr data-surface="cli" data-search="drover drift portal edits absorb attribute unmanaged exit 5">
+              <td data-label="Command"><span class="cmd-name">drover drift</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Detect drift between the repo and the workspace. Exit 5 on drift.</td>
+              <td data-label="Key flags"><code>--unmanaged --attribute --absorb --junit --summary</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover backup create list verify restore migrate azure storage">
+              <td data-label="Command"><span class="cmd-name">drover backup / restore / migrate</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Zip backups to a file or Azure Storage; non-destructive restore; workspace-to-workspace migration.</td>
+              <td data-label="Key flags"><code>--storage-account --container --keep --overwrite --disable-rules --dry-run</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover sources health log source new latency empty columns connector">
+              <td data-label="Command"><span class="cmd-name">drover sources health</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Log source health with in-depth checks on new sources. Exit 2 on --fail-on flags.</td>
+              <td data-label="Key flags"><code>--table --new-since --days --fail-on --junit --summary</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover rules health set bulk edit filter">
+              <td data-label="Command"><span class="cmd-name">drover rules health / set</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Rule health report; bulk edits by selector or filter.</td>
+              <td data-label="Key flags"><code>--days --flag --where-source --where-tactic --severity --append-query</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover lint upstream asim defender-portal skip list gcc">
+              <td data-label="Command"><span class="cmd-name">drover lint</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">--upstream: vet vendor rules. --asim: parser stubs. --defender-portal: migration readiness.</td>
+              <td data-label="Key flags"><code>--upstream --skip-list --gcc --asim --defender-portal</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover templates outdated upgrade lock fingerprint overlay gate">
+              <td data-label="Command"><span class="cmd-name">drover templates</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Outdated templates, gated upgrades, solutions.lock pinning, query fingerprints.</td>
+              <td data-label="Key flags"><code>--overlays --lock --no-gate --accept-template-query --dry-run</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover tuning overlay catalog false positive show export">
+              <td data-label="Command"><span class="cmd-name">drover tuning</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Show overlay effects; list and export community false-positive fixes.</td>
+              <td data-label="Key flags"><code>show | catalog list | catalog export --out</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover doctor unified install playbook trigger role">
+              <td data-label="Command"><span class="cmd-name">drover doctor</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Defender-portal playbook checks; Content Hub install preflight.</td>
+              <td data-label="Key flags"><code>unified | install &lt;content-id&gt;</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover tables usage migrate-tables retired data collector">
+              <td data-label="Command"><span class="cmd-name">drover tables usage / migrate-tables</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Table dependency map; retired-table and Data Collector API finder with rewrites.</td>
+              <td data-label="Key flags"><code>--table --catalog --playbook-rg --out</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover backtest enable from-solution baseline">
+              <td data-label="Command"><span class="cmd-name">drover backtest</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Estimate alerts/day before enabling; pairs with rules enable --from-solution.</td>
+              <td data-label="Key flags"><code>--days --max-per-day --profile baseline</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover adopt promote portal git dev prod">
+              <td data-label="Command"><span class="cmd-name">drover adopt / promote</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Bring portal rules into Git; copy rules between workspaces with overlays.</td>
+              <td data-label="Key flags"><code>--into --to-workspace --overlays --dry-run</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover coverage mitre navigator">
+              <td data-label="Command"><span class="cmd-name">drover coverage</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">MITRE ATT&amp;CK coverage report and Navigator layer.</td>
+              <td data-label="Key flags"><code>--navigator --summary --enabled-only</code></td>
+            </tr>
             <tr data-surface="ado" data-search="droversentinel@1 azure devops extension task wif oidc service principal">
               <td data-label="Command"><span class="cmd-name">DroverSentinel@1</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ado">Azure DevOps</span></td>
@@ -423,13 +589,14 @@
           <a href="./getting-started.html">Get Started</a>
           <a href="./powershell.html">PowerShell</a>
           <a href="./agents.html">Agents</a>
+          <a href="./operations.html">Operations</a>
           <a href="./analytic-rules.html">Rules &amp; Converters</a>
           <a href="./azure-devops.html">Azure DevOps</a>
           <a href="./sample-plan-report.html">Sample Report</a>
           <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
         </div>
       </div>
-      <div class="foot-mast__meta">Drover 0.2.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+      <div class="foot-mast__meta">Drover 0.3.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
     </div>
   </footer>
 

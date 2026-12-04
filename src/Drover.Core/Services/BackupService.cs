@@ -1,0 +1,306 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Drover.Core.Client;
+using Drover.Core.Models;
+
+namespace Drover.Core.Services;
+
+public sealed class RestoreOptions
+{
+    public bool DryRun { get; set; }
+    /// <summary>Replace resources that already exist in the target. Default: leave them alone (non-destructive restore).</summary>
+    public bool Overwrite { get; set; }
+    /// <summary>Resource kinds to restore (<see cref="RawResourceKinds"/>); null = <see cref="BackupService.DefaultRestoreKinds"/>.</summary>
+    public HashSet<string>? Kinds { get; set; }
+    /// <summary>Extra literal string substitutions applied to every restored resource (e.g. playbook resource ids in another subscription).</summary>
+    public List<KeyValuePair<string, string>> Rewrites { get; set; } = [];
+    /// <summary>Restore analytic rules disabled, so a migrated workspace does not double-alert while the old one is still live.</summary>
+    public bool DisableRules { get; set; }
+}
+
+/// <summary>
+/// Lossless workspace backup as a zip: raw ARM JSON for every content collection (rules, automation, saved searches, watchlists + items,
+/// workbooks, settings, metadata, data connectors, Content Hub packages) plus a SHA-256 manifest. Restore / migrate re-PUT the raw
+/// resources so properties Drover does not model survive.
+/// </summary>
+public static class BackupService
+{
+    public const string ManifestName = "backup.json";
+    public static readonly string[] DefaultRestoreKinds = [RawResourceKinds.ContentPackages, RawResourceKinds.SavedSearches, RawResourceKinds.Watchlists, RawResourceKinds.AlertRules, RawResourceKinds.AutomationRules, RawResourceKinds.Workbooks];
+
+    // Server-owned fields that must not be sent back on PUT.
+    private static readonly string[] ReadOnlyTopLevel = ["id", "etag", "systemData", "type"];
+    private static readonly HashSet<string> ReadOnlyProps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "lastModifiedUtc", "lastModifiedTimeUtc", "createdTimeUtc", "createdBy", "lastModifiedBy", "provisioningState", "created", "updated",
+        "timeModified", "userId", "revision", "watchlistId", "uploadStatus", "watchlistItemId", "tenantId", "isDeleted", "createdByInformation", "lastModifiedByInformation"
+    };
+
+    public static string Sha256(byte[] data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
+
+    private static string SafeSegment(string name)
+    {
+        var sb = new StringBuilder(name.Length);
+        foreach (var c in name) sb.Append(char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_');
+        var s = sb.ToString().Trim('.');
+        return s.Length == 0 ? "item" : s;
+    }
+
+    /// <summary>Reads every content collection from the workspace into an in-memory zip. Collections the caller cannot read are skipped with a warning.</summary>
+    public static async Task<(byte[] Zip, BackupManifest Manifest)> CreateAsync(ISentinelClient client, string droverVersion, Action<string>? log = null, CancellationToken ct = default)
+    {
+        var manifest = new BackupManifest { DroverVersion = droverVersion, SubscriptionId = client.Target.SubscriptionId, ResourceGroupName = client.Target.ResourceGroupName, WorkspaceName = client.Target.WorkspaceName, Location = client.Target.Location };
+        var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        void Add(string kindDir, string name, JsonObject obj) => files[$"raw/{kindDir}/{SafeSegment(name)}.json"] = Encoding.UTF8.GetBytes(obj.ToJsonString(DroverInternal.JsonIndented));
+
+        foreach (var kind in RawResourceKinds.All)
+        {
+            ct.ThrowIfCancellationRequested();
+            List<JsonObject> items;
+            try { items = await client.ListRawResourcesAsync(kind, ct); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { manifest.Warnings.Add($"{kind}: not backed up ({FirstLine(ex.Message)})"); continue; }
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var o in items)
+            {
+                var name = o["name"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                var unique = seen.Add(SafeSegment(name)) ? name : $"{name}-{DeterministicGuid.FromString(name).ToString("N")[..6]}";
+                Add(kind, unique, o);
+            }
+            manifest.Counts[kind] = items.Count;
+            log?.Invoke($"  {kind,-16} {items.Count}");
+
+            if (kind == RawResourceKinds.Watchlists)
+            {
+                var total = 0;
+                foreach (var wl in items)
+                {
+                    var alias = (wl["properties"] as JsonObject)?["watchlistAlias"]?.GetValue<string>() ?? wl["name"]?.GetValue<string>();
+                    if (string.IsNullOrWhiteSpace(alias)) continue;
+                    try
+                    {
+                        var rows = await client.ListRawResourcesAsync(RawResourceKinds.WatchlistItems(alias), ct);
+                        var arr = new JsonArray(); foreach (var r in rows) arr.Add(r.DeepClone());
+                        files[$"raw/watchlistItems/{SafeSegment(alias)}.json"] = Encoding.UTF8.GetBytes(new JsonObject { ["alias"] = alias, ["items"] = arr }.ToJsonString(DroverInternal.JsonIndented));
+                        total += rows.Count;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { manifest.Warnings.Add($"watchlist '{alias}' items: not backed up ({FirstLine(ex.Message)})"); }
+                }
+                manifest.Counts["watchlistItems"] = total;
+                log?.Invoke($"  {"watchlistItems",-16} {total}");
+            }
+        }
+
+        foreach (var (path, data) in files) manifest.Files[path] = Sha256(data);
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (path, data) in files) await WriteEntryAsync(zip, path, data, ct);
+            await WriteEntryAsync(zip, ManifestName, JsonSerializer.SerializeToUtf8Bytes(manifest, DroverInternal.JsonCamelIndented), ct);
+        }
+        return (ms.ToArray(), manifest);
+    }
+
+    private static async Task WriteEntryAsync(ZipArchive zip, string path, byte[] data, CancellationToken ct)
+    {
+        var e = zip.CreateEntry(path, CompressionLevel.Optimal);
+        e.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero); // deterministic archive bytes for identical content
+        await using var s = e.Open(); await s.WriteAsync(data, ct);
+    }
+
+    private static string FirstLine(string s) { var i = s.IndexOfAny(['\r', '\n']); var l = i < 0 ? s : s[..i]; return l.Length > 240 ? l[..240] + "..." : l; }
+
+    /// <summary>Opens a backup zip and verifies every file against the manifest. Throws on tampering or truncation.</summary>
+    public static (BackupManifest Manifest, Dictionary<string, byte[]> Files) Open(byte[] zipBytes)
+    {
+        using var zip = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read);
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var e in zip.Entries)
+        {
+            if (e.FullName.EndsWith('/')) continue;
+            if (e.FullName.Contains("..", StringComparison.Ordinal) || Path.IsPathRooted(e.FullName)) throw new InvalidDataException($"Backup contains unsafe entry path '{e.FullName}'.");
+            using var s = e.Open(); using var ms = new MemoryStream(); s.CopyTo(ms); files[e.FullName] = ms.ToArray();
+        }
+        if (!files.Remove(ManifestName, out var mBytes)) throw new InvalidDataException($"Not a Drover backup: '{ManifestName}' is missing.");
+        var manifest = JsonSerializer.Deserialize<BackupManifest>(mBytes, DroverInternal.JsonCamel) ?? throw new InvalidDataException("Backup manifest is empty.");
+        if (!manifest.ApiVersion.StartsWith("drover-backup/", StringComparison.Ordinal)) throw new InvalidDataException($"Unsupported backup format '{manifest.ApiVersion}'.");
+        foreach (var (path, hash) in manifest.Files)
+        {
+            if (!files.TryGetValue(path, out var data)) throw new InvalidDataException($"Backup is incomplete: '{path}' is listed in the manifest but missing from the archive.");
+            if (!string.Equals(Sha256(data), hash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException($"Backup integrity check failed for '{path}' (SHA-256 mismatch).");
+        }
+        foreach (var extra in files.Keys.Where(k => !manifest.Files.ContainsKey(k))) throw new InvalidDataException($"Backup contains unlisted file '{extra}'.");
+        return (manifest, files);
+    }
+
+    /// <summary>Strips server-owned fields so a GET body can be PUT back.</summary>
+    public static JsonObject CleanForPut(JsonObject raw)
+    {
+        var o = (JsonObject)raw.DeepClone();
+        foreach (var k in ReadOnlyTopLevel) o.Remove(k);
+        o.Remove("name");
+        if (o["properties"] is JsonObject p) foreach (var k in p.Select(x => x.Key).Where(ReadOnlyProps.Contains).ToList()) p.Remove(k);
+        return o;
+    }
+
+    /// <summary>Literal, case-insensitive replacement in every string value of the JSON tree.</summary>
+    internal static void Rewrite(JsonNode? node, IReadOnlyList<KeyValuePair<string, string>> rewrites)
+    {
+        if (rewrites.Count == 0 || node is null) return;
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var k in obj.Select(x => x.Key).ToList())
+                    if (obj[k] is JsonValue v && v.TryGetValue<string>(out var s)) obj[k] = ApplyRewrites(s, rewrites);
+                    else Rewrite(obj[k], rewrites);
+                break;
+            case JsonArray arr:
+                for (var i = 0; i < arr.Count; i++)
+                    if (arr[i] is JsonValue v && v.TryGetValue<string>(out var s)) arr[i] = ApplyRewrites(s, rewrites);
+                    else Rewrite(arr[i], rewrites);
+                break;
+        }
+    }
+
+    private static string ApplyRewrites(string s, IReadOnlyList<KeyValuePair<string, string>> rewrites)
+    {
+        foreach (var (from, to) in rewrites) if (!string.IsNullOrEmpty(from) && s.Contains(from, StringComparison.OrdinalIgnoreCase)) s = s.Replace(from, to, StringComparison.OrdinalIgnoreCase);
+        return s;
+    }
+
+    /// <summary>Restores (or migrates, when the target differs from the backup's source workspace) a verified backup.</summary>
+    public static async Task<List<ItemDeploymentResult>> RestoreAsync(byte[] zipBytes, ISentinelClient client, RestoreOptions options, Action<string>? log = null, CancellationToken ct = default)
+    {
+        var (manifest, files) = Open(zipBytes);
+        var kinds = options.Kinds ?? new HashSet<string>(DefaultRestoreKinds, StringComparer.OrdinalIgnoreCase);
+        var results = new List<ItemDeploymentResult>();
+        var rewrites = new List<KeyValuePair<string, string>>(options.Rewrites);
+        var crossWorkspace = !string.Equals(manifest.SourceWorkspaceResourcePath, client.Target.WorkspaceResourcePath, StringComparison.OrdinalIgnoreCase);
+        if (crossWorkspace)
+        {
+            rewrites.Add(new(manifest.SourceWorkspaceResourcePath, client.Target.WorkspaceResourcePath));
+            log?.Invoke($"Migrating content from '{manifest.WorkspaceName}' to '{client.Target.WorkspaceName}' (workspace resource ids rewritten).");
+        }
+
+        List<(string Name, JsonObject Body)> Load(string kind) =>
+            files.Where(f => f.Key.StartsWith($"raw/{kind}/", StringComparison.Ordinal)).OrderBy(f => f.Key, StringComparer.Ordinal)
+                .Select(f => JsonNode.Parse(f.Value) as JsonObject).OfType<JsonObject>()
+                .Select(o => (o["name"]?.GetValue<string>() ?? "", o)).Where(x => x.Item1.Length > 0).ToList();
+
+        foreach (var kind in RawResourceKinds.All)
+        {
+            if (!kinds.Contains(kind)) continue;
+            ct.ThrowIfCancellationRequested();
+            var items = Load(kind);
+            if (items.Count == 0) continue;
+            HashSet<string> existing;
+            try { existing = (await client.ListRawResourcesAsync(kind, ct)).Select(o => o["name"]?.GetValue<string>() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new(kind, "*", kind, false, "Failed", $"Cannot read target collection: {FirstLine(ex.Message)}")); continue; }
+
+            if (kind == RawResourceKinds.ContentPackages)
+            {
+                foreach (var (name, body) in items)
+                {
+                    var p = body["properties"] as JsonObject;
+                    var contentId = p?["contentId"]?.GetValue<string>() ?? name; var display = p?["displayName"]?.GetValue<string>() ?? contentId;
+                    if (existing.Contains(name)) { results.Add(new("ContentHubSolution", contentId, display, true, "Skipped", "Already installed")); continue; }
+                    await RunAsync(results, "ContentHubSolution", contentId, display, options.DryRun ? "WouldInstall" : "Installed", options.DryRun, () => client.InstallContentHubSolutionAsync(contentId, null, ct));
+                }
+                continue;
+            }
+
+            if (kind == RawResourceKinds.Watchlists)
+            {
+                foreach (var (name, body) in items)
+                {
+                    var wl = ToWatchlist(body, files);
+                    if (existing.Contains(wl.Alias) && !options.Overwrite) { results.Add(new("Watchlist", wl.Alias, wl.DisplayName, true, "Skipped", "Exists (pass --overwrite to replace)")); continue; }
+                    await RunAsync(results, "Watchlist", wl.Alias, wl.DisplayName, $"{(options.DryRun ? "Would" : "")}{(existing.Contains(wl.Alias) ? "Sync" : "Create")} ({wl.Items.Count} items)", options.DryRun, () => client.UpsertWatchlistAsync(wl, ct));
+                }
+                continue;
+            }
+
+            foreach (var (origName, raw) in items)
+            {
+                var body = CleanForPut(raw);
+                Rewrite(body, rewrites);
+                var name = origName;
+                var display = (body["properties"] as JsonObject)?["displayName"]?.GetValue<string>() ?? name;
+                if (kind == RawResourceKinds.Workbooks)
+                {
+                    // Workbook names are unique per resource group, so a cross-workspace copy into the same RG needs its own id.
+                    if (crossWorkspace) name = DeterministicGuid.FromString($"workbook-migrate:{client.Target.WorkspaceResourcePath}:{origName}").ToString();
+                    if (!string.IsNullOrWhiteSpace(client.Target.Location)) body["location"] = client.Target.Location;
+                }
+                if (kind == RawResourceKinds.AlertRules && options.DisableRules && body["properties"] is JsonObject rp && rp.ContainsKey("enabled")) rp["enabled"] = false;
+                var exists = existing.Contains(name);
+                if (exists && !options.Overwrite) { results.Add(new(kind, name, display, true, "Skipped", "Exists (pass --overwrite to replace)")); continue; }
+                var action = options.DryRun ? (exists ? "WouldOverwrite" : "WouldCreate") : (exists ? "Overwritten" : "Created");
+                await RunAsync(results, kind, name, display, action, options.DryRun, () => client.PutRawResourceAsync(kind, name, body, ct));
+            }
+        }
+
+        if (crossWorkspace) await WarnOnUnresolvedReferencesAsync(files, manifest, client, results, ct);
+        return results;
+    }
+
+    private static async Task RunAsync(List<ItemDeploymentResult> results, string type, string id, string name, string action, bool dryRun, Func<Task> work)
+    {
+        if (dryRun) { results.Add(new(type, id, name, true, action)); return; }
+        try { await work(); results.Add(new(type, id, name, true, action)); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new(type, id, name, false, "Failed", FirstLine(ex.Message))); }
+    }
+
+    private static WatchlistDefinition ToWatchlist(JsonObject body, Dictionary<string, byte[]> files)
+    {
+        var p = body["properties"] as JsonObject;
+        string? S(string k) => p?[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        var alias = S("watchlistAlias") ?? body["name"]?.GetValue<string>() ?? "";
+        var wl = new WatchlistDefinition
+        {
+            Alias = alias, DisplayName = S("displayName") ?? alias, Description = S("description") ?? "", Provider = S("provider") ?? "Drover",
+            Source = S("source") ?? "Local file", ItemsSearchKey = S("itemsSearchKey") ?? "", DefaultDuration = S("defaultDuration") ?? "P14D",
+            Labels = p?["labels"] is JsonArray la ? la.Select(x => x?.ToString()).OfType<string>().ToList() : []
+        };
+        if (files.TryGetValue($"raw/watchlistItems/{SafeSegment(alias)}.json", out var bytes) && JsonNode.Parse(bytes)?["items"] is JsonArray rows)
+            foreach (var r in rows.OfType<JsonObject>())
+                if ((r["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
+                    wl.Items.Add(kvp.ToDictionary(k => k.Key, v => (object?)(v.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : v.Value?.ToJsonString()), StringComparer.OrdinalIgnoreCase));
+        return wl;
+    }
+
+    /// <summary>Cross-workspace only: flags playbooks the target cannot see and KQL that still names the source workspace.</summary>
+    private static async Task WarnOnUnresolvedReferencesAsync(Dictionary<string, byte[]> files, BackupManifest manifest, ISentinelClient client, List<ItemDeploymentResult> results, CancellationToken ct)
+    {
+        var playbooks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/automationRules/", StringComparison.Ordinal)))
+            if (JsonNode.Parse(data)?["properties"]?["actions"] is JsonArray acts)
+                foreach (var a in acts.OfType<JsonObject>())
+                    if (a["actionConfiguration"]?["logicAppResourceId"]?.GetValue<string>() is { Length: > 0 } la) playbooks.Add(la);
+        foreach (var pb in playbooks)
+            if (await client.GetArmResourceAsync(pb, "2019-05-01", ct) is null)
+                results.Add(new("Playbook", pb, pb.Split('/')[^1], true, "Warning", "Referenced by an automation rule but not reachable from the target; deploy the Logic App and grant Sentinel permissions, or pass --rewrite old=new."));
+        foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/alertRules/", StringComparison.Ordinal) || f.Key.StartsWith("raw/savedSearches/", StringComparison.Ordinal)))
+        {
+            var q = JsonNode.Parse(data)?["properties"]?["query"]?.GetValue<string>();
+            if (q is not null && q.Contains($"workspace(\"{manifest.WorkspaceName}\")", StringComparison.OrdinalIgnoreCase) || q is not null && q.Contains($"workspace('{manifest.WorkspaceName}')", StringComparison.OrdinalIgnoreCase))
+                results.Add(new("Query", path, path, true, "Warning", $"KQL still references source workspace('{manifest.WorkspaceName}'); review cross-workspace queries."));
+        }
+    }
+
+    /// <summary>Blob layout: <c>[prefix/]&lt;subscription&gt;/&lt;rg&gt;/&lt;workspace&gt;/&lt;yyyyMMddTHHmmssZ&gt;.zip</c>.</summary>
+    public static string BlobPrefix(SentinelWorkspaceTarget t, string? prefix) => $"{(string.IsNullOrWhiteSpace(prefix) ? "" : prefix.Trim('/') + "/")}{t.SubscriptionId}/{t.ResourceGroupName}/{t.WorkspaceName}/".ToLowerInvariant();
+    public static string BlobName(SentinelWorkspaceTarget t, string? prefix, DateTimeOffset at) => $"{BlobPrefix(t, prefix)}{at.UtcDateTime:yyyyMMdd'T'HHmmss'Z'}.zip";
+
+    /// <summary>Deletes all but the newest <paramref name="keep"/> backups under the workspace prefix. Returns deleted names.</summary>
+    public static async Task<List<string>> PruneAsync(IBlobStore store, string workspacePrefix, int keep, bool dryRun, CancellationToken ct = default)
+    {
+        if (keep < 1) throw new ArgumentOutOfRangeException(nameof(keep), "Keep at least one backup.");
+        var backups = (await store.ListAsync(workspacePrefix, ct)).Where(b => b.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)).OrderByDescending(b => b.Name, StringComparer.Ordinal).ToList();
+        var doomed = backups.Skip(keep).Select(b => b.Name).ToList();
+        if (!dryRun) foreach (var n in doomed) await store.DeleteAsync(n, ct);
+        return doomed;
+    }
+}

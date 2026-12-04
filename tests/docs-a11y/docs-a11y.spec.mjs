@@ -10,6 +10,8 @@ const pages = [
   'getting-started.html',
   'powershell.html',
   'analytic-rules.html',
+  'agents.html',
+  'operations.html',
   'azure-devops.html',
   'reference.html'
 ];

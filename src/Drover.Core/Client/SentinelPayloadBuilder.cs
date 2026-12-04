@@ -313,7 +313,14 @@ public static class SentinelPayloadBuilder
     public static JsonObject BuildAutomationRulePayload(AutomationRuleDefinition rule)
     {
         var conds = new JsonArray();
-        foreach (var c in rule.Conditions) conds.Add(new JsonObject { ["conditionType"] = "Property", ["conditionProperties"] = new JsonObject { ["propertyName"] = c.PropertyName, ["operator"] = c.Operator, ["propertyValues"] = DroverInternal.ToJsonArray(c.PropertyValues) } });
+        foreach (var c in rule.Conditions)
+        {
+            if (!string.IsNullOrWhiteSpace(c.RawJson) && JsonNode.Parse(c.RawJson) is JsonObject raw) { conds.Add(raw); continue; }
+            var cp = new JsonObject { ["propertyName"] = c.PropertyName };
+            if (!string.IsNullOrWhiteSpace(c.ChangeType)) cp["changeType"] = c.ChangeType;
+            cp["operator"] = c.Operator; cp["propertyValues"] = DroverInternal.ToJsonArray(c.PropertyValues);
+            conds.Add(new JsonObject { ["conditionType"] = string.IsNullOrWhiteSpace(c.ConditionType) ? "Property" : c.ConditionType, ["conditionProperties"] = cp });
+        }
         var actions = new JsonArray();
         foreach (var a in rule.Actions.OrderBy(x => x.Order))
         {

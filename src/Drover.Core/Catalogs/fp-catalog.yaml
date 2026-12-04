@@ -1,0 +1,67 @@
+# Drover community false-positive catalogue.
+#
+# Overlays for out-of-the-box Microsoft Sentinel rules with documented false positives. Each entry:
+#   - is keyed by the rule's template id (alertRuleTemplateName) so it follows the rule through upgrades,
+#   - is append-only (filters added after the vendor query) or fingerprint-guarded, never a hidden mid-query patch,
+#   - cites the upstream issue it came from and the upstream rule version it was checked against.
+#
+# Opt in per rule: 'drover tuning catalog list' then 'drover tuning catalog export <id...> --out overlays/community.yaml'.
+# Review every entry: an exclusion that is right for one tenant can hide a real attack in another.
+apiVersion: drover-fp-catalog/v1
+entries:
+  - id: entra-bypass-ca-benign-codes
+    rule: Attempt to bypass conditional access rule in Microsoft Entra ID
+    templateId: 3af9285d-bb98-4a35-ad29-5ea39ba0c628
+    checkedVersion: 1.0.8
+    source: https://github.com/Azure/Azure-Sentinel/issues/13815
+    summary: >-
+      Fires on routine Conditional Access interruptions (MFA prompt 50076, sign-in frequency 70043, KMSI 50140, ...).
+      Excludes the benign Entra status codes listed in the issue from the rule's output rows.
+    caution: >-
+      Upstream added an optional watchlist filter (ConditionalAccessBenignStatusCodes) but left it commented out. This overlay
+      filters the rule's output, which keeps up to 10 "code: description" entries per user in Status: a row is dropped only
+      when every listed status is one of the benign codes, so a real failure mixed in with benign ones still fires.
+    overlay:
+      queryAppend: |
+        | extend _droverCodes = set_difference(extract_all(@"(\d+):", tostring(Status)), dynamic(["50074", "50076", "50097", "50125", "50140", "70043", "700082"]))
+        | where array_length(_droverCodes) > 0
+        | project-away _droverCodes
+      reason: Azure/Azure-Sentinel#13815 benign Entra status codes
+  - id: aws-malformed-ua-service-callers
+    rule: Malformed user agent
+    templateId: a357535e-f722-4afe-b375-cff362b2b376
+    checkedVersion: 1.0.6
+    source: https://github.com/Azure/Azure-Sentinel/issues/14686
+    summary: >-
+      AWS services populate CloudTrail UserAgent with the calling service (for example user-subscriptions.amazonaws.com),
+      which matches the rule's 'startswith "User"' check.
+    overlay:
+      queryAppend: |
+        | where not(Type == "AWSCloudTrail" and UserAgent endswith ".amazonaws.com" and UserAgent !has " ")
+      reason: Azure/Azure-Sentinel#14686 AWS service principals as user agent
+  - id: zpa-new-country-close-events
+    rule: Zscaler Private Access (ZPA) - ZPA connections from new country
+    templateId: c4902121-7a7e-44d1-810b-88d26db622ff
+    checkedVersion: 1.0.3
+    source: https://github.com/Azure/Azure-Sentinel/issues/12603
+    summary: >-
+      The country baseline only counts 'open' events but the detection side does not, so 'close' events after travel fire.
+      This overlay applies the same DvcAction == 'open' filter to the detection side, as proposed in the issue.
+    caution: The rule's output does not keep DvcAction, so this one is a fingerprint-guarded replacement of the vendor query.
+    overlay:
+      whenQuerySha256: e033fef372d6b975008c8a02942919dc241d2697fdb8c806c98514bd0fbe19a3
+      replaceQuery: |
+        let listCountries =
+        ZPAEvent
+        | where TimeGenerated > ago(14d)
+        | where DvcAction == 'open'
+        | summarize ListofCountries = make_set(SrcGeoCountry) by DstUserName
+        | project ListofCountries;
+        ZPAEvent
+        | where DvcAction == 'open'
+        | where isnotempty(SrcGeoCountry)
+        | where SrcGeoCountry !in (listCountries)
+        | summarize EventCount = count() by DstUserName, SrcGeoCountry
+        | project-away EventCount
+        | extend AccountCustomEntity = DstUserName
+      reason: Azure/Azure-Sentinel#12603 match baseline filter on detection side

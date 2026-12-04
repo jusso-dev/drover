@@ -1,0 +1,108 @@
+# Job template: scheduled drift check. Compares the repo (drover.yaml) with the live workspace and fails when
+# someone changed or deleted managed content in the portal. Read-only: use a Microsoft Sentinel Reader connection.
+#
+#   schedules:
+#     - cron: '0 6 * * *'
+#       branches: { include: [main] }
+#       always: true
+#   jobs:
+#     - template: templates/drover-drift.yml
+#       parameters:
+#         azureServiceConnection: sc-sentinel-plan
+#         subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+#         resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+#         workspaceName: $(SENTINEL_WORKSPACE_NAME)
+#
+# Results: a JUnit test run (one failure per drifted resource), a markdown summary on the run page, and a
+# pipeline artifact. Exit code 5 from `drover drift` means drift; the job fails so your notifications fire.
+# Set `attribute: true` (needs the Azure Activity connector) to name who made each change.
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+  - name: subscriptionId
+    type: string
+  - name: resourceGroupName
+    type: string
+  - name: workspaceName
+    type: string
+  - name: manifestPath
+    type: string
+    default: drover.yaml
+  - name: includeUnmanaged
+    displayName: Also report live content that is not in the repo
+    type: boolean
+    default: true
+  - name: failOnUnmanaged
+    displayName: Fail the run when unmanaged content exists (strict GitOps)
+    type: boolean
+    default: false
+  - name: attribute
+    displayName: Look up who made each change in AzureActivity
+    type: boolean
+    default: true
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+  - name: droverVersion
+    type: string
+    default: main
+  - name: droverSourcePath
+    type: string
+    default: ''
+
+jobs:
+  - job: DroverDrift
+    displayName: Sentinel drift check
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    steps:
+      - checkout: self
+
+      - template: drover-install.yml
+        parameters:
+          droverVersion: ${{ parameters.droverVersion }}
+          droverSourcePath: ${{ parameters.droverSourcePath }}
+
+      - template: drover-script.yml
+        parameters:
+          displayName: Check for drift
+          azureServiceConnection: ${{ parameters.azureServiceConnection }}
+          env:
+            DROVER_MANIFEST: ${{ parameters.manifestPath }}
+            DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
+            DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
+            DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+            DROVER_UNMANAGED: ${{ parameters.includeUnmanaged }}
+            DROVER_FAIL_UNMANAGED: ${{ parameters.failOnUnmanaged }}
+            DROVER_ATTRIBUTE: ${{ parameters.attribute }}
+          script: |
+            $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover'
+            New-Item -ItemType Directory -Force -Path $reports | Out-Null
+            $summary = Join-Path $reports 'drift.md'
+            $cli = @('drift', $env:DROVER_MANIFEST, '--ado', '--junit', "$reports/drift.xml", '--summary', $summary,
+                     '--subscription', $env:DROVER_SUBSCRIPTION, '--rg', $env:DROVER_RESOURCE_GROUP, '--workspace', $env:DROVER_WORKSPACE)
+            if ($env:DROVER_UNMANAGED -eq 'True')      { $cli += '--unmanaged' }
+            if ($env:DROVER_FAIL_UNMANAGED -eq 'True') { $cli += '--fail-on-unmanaged' }
+            if ($env:DROVER_ATTRIBUTE -eq 'True')      { $cli += '--attribute' }
+            Write-Host "drover $cli"
+            drover @cli
+            $code = $LASTEXITCODE
+            if (Test-Path $summary) { Write-Host "##vso[task.uploadsummary]$summary" }
+            if ($code -eq 5) { Write-Host '##vso[task.logissue type=error]Sentinel content drifted from the repository. See the Drift summary tab.' }
+            exit $code
+
+      - task: PublishTestResults@2
+        displayName: Publish drift results
+        condition: succeededOrFailed()
+        inputs:
+          testResultsFormat: JUnit
+          testResultsFiles: $(Build.ArtifactStagingDirectory)/drover/drift.xml
+          testRunTitle: Drover drift check
+
+      - task: PublishPipelineArtifact@1
+        displayName: Publish drift report
+        condition: succeededOrFailed()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/drover
+          artifact: drover-drift-$(System.JobAttempt)

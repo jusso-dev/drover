@@ -43,6 +43,7 @@
           <a href="./powershell.html" class="nav__link">PowerShell</a>
           <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
           <a href="./agents.html" class="nav__link">Agents</a>
+          <a href="./operations.html" class="nav__link">Operations</a>
           <a href="./azure-devops.html" class="nav__link is-active" aria-current="page">Azure DevOps</a>
           <a href="./reference.html" class="nav__link">Reference</a>
         </nav>
@@ -73,6 +74,7 @@
           <li><a href="./powershell.html" class="mobile-drawer__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="mobile-drawer__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="mobile-drawer__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="mobile-drawer__link" aria-current="page">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="mobile-drawer__link">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -117,6 +119,7 @@
           <li><a href="./powershell.html" class="doc-side__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="doc-side__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="doc-side__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="doc-side__link" aria-current="page">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="doc-side__link">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -134,7 +137,6 @@
 
     <article class="doc-article">
       <section class="doc-block" id="pipelines">
-        <span class="doc-eyebrow">01 · Pipeline Recipes</span>
         <h2>Azure DevOps pipelines without secrets or tokens in the log</h2>
         <p>The quickest start is the starter pipeline: copy <a href="https://github.com/jusso-dev/drover/blob/main/azure-pipelines/examples/sentinel-content.yml" target="_blank" rel="noopener"><code>azure-pipelines/examples/sentinel-content.yml</code></a> into the repo that holds your rules and change the values marked <code>&lt;-</code>. Pull requests are validated and get the plan as a PR comment. Merges to <code>main</code> wait for approval, then deploy.</p>
         <p>No step fetches or prints an access token. <code>AzureCLI@2</code> signs the Azure CLI in with your service connection, and <code>drover</code> uses that login directly.</p>
@@ -221,7 +223,6 @@
       </section>
 
       <section class="doc-block" id="security-model">
-        <span class="doc-eyebrow">02 · Security Boundaries</span>
         <h2>Built-in Azure Pipelines telemetry &amp; token isolation</h2>
 
         <div class="asym-grid">
@@ -249,7 +250,6 @@
       </section>
 
       <section class="doc-block" id="permissions">
-        <span class="doc-eyebrow">03 · Azure RBAC Matrix</span>
         <h2>Permissions &amp; least-privilege RBAC for Sentinel &amp; DevOps</h2>
         <p>Grant only the exact Azure RBAC roles and Azure DevOps repository permissions needed for planning, exporting, and deploying content.</p>
 
@@ -312,7 +312,6 @@
       </section>
 
       <section class="doc-block" id="custom-role">
-        <span class="doc-eyebrow">04 · Custom Role</span>
         <h2>Least-privilege custom role (Analytic Rules only)</h2>
         <p>Lock down your deploy service connection to strictly Sentinel analytic rules plus RBAC preflight checks.</p>
 
@@ -357,9 +356,9 @@ drover plan drover.yaml --check-rbac --subscription "$SUB" --rg "$RG" --workspac
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">
-        <a href="./agents.html" class="doc-pager__link">
+        <a href="./operations.html" class="doc-pager__link">
           <span class="doc-pager__dir">← Previous</span>
-          <span class="doc-pager__title">AI Agents &amp; Rapid Response</span>
+          <span class="doc-pager__title">Operations &amp; Health</span>
         </a>
         <a href="./reference.html" class="doc-pager__link doc-pager__link--next">
           <span class="doc-pager__dir">Next →</span>
@@ -384,13 +383,14 @@ drover plan drover.yaml --check-rbac --subscription "$SUB" --rg "$RG" --workspac
           <a href="./getting-started.html">Get Started</a>
           <a href="./powershell.html">PowerShell</a>
           <a href="./agents.html">Agents</a>
+          <a href="./operations.html">Operations</a>
           <a href="./analytic-rules.html">Rules &amp; Converters</a>
           <a href="./reference.html">Reference</a>
           <a href="./sample-plan-report.html">Sample Report</a>
           <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
         </div>
       </div>
-      <div class="foot-mast__meta">Drover 0.2.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+      <div class="foot-mast__meta">Drover 0.3.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
     </div>
   </footer>
 

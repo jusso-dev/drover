@@ -1,0 +1,88 @@
+# Job template: scheduled backup of every Sentinel content type to Azure Blob Storage.
+#
+#   schedules:
+#     - cron: '0 2 * * *'
+#       branches: { include: [main] }
+#       always: true
+#   jobs:
+#     - template: templates/drover-backup.yml
+#       parameters:
+#         azureServiceConnection: sc-sentinel-backup
+#         subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+#         resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+#         workspaceName: $(SENTINEL_WORKSPACE_NAME)
+#         storageAccount: stsentinelbackups
+#         container: sentinel-backups
+#
+# The service connection's identity needs:
+#   - Microsoft Sentinel Reader + Log Analytics Reader on the workspace (to read content), and
+#   - Storage Blob Data Contributor on the container (to write backups and prune old ones).
+# Storage is accessed with Entra ID through the same Azure CLI login. No account keys, SAS tokens or
+# connection strings are used or printed. Turn on blob soft delete / immutability on the container for DR.
+#
+# Blob layout: <prefix>/<subscription>/<resource-group>/<workspace>/<yyyyMMddTHHmmssZ>.zip, each with a
+# SHA-256 manifest. Restore with `drover restore https://<acct>.blob.core.windows.net/<container>/<blob> --dry-run`.
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+  - name: subscriptionId
+    type: string
+  - name: resourceGroupName
+    type: string
+  - name: workspaceName
+    type: string
+  - name: storageAccount
+    type: string
+  - name: container
+    type: string
+    default: sentinel-backups
+  - name: prefix
+    type: string
+    default: ''
+  - name: keep
+    displayName: Number of backups to keep per workspace (older ones are deleted)
+    type: number
+    default: 30
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+  - name: droverVersion
+    type: string
+    default: main
+  - name: droverSourcePath
+    type: string
+    default: ''
+
+jobs:
+  - job: DroverBackup
+    displayName: Back up Sentinel content
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    steps:
+      - checkout: none
+
+      - template: drover-install.yml
+        parameters:
+          droverVersion: ${{ parameters.droverVersion }}
+          droverSourcePath: ${{ parameters.droverSourcePath }}
+
+      - template: drover-script.yml
+        parameters:
+          displayName: Back up to Azure Storage
+          azureServiceConnection: ${{ parameters.azureServiceConnection }}
+          env:
+            DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
+            DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
+            DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+            DROVER_STORAGE: ${{ parameters.storageAccount }}
+            DROVER_CONTAINER: ${{ parameters.container }}
+            DROVER_PREFIX: ${{ parameters.prefix }}
+            DROVER_KEEP: ${{ parameters.keep }}
+          script: |
+            $cli = @('backup', 'create', '--subscription', $env:DROVER_SUBSCRIPTION, '--rg', $env:DROVER_RESOURCE_GROUP, '--workspace', $env:DROVER_WORKSPACE,
+                     '--storage-account', $env:DROVER_STORAGE, '--container', $env:DROVER_CONTAINER, '--keep', $env:DROVER_KEEP)
+            if ($env:DROVER_PREFIX) { $cli += '--prefix', $env:DROVER_PREFIX }
+            Write-Host "drover $cli"
+            drover @cli
+            exit $LASTEXITCODE

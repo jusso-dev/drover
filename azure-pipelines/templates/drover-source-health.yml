@@ -1,0 +1,87 @@
+# Job template: daily log-source health check. Read-only (Microsoft Sentinel Reader + Log Analytics Reader).
+#
+#   jobs:
+#     - template: templates/drover-source-health.yml
+#       parameters:
+#         azureServiceConnection: sc-sentinel-plan
+#         subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+#         resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+#         workspaceName: $(SENTINEL_WORKSPACE_NAME)
+#
+# Runs `drover sources health`: tables whose first data arrived within `newSinceDays` get deep checks (latency, empty
+# columns, raw-only custom logs, rules reading empty columns, Content Hub rules not yet enabled). Fails the job when any
+# `failOn` flag is present. Publishes JUnit results and a markdown summary tab.
+
+parameters:
+  - name: azureServiceConnection
+    type: string
+  - name: subscriptionId
+    type: string
+  - name: resourceGroupName
+    type: string
+  - name: workspaceName
+    type: string
+  - name: newSinceDays
+    type: number
+    default: 7
+  - name: tables
+    displayName: Extra tables to deep-check (comma separated), e.g. a source you onboarded today
+    type: string
+    default: ''
+  - name: failOn
+    type: string
+    default: stale,parse-failure,silent-connector,connector-failing,rule-reads-empty-column
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+  - name: droverVersion
+    type: string
+    default: main
+  - name: droverSourcePath
+    type: string
+    default: ''
+
+jobs:
+  - job: DroverSourceHealth
+    displayName: Log source health
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    steps:
+      - checkout: none
+
+      - template: drover-install.yml
+        parameters:
+          droverVersion: ${{ parameters.droverVersion }}
+          droverSourcePath: ${{ parameters.droverSourcePath }}
+
+      - template: drover-script.yml
+        parameters:
+          displayName: Check log sources
+          azureServiceConnection: ${{ parameters.azureServiceConnection }}
+          env:
+            DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
+            DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
+            DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+            DROVER_NEW_SINCE: ${{ parameters.newSinceDays }}
+            DROVER_TABLES: ${{ parameters.tables }}
+            DROVER_FAIL_ON: ${{ parameters.failOn }}
+          script: |
+            $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover'
+            New-Item -ItemType Directory -Force -Path $reports | Out-Null
+            $summary = Join-Path $reports 'sources.md'
+            $cli = @('sources', 'health', '--subscription', $env:DROVER_SUBSCRIPTION, '--rg', $env:DROVER_RESOURCE_GROUP, '--workspace', $env:DROVER_WORKSPACE,
+                     '--new-since', $env:DROVER_NEW_SINCE, '--fail-on', $env:DROVER_FAIL_ON, '--junit', "$reports/sources.xml", '--summary', $summary)
+            if ($env:DROVER_TABLES) { $cli += '--table', $env:DROVER_TABLES }
+            Write-Host "drover $cli"
+            drover @cli
+            $code = $LASTEXITCODE
+            if (Test-Path $summary) { Write-Host "##vso[task.uploadsummary]$summary" }
+            exit $code
+
+      - task: PublishTestResults@2
+        displayName: Publish source health results
+        condition: succeededOrFailed()
+        inputs:
+          testResultsFormat: JUnit
+          testResultsFiles: $(Build.ArtifactStagingDirectory)/drover/sources.xml
+          testRunTitle: Drover log source health

@@ -79,6 +79,20 @@ public sealed class BundleOrchestrator
         foreach (var p in manifest.AutomationRules) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json")) bundle.AutomationRules.Add(ContentLoaders.LoadAutomationRule(f));
         foreach (var p in manifest.Workbooks) foreach (var f in ResolveFiles(baseDir, p, ".json")) bundle.Workbooks.Add(ContentLoaders.LoadWorkbook(f));
         foreach (var p in manifest.Parsers) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".kql")) bundle.Parsers.Add(ContentLoaders.LoadParser(f));
+        string Rooted(string f) => Path.IsPathRooted(f) ? f : Path.Combine(baseDir, f);
+        var tuningFiles = manifest.Overlays.Concat(overlay?.Overlays ?? []).Select(Rooted).ToList();
+        if (tuningFiles.Count > 0)
+        {
+            bundle.OverlayResults = OverlayService.Apply(bundle.AnalyticRules, OverlayService.LoadFiles(tuningFiles));
+            foreach (var r in bundle.OverlayResults.Where(r => r.Problem is not null)) bundle.LoadWarnings.Add($"Overlay '{r.OverlayKey}' ({r.DisplayName}): {r.Problem}");
+        }
+        foreach (var sl in manifest.SkipLists.Select(Rooted))
+        {
+            if (!File.Exists(sl)) { bundle.LoadWarnings.Add($"Skip list not found: {sl}"); continue; }
+            var skip = Drover.Core.Validation.UpstreamContentChecker.LoadSkipList(sl);
+            foreach (var r in bundle.AnalyticRules.Where(r => skip.Contains(r.ResolveRuleId()) || skip.Contains(r.AlertRuleTemplateName ?? "")).ToList())
+            { bundle.AnalyticRules.Remove(r); bundle.LoadWarnings.Add($"Skipped '{r.DisplayName}' ({r.ResolveRuleId()}): listed in {Path.GetFileName(sl)}."); }
+        }
         if (overlay is not null) ApplyWorkspaceOverlay(bundle, overlay);
         return bundle;
     }
@@ -153,11 +167,11 @@ public sealed class BundleOrchestrator
             if (exRules.TryGetValue(id, out var cur))
             {
                 if (skipExistingEnabled && cur.Enabled) { plan.Items.Add(new("AnalyticRule", id, r.DisplayName, PlanOperation.Skip, "Already enabled in workspace (skipped via --skip-existing-enabled)", r.SourcePath)); continue; }
-                var d = ReconciliationEngine.DiffAnalyticRule(cur, r); plan.Items.Add(new("AnalyticRule", id, r.DisplayName, d.Operation, d.Reason, r.SourcePath));
+                var d = ReconciliationEngine.DiffAnalyticRule(cur, r); plan.Items.Add(new("AnalyticRule", id, r.DisplayName, d.Operation, OverlayNote(r, d.Reason), r.SourcePath));
             }
             else if (skipExistingEnabled && !string.IsNullOrWhiteSpace(r.DisplayName) && enabledNames.Contains(r.DisplayName.Trim()))
                 plan.Items.Add(new("AnalyticRule", id, r.DisplayName, PlanOperation.Skip, "Matching rule name already enabled in workspace (skipped via --skip-existing-enabled)", r.SourcePath));
-            else plan.Items.Add(new("AnalyticRule", id, r.DisplayName, PlanOperation.Create, $"New {r.SourceFormat ?? "Scheduled"} analytic rule", r.SourcePath));
+            else plan.Items.Add(new("AnalyticRule", id, r.DisplayName, PlanOperation.Create, OverlayNote(r, $"New {r.SourceFormat ?? "Scheduled"} analytic rule"), r.SourcePath));
         }
 
         PlanResources(plan, bundle.HuntingQueries, exHunts, "HuntingQuery", h => h.ResolveSearchId(), h => h.DisplayName, h => h.SourcePath, ReconciliationEngine.DiffHuntingQuery, _ => "New hunting query");
@@ -182,6 +196,8 @@ public sealed class BundleOrchestrator
         }
         return (plan, liveRules);
     }
+
+    private static string OverlayNote(AnalyticRuleDefinition r, string reason) => r.Metadata.TryGetValue(OverlayService.MetadataKey, out var k) ? $"{reason} [overlay: {k}]" : reason;
 
     private static async Task<(List<HuntingQueryDefinition> Hunts, List<KqlParserDefinition> Parsers)> FetchSavedSearchesSeparateAsync(ISentinelClient c, CancellationToken ct) { var h = c.ListHuntingQueriesAsync(ct); var p = c.ListParsersAsync(ct); await Task.WhenAll(h, p); return (h.Result, p.Result); }
 
@@ -361,6 +377,7 @@ public sealed class BundleOrchestrator
         await ExportItemsAsync(Path.Combine(outputDirectory, "analytic-rules"), rules, r => $"{SanitizeFileName(r.DisplayName)}-{r.ResolveRuleId()[..8]}.yaml", r => DroverInternal.YamlCamelSerializer.Serialize(r), ct);
 
         List<HuntingQueryDefinition> hunts = []; List<KqlParserDefinition> parsers = []; List<AutomationRuleDefinition> autos = []; List<WorkbookDefinition> wbs = []; List<ContentHubPackageInfo> installed = [];
+        var watchlistSources = new List<WatchlistSourceConfig>();
         if (!options.AnalyticRulesOnly)
         {
             var ssT = client is SentinelRestClient rc ? rc.ListSavedSearchesSplitAsync(ct) : FetchSavedSearchesSeparateAsync(client, ct);
@@ -370,6 +387,17 @@ public sealed class BundleOrchestrator
             await ExportItemsAsync(Path.Combine(outputDirectory, "hunting-queries"), hunts, h => $"{SanitizeFileName(h.DisplayName)}-{DeterministicGuid.FromString(h.ResolveSearchId()).ToString("N")[..8]}.yaml", h => DroverInternal.YamlCamelSerializer.Serialize(h), ct);
             await ExportItemsAsync(Path.Combine(outputDirectory, "parsers"), parsers, p => $"{SanitizeFileName(p.FunctionAlias)}-{DeterministicGuid.FromString(p.ResolveSearchId()).ToString("N")[..8]}.yaml", p => DroverInternal.YamlCamelSerializer.Serialize(p), ct);
             await ExportItemsAsync(Path.Combine(outputDirectory, "automation-rules"), autos, a => $"{SanitizeFileName(a.DisplayName)}-{a.ResolveRuleId()[..8]}.yaml", a => DroverInternal.YamlCamelSerializer.Serialize(a), ct);
+            var wlDir = Path.Combine(outputDirectory, "watchlists");
+            foreach (var wl in await client.ListWatchlistsAsync(ct))
+            {
+                var items = await client.ListWatchlistItemsAsync(wl.Alias, ct);
+                if (items.Count == 0) continue; // an empty CSV cannot be re-imported; the watchlist is still captured by 'drover backup'
+                var def = new WatchlistDefinition { Alias = wl.Alias, ItemsSearchKey = wl.ItemsSearchKey, Items = items.Select(i => new Dictionary<string, object?>(i.Where(kv => !kv.Key.StartsWith('_')), StringComparer.OrdinalIgnoreCase)).ToList() };
+                Directory.CreateDirectory(wlDir);
+                var file = $"{SanitizeFileName(wl.Alias)}.csv";
+                await File.WriteAllTextAsync(Path.Combine(wlDir, file), SentinelPayloadBuilder.SerializeWatchlistToCsv(def), ct);
+                watchlistSources.Add(new() { Path = $"./watchlists/{file}", Alias = wl.Alias, DisplayName = wl.DisplayName, Description = string.IsNullOrWhiteSpace(wl.Description) ? null : wl.Description, ItemsSearchKey = wl.ItemsSearchKey, Provider = string.IsNullOrWhiteSpace(wl.Provider) ? null : wl.Provider, Labels = wl.Labels });
+            }
             await ExportItemsAsync(Path.Combine(outputDirectory, "workbooks"), wbs, wb => $"{SanitizeFileName(wb.DisplayName)}-{wb.ResolveWorkbookId()[..8]}.json", wb => { var env = SentinelPayloadBuilder.BuildWorkbookPayload(wb, client.Target); env["name"] = wb.ResolveWorkbookId(); return env.ToJsonString(DroverInternal.JsonIndented); }, ct);
         }
 
@@ -381,7 +409,8 @@ public sealed class BundleOrchestrator
             Workspace = new() { SubscriptionId = client.Target.SubscriptionId, ResourceGroupName = client.Target.ResourceGroupName, WorkspaceName = client.Target.WorkspaceName, Location = client.Target.Location },
             ContentHub = installed.Select(p => new ContentHubSolutionSpec { ContentId = p.ContentId, DisplayName = p.DisplayName, Version = p.Version }).ToList(),
             AnalyticRules = rules.Count > 0 ? ["./analytic-rules"] : [], HuntingQueries = hunts.Count > 0 ? ["./hunting-queries"] : [],
-            Parsers = parsers.Count > 0 ? ["./parsers"] : [], AutomationRules = autos.Count > 0 ? ["./automation-rules"] : [], Workbooks = wbs.Count > 0 ? ["./workbooks"] : []
+            Parsers = parsers.Count > 0 ? ["./parsers"] : [], AutomationRules = autos.Count > 0 ? ["./automation-rules"] : [], Workbooks = wbs.Count > 0 ? ["./workbooks"] : [],
+            Watchlists = watchlistSources
         }), ct);
         return manifestPath;
     }

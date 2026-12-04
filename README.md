@@ -10,6 +10,7 @@
   <a href="https://jusso-dev.github.io/drover/getting-started.html"><strong>Getting Started (5 min)</strong></a> ·
   <a href="https://jusso-dev.github.io/drover/powershell.html"><strong>PowerShell Guide</strong></a> ·
   <a href="https://jusso-dev.github.io/drover/analytic-rules.html"><strong>Rules &amp; Converters</strong></a> ·
+  <a href="https://jusso-dev.github.io/drover/operations.html"><strong>Operations &amp; Health</strong></a> ·
   <a href="https://jusso-dev.github.io/drover/azure-devops.html"><strong>Azure DevOps &amp; RBAC</strong></a> ·
   <a href="https://jusso-dev.github.io/drover/reference.html"><strong>Cmdlets &amp; CLI Reference</strong></a> ·
   <a href="https://jusso-dev.github.io/drover/sample-plan-report.html"><strong>Sample Report</strong></a>
@@ -27,8 +28,34 @@ Move entire detection packs (like `Azure/Azure-Sentinel` or `ThreatDefence/agent
 
 ## Features
 
-| Capability | What Drover Does |
+**Deploy content as code**
+
+| Capability | What Drover does |
 |---|---|
+| **Analytic rules (all kinds and formats)** | Bulk upsert Scheduled, NRT, Microsoft incident-creation and Fusion rules from native YAML, ARM templates (parameters and variables resolved), portal exports and Content Hub `mainTemplate.json`. Keeps portal-only fields with read-merge-write, supports recursive globs, and can pull enabled rules (`--enabled-only`) or leave rules that are already enabled alone (`--skip-existing-enabled`). |
+| **Everything else Sentinel holds** | Hunting queries (YAML, JSON, ARM, `.kql`), watchlists with key-based row sync, automation rules, workbooks, KQL/ASIM parsers, and Content Hub solution installs. |
+| **Sigma and YARA** | Built-in compilers to KQL (Sentinel, Defender XDR and ASIM profiles) that fail closed on anything they can't translate. YARA hashes can feed threat intel. |
+| **Threat intelligence** | STIX 2.1, TAXII 2.1, MISP, CSV and plain-text IOC feeds, with defanged-indicator handling, feed-diff revocation and resumable uploads. |
+| **Validation** | Every query is compiled with `Microsoft.Azure.Kusto.Language` against your workspace schema, plus entity-mapping, RE2 regex and MITRE checks. `--test-query` runs them live. |
+| **Plan and apply** | Terraform-style `plan` / `apply` with signed plan files, opt-in `--prune`, blast-radius limits (`--max-changes`), RBAC preflight, and multi-workspace roll-out with a canary. |
+| **Reports and pipelines** | Accessible HTML reports, JUnit output, Azure DevOps templates and the `DroverSentinel@1` task with workload identity federation. No step fetches or prints an access token. |
+
+**Operate and keep it healthy** ([guide](https://jusso-dev.github.io/drover/operations.html))
+
+| Capability | What Drover does |
+|---|---|
+| **Drift checks** | `drover drift` finds portal edits, deletions, changed watchlist rows and content nobody put in Git. It names who made each change, can write portal edits back into the YAML for a PR, and exits `5` on drift. |
+| **Backup, restore, migrate** | Lossless zip backups of every content type (including watchlist rows, workbooks, settings and data connectors) to a file or Azure Storage with Entra ID auth and retention. Restore checks integrity and never deletes; `migrate` copies a workspace to another one. |
+| **Log source health** | `drover sources health` deep-checks newly added sources: late data, future timestamps, empty columns, custom logs that never parsed, rules reading empty columns, connectors that report healthy while their table is empty, and Content Hub rules that would cover the source. |
+| **Rule health** | Failing, auto-disabled, never-fired, noisy and mostly-false-positive rules, plus rules whose tables, parsers or watchlists are missing. |
+| **Vendor rule checks** | `drover lint --upstream` checks Content Hub or `Azure/Azure-Sentinel` rules against your workspace before they ship (wrong-case columns, GCC joins, tables you don't ingest) and writes a skip list. |
+| **Tuning that survives upgrades** | Overlay files add watchlist allowlists and filters after the vendor query on every deploy and upgrade. A built-in catalogue has opt-in fixes for documented false positives, each linked to its upstream issue. |
+| **Safe template upgrades** | `drover templates upgrade` keeps your settings, re-applies overlays, checks the new version first and honours a `solutions.lock` pin file. Anything it holds back exits `2`. |
+| **Defender portal readiness** | `drover lint --defender-portal` and `drover doctor unified` flag what changes on the move: rules that get switched off, alert-only rules, automation conditions that stop matching, and playbooks with renamed triggers or missing permissions. |
+| **Tables and retired connectors** | `drover tables usage` lists everything that reads a table before you change its plan. `drover migrate-tables` finds content on retired tables and playbooks still using the HTTP Data Collector API, and writes proposed rewrites. |
+| **Before you enable** | `drover backtest` estimates alerts per day; `rules enable --from-solution --profile baseline` enables a solution's rules that have data and stay quiet. Also: bulk edits (`rules set`), MITRE coverage, `adopt` portal rules into Git, `promote` dev to prod. |
+
+---|---|
 | **Analytic Rules (All Kinds & Formats)** | Bulk upsert **Scheduled**, **NRT** (auto-routed to `2024-10-01-preview`), **MicrosoftSecurityIncidentCreation** (`productFilter`, `severitiesFilter`, `displayNamesFilter`), and **Fusion** rules from native YAML, ARM JSON templates (resolving `[parameters(...)]` / `[variables(...).prop]`), Azure Portal ARM exports, and Content Hub Solution `mainTemplate.json` (`contentTemplates`). Omits orphan `templateVersion` so saved rules stay portal-editable, preserves ETag & portal fields via `GET -> merge -> PUT`, supports recursive globs (`frameworks/*/sentinel/analytics/*.yaml`), and can **pull enabled rules** (`--enabled-only`) or **skip existing enabled rules** (`--skip-existing-enabled`) during rollouts. |
 | **Content Hub Solutions** | Browse, search, and bulk-install Sentinel Content Hub solutions via full ARM `packagedContent` deployment (`Microsoft.Resources/deployments` with LRO polling) and detect `templateVersion` drift in `Get-DroverPlan`. |
 | **Sigma → Sentinel Compiler** | Built-in C# Sigma YAML parser & KQL transpiler (`SentinelNative`, `DefenderXDR`, `ASIM` profiles + custom YAML overrides) with boolean/quantifier conditions (`1 of selection*`, `not filter*`, `\| count(...)`), 3-offset `base64offset`, `windash`, `timeframe -> queryPeriod`, IPv4/IPv6 `cidr`, and fail-closed diagnostics. |
@@ -39,6 +66,21 @@ Move entire detection packs (like `Azure/Azure-Sentinel` or `ThreatDefence/agent
 | **Semantic KQL Validator & `--test-query`** | Powered by **`Microsoft.Azure.Kusto.Language`** (`KustoCode.ParseAndAnalyze`) with offline workspace table schema caching (`drover schema export`), `entityMappings` output column checks, RE2 regex validation, offline MITRE ATT&CK matrix validation, and live Log Analytics Query API dry-run (`--test-query`). |
 | **Desired-State Engine & Multi-Workspace MSSP** | Terraform-style `Get-DroverPlan` / `drover plan` (`+ create`, `~ update`, `! replace`, `- delete`, `^ upload`, `= unchanged`), signed plan artifacts (`--plan-out` / `--plan-in`), opt-in `--prune`, Polly v8 retry/LRO/rate-limit transport, Runspace-scoped PowerShell sessions, and multi-workspace fan-out (`--targets-file`, `--canary`, `--max-changes`, `--check-rbac`). |
 | **Standalone HTML Reports** | Print-ready, Hallmark-styled, WCAG 2.1 AA light/dark standalone HTML reports (`Export-DroverHtmlReport` / `--html <path>`) with `--redact-ti` TLP redaction. |
+| **Drift Detection** | `drover drift` compares the repo with the live workspace and exits `5` on drift: rules edited or deleted in the portal, watchlist rows that changed, Content Hub template updates, and (with `--unmanaged`) content nobody put in git. `--attribute` names who made each change (AzureActivity); `--absorb` writes portal edits back into the rule YAML so they can be reviewed as a PR. Ships as a scheduled pipeline (`drover-drift.yml`, GitHub Actions example). |
+| **Backup, Restore & Migration** | `drover backup create` writes a lossless zip (raw ARM JSON for rules, automation rules, hunting queries, parsers, watchlists **with items**, workbooks, settings, metadata, data connectors, Content Hub packages) with a SHA-256 manifest, to a file or **Azure Blob Storage using Entra ID** (no keys or SAS) with `--keep N` retention. `drover restore` is non-destructive by default (`--overwrite` to replace), verifies integrity first, and `drover migrate` copies a workspace to another workspace/subscription, rewriting workspace ids, optionally disabling rules, and flagging playbooks the target cannot reach. |
+| **Rule Health** | `drover rules health` joins SentinelHealth, SecurityAlert, SecurityIncident and data-dependency checks per rule: `auto-disabled`, `failing`, `never-fired`, `noisy`, `high-false-positive`, `no-data` (every table it reads is empty), `missing-table`, `missing-dependency` (parser/watchlist not deployed). CSV / JSON output. |
+| **Bulk Rule Edits** | `drover rules set --where-source contenthub --where-tactic Persistence --severity High --append-query "\| where ..."` patches only the requested fields on the live resource (read-modify-write with ETag), idempotently, with `--dry-run`. |
+| **Content Hub Template Upgrades** | `drover templates outdated` / `upgrade` take the new vendor query, MITRE mapping and entity mappings while keeping your name, enabled state, severity, schedule, threshold, suppression and incident settings. An overlay file (`queryAppend`, severity, …) re-applies tuning on every upgrade; rules with hand-edited queries are held for review instead of being overwritten. |
+| **MITRE Coverage** | `drover coverage` reports tactic/technique coverage for a bundle or a live workspace and writes an ATT&CK Navigator layer. |
+| **Defender Portal Readiness** | `drover lint --defender-portal` flags what changes when the workspace moves to the Defender portal: Fusion and Microsoft incident-creation rules, alert-only rules (invisible there), automation conditions on incident provider / description / title. |
+| **Log Source Health** | `drover sources health` finds newly added log sources (first data within `--new-since` days) and deep-checks them: ingestion latency, future timestamps, columns that are always empty, raw-only custom logs that failed to parse, enabled rules that read empty columns, Content Hub rules that would cover the source but are not enabled, and connectors SentinelHealth calls healthy while their table is empty. Every table also gets staleness, gap and volume-drop/spike checks against its own baseline (Usage table). Scheduled template: `drover-source-health.yml`. |
+| **Upstream Content QA Gate** | `drover lint --upstream contenthub:*` (or an `Azure/Azure-Sentinel` checkout) compiles vendor rules against your workspace schema before they deploy: unknown or wrong-case columns (`AccountUPN` vs `AccountUpn`, with a "did you mean"), Sentinel + Defender XDR joins that fail in GCC, and tables you do not ingest. `--skip-list` writes failing rule ids that a manifest's `skipLists:` honours. |
+| **Tuning Overlays & False-Positive Catalogue** | `overlays:` in `drover.yaml` keep vendor rules pristine and re-apply your tuning on every deploy and template upgrade: watchlist allowlists, appended filters, severity/schedule, or a full replacement that only applies while the vendor query still matches its SHA-256 fingerprint. Plans show `[overlay: …]`. `drover tuning catalog` ships opt-in fixes for documented false positives (each linked to its Azure-Sentinel issue and checked upstream version). |
+| **Template Upgrade Gate & `solutions.lock`** | `drover templates upgrade` compiles each new template version (with your overlays) against the workspace first and holds versions that would break (the `AccountUPN` regression class). `drover templates lock` pins deployed versions; upgrades beyond a pin are held. |
+| **Defender Portal Doctor & Install Preflight** | `drover doctor unified` checks playbook wiring the portal hides: localised trigger names that keep playbooks out of the automation-rule picker, disabled Logic Apps, missing Microsoft Sentinel Automation Contributor on playbook resource groups, and deprecated playbooks attached directly to analytics rules. `drover doctor install <solution>` explains Content Hub install failures before they happen. |
+| **Table Dependency Map & Migrations** | `drover tables usage` shows which rules, hunts, parsers (resolved through calls) and workbooks read each table, with plan and MB/day, before you change tiers or DCRs. `drover migrate-tables` finds content on retired tables (legacy `ThreatIntelligenceIndicator`, Salesforce/Qualys CCF moves, every Data-Collector-API `_CL` table) and Logic Apps still posting to the Data Collector API, and writes compiled rewrites for review. |
+| **Backtest & Baseline Enable** | `drover backtest` replays rules over their own schedule to estimate alerts/day before enabling. `drover rules enable --from-solution <id> --profile baseline` enables a solution's High/Medium rules that have data and pass the backtest (instead of 60 portal clicks). |
+| **Adopt & Promote** | `drover adopt` pulls portal-created rules into the repo; `drover promote` copies rules dev -> prod with per-workspace overlays and a compile check against the target. ASIM lint (`drover lint --asim`) generates the exact `Im_<Schema>Custom` line from the stub signature and flags stubs that drop `disabled`/`pack`. |
 | **Native Azure DevOps Integration** | Cross-platform **`Node20_1`** `DroverSentinel@1` task supporting **Workload Identity Federation (OIDC)** and **Service Principal** connections, direct `import-rules` with `skipExistingEnabled`, isolated PR plan comments (`drover pr-comment`), `##vso` logging, and JUnit XML. See [docs/azure-devops-setup.md](docs/azure-devops-setup.md). |
 
 ---
@@ -174,7 +216,45 @@ drover ti add 198.51.100.7 "evil[.]example[.]com" --confidence 90 --valid-days 3
 drover ti revoke 198.51.100.7 --reason "false positive"
 ```
 
-Exit codes: `0` ok, `1` failure, `2` validation failed, `3` RBAC preflight failed, `4` rule selector not found/ambiguous.
+### Operations and health
+
+Full walkthrough with every flag: [Operations & Health guide](https://jusso-dev.github.io/drover/operations.html).
+
+```bash
+# Drift and backup
+drover drift drover.yaml --unmanaged --attribute        # exit 5 when the workspace drifted from Git
+drover backup create --storage-account stsentinelbackups --container sentinel-backups --keep 30
+drover restore ./backup.zip --dry-run                   # never deletes; --overwrite replaces existing items
+drover migrate --to-workspace law-sentinel-dr --to-rg rg-secops-dr --disable-rules --dry-run
+
+# Health
+drover sources health --table Acme_CL                   # check a log source you connected today
+drover rules health --days 30                           # failing, silent and noisy rules
+
+# Vendor content and upgrades
+drover lint --upstream contenthub:* --skip-list upstream-skip.txt
+drover templates upgrade --overlays overlays/prod.yaml --lock solutions.lock --dry-run
+drover backtest contenthub:<solution-id> --days 7
+
+# Defender portal and tables
+drover doctor unified
+drover tables usage --table SigninLogs
+drover migrate-tables --playbook-rg rg-playbooks --out ./rewrites
+```
+
+Tuning lives in an overlay file referenced from `drover.yaml` (`overlays: [./overlays/prod.yaml]`):
+
+```yaml
+rules:
+  3af9285d-bb98-4a35-ad29-5ea39ba0c628:          # template id, rule id, or display name
+    severity: Medium
+    excludeWatchlists:
+      - { alias: ServiceAccounts, column: UserPrincipalName }
+    queryAppend: "| where IPAddress !startswith '10.'"
+    reason: TICKET-1234
+```
+
+Exit codes: `0` ok, `1` failure, `2` validation/lint/health check failed, `3` RBAC preflight failed, `4` rule selector not found/ambiguous, `5` drift found.
 
 ---
 
@@ -197,6 +277,11 @@ approval. The jobs come from [`azure-pipelines/templates/`](azure-pipelines/temp
 
 No step fetches or prints an access token: `AzureCLI@2` signs in with the service connection and `drover` uses that login.
 
+Scheduled operations: [`azure-pipelines/examples/sentinel-operations.yml`](azure-pipelines/examples/sentinel-operations.yml) runs a nightly
+backup to Azure Storage (`drover-backup.yml`), a drift check (`drover-drift.yml`, JUnit + run summary, fails on drift) and a
+log source health check (`drover-source-health.yml`, fails on stale/silent/unparsed sources). A GitHub Actions
+equivalent using OIDC is in [`examples/github-actions/sentinel-operations.yml`](examples/github-actions/sentinel-operations.yml).
+
 ### Azure RBAC Permissions Required
 
 | Operation / Content Type | Built-in Azure RBAC Role | Exact ARM Actions | Recommended Scope |
@@ -206,6 +291,8 @@ No step fetches or prints an access token: `AzureCLI@2` signs in with the servic
 | **Hunting Queries, KQL Parsers, `--test-query`, Schema Export** | **Log Analytics Contributor** | `Microsoft.OperationalInsights/workspaces/savedSearches/*`, `workspaces/query/read` | Log Analytics Workspace |
 | **Workbooks** | **Workbook Contributor** | `Microsoft.Insights/workbooks/*` | Resource Group |
 | **Automation Rules + Playbooks** | **Microsoft Sentinel Automation Contributor** | `Microsoft.SecurityInsights/automationRules/*` | Resource Group |
+| **Backups to Azure Storage** | **Storage Blob Data Contributor** (backup, prune) / **Storage Blob Data Reader** (restore) | `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/*` | Backup container |
+| **Rule health / drift attribution** | **Log Analytics Reader** | `Microsoft.OperationalInsights/workspaces/query/read` (SentinelHealth, SecurityAlert, SecurityIncident, AzureActivity) | Log Analytics Workspace |
 | **Azure Repos PR Plan Comments** | `<Project> Build Service` → **Contribute to pull requests: Allow** | Azure DevOps Git PR Thread API (leave `Contribute` / `Force push` **Denied**) | Repository |
 
 > **Important:** `Microsoft Sentinel Responder` is **not** sufficient to deploy or edit analytic rules — it only covers incidents. For strict least-privilege DevOps pipelines, use **two WIF OIDC service connections** (`Microsoft Sentinel Reader` for PR drift plans and `Microsoft Sentinel Contributor` or the custom analytic-rules-only role gated behind an Azure DevOps Environment approval) and enable `--check-rbac`. Full role JSON, CLI commands, and pipeline YAML recipes are in [docs/azure-devops-setup.md](docs/azure-devops-setup.md).

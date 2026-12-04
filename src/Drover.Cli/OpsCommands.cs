@@ -1,0 +1,499 @@
+using System.Text.Json;
+using Drover.Core.Client;
+using Drover.Core.Loaders;
+using Drover.Core.Models;
+using Drover.Core.Reporting;
+using Drover.Core.Services;
+using Drover.Core.Validation;
+
+namespace Drover.Cli;
+
+/// <summary>Operational commands: backup / restore / migrate, drift, rule health, bulk set, template upgrade, coverage, Defender-portal lint.</summary>
+public static partial class Program
+{
+    internal const string DroverVersion = "0.3.0";
+    internal const int ExitDrift = 5;
+
+    // ---------------- backup ----------------
+    private const string BackupUsage = """
+        Usage:
+          drover backup create  (--out <file.zip> | --storage-account <name> --container <name> [--prefix <path>]) [--keep <N>] [--json]
+          drover backup list    --storage-account <name> --container <name> [--prefix <path>] [--json]
+          drover backup verify  <file.zip | https://<acct>.blob.core.windows.net/<container>/<blob>.zip>
+          (workspace: --subscription --rg --workspace or SENTINEL_* env vars; storage auth: Entra ID via the same login, role Storage Blob Data Contributor)
+        """;
+
+    private static async Task<int> RunBackupAsync(string[] args, CancellationToken ct)
+    {
+        if (args.Length == 0) return Err(BackupUsage);
+        var sub = args[0].ToLowerInvariant();
+        var positional = args.Length > 1 && !args[1].StartsWith("--") ? args[1] : null;
+        var opts = ParseOptions(args[(positional is null ? 1 : 2)..], ["json", "dry-run"], [.. WsOpts, "out", "storage-account", "container", "prefix", "keep", "blob-endpoint"]);
+        var json = opts.ContainsKey("json");
+        switch (sub)
+        {
+            case "create":
+            {
+                var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars).");
+                var store = CreateBlobStore(opts, target, out var storeErr);
+                if (storeErr is not null) return Err(storeErr);
+                if (store is null && !opts.ContainsKey("out")) return Err($"Provide --out <file.zip> or --storage-account/--container.\n{BackupUsage}");
+                using var client = CreateClient(target, opts);
+                if (!json) Console.WriteLine($"Backing up workspace '{target.WorkspaceName}'...");
+                var (zip, manifest) = await BackupService.CreateAsync(client, DroverVersion, json ? null : Console.WriteLine, ct);
+                var written = new List<string>(); List<string> pruned = [];
+                if (opts.TryGetValue("out", out var outPath)) { WriteBytes(outPath, zip); written.Add(Path.GetFullPath(outPath)); }
+                if (store is not null)
+                {
+                    var name = BackupService.BlobName(target, opts.GetValueOrDefault("prefix"), manifest.CreatedAt);
+                    await store.UploadAsync(name, zip, "application/zip", ct); written.Add(store.Describe(name));
+                    if (opts.TryGetValue("keep", out var keepRaw))
+                    {
+                        if (!int.TryParse(keepRaw, out var keep) || keep < 1) return Err("--keep must be a positive integer.");
+                        pruned = await BackupService.PruneAsync(store, BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")), keep, false, ct);
+                    }
+                    (store as IDisposable)?.Dispose();
+                }
+                if (json) PrintJson(new { workspace = target.WorkspaceName, sizeBytes = zip.Length, sha256 = BackupService.Sha256(zip), counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
+                else
+                {
+                    foreach (var w in manifest.Warnings) Console.Error.WriteLine($"  warning: {w}");
+                    foreach (var w in written) Console.WriteLine($"Wrote backup ({zip.Length:N0} bytes, {manifest.Files.Count} files) -> {w}");
+                    foreach (var p in pruned) Console.WriteLine($"  pruned old backup {p}");
+                }
+                return 0;
+            }
+            case "list":
+            {
+                var target = BuildTarget(null, opts);
+                var store = CreateBlobStore(opts, target, out var storeErr);
+                if (storeErr is not null) return Err(storeErr);
+                if (store is null) return Err("'drover backup list' needs --storage-account and --container.");
+                var prefix = target.IsConfigured ? BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")) : (opts.GetValueOrDefault("prefix") ?? "");
+                var items = (await store.ListAsync(prefix, ct)).Where(b => b.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)).OrderByDescending(b => b.Name, StringComparer.Ordinal).ToList();
+                (store as IDisposable)?.Dispose();
+                if (json) { PrintJson(items.Select(i => new { name = i.Name, sizeBytes = i.Size, lastModified = i.LastModified })); return 0; }
+                foreach (var i in items) Console.WriteLine($"  {i.LastModified:yyyy-MM-dd HH:mm}  {i.Size,12:N0}  {i.Name}");
+                Console.WriteLine($"{items.Count} backup(s) under '{prefix}'.");
+                return 0;
+            }
+            case "verify":
+            {
+                if (positional is null) return Err("'drover backup verify' needs a file path or blob URL.");
+                var (zip, err) = await ReadBackupAsync(positional, opts, ct);
+                if (err is not null) return Err(err);
+                try
+                {
+                    var (m, _) = BackupService.Open(zip!);
+                    if (json) PrintJson(new { valid = true, m.WorkspaceName, m.CreatedAt, m.DroverVersion, m.Counts, files = m.Files.Count, m.Warnings });
+                    else { Console.WriteLine($"VALID backup of '{m.WorkspaceName}' taken {m.CreatedAt:u} by drover {m.DroverVersion}: {m.Files.Count} files, all SHA-256 hashes match."); foreach (var (k, v) in m.Counts) Console.WriteLine($"  {k,-16} {v}"); }
+                    return 0;
+                }
+                catch (InvalidDataException ex) { if (json) PrintJson(new { valid = false, error = ex.Message }); return Err($"INVALID: {ex.Message}", 2); }
+            }
+            default: return Err($"Unknown backup subcommand '{sub}'.\n{BackupUsage}");
+        }
+    }
+
+    // ---------------- restore / migrate ----------------
+    private const string RestoreUsage = """
+        Usage:
+          drover restore <file.zip | blob-url> [--kinds alertRules,automationRules,...] [--overwrite] [--disable-rules] [--rewrite old=new]... [--dry-run] [--json]
+          drover migrate --to-subscription <id> --to-rg <rg> --to-workspace <ws> [--kinds ...] [--overwrite] [--disable-rules] [--rewrite old=new] [--dry-run] [--json]
+                         (source workspace: --subscription --rg --workspace / SENTINEL_* env vars; migrate takes a backup of the source first)
+          Kinds: contentPackages, savedSearches, watchlists, alertRules, automationRules, workbooks (default: all six).
+          Existing resources are skipped unless --overwrite. Nothing is deleted.
+        """;
+
+    private static async Task<int> RunRestoreAsync(string[] args, CancellationToken ct)
+    {
+        if (args.Length == 0 || args[0].StartsWith("--")) return Err(RestoreUsage);
+        var opts = ParseOptionsMulti(args[1..], ["json", "dry-run", "overwrite", "disable-rules"], [.. WsOpts, "kinds", "rewrite", "storage-account", "blob-endpoint"], out var rewrites);
+        var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide the TARGET workspace with --subscription, --rg, and --workspace (or SENTINEL_* env vars).");
+        var (zip, err) = await ReadBackupAsync(args[0], opts, ct);
+        if (err is not null) return Err(err);
+        using var client = CreateClient(target, opts);
+        return await RestoreCoreAsync(client, zip!, opts, rewrites, ct);
+    }
+
+    private static async Task<int> RunMigrateAsync(string[] args, CancellationToken ct)
+    {
+        var opts = ParseOptionsMulti(args, ["json", "dry-run", "overwrite", "disable-rules"], [.. WsOpts, "kinds", "rewrite", "to-subscription", "to-rg", "to-workspace", "to-location", "out"], out var rewrites);
+        var source = BuildTarget(null, opts); if (!source.IsConfigured) return Err($"Provide the SOURCE workspace.\n{RestoreUsage}");
+        var dest = new SentinelWorkspaceTarget { SubscriptionId = opts.GetValueOrDefault("to-subscription") ?? source.SubscriptionId, ResourceGroupName = opts.GetValueOrDefault("to-rg") ?? source.ResourceGroupName, WorkspaceName = opts.GetValueOrDefault("to-workspace") ?? "", Location = opts.GetValueOrDefault("to-location") };
+        if (!dest.IsConfigured) return Err($"Provide --to-workspace (and --to-subscription / --to-rg when they differ).\n{RestoreUsage}");
+        if (string.Equals(ReconciliationEngine.BuildWorkspaceKey(source), ReconciliationEngine.BuildWorkspaceKey(dest), StringComparison.Ordinal)) return Err("Source and target workspace are the same.");
+        using var src = CreateClient(source, opts);
+        var (zip, _) = await BackupService.CreateAsync(src, DroverVersion, null, ct);
+        var snapshot = opts.GetValueOrDefault("out") ?? Path.Combine("drover-backups", $"migrate-{source.WorkspaceName}-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.zip");
+        WriteBytes(snapshot, zip);
+        if (!opts.ContainsKey("json")) Console.WriteLine($"Source snapshot -> {Path.GetFullPath(snapshot)}");
+        using var dst = CreateClient(dest, opts);
+        return await RestoreCoreAsync(dst, zip, opts, rewrites, ct);
+    }
+
+    internal static async Task<int> RestoreCoreAsync(ISentinelClient client, byte[] zip, Dictionary<string, string> opts, List<string> rewrites, CancellationToken ct)
+    {
+        var ro = new RestoreOptions { DryRun = opts.ContainsKey("dry-run"), Overwrite = opts.ContainsKey("overwrite"), DisableRules = opts.ContainsKey("disable-rules") };
+        if (opts.TryGetValue("kinds", out var kinds))
+        {
+            ro.Kinds = kinds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var bad = ro.Kinds.Where(k => !RawResourceKinds.All.Contains(k, StringComparer.OrdinalIgnoreCase)).ToList();
+            if (bad.Count > 0) return Err($"Unknown --kinds value(s): {string.Join(", ", bad)}. Valid: {string.Join(", ", RawResourceKinds.All)}.");
+        }
+        foreach (var rw in rewrites)
+        {
+            var eq = rw.IndexOf('='); if (eq <= 0) return Err($"--rewrite expects old=new, got '{rw}'.");
+            ro.Rewrites.Add(new(rw[..eq], rw[(eq + 1)..]));
+        }
+        List<ItemDeploymentResult> results;
+        try { results = await BackupService.RestoreAsync(zip, client, ro, opts.ContainsKey("json") ? null : Console.WriteLine, ct); }
+        catch (InvalidDataException ex) { return Err($"Backup rejected: {ex.Message}", 2); }
+        PrintResults(results, opts.ContainsKey("json"), ro.DryRun);
+        return results.All(r => r.Succeeded) ? 0 : 1;
+    }
+
+    private static async Task<(byte[]? Zip, string? Error)> ReadBackupAsync(string source, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        if (source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            var (container, blob) = AzureBlobStore.ParseBlobUrl(source);
+            using var store = new AzureBlobStore(container, CreateTokenProvider(opts, null, forStorage: true));
+            return (await store.DownloadAsync(blob, ct), null);
+        }
+        return File.Exists(source) ? (await File.ReadAllBytesAsync(source, ct), null) : (null, $"Backup file not found: {source}");
+    }
+
+    private static IBlobStore? CreateBlobStore(Dictionary<string, string> opts, SentinelWorkspaceTarget target, out string? error)
+    {
+        error = null;
+        var account = opts.GetValueOrDefault("blob-endpoint") ?? opts.GetValueOrDefault("storage-account") ?? Environment.GetEnvironmentVariable("DROVER_BACKUP_STORAGE_ACCOUNT");
+        var container = opts.GetValueOrDefault("container") ?? Environment.GetEnvironmentVariable("DROVER_BACKUP_CONTAINER");
+        if (string.IsNullOrWhiteSpace(account) && string.IsNullOrWhiteSpace(container)) return null;
+        if (string.IsNullOrWhiteSpace(account) || string.IsNullOrWhiteSpace(container)) { error = "--storage-account and --container must be given together."; return null; }
+        try { return new AzureBlobStore(AzureBlobStore.BuildContainerUri(account, container, target.ManagementEndpoint), CreateTokenProvider(opts, target, forStorage: true)); }
+        catch (ArgumentException ex) { error = ex.Message; return null; }
+    }
+
+    // ---------------- drift ----------------
+    private static async Task<int> RunDriftAsync(string[] args, CancellationToken ct)
+    {
+        if (args.Length == 0 || args[0].StartsWith("--")) return Err("Usage: drover drift <drover.yaml> [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--json] [--junit <file>] [--summary <file.md>] [--ado]\n  Exit 0 = no drift, 5 = drift found, 1 = error.");
+        var opts = ParseOptions(args[1..], ["json", "unmanaged", "absorb", "attribute", "fail-on-unmanaged", "ado"], [.. WsOpts, "junit", "summary"]);
+        var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(args[0]);
+        var bundle = orch.LoadBundle(manifest, Path.GetDirectoryName(Path.GetFullPath(args[0])) ?? Directory.GetCurrentDirectory());
+        var target = BuildTarget(manifest.Workspace, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or workspace in drover.yaml).");
+        using var client = CreateClient(target, opts);
+        return await DriftCoreAsync(client, bundle, opts, ct);
+    }
+
+    internal static async Task<int> DriftCoreAsync(ISentinelClient client, DroverBundle bundle, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        var report = await DriftService.DetectAsync(bundle, client, new() { IncludeUnmanaged = opts.ContainsKey("unmanaged") || opts.ContainsKey("fail-on-unmanaged"), Absorb = opts.ContainsKey("absorb"), Attribute = opts.ContainsKey("attribute") }, ct);
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, DriftService.BuildJUnitXml(report), "JUnit drift report");
+        if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, DriftService.RenderMarkdown(report), "drift summary");
+        if (opts.ContainsKey("json")) PrintJson(new { workspace = report.WorkspaceName, drift = report.DriftCount, unmanaged = report.UnmanagedCount, inSync = report.InSyncCount, items = report.Items, warnings = report.Warnings });
+        else
+        {
+            foreach (var i in report.Items.OrderBy(i => i.Kind))
+                Console.WriteLine($"  {i.Kind switch { DriftKind.Modified => "~", DriftKind.Missing => "-", DriftKind.Replaced => "!", DriftKind.Unmanaged => "?", _ => "^" }} [{i.ResourceType,-18}] {i.DisplayName} -- {i.Detail}{(i.AbsorbedTo is null ? "" : $" [absorbed -> {i.AbsorbedTo}]")}");
+            foreach (var w in report.Warnings) Console.Error.WriteLine($"  warning: {w}");
+            Console.WriteLine($"Drift: {report.DriftCount} drifted, {report.UnmanagedCount} unmanaged, {report.InSyncCount} in sync ({report.WorkspaceName}).");
+        }
+        if (opts.ContainsKey("ado") || Core.AzureDevOps.AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines)
+            foreach (var i in report.Items.Where(i => i.Kind is DriftKind.Modified or DriftKind.Missing or DriftKind.Replaced))
+                Console.WriteLine($"##vso[task.logissue type=warning]{Core.AzureDevOps.AzureDevOpsReporter.EscapeVsoData($"Drift ({i.Kind}) {i.ResourceType}/{i.DisplayName}: {i.Detail}")}");
+        var drifted = report.DriftCount > 0 || (opts.ContainsKey("fail-on-unmanaged") && report.UnmanagedCount > 0);
+        return drifted ? ExitDrift : 0;
+    }
+
+    // ---------------- rules health / set ----------------
+    internal static async Task<int> RunRulesHealthAsync(ISentinelClient client, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        var o = new RuleHealthOptions { CheckDataDependencies = !opts.ContainsKey("no-deps") };
+        if (opts.TryGetValue("days", out var d)) { if (!int.TryParse(d, out var days) || days is < 1 or > 365) return Err("--days must be 1-365."); o.LookbackDays = days; }
+        var report = await RuleHealthService.BuildAsync(client, o, ct);
+        var rows = report.Rules.AsEnumerable();
+        if (opts.TryGetValue("flag", out var flag)) rows = rows.Where(r => r.Flags.Contains(flag, StringComparer.OrdinalIgnoreCase));
+        else if (!opts.ContainsKey("all")) rows = rows.Where(r => r.Flags.Count > 0);
+        var list = rows.ToList();
+        if (opts.TryGetValue("csv", out var csv)) WriteFile(csv, HealthCsv(report.Rules), "rule health CSV");
+        if (opts.ContainsKey("json")) { PrintJson(new { report.WorkspaceName, report.LookbackDays, flagCounts = report.FlagCounts, warnings = report.Warnings, rules = list }); return 0; }
+        foreach (var r in list)
+            Console.WriteLine($"  {(r.Enabled ? "ON " : "off")} {Trunc(r.DisplayName, 60),-60} alerts={r.Alerts,-5} fails={r.Failures,-4} fp={(r.FalsePositiveRate is { } fp ? $"{fp:P0}" : "-"),-5} {string.Join(",", r.Flags)}{(r.TablesWithoutData.Count > 0 ? $" (no data: {string.Join(",", r.TablesWithoutData)})" : "")}{(r.MissingTables.Count + r.MissingFunctions.Count + r.MissingWatchlists.Count > 0 ? $" (missing: {string.Join(",", r.MissingTables.Concat(r.MissingFunctions).Concat(r.MissingWatchlists))})" : "")}");
+        foreach (var w in report.Warnings) Console.Error.WriteLine($"  warning: {w}");
+        Console.WriteLine($"{list.Count} of {report.Rules.Count} rule(s) shown, last {report.LookbackDays}d. Flags: {(report.FlagCounts.Count == 0 ? "none" : string.Join(", ", report.FlagCounts.Select(kv => $"{kv.Key}={kv.Value}")))}");
+        return 0;
+    }
+
+    private static string HealthCsv(List<RuleHealthEntry> rows)
+    {
+        static string Q(string? s) => s is null ? "" : s.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
+        var sb = new System.Text.StringBuilder("ruleId,displayName,kind,enabled,severity,runs,failures,alerts,lastAlert,closedIncidents,truePositives,falsePositives,falsePositiveRate,flags,tablesWithoutData,missing\n");
+        foreach (var r in rows)
+            sb.AppendLine(string.Join(',', Q(r.RuleId), Q(r.DisplayName), Q(r.Kind), r.Enabled, Q(r.Severity), r.Runs, r.Failures, r.Alerts, Q(r.LastAlert?.ToString("u")), r.ClosedIncidents, r.TruePositives, r.FalsePositives, r.FalsePositiveRate?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", Q(string.Join(';', r.Flags)), Q(string.Join(';', r.TablesWithoutData)), Q(string.Join(';', r.MissingTables.Concat(r.MissingFunctions).Concat(r.MissingWatchlists)))));
+        return sb.ToString();
+    }
+
+    internal static RuleFilter BuildRuleFilter(Dictionary<string, string> opts, out string? error)
+    {
+        error = null;
+        var f = new RuleFilter { Severity = opts.GetValueOrDefault("where-severity"), Kind = opts.GetValueOrDefault("where-kind"), Tactic = opts.GetValueOrDefault("where-tactic"), Technique = opts.GetValueOrDefault("where-technique"), Source = opts.GetValueOrDefault("where-source"), QueryContains = opts.GetValueOrDefault("where-query") };
+        if (opts.ContainsKey("enabled-only")) f.Enabled = true; else if (opts.ContainsKey("disabled-only")) f.Enabled = false;
+        if (f.Source is not null and not ("contenthub" or "custom")) error = "--where-source must be 'contenthub' or 'custom'.";
+        return f;
+    }
+
+    internal static RuleEdit BuildRuleEdit(Dictionary<string, string> opts, out string? error)
+    {
+        error = null; var e = new RuleEdit();
+        if (opts.TryGetValue("severity", out var s)) { if (s is not ("High" or "Medium" or "Low" or "Informational") && !new[] { "high", "medium", "low", "informational" }.Contains(s.ToLowerInvariant())) { error = "--severity must be High, Medium, Low or Informational."; return e; } e.Severity = s; }
+        foreach (var (k, apply) in new (string, Action<string>)[] { ("frequency", v => e.QueryFrequency = v), ("period", v => e.QueryPeriod = v), ("suppression-duration", v => e.SuppressionDuration = v) })
+            if (opts.TryGetValue(k, out var v)) { if (!ContentValidator.TryParseIsoDuration(v, out _)) { error = $"--{k} must be an ISO-8601 duration like PT1H or P1D."; return e; } apply(v.ToUpperInvariant()); }
+        if (opts.TryGetValue("suppression", out var sup)) { if (sup is not ("on" or "off")) { error = "--suppression must be on or off."; return e; } e.SuppressionEnabled = sup == "on"; }
+        if (opts.TryGetValue("create-incident", out var ci)) { if (!bool.TryParse(ci, out var b)) { error = "--create-incident must be true or false."; return e; } e.CreateIncident = b; }
+        if (opts.TryGetValue("add-tactic", out var at)) e.AddTactics = [.. at.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+        if (opts.TryGetValue("remove-tactic", out var rt)) e.RemoveTactics = [.. rt.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+        foreach (var t in e.AddTactics) if (!ContentValidator.IsValidTactic(t)) { error = $"Unknown tactic '{t}'."; return e; }
+        if (opts.TryGetValue("append-query", out var aq)) { if (!aq.TrimStart().StartsWith('|')) { error = "--append-query must start with '|' (for example: \"| where Account !in (_GetWatchlist('Exclusions') | project SearchKey)\")."; return e; } e.QueryAppend = aq; }
+        if (e.IsEmpty) error = "Nothing to change: pass at least one of --severity, --frequency, --period, --suppression, --suppression-duration, --create-incident, --add-tactic, --remove-tactic, --append-query.";
+        return e;
+    }
+
+    // ---------------- templates ----------------
+    private static async Task<int> RunTemplatesAsync(string[] args, CancellationToken ct)
+    {
+        const string usage = """
+            Usage:
+              drover templates outdated [--json]
+              drover templates upgrade  [<rule selector...>] [--overlays <overlays.yaml>] [--lock solutions.lock] [--no-gate] [--gcc] [--accept-template-query] [--dry-run] [--json]
+              drover templates lock     [--out solutions.lock]      (pin what is deployed now; upgrades past a pin are held until you re-lock)
+              drover templates fingerprint <rule selector>          (sha256 of the live query, for an overlay's whenQuerySha256)
+              Before upgrading, each new version is compiled against this workspace with your overlays applied; a version that
+              would break the rule (unknown column, missing table it used to have, GCC join) is held as GateFailed.
+              Upgrade keeps name, enabled, severity, schedule, threshold, suppression and incident settings from the live rule, takes the
+              query / MITRE / entity mappings from the new template, then applies the overlay file. Rules whose live query differs from the
+              template are skipped unless an overlay 'queryAppend' owns the local change or --accept-template-query is given.
+            """;
+        if (args.Length == 0) return Err(usage);
+        var sub = args[0].ToLowerInvariant(); var selectors = new List<string>(); var idx = 1;
+        while (idx < args.Length && !args[idx].StartsWith("--")) selectors.Add(args[idx++]);
+        var opts = ParseOptions(args[idx..], ["json", "dry-run", "accept-template-query", "all-matches", "no-gate", "gcc"], [.. WsOpts, "overlays", "lock", "out"]);
+        if (sub is not ("outdated" or "upgrade" or "lock" or "fingerprint")) return Err(usage);
+        var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars).");
+        using var client = CreateClient(target, opts);
+        return await TemplatesCoreAsync(client, sub, selectors, opts, ct);
+    }
+
+    internal static async Task<int> TemplatesCoreAsync(ISentinelClient client, string sub, List<string> selectors, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        var json = opts.ContainsKey("json"); var dryRun = sub == "outdated" || opts.ContainsKey("dry-run");
+        if (sub == "lock")
+        {
+            var path = opts.GetValueOrDefault("out") ?? opts.GetValueOrDefault("lock") ?? "solutions.lock";
+            var l = await TemplateUpgradeService.BuildLockAsync(client, ct);
+            TemplateUpgradeService.SaveLock(path, l);
+            if (json) PrintJson(new { path = Path.GetFullPath(path), solutions = l.Solutions.Count, templates = l.Templates.Count });
+            else Console.WriteLine($"Pinned {l.Solutions.Count} solution(s) and {l.Templates.Count} rule template(s) -> {Path.GetFullPath(path)}");
+            return 0;
+        }
+        if (sub == "fingerprint")
+        {
+            if (selectors.Count != 1) return Err("'drover templates fingerprint' takes exactly one rule selector.");
+            var sel = AnalyticRuleOperations.Select(await client.ListAnalyticRulesAsync(ct), selectors, false);
+            if (!sel.IsComplete) return Err($"Rule selector '{selectors[0]}' matched none or several rules.", 4);
+            var fp = OverlayService.QueryFingerprint(sel.Rules[0].Query);
+            if (json) PrintJson(new { id = sel.Rules[0].ResolveRuleId(), displayName = sel.Rules[0].DisplayName, template = sel.Rules[0].AlertRuleTemplateName, whenQuerySha256 = fp }); else Console.WriteLine(fp);
+            return 0;
+        }
+        List<AnalyticRuleDefinition>? only = null;
+        if (selectors.Count > 0)
+        {
+            var sel = AnalyticRuleOperations.Select(await client.ListAnalyticRulesAsync(ct), selectors, opts.ContainsKey("all-matches"));
+            if (!sel.IsComplete) { foreach (var n in sel.NotFound) Console.Error.WriteLine($"No analytic rule matches '{n}'."); foreach (var (k, v) in sel.Ambiguous) Console.Error.WriteLine($"'{k}' matches {v.Count} rules (use --all-matches)."); return 4; }
+            only = sel.Rules;
+        }
+        var overlays = opts.TryGetValue("overlays", out var op) ? TemplateUpgradeService.LoadOverlays(op) : null;
+        var lockFile = opts.TryGetValue("lock", out var lp) ? TemplateUpgradeService.LoadLock(lp) : null;
+        var items = await TemplateUpgradeService.PlanAsync(client, only, new() { Overlays = overlays, AcceptTemplateQuery = opts.ContainsKey("accept-template-query"), Gate = !opts.ContainsKey("no-gate"), Lock = lockFile, Gcc = opts.ContainsKey("gcc") }, ct);
+        var results = new List<object>(); var failed = 0;
+        foreach (var it in items)
+        {
+            var blocked = it.QueryConflict && !opts.ContainsKey("accept-template-query");
+            string action;
+            if (sub == "outdated") action = it.Pinned ? "Pinned" : it.GateFailed ? "GateFailed" : it.QueryConflict ? "NeedsReview" : "Upgradable";
+            else if (it.Pinned) action = "Pinned";
+            else if (it.GateFailed) action = "GateFailed";
+            else if (blocked) action = "SkippedQueryConflict";
+            else if (dryRun) action = "WouldUpgrade";
+            else
+            {
+                try { await client.UpsertAnalyticRuleAsync(it.Merged, ct); action = "Upgraded"; }
+                catch (Exception ex) when (ex is not OperationCanceledException) { action = $"Failed: {ex.Message.Split('\n')[0]}"; failed++; }
+            }
+            results.Add(new { id = it.Live.ResolveRuleId(), displayName = it.Live.DisplayName, template = it.Live.AlertRuleTemplateName, from = it.FromVersion, to = it.ToVersion, templateChanges = it.TemplateChanges, kept = it.KeptCustomisations, queryConflict = it.QueryConflict, pinned = it.Pinned, gateIssues = it.GateIssues?.Select(i => $"{i.Code}: {i.Message}"), action });
+            if (!json)
+            {
+                Console.WriteLine($"  [{action}] {it.Live.DisplayName}  v{it.FromVersion} -> v{it.ToVersion}  template: {(it.TemplateChanges.Count == 0 ? "metadata only" : string.Join(", ", it.TemplateChanges))}; kept: {(it.KeptCustomisations.Count == 0 ? "-" : string.Join(", ", it.KeptCustomisations))}");
+                foreach (var g in it.GateIssues ?? []) Console.WriteLine($"      {g.Code}: {g.Message}");
+            }
+        }
+        var held = items.Count(i => i.Pinned || i.GateFailed || (i.QueryConflict && !opts.ContainsKey("accept-template-query")));
+        if (json) PrintJson(new { dryRun, count = items.Count, held, results });
+        else Console.WriteLine($"{items.Count} rule(s) have a newer Content Hub template{(sub == "upgrade" ? $" ({(dryRun ? "DRY-RUN" : "LIVE")})" : "")}; {held} held (pinned, gate failed or needs review).");
+        // 1 = an upgrade failed; 2 = upgrade held for review (pinned / gate / conflict) so CI notices; 0 = clean.
+        return failed > 0 ? 1 : sub == "upgrade" && held > 0 ? 2 : 0;
+    }
+
+    // ---------------- coverage ----------------
+    private static async Task<int> RunCoverageAsync(string[] args, CancellationToken ct)
+    {
+        var manifestPath = args.Length > 0 && !args[0].StartsWith("--") ? args[0] : null;
+        var opts = ParseOptions(args[(manifestPath is null ? 0 : 1)..], ["json", "enabled-only"], [.. WsOpts, "navigator", "summary"]);
+        List<AnalyticRuleDefinition> rules; string title;
+        if (manifestPath is not null) { var orch = new BundleOrchestrator(); rules = orch.LoadBundleFromManifest(manifestPath).AnalyticRules; title = manifestPath; }
+        else
+        {
+            var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Usage: drover coverage [<drover.yaml>] [--navigator <layer.json>] [--summary <file.md>] [--enabled-only] [--json]  (no manifest = live workspace)");
+            using var client = CreateClient(target, opts); rules = await client.ListAnalyticRulesAsync(ct); title = target.WorkspaceName;
+        }
+        if (opts.ContainsKey("enabled-only")) rules = rules.Where(r => r.Enabled).ToList();
+        if (opts.TryGetValue("navigator", out var nav)) WriteFile(nav, CoverageReporter.BuildNavigatorLayer(rules, $"Sentinel coverage - {title}"), "ATT&CK Navigator layer");
+        var md = CoverageReporter.RenderMarkdown(rules, title);
+        if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, md, "coverage summary");
+        if (opts.ContainsKey("json")) PrintJson(new { title, rules = rules.Count, tactics = CoverageReporter.ByTactic(rules).Select(kv => new { tactic = kv.Key, enabled = kv.Value.Enabled, disabled = kv.Value.Disabled }), techniques = CoverageReporter.ByTechnique(rules) });
+        else Console.WriteLine(md);
+        return 0;
+    }
+
+    // ---------------- lint ----------------
+    private const string LintUsage = """
+        Usage:
+          drover lint [<drover.yaml>] --defender-portal [--json] [--junit <file>]
+              Analytic + automation rules whose behaviour changes when the workspace moves to the Defender portal.
+          drover lint --upstream <path|glob|contenthub:<solution>|contenthub:*> [--schema <schema.json> | workspace flags] [--gcc] [--strict-tables] [--skip-list <out.txt>] [--json] [--junit <file>]
+              Compile vendor rules (an Azure/Azure-Sentinel checkout, rule files, or Content Hub templates) against the workspace schema
+              before deploying them. Errors = the rule cannot run here; warnings = its table is not ingested. --skip-list writes the
+              failing rule ids for a manifest's 'skipLists:'.
+          drover lint [<drover.yaml>] --asim [--json]
+              ASIM checks: custom unifying-parser stubs that do not forward all parameters (disabled, pack, ...), and rules / hunts that
+              call ASIM parsers without starttime/endtime. With workspace flags and no manifest, checks the live workspace.
+          drover lint --asim-line <ParserName> --stub-params "<functionParameters of Im_<Schema>Custom>"
+              Print the exact line to add your parser to a custom unifying stub.
+        """;
+
+    private static async Task<int> RunLintAsync(string[] args, CancellationToken ct)
+    {
+        var manifestPath = args.Length > 0 && !args[0].StartsWith("--") ? args[0] : null;
+        var opts = ParseOptions(args[(manifestPath is null ? 0 : 1)..], ["json", "defender-portal", "asim", "gcc", "strict-tables"], [.. WsOpts, "junit", "upstream", "schema", "skip-list", "asim-line", "stub-params"]);
+        if (opts.TryGetValue("asim-line", out var parserName))
+        {
+            if (!opts.TryGetValue("stub-params", out var sp)) return Err("--asim-line needs --stub-params (the functionParameters of the Im_<Schema>Custom stub).");
+            Console.WriteLine(AsimLinter.LineToAdd(parserName, sp)); return 0;
+        }
+        if (opts.ContainsKey("upstream")) return await RunLintUpstreamAsync(opts, ct);
+        if (opts.ContainsKey("asim")) return await RunLintAsimAsync(manifestPath, opts, ct);
+        if (!opts.ContainsKey("defender-portal")) return Err(LintUsage);
+        List<AnalyticRuleDefinition> rules; List<AutomationRuleDefinition> autos; var bundle = new DroverBundle { Name = "defender-portal-lint" };
+        if (manifestPath is not null) { bundle = new BundleOrchestrator().LoadBundleFromManifest(manifestPath); rules = bundle.AnalyticRules; autos = bundle.AutomationRules; }
+        else
+        {
+            var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide a drover.yaml or --subscription/--rg/--workspace.");
+            using var client = CreateClient(target, opts); rules = await client.ListAnalyticRulesAsync(ct); autos = await client.ListAutomationRulesAsync(ct);
+        }
+        return PrintLintReport(DefenderReadinessChecker.Check(rules, autos), bundle, opts, $"Defender portal readiness across {rules.Count} analytic and {autos.Count} automation rule(s)");
+    }
+
+    private static int PrintLintReport(ValidationReport report, DroverBundle bundle, Dictionary<string, string> opts, string scope)
+    {
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(bundle, report), "JUnit lint report");
+        if (opts.ContainsKey("json")) PrintJson(new { errors = report.ErrorCount, warnings = report.WarningCount, issues = report.Issues });
+        else
+        {
+            foreach (var i in report.Issues.OrderByDescending(i => i.Severity)) Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{i.ResourceName}): {i.Message}");
+            Console.WriteLine($"{scope}: {report.ErrorCount} error(s), {report.WarningCount} warning(s), {report.Issues.Count(i => i.Severity == ValidationSeverity.Info)} info.");
+        }
+        return report.IsValid ? 0 : 2;
+    }
+
+    internal static async Task<int> RunLintUpstreamAsync(Dictionary<string, string> opts, CancellationToken ct, ISentinelClient? injected = null)
+    {
+        var source = opts["upstream"];
+        WorkspaceSchemaCache? schema = opts.TryGetValue("schema", out var sp) ? KustoSchemaValidator.LoadSchemaCache(sp) : null;
+        var rules = new List<AnalyticRuleDefinition>(); var warnings = new List<string>(); HashSet<string> functions = new(StringComparer.OrdinalIgnoreCase);
+        ISentinelClient? client = injected; SentinelRestClient? owned = null;
+        try
+        {
+            if (client is null && (source.StartsWith("contenthub:", StringComparison.OrdinalIgnoreCase) || schema is null))
+            {
+                var target = BuildTarget(null, opts);
+                if (!target.IsConfigured) return Err("--upstream needs a workspace (flags or SENTINEL_* env vars) for Content Hub sources, or --schema <schema.json> for files.");
+                client = owned = CreateClient(target, opts);
+            }
+            schema ??= await client!.ExportWorkspaceSchemaAsync(ct);
+            if (client is not null) functions = await UpstreamContentChecker.ListFunctionsAsync(client, ct);
+            if (schema is { Tables.Count: 0 }) { schema = null; warnings.Add("Workspace schema export returned no tables; table and column checks were skipped (only syntax was checked)."); }
+            if (source.StartsWith("contenthub:", StringComparison.OrdinalIgnoreCase))
+            {
+                var pkg = source["contenthub:".Length..];
+                foreach (var t in (await client!.ListContentTemplatesAsync(pkg is "*" or "" ? null : pkg, ct)).Where(t => t.ContentKind.Equals("AnalyticsRule", StringComparison.OrdinalIgnoreCase)))
+                {
+                    try { if (ContentHubService.ExtractRuleFromMainTemplate(t, new() { ContentId = t.PackageId }, client.Target) is { } r) { r.SourcePath = $"contenthub:{t.PackageId}/{t.ContentId}@{t.Version}"; rules.Add(r); } }
+                    catch (InvalidOperationException ex) { warnings.Add($"{t.DisplayName}: {ex.Message}"); }
+                }
+            }
+            else
+                foreach (var f in BundleOrchestrator.ResolveFiles(Directory.GetCurrentDirectory(), source, ".yaml", ".yml", ".json"))
+                    rules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, warnings.Add));
+        }
+        finally { owned?.Dispose(); }
+        if (rules.Count == 0) return Err($"No analytic rules found in '{source}'.");
+        var verdicts = UpstreamContentChecker.Check(rules, schema, new() { Gcc = opts.ContainsKey("gcc"), StrictTables = opts.ContainsKey("strict-tables"), Functions = functions });
+        if (opts.TryGetValue("skip-list", out var skipPath)) WriteFile(skipPath, UpstreamContentChecker.RenderSkipList(verdicts), "upstream skip list");
+        var report = new ValidationReport { Issues = verdicts.SelectMany(v => v.Issues).ToList() };
+        foreach (var w in warnings) report.Issues.Add(new(ValidationSeverity.Warning, "DR-LD-001", "Upstream", source, w));
+        if (opts.ContainsKey("json"))
+        {
+            if (opts.TryGetValue("junit", out var junitPath)) WriteFile(junitPath, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(new DroverBundle { Name = "upstream", AnalyticRules = rules }, report), "JUnit lint report");
+            PrintJson(new { rules = verdicts.Count, blocking = verdicts.Count(v => v.Blocking), notIngested = verdicts.Count(v => !v.Blocking && v.Issues.Any(i => i.Code == "DR-UP-001")), verdicts = verdicts.Where(v => v.Issues.Count > 0).Select(v => new { v.RuleId, v.DisplayName, v.SourcePath, v.Blocking, issues = v.Issues.Select(i => new { severity = i.Severity.ToString(), i.Code, i.Message }) }) });
+            return report.IsValid ? 0 : 2;
+        }
+        var code = PrintLintReport(report, new DroverBundle { Name = "upstream", AnalyticRules = rules }, opts.Where(kv => kv.Key != "json").ToDictionary(kv => kv.Key, kv => kv.Value), $"Upstream check of {verdicts.Count} rule(s) ({verdicts.Count(v => v.Blocking)} blocking)");
+        return code;
+    }
+
+    private static async Task<int> RunLintAsimAsync(string? manifestPath, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        List<AnalyticRuleDefinition> rules; List<HuntingQueryDefinition> hunts; List<KqlParserDefinition> parsers; var bundle = new DroverBundle { Name = "asim-lint" };
+        if (manifestPath is not null) { bundle = new BundleOrchestrator().LoadBundleFromManifest(manifestPath); rules = bundle.AnalyticRules; hunts = bundle.HuntingQueries; parsers = bundle.Parsers; }
+        else
+        {
+            var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide a drover.yaml or --subscription/--rg/--workspace.");
+            using var client = CreateClient(target, opts);
+            rules = await client.ListAnalyticRulesAsync(ct); hunts = await client.ListHuntingQueriesAsync(ct); parsers = await client.ListParsersAsync(ct);
+        }
+        var report = new ValidationReport();
+        foreach (var p in parsers.Where(p => p.FunctionAlias.StartsWith("Im_", StringComparison.OrdinalIgnoreCase) || p.FunctionAlias.StartsWith("ASim_", StringComparison.OrdinalIgnoreCase)))
+            report.Issues.AddRange(AsimLinter.LintCustomStub(p));
+        foreach (var r in rules.Where(r => r.Enabled)) report.Issues.AddRange(AsimLinter.LintAsimCalls("AnalyticRule", r.DisplayName, r.Query, r.SourcePath));
+        foreach (var h in hunts) report.Issues.AddRange(AsimLinter.LintAsimCalls("HuntingQuery", h.DisplayName, h.Query, h.SourcePath));
+        return PrintLintReport(report, bundle, opts, $"ASIM lint of {parsers.Count} parser(s), {rules.Count} rule(s), {hunts.Count} hunting quer(ies)");
+    }
+
+    // ---------------- helpers ----------------
+    private static string Trunc(string s, int n) => s.Length <= n ? s : s[..(n - 1)] + "…";
+    private static void WriteBytes(string path, byte[] data) { var full = Path.GetFullPath(path); Directory.CreateDirectory(Path.GetDirectoryName(full)!); File.WriteAllBytes(full, data); }
+
+    /// <summary>Like ParseOptions, but collects every <c>--rewrite</c> occurrence.</summary>
+    private static Dictionary<string, string> ParseOptionsMulti(string[] args, string[] flags, string[] values, out List<string> rewrites)
+    {
+        rewrites = []; var rest = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i].StartsWith("--rewrite=", StringComparison.Ordinal)) { rewrites.Add(args[i]["--rewrite=".Length..]); continue; }
+            if (args[i] == "--rewrite") { if (i + 1 >= args.Length) throw new ArgumentException("Option '--rewrite' requires a value."); rewrites.Add(args[++i]); continue; }
+            rest.Add(args[i]);
+        }
+        return ParseOptions([.. rest], flags, values);
+    }
+}

@@ -46,8 +46,8 @@ Never print or echo tokens.
 
 - Add `--json` to `rules` and `ti` commands for machine-readable output. Parse it; do not scrape the text table.
 - Add `--dry-run` to preview any write. Always dry-run first, show the user the result, then run live.
-- Exit codes: `0` ok, `1` failure (some item failed / bad args), `2` validation failed, `3` RBAC preflight failed,
-  `4` rule selector matched nothing or was ambiguous (nothing was changed).
+- Exit codes: `0` ok, `1` failure (some item failed / bad args), `2` validation, lint or health check failed, `3` RBAC preflight failed,
+  `4` rule selector matched nothing or was ambiguous (nothing was changed), `5` drift found (`drover drift`).
 - Warnings go to stderr (`warning:` / `[DR-..]` codes); results go to stdout.
 
 ## Command reference
@@ -120,11 +120,54 @@ drover convert sigma ./sigma --profile DefenderXDR --out ./converted     # Sigma
 drover convert yara  ./yara --out ./converted
 ```
 
+### Operations
+
+```bash
+drover drift drover.yaml --unmanaged --json             # read-only; exit 5 = drift. items[].kind: Modified|Missing|Replaced|Unmanaged|TemplateUpdate
+drover drift drover.yaml --absorb                       # WRITES repo files (not Sentinel): live rule -> its YAML. Show the git diff after.
+drover rules health --json                              # flagged rules; --flag no-data|failing|noisy|... to filter, --all for everything
+drover rules set --where-source contenthub --severity High --dry-run --json   # bulk patch; selectors and/or --where-* required
+drover templates outdated --json                        # Content Hub template upgrades; queryConflict=true means local query edits
+drover templates upgrade --overlays overlays.yaml --dry-run --json
+drover coverage --json                                  # MITRE coverage of the live workspace (or pass drover.yaml)
+drover lint --defender-portal --json                    # what breaks when moving to the Defender portal (exit 2 on errors)
+drover backup create --out ./snap.zip                   # or --storage-account X --container Y [--keep 30]
+drover backup verify ./snap.zip
+drover restore ./snap.zip --dry-run --json              # never deletes; skips existing unless --overwrite
+drover migrate --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] --disable-rules --dry-run --json
+```
+
+### Content quality and data health (all read-only unless noted)
+
+```bash
+drover sources health --json                            # failing[] lists source+flag; exit 2 when a --fail-on flag is present
+drover sources health --table <NewTable_CL> --json      # deep checks for a just-onboarded source
+drover lint --upstream contenthub:* --json              # verdicts[].blocking = cannot run here; DR-UP-001 = table not ingested
+drover doctor unified --json                            # findings[].fix says exactly what to change
+drover doctor install <content-id> --json               # before 'drover hub install'
+drover tables usage --table <T> --json                  # who reads T (rules, hunts, parsers, workbooks)
+drover migrate-tables --json                            # retired tables / Data Collector API; --out <dir> writes rewrites (files only)
+drover backtest <rules|contenthub:<id>> --json          # alerts/day estimate; verdict ok|noisy|no-data|error
+drover tuning show drover.yaml --json                   # overlays applied per rule, stale/unmatched overlays
+drover tuning catalog list --json                       # community FP fixes; 'export <id> --out f.yaml' WRITES a repo file
+drover templates lock --out solutions.lock              # WRITES a repo file
+drover rules enable --from-solution <id> --profile baseline --dry-run --json   # WRITES Sentinel without --dry-run
+drover adopt drover.yaml --dry-run --json               # WRITES repo files without --dry-run
+drover promote <rule> --to-workspace <ws> --dry-run --json   # WRITES the target workspace without --dry-run
+```
+
+A new log source is healthy when: not `stale`, no `latency`/`future-timestamps`, no `parse-failure` or `empty-columns` on columns
+rules read, and `EnabledRules` is non-empty (or `AvailableTemplates` lists rules to enable). Report flags with the fix, do not
+enable rules for the user without asking.
+
+Before any `restore`, `migrate`, `rules set` or `templates upgrade` without `--dry-run`: take a backup, confirm the
+target workspace with the user, and show the dry-run. `migrate` targets the `--to-*` workspace, not `SENTINEL_WORKSPACE_NAME`.
+
 ## Safety rules
 
 1. Confirm the workspace (`SENTINEL_WORKSPACE_NAME`) with the user before the first live write in a session.
 2. Dry-run every write and show the user what will change; then run live.
-3. Never `delete` or `apply --prune` without explicit user approval; prefer `disable`.
+3. Never `delete`, `apply --prune`, `restore --overwrite` or `templates upgrade --accept-template-query` without explicit user approval; prefer `disable`.
 4. If a selector is ambiguous (exit 4), show the candidate list and ask - do not add `--all-matches` on your own
    unless the user asked to act on "all rules matching X".
 5. Report what changed using the `--json` results (ids, actions, failures), and where backups were written.

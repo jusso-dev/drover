@@ -43,6 +43,7 @@
           <a href="./powershell.html" class="nav__link">PowerShell</a>
           <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
           <a href="./agents.html" class="nav__link">Agents</a>
+          <a href="./operations.html" class="nav__link">Operations</a>
           <a href="./azure-devops.html" class="nav__link">Azure DevOps</a>
           <a href="./reference.html" class="nav__link">Reference</a>
         </nav>
@@ -73,6 +74,7 @@
           <li><a href="./powershell.html" class="mobile-drawer__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="mobile-drawer__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="mobile-drawer__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="mobile-drawer__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="mobile-drawer__link">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -118,6 +120,7 @@
           <li><a href="./powershell.html" class="doc-side__link">PowerShell Guide</a></li>
           <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
           <li><a href="./agents.html" class="doc-side__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="doc-side__link">Operations &amp; Health</a></li>
           <li><a href="./azure-devops.html" class="doc-side__link">Azure DevOps &amp; RBAC</a></li>
           <li><a href="./reference.html" class="doc-side__link">Cmdlets &amp; CLI Reference</a></li>
         </ul>
@@ -137,7 +140,6 @@
 
     <article class="doc-article">
       <section class="doc-block" id="choose-surface">
-        <span class="doc-eyebrow">Step 0 · Choose Your Tool</span>
         <h2>PowerShell Module, Standalone CLI, or Azure DevOps?</h2>
         <p>All three surfaces run the exact same compiled C# engine under the hood—pick whichever fits your workflow best.</p>
 
@@ -174,7 +176,6 @@
       </section>
 
       <section class="doc-block" id="prerequisites">
-        <span class="doc-eyebrow">Step 1 · Prerequisites</span>
         <h2>Install .NET 10 SDK and PowerShell 7.6+</h2>
         <p>Drover targets <strong>.NET 10</strong>. If you plan to use the PowerShell module, make sure you launch <code>pwsh</code> (PowerShell 7.6+), <strong>not</strong> legacy Windows PowerShell 5.1 (<code>powershell.exe</code>).</p>
 
@@ -215,7 +216,6 @@ dotnet --version      <span class="tok-c"># Expect 10.0.x or newer</span></code>
       </section>
 
       <section class="doc-block" id="install">
-        <span class="doc-eyebrow">Step 2 · Install Drover</span>
         <h2>Build &amp; install in two commands</h2>
         <p>Clone the repository and run <code>./build.ps1 -Install -SkipTests</code>. This builds the C# engine, stages the binary module, and installs <code>Drover</code> into your personal PowerShell <code>Modules</code> folder so you can run <code>Import-Module Drover</code> from anywhere.</p>
 
@@ -247,12 +247,11 @@ pwsh ./build.ps1 -Configuration Release -SkipTests -Publish
         </div>
 
         <div class="callout-info">
-          <strong>Want to run the full test suite too?</strong> Omit <code>-SkipTests</code> (<code>./build.ps1 -Install</code>) to run all 128 C# xUnit tests and 15 Pester tests (~2 seconds total).
+          <strong>Want to run the full test suite too?</strong> Omit <code>-SkipTests</code> (<code>./build.ps1 -Install</code>) to run all 193 C# xUnit tests and 15 Pester tests.
         </div>
       </section>
 
       <section class="doc-block" id="try-offline">
-        <span class="doc-eyebrow">Step 3 · Zero-Risk Offline Test</span>
         <h2 id="cli-try">Validate &amp; preview the example bundle (no Azure needed)</h2>
         <p>Before connecting to any live Sentinel workspace, run Drover offline against the included <code>examples/drover.yaml</code> bundle. It compiles Sigma and YARA rules to KQL, validates every query with <code>Kusto.Language</code>, builds a Terraform-style drift plan, and generates a standalone HTML report.</p>
 
@@ -287,7 +286,6 @@ dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml \
       </section>
 
       <section class="doc-block" id="scaffold">
-        <span class="doc-eyebrow">Step 4 · Create Your Repo</span>
         <h2>Scaffold a fresh Sentinel content repository</h2>
         <p>Ready to organize your own detections? Generate a clean folder layout and starter <code>drover.yaml</code> manifest in one command.</p>
 
@@ -304,7 +302,6 @@ dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml \
       </section>
 
       <section class="doc-block" id="first-live">
-        <span class="doc-eyebrow">Step 5 · First Live Preview</span>
         <h2>Connect to Sentinel &amp; run a read-only <code>-WhatIf</code> preview</h2>
         <p>When you are ready to point Drover at a real Microsoft Sentinel workspace, start read-only. Passing <code>-SkipExistingEnabled</code> ensures Drover never overwrites or disables rules that are already enabled in production.</p>
 
@@ -373,6 +370,7 @@ dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml \
           <a href="./index.html">Overview</a>
           <a href="./powershell.html">PowerShell</a>
           <a href="./agents.html">Agents</a>
+          <a href="./operations.html">Operations</a>
           <a href="./analytic-rules.html">Rules &amp; Converters</a>
           <a href="./azure-devops.html">Azure DevOps</a>
           <a href="./reference.html">Reference</a>
@@ -380,7 +378,7 @@ dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml \
           <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
         </div>
       </div>
-      <div class="foot-mast__meta">Drover 0.2.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+      <div class="foot-mast__meta">Drover 0.3.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
     </div>
   </footer>
 

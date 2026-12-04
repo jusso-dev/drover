@@ -22,6 +22,8 @@ p a:not(.btn):not(.text-cta):not(.jump-pill),
 .callout-info a,
 .callout-note a,
 .callout-ok a,
+.doc-list a,
+.spec-table td a,
 .faq-item__body a {
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -859,6 +861,19 @@ code {
   color: var(--color-ink-2);
   max-width: 68ch;
 }
+.doc-list {
+  margin: 0 0 var(--space-md);
+  padding-inline-start: 1.25rem;
+  max-width: 68ch;
+  color: var(--color-ink-2);
+}
+.doc-list li { margin-block: var(--space-2xs); }
+.doc-list li::marker { color: var(--color-accent); }
+.doc-block > .code-panel + .spec-table,
+.doc-block > .spec-table + p,
+.doc-block > .code-panel + p,
+.doc-block > .code-panel + .doc-list { margin-top: var(--space-lg); }
+
 .doc-eyebrow {
   display: inline-block;
   margin-bottom: var(--space-2xs);

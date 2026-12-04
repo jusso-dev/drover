@@ -1,0 +1,183 @@
+using Drover.Core.Client;
+using Drover.Core.Models;
+
+namespace Drover.Core.Services;
+
+public sealed class DriftOptions
+{
+    /// <summary>Report live content the bundle does not manage (portal-created rules, etc.).</summary>
+    public bool IncludeUnmanaged { get; set; }
+    /// <summary>Write live analytic rules / hunting queries back over their source YAML so portal edits can be reviewed as a PR.</summary>
+    public bool Absorb { get; set; }
+    /// <summary>Look up who last changed each drifted rule in AzureActivity (needs the Azure Activity connector).</summary>
+    public bool Attribute { get; set; }
+    public int AttributionDays { get; set; } = 30;
+}
+
+/// <summary>
+/// Read-only comparison of a bundle against the live workspace, built on the plan engine. Classifies each difference as
+/// Modified (edited in the portal), Missing (deleted or never deployed), Replaced (kind changed), Unmanaged, or TemplateUpdate.
+/// </summary>
+public static class DriftService
+{
+    public static async Task<DriftReport> DetectAsync(DroverBundle bundle, ISentinelClient client, DriftOptions options, CancellationToken ct = default)
+    {
+        var report = new DriftReport { WorkspaceName = client.Target.WorkspaceName };
+        var plan = await new BundleOrchestrator().BuildPlanAsync(bundle, client, null, false, false, ct);
+        foreach (var w in bundle.LoadWarnings) report.Warnings.Add(w);
+
+        foreach (var i in plan.Items)
+        {
+            switch (i.Operation)
+            {
+                case PlanOperation.Unchanged: report.InSyncCount++; break;
+                case PlanOperation.Update when i.ResourceType == "ContentHubTemplateDrift": report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.TemplateUpdate, i.Reason, i.SourcePath)); break;
+                case PlanOperation.Update when i.ResourceType == "ContentHubSolution": report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, i.Reason, i.SourcePath)); break;
+                case PlanOperation.Update when i.ResourceType == "Watchlist":
+                    var wl = bundle.Watchlists.FirstOrDefault(w => w.Alias.Equals(i.ResourceId, StringComparison.OrdinalIgnoreCase));
+                    var wlDiff = wl is null ? null : await DiffWatchlistItemsAsync(client, wl, ct);
+                    if (wlDiff is null) report.InSyncCount++; else report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, wlDiff, i.SourcePath));
+                    break;
+                case PlanOperation.Update: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, i.Reason, i.SourcePath)); break;
+                case PlanOperation.Replace: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Replaced, i.Reason, i.SourcePath)); break;
+                case PlanOperation.Create: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Missing, "In the bundle but not in the workspace (deleted in the portal, or never deployed)", i.SourcePath)); break;
+            }
+        }
+
+        List<AnalyticRuleDefinition>? liveRules = null; List<HuntingQueryDefinition>? liveHunts = null;
+        if (options.IncludeUnmanaged || options.Absorb)
+        {
+            liveRules = await client.ListAnalyticRulesAsync(ct);
+            liveHunts = await client.ListHuntingQueriesAsync(ct);
+        }
+
+        if (options.IncludeUnmanaged)
+        {
+            var managed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in bundle.AnalyticRules) managed.Add($"AnalyticRule:{r.ResolveRuleId()}");
+            foreach (var h in bundle.HuntingQueries) managed.Add($"HuntingQuery:{h.ResolveSearchId()}");
+            foreach (var a in bundle.AutomationRules) managed.Add($"AutomationRule:{a.ResolveRuleId()}");
+            foreach (var w in bundle.Watchlists) managed.Add($"Watchlist:{w.Alias}");
+            foreach (var r in liveRules!.Where(r => !managed.Contains($"AnalyticRule:{r.ResolveRuleId()}")))
+                report.Items.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, DriftKind.Unmanaged, $"Live {r.Kind} rule ({(r.Enabled ? "enabled" : "disabled")}) not in the bundle"));
+            foreach (var h in liveHunts!.Where(h => !managed.Contains($"HuntingQuery:{h.ResolveSearchId()}")))
+                report.Items.Add(new("HuntingQuery", h.ResolveSearchId(), h.DisplayName, DriftKind.Unmanaged, "Live hunting query not in the bundle"));
+            foreach (var a in (await client.ListAutomationRulesAsync(ct)).Where(a => !managed.Contains($"AutomationRule:{a.ResolveRuleId()}")))
+                report.Items.Add(new("AutomationRule", a.ResolveRuleId(), a.DisplayName, DriftKind.Unmanaged, $"Live automation rule (order {a.Order}) not in the bundle"));
+            foreach (var w in (await client.ListWatchlistsAsync(ct)).Where(w => !managed.Contains($"Watchlist:{w.Alias}")))
+                report.Items.Add(new("Watchlist", w.Alias, w.DisplayName, DriftKind.Unmanaged, "Live watchlist not in the bundle"));
+        }
+
+        if (options.Absorb) Absorb(report, liveRules!, liveHunts!);
+        if (options.Attribute) await AttributeAsync(report, client, options.AttributionDays, ct);
+        return report;
+    }
+
+    /// <summary>The plan always schedules a watchlist delta sync; drift needs the real answer. Returns null when the items match.</summary>
+    internal static async Task<string?> DiffWatchlistItemsAsync(ISentinelClient client, WatchlistDefinition desired, CancellationToken ct)
+    {
+        static string Canon(Dictionary<string, object?> row) => string.Join("\u001f", row.Where(kv => !kv.Key.StartsWith('_')).OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key.ToLowerInvariant()}={kv.Value?.ToString()?.Trim()}"));
+        var live = await client.ListWatchlistItemsAsync(desired.Alias, ct);
+        var want = desired.Items.Select(Canon).ToHashSet(StringComparer.Ordinal); var have = live.Select(Canon).ToHashSet(StringComparer.Ordinal);
+        if (want.SetEquals(have)) return null;
+        var added = want.Except(have).Count(); var removed = have.Except(want).Count();
+        return $"Watchlist items differ: {added} row(s) in the repo but not live, {removed} live row(s) not in the repo";
+    }
+
+    /// <summary>
+    /// Overwrites the source file of each Modified analytic rule / hunting query with its live definition (native YAML).
+    /// Only single-resource YAML files are rewritten; ARM JSON, multi-rule files, Sigma/YARA output and other types are reported, not touched.
+    /// </summary>
+    private static void Absorb(DriftReport report, List<AnalyticRuleDefinition> liveRules, List<HuntingQueryDefinition> liveHunts)
+    {
+        var rulesById = liveRules.GroupBy(r => r.ResolveRuleId(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var huntsById = liveHunts.GroupBy(h => h.ResolveSearchId(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var perFile = report.Items.Where(i => i.SourcePath is not null).GroupBy(i => i.SourcePath!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+
+        for (var idx = 0; idx < report.Items.Count; idx++)
+        {
+            var item = report.Items[idx];
+            if (item.Kind != DriftKind.Modified || item.SourcePath is not { } path) continue;
+            string? note = null; string? yaml = null;
+            var isYaml = path.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".yml", StringComparison.OrdinalIgnoreCase);
+            if (!isYaml || !File.Exists(path)) note = "not absorbed: source is not a YAML file";
+            else if (perFile.GetValueOrDefault(path) > 1 || CountYamlDocuments(path) > 1) note = "not absorbed: file holds several resources";
+            else if (item.ResourceType == "AnalyticRule" && rulesById.TryGetValue(item.ResourceId, out var live))
+            {
+                if (IsSigmaSource(path)) note = "not absorbed: generated from a Sigma rule (edit the Sigma source instead)";
+                else yaml = SerializeRuleForRepo(live);
+            }
+            else if (item.ResourceType == "HuntingQuery" && huntsById.TryGetValue(item.ResourceId, out var hunt)) { var h = Clone(hunt); h.SourcePath = null; yaml = DroverInternal.YamlCamelSerializer.Serialize(h); }
+            else note = $"not absorbed: {item.ResourceType} absorb is not supported";
+
+            if (yaml is not null) { File.WriteAllText(path, yaml); report.Items[idx] = item with { AbsorbedTo = path }; }
+            else if (note is not null) report.Items[idx] = item with { Detail = $"{item.Detail} ({note})" };
+        }
+    }
+
+    public static string SerializeRuleForRepo(AnalyticRuleDefinition live)
+    {
+        var r = DroverInternal.YamlCamel.Deserialize<AnalyticRuleDefinition>(DroverInternal.YamlCamelSerializer.Serialize(live))!;
+        r.Id = live.ResolveRuleId(); r.Etag = null; r.SourcePath = null; r.SourceFormat = null; r.Warnings = [];
+        return DroverInternal.YamlCamelSerializer.Serialize(r);
+    }
+
+    private static HuntingQueryDefinition Clone(HuntingQueryDefinition h) => DroverInternal.YamlCamel.Deserialize<HuntingQueryDefinition>(DroverInternal.YamlCamelSerializer.Serialize(h))!;
+
+    private static int CountYamlDocuments(string path) => File.ReadLines(path).Count(l => l.TrimEnd() == "---");
+    private static bool IsSigmaSource(string path) { var t = File.ReadAllText(path); return t.Contains("\nlogsource:", StringComparison.Ordinal) && t.Contains("\ndetection:", StringComparison.Ordinal); }
+
+    private static async Task AttributeAsync(DriftReport report, ISentinelClient client, int days, CancellationToken ct)
+    {
+        var drifted = report.Items.Where(i => (i.Kind is DriftKind.Modified or DriftKind.Missing or DriftKind.Replaced) && (i.ResourceType is "AnalyticRule" or "AutomationRule" or "Watchlist")).ToList();
+        if (drifted.Count == 0) return;
+        var kql = $$"""
+            AzureActivity
+            | where TimeGenerated > ago({{days}}d)
+            | where OperationNameValue has "MICROSOFT.SECURITYINSIGHTS/" and (OperationNameValue endswith "/WRITE" or OperationNameValue endswith "/DELETE")
+            | where ActivityStatusValue in~ ("Success", "Succeeded")
+            | extend Leaf = tolower(tostring(split(_ResourceId, "/")[-1]))
+            | summarize arg_max(TimeGenerated, Caller, OperationNameValue) by Leaf
+            """;
+        KqlQueryResult result;
+        try { result = await client.QueryLogsAsync(kql, TimeSpan.FromDays(days + 1), ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"Attribution unavailable (AzureActivity): {ex.Message.Split('\n')[0]}"); return; }
+        var byLeaf = result.Rows.Where(r => r.GetValueOrDefault("Leaf") is { Length: > 0 }).ToDictionary(r => r["Leaf"]!, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < report.Items.Count; i++)
+        {
+            var it = report.Items[i];
+            if (!drifted.Contains(it) || !byLeaf.TryGetValue(it.ResourceId, out var row)) continue;
+            var verb = row.GetValueOrDefault("OperationNameValue")?.EndsWith("DELETE", StringComparison.OrdinalIgnoreCase) == true ? "deleted" : "changed";
+            report.Items[i] = it with { Detail = $"{it.Detail}; last {verb} by {row.GetValueOrDefault("Caller") ?? "unknown"} at {row.GetValueOrDefault("TimeGenerated")}" };
+        }
+    }
+
+    public static string RenderMarkdown(DriftReport r)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"## Drover drift check: `{r.WorkspaceName}`").AppendLine();
+        sb.AppendLine(r.DriftCount == 0 ? $"No drift. {r.InSyncCount} managed resource(s) match the repository." : $"**{r.DriftCount} drifted resource(s)**, {r.InSyncCount} in sync, {r.UnmanagedCount} unmanaged.").AppendLine();
+        if (r.Items.Count > 0)
+        {
+            sb.AppendLine("| Kind | Type | Name | Detail |").AppendLine("|---|---|---|---|");
+            foreach (var i in r.Items.OrderBy(i => i.Kind).ThenBy(i => i.DisplayName, StringComparer.OrdinalIgnoreCase))
+                sb.AppendLine($"| {i.Kind} | {i.ResourceType} | {Md(i.DisplayName)} | {Md(i.Detail)}{(i.AbsorbedTo is null ? "" : " (absorbed)")} |");
+        }
+        foreach (var w in r.Warnings) sb.AppendLine().Append("> warning: ").AppendLine(Md(w));
+        return sb.ToString();
+    }
+
+    private static string Md(string s) => s.Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
+
+    public static string BuildJUnitXml(DriftReport r)
+    {
+        var doc = new System.Xml.Linq.XElement("testsuites", new System.Xml.Linq.XAttribute("name", "drover-drift"), new System.Xml.Linq.XAttribute("tests", r.InSyncCount + r.DriftCount), new System.Xml.Linq.XAttribute("failures", r.DriftCount));
+        var suite = new System.Xml.Linq.XElement("testsuite", new System.Xml.Linq.XAttribute("name", $"drift:{r.WorkspaceName}"), new System.Xml.Linq.XAttribute("tests", r.InSyncCount + r.DriftCount), new System.Xml.Linq.XAttribute("failures", r.DriftCount));
+        foreach (var i in r.Items.Where(i => i.Kind is DriftKind.Modified or DriftKind.Missing or DriftKind.Replaced))
+            suite.Add(new System.Xml.Linq.XElement("testcase", new System.Xml.Linq.XAttribute("classname", i.ResourceType), new System.Xml.Linq.XAttribute("name", i.DisplayName),
+                new System.Xml.Linq.XElement("failure", new System.Xml.Linq.XAttribute("message", $"{i.Kind}: {i.Detail}"), i.SourcePath ?? i.ResourceId)));
+        if (r.InSyncCount > 0) suite.Add(new System.Xml.Linq.XElement("testcase", new System.Xml.Linq.XAttribute("classname", "Summary"), new System.Xml.Linq.XAttribute("name", $"{r.InSyncCount} resource(s) in sync")));
+        doc.Add(suite);
+        return new System.Xml.Linq.XDocument(new System.Xml.Linq.XDeclaration("1.0", "utf-8", null), doc).ToString();
+    }
+}

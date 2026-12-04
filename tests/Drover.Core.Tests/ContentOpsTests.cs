@@ -1,0 +1,534 @@
+using System.IO.Compression;
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using Drover.Core.Client;
+using Drover.Core.Models;
+using Drover.Core.Reporting;
+using Drover.Core.Services;
+using Drover.Core.Validation;
+using Xunit;
+
+namespace Drover.Core.Tests;
+
+public sealed class ContentOpsTests
+{
+    private static AnalyticRuleDefinition Rule(string id, string name, string query = "SigninLogs | where ResultType != 0", bool enabled = true, string severity = "Medium") =>
+        new() { Id = id, DisplayName = name, Enabled = enabled, Query = query, Severity = severity, Tactics = ["CredentialAccess"], Techniques = ["T1110"] };
+
+    private static InMemorySentinelClient Seeded(string ws = "ws-src")
+    {
+        var c = new InMemorySentinelClient(workspaceName: ws);
+        c.AnalyticRules.Add(Rule("11111111-1111-1111-1111-111111111111", "Brute force"));
+        c.AnalyticRules.Add(Rule("22222222-2222-2222-2222-222222222222", "DNS tunnel", "DnsEvents | where Name has 'x'", enabled: false));
+        c.AutomationRules.Add(new() { Id = "33333333-3333-3333-3333-333333333333", DisplayName = "Tag high", Conditions = [new() { PropertyName = "IncidentSeverity", Operator = "Equals", PropertyValues = ["High"] }], Actions = [new() { ActionType = "RunPlaybook", LogicAppResourceId = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Logic/workflows/pb-isolate" }] });
+        c.Watchlists.Add(new() { Alias = "vip", DisplayName = "VIP", ItemsSearchKey = "Upn", ProvisioningState = "Succeeded" });
+        c.WatchlistItems["vip"] = [new(StringComparer.OrdinalIgnoreCase) { ["Upn"] = "ceo@contoso.com" }, new(StringComparer.OrdinalIgnoreCase) { ["Upn"] = "cfo@contoso.com" }];
+        c.HuntingQueries.Add(new() { Id = "hunt-1", DisplayName = "Rare process", Query = "DeviceProcessEvents | take 10" });
+        return c;
+    }
+
+    // ---------- KQL dependency extraction ----------
+    [Fact]
+    public void KqlDependencies_FindTablesFunctionsAndWatchlists_IgnoringLetsAndBuiltins()
+    {
+        var d = KqlDependencyExtractor.Extract("""
+            let threshold = 5;
+            let vips = _GetWatchlist('vip') | project SearchKey;
+            let f = (t:string) { AuditLogs | where OperationName == t };
+            SigninLogs
+            | where TimeGenerated > ago(1d) and UserPrincipalName in (vips)
+            | join kind=inner (AADNonInteractiveUserSignInLogs | summarize count() by UserPrincipalName) on UserPrincipalName
+            | union (OfficeActivity | take 1)
+            | extend dns = _Im_Dns(), n = imAuthentication()
+            | lookup (ASimDnsActivityLogs) on SrcIpAddr
+            | summarize c = dcount(IPAddress) by bin(TimeGenerated, 1h)
+            | where c > threshold
+            """);
+        Assert.Equal(["AADNonInteractiveUserSignInLogs", "ASimDnsActivityLogs", "AuditLogs", "OfficeActivity", "SigninLogs"], d.Tables);
+        Assert.Equal(["imAuthentication", "_Im_Dns"], d.Functions);
+        Assert.Equal(["vip"], d.Watchlists);
+    }
+
+    [Fact]
+    public void KqlDependencies_UnionListAndBadQueryAreSafe()
+    {
+        Assert.Equal(["Bar", "Foo"], KqlDependencyExtractor.Extract("union isfuzzy=true Foo, Bar | count").Tables);
+        Assert.Empty(KqlDependencyExtractor.Extract("").Tables);
+        Assert.NotNull(KqlDependencyExtractor.Extract("|||| not kql ("));
+    }
+
+    // ---------- backup / restore / migrate ----------
+    [Fact]
+    public async Task Backup_IsVerifiableAndDeterministicForSameContent()
+    {
+        var c = Seeded();
+        var (zip1, m) = await BackupService.CreateAsync(c, "test");
+        Assert.Equal(2, m.Counts[RawResourceKinds.AlertRules]);
+        Assert.Equal(2, m.Counts["watchlistItems"]);
+        var (opened, files) = BackupService.Open(zip1);
+        Assert.Equal("ws-src", opened.WorkspaceName);
+        Assert.Contains(files.Keys, k => k.StartsWith("raw/watchlistItems/vip", StringComparison.Ordinal));
+        var (zip2, _) = await BackupService.CreateAsync(c, "test");
+        // Manifest carries CreatedAt, so archives differ only there: every content file hash must be identical.
+        Assert.Equal(m.Files, BackupService.Open(zip2).Manifest.Files);
+    }
+
+    [Fact]
+    public async Task Backup_TamperedArchiveIsRejected()
+    {
+        var (zip, _) = await BackupService.CreateAsync(Seeded(), "test");
+        using var ms = new MemoryStream(); ms.Write(zip);
+        using (var a = new ZipArchive(ms, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            var e = a.Entries.First(x => x.FullName.StartsWith("raw/alertRules/", StringComparison.Ordinal));
+            var name = e.FullName; e.Delete();
+            await using var s = a.CreateEntry(name).Open(); await s.WriteAsync(Encoding.UTF8.GetBytes("""{"name":"evil","properties":{"query":"x"}}"""));
+        }
+        var ex = Assert.Throws<InvalidDataException>(() => BackupService.Open(ms.ToArray()));
+        Assert.Contains("SHA-256", ex.Message);
+    }
+
+    [Fact]
+    public async Task Backup_UnreadableCollectionIsWarningNotFailure()
+    {
+        var c = new ThrowingRawClient();
+        var (_, m) = await BackupService.CreateAsync(c, "test");
+        Assert.Contains(m.Warnings, w => w.StartsWith("dataConnectors:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Restore_IntoEmptyWorkspace_CreatesEverything_ThenIsIdempotent()
+    {
+        var (zip, _) = await BackupService.CreateAsync(Seeded(), "test");
+        var target = new InMemorySentinelClient(workspaceName: "ws-src");
+        var dry = await BackupService.RestoreAsync(zip, target, new() { DryRun = true });
+        Assert.Empty(target.WriteCalls);
+        Assert.Contains(dry, r => r.Action == "WouldCreate" && r.ResourceType == RawResourceKinds.AlertRules);
+
+        var res = await BackupService.RestoreAsync(zip, target, new());
+        Assert.All(res, r => Assert.True(r.Succeeded, r.Message));
+        Assert.Equal(2, target.AnalyticRules.Count);
+        Assert.False(target.AnalyticRules.Single(r => r.DisplayName == "DNS tunnel").Enabled);
+        Assert.Single(target.Watchlists);
+        Assert.Single(target.RawResources[RawResourceKinds.AutomationRules]);
+
+        target.WriteCalls.Clear();
+        var again = await BackupService.RestoreAsync(zip, target, new());
+        Assert.All(again.Where(r => r.ResourceType != "Playbook"), r => Assert.Equal("Skipped", r.Action));
+        Assert.Empty(target.WriteCalls);
+    }
+
+    [Fact]
+    public async Task Migrate_RewritesWorkspaceIds_DisablesRules_AndFlagsMissingPlaybooks()
+    {
+        var src = Seeded();
+        src.Workbooks.Add(new() { Id = "44444444-4444-4444-4444-444444444444", DisplayName = "SOC", SerializedData = "{}" });
+        var (zip, _) = await BackupService.CreateAsync(src, "test");
+        var dst = new InMemorySentinelClient(workspaceName: "ws-dst");
+        var res = await BackupService.RestoreAsync(zip, dst, new() { DisableRules = true });
+        Assert.All(dst.AnalyticRules, r => Assert.False(r.Enabled));
+        var wb = Assert.Single(dst.RawResources[RawResourceKinds.Workbooks]);
+        Assert.NotEqual("44444444-4444-4444-4444-444444444444", wb.Key); // new id: workbook names are unique per resource group
+        Assert.Contains("/workspaces/ws-dst", wb.Value["properties"]!["sourceId"]!.GetValue<string>());
+        Assert.Contains(res, r => r.ResourceType == "Playbook" && r.Action == "Warning");
+    }
+
+    [Fact]
+    public async Task Restore_OverwriteReplacesExisting_AndRewriteAppliesToStrings()
+    {
+        var (zip, _) = await BackupService.CreateAsync(Seeded(), "test");
+        var target = Seeded("ws-dst");
+        target.AnalyticRules[0].Severity = "Low";
+        var res = await BackupService.RestoreAsync(zip, target, new() { Overwrite = true, Kinds = [RawResourceKinds.AlertRules, RawResourceKinds.AutomationRules], Rewrites = [new("pb-isolate", "pb-isolate-dst")] });
+        Assert.Contains(res, r => r.Action == "Overwritten");
+        Assert.Equal("Medium", target.AnalyticRules.Single(r => r.DisplayName == "Brute force").Severity);
+        Assert.Contains("pb-isolate-dst", target.RawResources[RawResourceKinds.AutomationRules].Values.Single().ToJsonString());
+    }
+
+    [Fact]
+    public void CleanForPut_StripsServerOwnedFields()
+    {
+        var o = JsonNode.Parse("""{"id":"/x","name":"n","etag":"e","type":"t","systemData":{},"kind":"Scheduled","properties":{"lastModifiedUtc":"z","query":"q","createdBy":{}}}""")!.AsObject();
+        var c = BackupService.CleanForPut(o);
+        Assert.Equal("""{"kind":"Scheduled","properties":{"query":"q"}}""", c.ToJsonString());
+    }
+
+    [Fact]
+    public async Task BackupPrune_KeepsNewestN()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-blob").FullName;
+        try
+        {
+            var store = new LocalDirectoryBlobStore(dir);
+            foreach (var n in new[] { "p/a/20260101T000000Z.zip", "p/a/20260301T000000Z.zip", "p/a/20260201T000000Z.zip", "p/a/notes.txt" }) await store.UploadAsync(n, [1], "application/zip");
+            var gone = await BackupService.PruneAsync(store, "p/a/", 2, dryRun: false);
+            Assert.Equal(["p/a/20260101T000000Z.zip"], gone);
+            Assert.Equal(3, (await store.ListAsync("p/")).Count);
+            Assert.Throws<ArgumentException>(() => store.Describe("../../etc/passwd"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task AzureBlobStore_UsesBearerAuthAndRejectsSas()
+    {
+        Assert.Throws<ArgumentException>(() => AzureBlobStore.ParseBlobUrl("https://acct.blob.core.windows.net/c/b.zip?sv=2020&sig=abc"));
+        Assert.Equal("https://acct.blob.core.usgovcloudapi.net/backups", AzureBlobStore.BuildContainerUri("acct", "backups", "https://management.usgovcloudapi.net").ToString());
+        Assert.Throws<ArgumentException>(() => AzureBlobStore.BuildContainerUri("BadName!", "backups"));
+
+        var seen = new List<HttpRequestMessage>();
+        using var http = new HttpClient(new Stub(req =>
+        {
+            seen.Add(req);
+            if (req.Method == HttpMethod.Get && req.RequestUri!.Query.Contains("comp=list"))
+                return new(HttpStatusCode.OK) { Content = new StringContent("<EnumerationResults><Blobs><Blob><Name>x/1.zip</Name><Properties><Content-Length>3</Content-Length></Properties></Blob></Blobs><NextMarker/></EnumerationResults>") };
+            if (req.Method == HttpMethod.Put) return new(HttpStatusCode.Created);
+            return new(HttpStatusCode.Forbidden) { Content = new StringContent("<Error><Code>AuthorizationPermissionMismatch</Code></Error>") };
+        }));
+        using var store = new AzureBlobStore(new Uri("https://acct.blob.core.windows.net/backups"), new StaticAccessTokenProvider("tok"), http);
+        await store.UploadAsync("x/1.zip", [1, 2, 3], "application/zip");
+        Assert.Equal("Bearer", seen[0].Headers.Authorization!.Scheme);
+        Assert.Equal("BlockBlob", seen[0].Headers.GetValues("x-ms-blob-type").Single());
+        Assert.Single(await store.ListAsync("x/"));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => store.DownloadAsync("x/1.zip"));
+        Assert.Contains("Storage Blob Data", ex.Message);
+        Assert.DoesNotContain("tok", ex.Message);
+    }
+
+    // ---------- drift ----------
+    [Fact]
+    public async Task Drift_DetectsModifiedMissingUnmanaged_AndCliExitsFive()
+    {
+        var c = Seeded();
+        var bundle = new DroverBundle { Name = "b" };
+        var managed = Rule("11111111-1111-1111-1111-111111111111", "Brute force"); managed.Severity = "High"; // live is Medium -> portal edit
+        bundle.AnalyticRules.Add(managed);
+        bundle.AnalyticRules.Add(Rule("55555555-5555-5555-5555-555555555555", "Deleted in portal"));
+        var r = await DriftService.DetectAsync(bundle, c, new() { IncludeUnmanaged = true });
+        Assert.Contains(r.Items, i => i.Kind == DriftKind.Modified && i.DisplayName == "Brute force" && i.Detail.Contains("severity"));
+        Assert.Contains(r.Items, i => i.Kind == DriftKind.Missing && i.DisplayName == "Deleted in portal");
+        Assert.Contains(r.Items, i => i.Kind == DriftKind.Unmanaged && i.DisplayName == "DNS tunnel");
+        Assert.Equal(2, r.DriftCount);
+        Assert.Contains("<failure", DriftService.BuildJUnitXml(r));
+        Assert.Equal(Drover.Cli.Program.ExitDrift, await Drover.Cli.Program.DriftCoreAsync(c, bundle, new() { ["json"] = "true" }, default));
+        Assert.Empty(c.WriteCalls); // drift is read-only
+    }
+
+    [Fact]
+    public async Task Drift_InSyncExitsZero_AndWatchlistItemsAreCompared()
+    {
+        var c = Seeded();
+        var bundle = new DroverBundle { Name = "b", AnalyticRules = [Rule("11111111-1111-1111-1111-111111111111", "Brute force")] };
+        bundle.Watchlists.Add(new() { Alias = "vip", DisplayName = "VIP", ItemsSearchKey = "Upn", Items = [new() { ["Upn"] = "ceo@contoso.com" }, new() { ["Upn"] = "cfo@contoso.com" }] });
+        Assert.Equal(0, await Drover.Cli.Program.DriftCoreAsync(c, bundle, new() { ["json"] = "true" }, default));
+        bundle.Watchlists[0].Items.RemoveAt(1);
+        var r = await DriftService.DetectAsync(bundle, c, new());
+        Assert.Contains(r.Items, i => i.ResourceType == "Watchlist" && i.Detail.Contains("1 live row(s) not in the repo"));
+    }
+
+    [Fact]
+    public async Task Drift_AbsorbRewritesSingleRuleYamlOnly()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-absorb").FullName;
+        try
+        {
+            var path = Path.Combine(dir, "brute.yaml");
+            var desired = Rule("11111111-1111-1111-1111-111111111111", "Brute force"); desired.Severity = "Low";
+            File.WriteAllText(path, Drover.Core.Services.DriftService.SerializeRuleForRepo(desired));
+            var bundle = new DroverBundle { AnalyticRules = [.. Drover.Core.Loaders.ContentLoaders.LoadAnalyticRules(path)] };
+            var c = Seeded();
+            var r = await DriftService.DetectAsync(bundle, c, new() { Absorb = true });
+            Assert.Equal(path, Assert.Single(r.Items).AbsorbedTo);
+            var reloaded = Assert.Single(Drover.Core.Loaders.ContentLoaders.LoadAnalyticRules(path));
+            Assert.Equal("Medium", reloaded.Severity);
+            reloaded.SourcePath = null;
+            Assert.Equal(PlanOperation.Unchanged, ReconciliationEngine.DiffAnalyticRule(c.AnalyticRules[0], reloaded).Operation);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // ---------- rule health ----------
+    [Fact]
+    public async Task RuleHealth_CombinesTelemetryAndDependencies()
+    {
+        var c = Seeded();
+        c.AnalyticRules.Add(Rule("66666666-6666-6666-6666-666666666666", "Uses parser", "imDns(starttime=ago(1h)) | where x == 1 | join (_GetWatchlist('missing-wl')) on y"));
+        c.AnalyticRules.Add(new() { Id = "77777777-7777-7777-7777-777777777777", DisplayName = "AUTO DISABLED Old rule", Enabled = false, Query = "SigninLogs" });
+        c.AnalyticRules.Add(Rule("88888888-8888-8888-8888-888888888888", "Typo table", "SiginLogs | take 1"));
+        c.QueryResponder = kql =>
+        {
+            if (kql.Contains("SentinelHealth")) return Table(["RuleId", "Runs", "Failures", "LastFailure", "LastFailureReason"], ["11111111-1111-1111-1111-111111111111", "24", "3", "2026-12-01T00:00:00Z", "Query timed out"]);
+            if (kql.Contains("SecurityAlert")) return Table(["RuleId", "Alerts", "LastAlert"], ["11111111-1111-1111-1111-111111111111", "900", "2026-12-03T00:00:00Z"]);
+            if (kql.Contains("SecurityIncident")) return Table(["RuleId", "Closed", "TruePositive", "FalsePositive", "BenignPositive"], ["11111111-1111-1111-1111-111111111111", "10", "1", "9", "0"]);
+            if (kql.Contains("_DroverTable")) return Table(["_DroverTable"]); // no table has data
+            return null;
+        };
+        var schemaClient = new SchemaClient(c, ["SigninLogs", "DnsEvents"]);
+        var rep = await RuleHealthService.BuildAsync(schemaClient, new() { LookbackDays = 7 });
+        var brute = rep.Rules.Single(r => r.DisplayName == "Brute force");
+        Assert.Equal(3, brute.Failures); Assert.Equal(900, brute.Alerts); Assert.Equal(0.9, brute.FalsePositiveRate);
+        Assert.Equal(["failing", "noisy", "high-false-positive", "no-data"], brute.Flags);
+        Assert.Contains("auto-disabled", rep.Rules.Single(r => r.DisplayName.StartsWith("AUTO")).Flags);
+        var parser = rep.Rules.Single(r => r.DisplayName == "Uses parser");
+        Assert.Contains("imDns", parser.MissingFunctions); Assert.Contains("missing-wl", parser.MissingWatchlists); Assert.Contains("missing-dependency", parser.Flags);
+        Assert.Contains("missing-table", rep.Rules.Single(r => r.DisplayName == "Typo table").Flags);
+        Assert.DoesNotContain(rep.Rules.Single(r => r.DisplayName == "DNS tunnel").Flags, f => f is "never-fired" or "no-data"); // disabled rules are not nagged
+    }
+
+    [Fact]
+    public void TableFreshnessQuery_UsesDirectUnionLegsSoWithsourceIsTheTableName()
+    {
+        var q = RuleHealthService.TableFreshnessQuery(["SigninLogs", "Bad'Name"], 7);
+        Assert.StartsWith("union withsource=_DroverTable isfuzzy=true ['SigninLogs'], ['BadName']", q);
+        Assert.DoesNotContain("(", q.Split('\n')[0]);
+        Assert.Empty(Kusto.Language.KustoCode.Parse(q).GetSyntaxDiagnostics());
+    }
+
+    [Fact]
+    public async Task RuleHealth_MissingTelemetryBecomesWarnings()
+    {
+        var c = Seeded(); // no QueryResponder => empty tables; schema export default returns no tables
+        var throwing = new QueryFailsClient(c);
+        var rep = await RuleHealthService.BuildAsync(throwing, new());
+        Assert.Contains(rep.Warnings, w => w.StartsWith("SentinelHealth", StringComparison.Ordinal));
+        Assert.DoesNotContain(rep.Rules.SelectMany(r => r.Flags), f => f == "never-fired"); // no alert data => no false "never fired"
+    }
+
+    // ---------- bulk set ----------
+    [Fact]
+    public async Task RulesSet_FiltersAndPatchesOnlyRequestedFields()
+    {
+        var c = Seeded();
+        c.AnalyticRules[0].AlertRuleTemplateName = "tpl-1";
+        var opts = new Dictionary<string, string> { ["where-source"] = "contenthub", ["severity"] = "High", ["append-query"] = "| where UserPrincipalName !in (_GetWatchlist('vip') | project SearchKey)", ["dry-run"] = "true", ["json"] = "true" };
+        Assert.Equal(0, await Drover.Cli.Program.RunRulesCoreAsync(c, "set", [], opts, default));
+        Assert.Empty(c.WriteCalls);
+        opts.Remove("dry-run");
+        Assert.Equal(0, await Drover.Cli.Program.RunRulesCoreAsync(c, "set", [], opts, default));
+        var r = c.AnalyticRules.Single(x => x.DisplayName == "Brute force");
+        Assert.Equal("High", r.Severity); Assert.EndsWith("project SearchKey)", r.Query);
+        Assert.Equal("Medium", c.AnalyticRules.Single(x => x.DisplayName == "DNS tunnel").Severity);
+        // Idempotent: second run appends nothing
+        c.WriteCalls.Clear();
+        Assert.Equal(0, await Drover.Cli.Program.RunRulesCoreAsync(c, "set", [], opts, default));
+        Assert.Empty(c.WriteCalls);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(r.Query, "_GetWatchlist"));
+    }
+
+    [Fact]
+    public async Task RulesSet_RefusesUnscopedEditAndBadValues()
+    {
+        var c = Seeded();
+        Assert.Equal(1, await Drover.Cli.Program.RunRulesCoreAsync(c, "set", [], new() { ["severity"] = "High" }, default));
+        Assert.Equal(1, await Drover.Cli.Program.RunRulesCoreAsync(c, "set", ["Brute force"], new() { ["frequency"] = "hourly" }, default));
+        Assert.Equal(1, await Drover.Cli.Program.RunRulesCoreAsync(c, "set", ["Brute force"], new() { ["append-query"] = "where x" }, default));
+        Assert.Equal(4, await Drover.Cli.Program.RunRulesCoreAsync(c, "set", ["Brute force"], new() { ["severity"] = "High", ["where-kind"] = "NRT" }, default));
+        Assert.Empty(c.WriteCalls);
+    }
+
+    [Fact]
+    public void RuleEdit_SkipsFieldsNotApplicableToKind()
+    {
+        var props = new JsonObject { ["displayName"] = "x" };
+        Assert.Empty(new RuleEdit { Severity = "High", QueryFrequency = "PT5M" }.Apply(props, "MicrosoftSecurityIncidentCreation"));
+        Assert.Equal(["severity"], new RuleEdit { Severity = "High", QueryFrequency = "PT5M" }.Apply(props, "NRT"));
+    }
+
+    // ---------- template upgrade ----------
+    private static ContentTemplateInfo Template(string contentId, string version, string query, string severity = "Medium") => new()
+    {
+        Name = contentId, ContentId = contentId, PackageId = "pkg", ContentKind = "AnalyticsRule", Version = version, DisplayName = "Tpl",
+        RawMainTemplateJson = new JsonObject
+        {
+            ["resources"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "Microsoft.OperationalInsights/workspaces/providers/alertRules", ["kind"] = "Scheduled",
+                ["properties"] = new JsonObject { ["displayName"] = "Vendor name", ["description"] = $"v{version}", ["severity"] = severity, ["enabled"] = false, ["query"] = query, ["queryFrequency"] = "PT1H", ["queryPeriod"] = "PT1H", ["triggerOperator"] = "GreaterThan", ["triggerThreshold"] = 0, ["tactics"] = new JsonArray("Persistence") }
+            })
+        }.ToJsonString()
+    };
+
+    [Fact]
+    public async Task TemplateUpgrade_KeepsTuning_TakesVendorLogic_AndRespectsOverlays()
+    {
+        var c = new InMemorySentinelClient();
+        var live = Rule("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "My renamed rule", "AuditLogs | where OperationName == 'Add member'", severity: "High");
+        live.AlertRuleTemplateName = "tpl-x"; live.TemplateVersion = "1.0.0"; live.QueryFrequency = "PT15M";
+        c.AnalyticRules.Add(live);
+        c.Templates.Add(Template("tpl-x", "1.2.0", "AuditLogs | where OperationName in ('Add member', 'Add owner')"));
+
+        // Live query differs from the newest template and no overlay owns it => needs review (exit 2), nothing written.
+        Assert.Equal(2, await Drover.Cli.Program.TemplatesCoreAsync(c, "upgrade", [], new() { ["json"] = "true" }, default));
+        Assert.Empty(c.WriteCalls);
+
+        var dir = Directory.CreateTempSubdirectory("drover-ov").FullName;
+        try
+        {
+            var ov = Path.Combine(dir, "overlays.yaml");
+            File.WriteAllText(ov, "rules:\n  tpl-x:\n    queryAppend: \"| where InitiatedBy !has 'svc-'\"\n");
+            // Overlay introduced now: the live query does not carry its suffix yet, so Drover cannot prove there are no hand edits.
+            Assert.Equal(2, await Drover.Cli.Program.TemplatesCoreAsync(c, "upgrade", [], new() { ["json"] = "true", ["overlays"] = ov }, default));
+            Assert.Empty(c.WriteCalls);
+            Assert.Equal(0, await Drover.Cli.Program.TemplatesCoreAsync(c, "upgrade", [], new() { ["json"] = "true", ["overlays"] = ov, ["accept-template-query"] = "true" }, default));
+        }
+        finally { Directory.Delete(dir, true); }
+        var up = Assert.Single(c.AnalyticRules);
+        Assert.Equal("1.2.0", up.TemplateVersion);
+        Assert.Equal("My renamed rule", up.DisplayName); Assert.Equal("High", up.Severity); Assert.True(up.Enabled); Assert.Equal("PT15M", up.QueryFrequency);
+        Assert.Equal("AuditLogs | where OperationName in ('Add member', 'Add owner')\n| where InitiatedBy !has 'svc-'", up.Query);
+        Assert.Equal(["Persistence"], up.Tactics);
+        Assert.Equal("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", up.ResolveRuleId());
+
+        // Up to date now: nothing outdated.
+        Assert.Empty(await TemplateUpgradeService.PlanAsync(c, null, new()));
+    }
+
+    [Fact]
+    public void TemplateVersionsCompareNumerically() => Assert.True(TemplateUpgradeService.ParseVersion("1.10.0") > TemplateUpgradeService.ParseVersion("1.9.3"));
+
+    // ---------- defender portal lint ----------
+    [Fact]
+    public void DefenderReadiness_FlagsDocumentedBreakingChanges()
+    {
+        var rules = new List<AnalyticRuleDefinition>
+        {
+            new() { DisplayName = "Fusion", Kind = "Fusion" },
+            new() { DisplayName = "MSIC", Kind = "MicrosoftSecurityIncidentCreation", ProductFilter = "Microsoft Defender Advanced Threat Protection" },
+            new() { DisplayName = "Alert only", Kind = "Scheduled", Query = "x", IncidentConfiguration = new() { CreateIncident = false } },
+            new() { DisplayName = "Fine", Kind = "Scheduled", Query = "x" }
+        };
+        var autos = new List<AutomationRuleDefinition>
+        {
+            new() { DisplayName = "By provider", Conditions = [new() { PropertyName = "IncidentProviderName", Operator = "Equals", PropertyValues = ["Azure Sentinel"] }] },
+            new() { DisplayName = "By description", Conditions = [new() { PropertyName = "IncidentDescription", Operator = "Contains", PropertyValues = ["x"] }] },
+            new() { DisplayName = "By title", Conditions = [new() { PropertyName = "IncidentTitle", Operator = "Contains", PropertyValues = ["x"] }] }
+        };
+        var r = DefenderReadinessChecker.Check(rules, autos);
+        Assert.Equal(["DR-DEF-001", "DR-DEF-002", "DR-DEF-003", "DR-DEF-010", "DR-DEF-011", "DR-DEF-012"], r.Issues.Select(i => i.Code).Order().ToList());
+        Assert.Equal(3, r.ErrorCount);
+        Assert.DoesNotContain(r.Issues, i => i.ResourceName == "Fine");
+    }
+
+    // ---------- automation condition round-trip ----------
+    [Fact]
+    public void AutomationConditions_RoundTripWithoutDroppingUnmodelledShapes()
+    {
+        var arr = JsonNode.Parse("""{"conditionType":"PropertyArray","conditionProperties":{"arrayType":"IncidentLabels","arrayConditionType":"AnyItem","itemConditions":[]}}""")!.AsObject();
+        var changed = JsonNode.Parse("""{"conditionType":"PropertyChanged","conditionProperties":{"propertyName":"IncidentStatus","changeType":"ChangedTo","operator":"Equals","propertyValues":["Closed"]}}""")!.AsObject();
+        var rule = new AutomationRuleDefinition { DisplayName = "x", Conditions = [SentinelRestClient.ParseAutomationCondition(arr), SentinelRestClient.ParseAutomationCondition(changed)] };
+        var conds = (JsonArray)SentinelPayloadBuilder.BuildAutomationRulePayload(rule)["properties"]!["triggeringLogic"]!["conditions"]!;
+        Assert.True(JsonNode.DeepEquals(arr, conds[0]));
+        Assert.True(JsonNode.DeepEquals(changed, conds[1]));
+    }
+
+    // ---------- coverage ----------
+    [Fact]
+    public void Coverage_CountsEnabledAndBuildsNavigatorLayer()
+    {
+        var rules = Seeded().AnalyticRules;
+        rules[1].Techniques = ["T1071.004"];
+        var cov = CoverageReporter.ByTechnique(rules);
+        Assert.Equal((1, 0), (cov.Single(c => c.Technique == "T1110").Enabled, cov.Single(c => c.Technique == "T1110").Disabled));
+        Assert.Equal(1, cov.Single(c => c.Technique == "T1071.004").Disabled);
+        var layer = JsonNode.Parse(CoverageReporter.BuildNavigatorLayer(rules, "t"))!;
+        Assert.Equal("enterprise-attack", layer["domain"]!.GetValue<string>());
+        Assert.Equal(2, layer["techniques"]!.AsArray().Count);
+    }
+
+    // ---------- export round trip ----------
+    [Fact]
+    public async Task Export_IncludesWatchlists_AndRoundTripsWithoutDrift()
+    {
+        var c = Seeded();
+        var dir = Directory.CreateTempSubdirectory("drover-export").FullName;
+        try
+        {
+            var manifest = await new BundleOrchestrator().ExportWorkspaceBundleAsync(c, dir);
+            Assert.True(File.Exists(Path.Combine(dir, "watchlists", "vip.csv")));
+            var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+            var wl = Assert.Single(bundle.Watchlists);
+            Assert.Equal(2, wl.Items.Count);
+            var drift = await DriftService.DetectAsync(bundle, c, new());
+            Assert.DoesNotContain(drift.Items, i => i.ResourceType is "Watchlist" or "AnalyticRule");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // ---------- helpers ----------
+    private static KqlQueryResult Table(string[] cols, params string[][] rows) => new() { Columns = [.. cols], Rows = rows.Select(r => cols.Zip(r).ToDictionary(p => p.First, p => (string?)p.Second, StringComparer.OrdinalIgnoreCase)).ToList() };
+
+    private sealed class Stub(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(fn(request));
+    }
+
+    /// <summary>Delegates to an in-memory client but reports a fixed table list.</summary>
+    private sealed class SchemaClient(InMemorySentinelClient inner, string[] tables) : ISentinelClient
+    {
+        public SentinelWorkspaceTarget Target => inner.Target;
+        public Task<WorkspaceSchemaCache> ExportWorkspaceSchemaAsync(CancellationToken ct = default) => Task.FromResult(new WorkspaceSchemaCache { Tables = tables.Select(t => new TableSchemaDefinition { Name = t, Columns = [new() { Name = "TimeGenerated", Type = "datetime" }] }).ToList() });
+        public Task<KqlQueryResult> QueryLogsAsync(string kql, TimeSpan? timespan = null, CancellationToken ct = default) => inner.QueryLogsAsync(kql, timespan, ct);
+        public Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) => inner.ListAnalyticRulesAsync(ct);
+        public Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default) => inner.UpsertAnalyticRuleAsync(rule, ct);
+        public Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => inner.ListHuntingQueriesAsync(ct);
+        public Task UpsertHuntingQueryAsync(HuntingQueryDefinition hunt, CancellationToken ct = default) => inner.UpsertHuntingQueryAsync(hunt, ct);
+        public Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => inner.ListParsersAsync(ct);
+        public Task UpsertParserAsync(KqlParserDefinition parser, CancellationToken ct = default) => inner.UpsertParserAsync(parser, ct);
+        public Task<int> UploadThreatIntelIndicatorsAsync(IEnumerable<ThreatIntelIndicator> indicators, string? sourceSystem = null, CancellationToken ct = default) => inner.UploadThreatIntelIndicatorsAsync(indicators, sourceSystem, ct);
+        public Task<List<string>> ListWatchlistAliasesAsync(CancellationToken ct = default) => inner.ListWatchlistAliasesAsync(ct);
+        public Task UpsertWatchlistAsync(WatchlistDefinition watchlist, CancellationToken ct = default) => inner.UpsertWatchlistAsync(watchlist, ct);
+        public Task<List<AutomationRuleDefinition>> ListAutomationRulesAsync(CancellationToken ct = default) => inner.ListAutomationRulesAsync(ct);
+        public Task UpsertAutomationRuleAsync(AutomationRuleDefinition rule, CancellationToken ct = default) => inner.UpsertAutomationRuleAsync(rule, ct);
+        public Task UpsertWorkbookAsync(WorkbookDefinition workbook, CancellationToken ct = default) => inner.UpsertWorkbookAsync(workbook, ct);
+        public Task<List<ContentHubPackageInfo>> ListContentHubCatalogAsync(string? filter = null, CancellationToken ct = default) => inner.ListContentHubCatalogAsync(filter, ct);
+        public Task<List<ContentHubPackageInfo>> ListInstalledContentHubPackagesAsync(CancellationToken ct = default) => inner.ListInstalledContentHubPackagesAsync(ct);
+        public Task<List<ContentTemplateInfo>> ListContentTemplatesAsync(string? packageId = null, CancellationToken ct = default) => inner.ListContentTemplatesAsync(packageId, ct);
+        public Task InstallContentHubSolutionAsync(string contentId, string? version = null, CancellationToken ct = default) => inner.InstallContentHubSolutionAsync(contentId, version, ct);
+    }
+
+    private sealed class QueryFailsClient(InMemorySentinelClient inner) : ISentinelClient
+    {
+        public SentinelWorkspaceTarget Target => inner.Target;
+        public Task<KqlQueryResult> QueryLogsAsync(string kql, TimeSpan? timespan = null, CancellationToken ct = default) => throw new InvalidOperationException("Log Analytics query failed: table not found");
+        public Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) => inner.ListAnalyticRulesAsync(ct);
+        public Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default) => inner.UpsertAnalyticRuleAsync(rule, ct);
+        public Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => inner.ListHuntingQueriesAsync(ct);
+        public Task UpsertHuntingQueryAsync(HuntingQueryDefinition hunt, CancellationToken ct = default) => inner.UpsertHuntingQueryAsync(hunt, ct);
+        public Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => inner.ListParsersAsync(ct);
+        public Task UpsertParserAsync(KqlParserDefinition parser, CancellationToken ct = default) => inner.UpsertParserAsync(parser, ct);
+        public Task<int> UploadThreatIntelIndicatorsAsync(IEnumerable<ThreatIntelIndicator> indicators, string? sourceSystem = null, CancellationToken ct = default) => inner.UploadThreatIntelIndicatorsAsync(indicators, sourceSystem, ct);
+        public Task<List<string>> ListWatchlistAliasesAsync(CancellationToken ct = default) => inner.ListWatchlistAliasesAsync(ct);
+        public Task UpsertWatchlistAsync(WatchlistDefinition watchlist, CancellationToken ct = default) => inner.UpsertWatchlistAsync(watchlist, ct);
+        public Task<List<AutomationRuleDefinition>> ListAutomationRulesAsync(CancellationToken ct = default) => inner.ListAutomationRulesAsync(ct);
+        public Task UpsertAutomationRuleAsync(AutomationRuleDefinition rule, CancellationToken ct = default) => inner.UpsertAutomationRuleAsync(rule, ct);
+        public Task UpsertWorkbookAsync(WorkbookDefinition workbook, CancellationToken ct = default) => inner.UpsertWorkbookAsync(workbook, ct);
+        public Task<List<ContentHubPackageInfo>> ListContentHubCatalogAsync(string? filter = null, CancellationToken ct = default) => inner.ListContentHubCatalogAsync(filter, ct);
+        public Task<List<ContentHubPackageInfo>> ListInstalledContentHubPackagesAsync(CancellationToken ct = default) => inner.ListInstalledContentHubPackagesAsync(ct);
+        public Task<List<ContentTemplateInfo>> ListContentTemplatesAsync(string? packageId = null, CancellationToken ct = default) => inner.ListContentTemplatesAsync(packageId, ct);
+        public Task InstallContentHubSolutionAsync(string contentId, string? version = null, CancellationToken ct = default) => inner.InstallContentHubSolutionAsync(contentId, version, ct);
+    }
+
+    private sealed class ThrowingRawClient : ISentinelClient
+    {
+        private readonly InMemorySentinelClient _inner = new();
+        public SentinelWorkspaceTarget Target => _inner.Target;
+        public Task<List<JsonObject>> ListRawResourcesAsync(string kind, CancellationToken ct = default) => kind == RawResourceKinds.DataConnectors ? throw new InvalidOperationException("403 Forbidden") : _inner.ListRawResourcesAsync(kind, ct);
+        public Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) => _inner.ListAnalyticRulesAsync(ct);
+        public Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default) => _inner.UpsertAnalyticRuleAsync(rule, ct);
+        public Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => _inner.ListHuntingQueriesAsync(ct);
+        public Task UpsertHuntingQueryAsync(HuntingQueryDefinition hunt, CancellationToken ct = default) => _inner.UpsertHuntingQueryAsync(hunt, ct);
+        public Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => _inner.ListParsersAsync(ct);
+        public Task UpsertParserAsync(KqlParserDefinition parser, CancellationToken ct = default) => _inner.UpsertParserAsync(parser, ct);
+        public Task<int> UploadThreatIntelIndicatorsAsync(IEnumerable<ThreatIntelIndicator> indicators, string? sourceSystem = null, CancellationToken ct = default) => _inner.UploadThreatIntelIndicatorsAsync(indicators, sourceSystem, ct);
+        public Task<List<string>> ListWatchlistAliasesAsync(CancellationToken ct = default) => _inner.ListWatchlistAliasesAsync(ct);
+        public Task UpsertWatchlistAsync(WatchlistDefinition watchlist, CancellationToken ct = default) => _inner.UpsertWatchlistAsync(watchlist, ct);
+        public Task<List<AutomationRuleDefinition>> ListAutomationRulesAsync(CancellationToken ct = default) => _inner.ListAutomationRulesAsync(ct);
+        public Task UpsertAutomationRuleAsync(AutomationRuleDefinition rule, CancellationToken ct = default) => _inner.UpsertAutomationRuleAsync(rule, ct);
+        public Task UpsertWorkbookAsync(WorkbookDefinition workbook, CancellationToken ct = default) => _inner.UpsertWorkbookAsync(workbook, ct);
+        public Task<List<ContentHubPackageInfo>> ListContentHubCatalogAsync(string? filter = null, CancellationToken ct = default) => _inner.ListContentHubCatalogAsync(filter, ct);
+        public Task<List<ContentHubPackageInfo>> ListInstalledContentHubPackagesAsync(CancellationToken ct = default) => _inner.ListInstalledContentHubPackagesAsync(ct);
+        public Task<List<ContentTemplateInfo>> ListContentTemplatesAsync(string? packageId = null, CancellationToken ct = default) => _inner.ListContentTemplatesAsync(packageId, ct);
+        public Task InstallContentHubSolutionAsync(string contentId, string? version = null, CancellationToken ct = default) => _inner.InstallContentHubSolutionAsync(contentId, version, ct);
+    }
+}

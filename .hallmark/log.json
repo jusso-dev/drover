@@ -1,5 +1,14 @@
 [
   {
+    "date": "2026-12-04",
+    "macrostructure": "Workbench",
+    "theme": "Cobalt",
+    "enrichment": "none",
+    "nav": "N13",
+    "footer": "Ft1",
+    "brief": "Drover docs: new operations.html page, docs audit (stale counts, gate 54 eyebrows removed, link underlines)"
+  },
+  {
     "date": "2026-12-03",
     "macrostructure": "Workbench",
     "theme": "Cobalt",

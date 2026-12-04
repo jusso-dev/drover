@@ -1,0 +1,147 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using Drover.Core.Models;
+
+namespace Drover.Core.Client;
+
+/// <summary>Minimal blob store used for backups. Implementations: Azure Blob Storage (Entra ID auth) and a local directory.</summary>
+public interface IBlobStore
+{
+    string Describe(string name);
+    Task UploadAsync(string name, byte[] content, string contentType, CancellationToken ct = default);
+    Task<byte[]> DownloadAsync(string name, CancellationToken ct = default);
+    Task<List<BlobItemInfo>> ListAsync(string prefix, CancellationToken ct = default);
+    Task DeleteAsync(string name, CancellationToken ct = default);
+}
+
+/// <summary>
+/// Azure Blob Storage over REST with an Entra ID bearer token (scope <c>https://storage.azure.com/.default</c>).
+/// No account keys or SAS tokens: the caller needs <b>Storage Blob Data Contributor</b> (backup) or <b>Reader</b> (restore) on the container.
+/// </summary>
+public sealed partial class AzureBlobStore : IBlobStore, IDisposable
+{
+    private const string ApiVersion = "2023-11-03";
+    private readonly HttpClient _http; private readonly bool _ownsHttp; private readonly IAccessTokenProvider _tokens;
+    private readonly Uri _containerUri; private readonly string _scope;
+
+    public AzureBlobStore(Uri containerUri, IAccessTokenProvider tokens, HttpClient? http = null)
+    {
+        if (!containerUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Blob container URL must use https.", nameof(containerUri));
+        _containerUri = new Uri(containerUri.GetLeftPart(UriPartial.Path).TrimEnd('/'));
+        _tokens = tokens; _ownsHttp = http is null; _http = http ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        _scope = "https://storage.azure.com/.default";
+    }
+
+    /// <summary>Builds the container URL from an account name (public or US Gov cloud) or accepts a full endpoint.</summary>
+    public static Uri BuildContainerUri(string accountOrEndpoint, string container, string? managementEndpoint = null)
+    {
+        if (!ContainerNameRegex().IsMatch(container)) throw new ArgumentException($"Invalid blob container name '{container}' (3-63 lowercase letters, digits, hyphens).");
+        if (accountOrEndpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return new Uri($"{accountOrEndpoint.TrimEnd('/')}/{container}");
+        if (!AccountNameRegex().IsMatch(accountOrEndpoint)) throw new ArgumentException($"Invalid storage account name '{accountOrEndpoint}' (3-24 lowercase letters and digits).");
+        var suffix = managementEndpoint?.Contains("usgov", StringComparison.OrdinalIgnoreCase) == true ? "core.usgovcloudapi.net" : managementEndpoint?.Contains("chinacloud", StringComparison.OrdinalIgnoreCase) == true ? "core.chinacloudapi.cn" : "core.windows.net";
+        return new Uri($"https://{accountOrEndpoint}.blob.{suffix}/{container}");
+    }
+
+    /// <summary>Splits <c>https://acct.blob.core.windows.net/container/path/to/blob.zip</c> into (container URL, blob name).</summary>
+    public static (Uri Container, string BlobName) ParseBlobUrl(string url)
+    {
+        var u = new Uri(url);
+        var segs = u.AbsolutePath.Trim('/').Split('/', 2);
+        if (segs.Length < 2 || string.IsNullOrWhiteSpace(segs[1])) throw new ArgumentException($"Blob URL '{url}' must include a container and blob name.");
+        if (!string.IsNullOrEmpty(u.Query)) throw new ArgumentException("Blob URLs with query strings (SAS tokens) are not accepted; Drover authenticates with Entra ID.");
+        return (new Uri($"{u.Scheme}://{u.Authority}/{segs[0]}"), Uri.UnescapeDataString(segs[1]));
+    }
+
+    public string Describe(string name) => $"{_containerUri}/{name}";
+    private Uri BlobUri(string name) => new($"{_containerUri}/{string.Join('/', name.Split('/').Select(Uri.EscapeDataString))}");
+
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, Uri uri, CancellationToken ct, Action<HttpRequestMessage>? configure = null, bool allowNotFound = false)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            using var req = new HttpRequestMessage(method, uri);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await _tokens.GetAccessTokenAsync(_scope, ct));
+            req.Headers.Add("x-ms-version", ApiVersion); req.Headers.Add("x-ms-date", DateTimeOffset.UtcNow.ToString("R"));
+            configure?.Invoke(req);
+            var resp = await _http.SendAsync(req, ct);
+            if (resp.IsSuccessStatusCode || (allowNotFound && resp.StatusCode == HttpStatusCode.NotFound)) return resp;
+            var transient = resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout || (int)resp.StatusCode >= 500;
+            if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0) { _tokens.InvalidateToken(_scope); resp.Dispose(); continue; }
+            if (transient && attempt < 3) { resp.Dispose(); await Task.Delay(TimeSpan.FromMilliseconds(500 * (1 << attempt)), ct); continue; }
+            var body = await resp.Content.ReadAsStringAsync(ct); var status = resp.StatusCode; resp.Dispose();
+            var code = ErrorCodeRegex().Match(body) is { Success: true } m ? m.Groups[1].Value : status.ToString();
+            var hint = status == HttpStatusCode.Forbidden ? " The identity needs 'Storage Blob Data Contributor' (write) or 'Storage Blob Data Reader' (read) on the container, and the storage firewall must allow this client." : "";
+            throw new InvalidOperationException($"Azure Storage {method} {uri.GetLeftPart(UriPartial.Path)} failed: {(int)status} {code}.{hint}");
+        }
+    }
+
+    public async Task UploadAsync(string name, byte[] content, string contentType, CancellationToken ct = default)
+    {
+        using var resp = await SendAsync(HttpMethod.Put, BlobUri(name), ct, req =>
+        {
+            req.Headers.Add("x-ms-blob-type", "BlockBlob");
+            req.Content = new ByteArrayContent(content);
+            req.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            req.Content.Headers.ContentMD5 = System.Security.Cryptography.MD5.HashData(content);
+        });
+    }
+
+    public async Task<byte[]> DownloadAsync(string name, CancellationToken ct = default)
+    {
+        using var resp = await SendAsync(HttpMethod.Get, BlobUri(name), ct);
+        return await resp.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    public async Task<List<BlobItemInfo>> ListAsync(string prefix, CancellationToken ct = default)
+    {
+        var result = new List<BlobItemInfo>(); string? marker = null;
+        do
+        {
+            var uri = new Uri($"{_containerUri}?restype=container&comp=list&prefix={Uri.EscapeDataString(prefix)}{(marker is null ? "" : $"&marker={Uri.EscapeDataString(marker)}")}");
+            using var resp = await SendAsync(HttpMethod.Get, uri, ct);
+            var doc = XDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            foreach (var b in doc.Descendants("Blob"))
+            {
+                var props = b.Element("Properties");
+                result.Add(new(b.Element("Name")?.Value ?? "", long.TryParse(props?.Element("Content-Length")?.Value, out var len) ? len : 0,
+                    DateTimeOffset.TryParse(props?.Element("Last-Modified")?.Value, out var lm) ? lm : null));
+            }
+            marker = doc.Root?.Element("NextMarker")?.Value is { Length: > 0 } nm ? nm : null;
+        } while (marker is not null);
+        return result;
+    }
+
+    public async Task DeleteAsync(string name, CancellationToken ct = default) { using var _ = await SendAsync(HttpMethod.Delete, BlobUri(name), ct, allowNotFound: true); }
+
+    public void Dispose() { if (_ownsHttp) _http.Dispose(); }
+
+    [GeneratedRegex("^[a-z0-9]{3,24}$")] private static partial Regex AccountNameRegex();
+    [GeneratedRegex("^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$")] private static partial Regex ContainerNameRegex();
+    [GeneratedRegex("<Code>([^<]+)</Code>")] private static partial Regex ErrorCodeRegex();
+}
+
+/// <summary>Directory-backed blob store (tests, air-gapped copies, mounted shares).</summary>
+public sealed class LocalDirectoryBlobStore(string root) : IBlobStore
+{
+    private string PathOf(string name)
+    {
+        var full = Path.GetFullPath(Path.Combine(root, name.Replace('/', Path.DirectorySeparatorChar)));
+        if (!full.StartsWith(Path.GetFullPath(root), StringComparison.Ordinal)) throw new ArgumentException($"Blob name '{name}' escapes the store root.");
+        return full;
+    }
+    public string Describe(string name) => PathOf(name);
+    public async Task UploadAsync(string name, byte[] content, string contentType, CancellationToken ct = default) { var p = PathOf(name); Directory.CreateDirectory(Path.GetDirectoryName(p)!); await File.WriteAllBytesAsync(p, content, ct); }
+    public Task<byte[]> DownloadAsync(string name, CancellationToken ct = default) => File.ReadAllBytesAsync(PathOf(name), ct);
+    public Task<List<BlobItemInfo>> ListAsync(string prefix, CancellationToken ct = default)
+    {
+        var rootFull = Path.GetFullPath(root);
+        if (!Directory.Exists(rootFull)) return Task.FromResult(new List<BlobItemInfo>());
+        return Task.FromResult(Directory.EnumerateFiles(rootFull, "*", SearchOption.AllDirectories)
+            .Select(f => (Name: Path.GetRelativePath(rootFull, f).Replace('\\', '/'), Info: new FileInfo(f)))
+            .Where(x => x.Name.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(x => new BlobItemInfo(x.Name, x.Info.Length, x.Info.LastWriteTimeUtc)).ToList());
+    }
+    public Task DeleteAsync(string name, CancellationToken ct = default) { var p = PathOf(name); if (File.Exists(p)) File.Delete(p); return Task.CompletedTask; }
+}

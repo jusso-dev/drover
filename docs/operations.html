@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Operations: Drift, Backup, Health &amp; Quality — Drover Documentation</title>
+  <meta name="description" content="Keep Microsoft Sentinel content healthy with Drover: drift checks, backups to Azure Storage, restore and migration, log source health, upstream content checks, tuning overlays, template upgrades, playbook doctor and table migrations." />
+  <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('drover-theme');
+        const mode = (saved === 'dark' || saved === 'light')
+          ? saved
+          : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme-mode', mode);
+      } catch {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav__inner">
+      <a href="./index.html" class="nav__brand">
+        <img src="./drover-logo.svg" alt="" width="26" height="26" class="nav__logo" />
+        <span>Drover</span>
+      </a>
+
+      <button type="button" class="searchpill" id="searchpill" aria-label="Search documentation (Command K)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="searchpill__text">Search docs…</span>
+        <span class="searchpill__kbd" aria-hidden="true"><kbd>⌘</kbd><kbd>K</kbd></span>
+      </button>
+
+      <div class="nav__right">
+        <nav class="nav__links" aria-label="Primary navigation">
+          <a href="./getting-started.html" class="nav__link">Get Started</a>
+          <a href="./powershell.html" class="nav__link">PowerShell</a>
+          <a href="./analytic-rules.html" class="nav__link">Rules &amp; Converters</a>
+          <a href="./agents.html" class="nav__link">Agents</a>
+          <a href="./operations.html" class="nav__link is-active" aria-current="page">Operations</a>
+          <a href="./azure-devops.html" class="nav__link">Azure DevOps</a>
+          <a href="./reference.html" class="nav__link">Reference</a>
+        </nav>
+        <button type="button" class="btn btn--sm theme-toggle" id="theme-toggle" aria-label="Toggle dark mode">
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <span id="theme-label">Dark</span>
+        </button>
+        <a href="https://github.com/jusso-dev/drover" class="btn btn--primary btn--sm nav__gh" target="_blank" rel="noopener">GitHub</a>
+        <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Open navigation menu" aria-controls="mobile-nav" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="mobile-nav" class="mobile-drawer" aria-label="Documentation navigation">
+    <div class="mobile-drawer__head">
+      <span class="nav__brand"><img src="./drover-logo.svg" alt="" width="22" height="22" class="nav__logo" /><span>Drover Docs</span></span>
+      <button type="button" class="btn btn--sm" id="mobile-nav-close" aria-label="Close navigation menu">Close</button>
+    </div>
+    <div class="mobile-drawer__body">
+      <div>
+        <p class="mobile-drawer__group">Documentation</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./index.html" class="mobile-drawer__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="mobile-drawer__link">Getting Started (5 min)</a></li>
+          <li><a href="./powershell.html" class="mobile-drawer__link">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="mobile-drawer__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./agents.html" class="mobile-drawer__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="mobile-drawer__link" aria-current="page">Operations &amp; Health</a></li>
+          <li><a href="./azure-devops.html" class="mobile-drawer__link">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="mobile-drawer__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="mobile-drawer__group">Resources</p>
+        <ul class="mobile-drawer__list">
+          <li><a href="./sample-plan-report.html" class="mobile-drawer__link">Sample HTML Plan Report</a></li>
+          <li><a href="https://github.com/jusso-dev/drover" class="mobile-drawer__link" target="_blank" rel="noopener">GitHub Repository</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+    <section class="page-head">
+    <div class="wrap">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <a href="./index.html">Home</a>
+        <span aria-hidden="true">/</span>
+        <span>Operations</span>
+      </nav>
+      <h1 class="page-head__title">Keep Sentinel content healthy</h1>
+      <p class="page-head__lede">
+        Day-two jobs after the first deploy: catch portal edits, back everything up, check that new log sources actually work, vet vendor rules before they ship, and upgrade templates without losing your tuning. Every command on this page is read-only unless it says otherwise.
+      </p>
+      <div class="page-head__pills">
+        <a href="#drift" class="jump-pill">Drift</a>
+        <a href="#backup" class="jump-pill">Backup &amp; restore</a>
+        <a href="#sources" class="jump-pill">Log source health</a>
+        <a href="#quality" class="jump-pill">Vendor content</a>
+        <a href="#tuning" class="jump-pill">Tuning</a>
+        <a href="#schedule" class="jump-pill">Run it nightly</a>
+      </div>
+    </div>
+  </section>
+
+  <main class="wrap doc-shell">
+    <aside class="doc-side" aria-label="Documentation sidebar">
+      <div class="doc-side__section">
+        <p class="doc-side__label">Guides</p>
+        <ul class="doc-side__list">
+          <li><a href="./index.html" class="doc-side__link">Overview</a></li>
+          <li><a href="./getting-started.html" class="doc-side__link">Getting Started</a></li>
+          <li><a href="./powershell.html" class="doc-side__link">PowerShell Guide</a></li>
+          <li><a href="./analytic-rules.html" class="doc-side__link">Analytic Rules &amp; Converters</a></li>
+          <li><a href="./agents.html" class="doc-side__link">AI Agents &amp; Rapid Response</a></li>
+          <li><a href="./operations.html" class="doc-side__link" aria-current="page">Operations &amp; Health</a></li>
+          <li><a href="./azure-devops.html" class="doc-side__link">Azure DevOps &amp; RBAC</a></li>
+          <li><a href="./reference.html" class="doc-side__link">Cmdlets &amp; CLI Reference</a></li>
+        </ul>
+      </div>
+      <div class="doc-side__section">
+        <p class="doc-side__label">On This Page</p>
+        <ul class="doc-side__list">
+          <li><a href="#pick" class="doc-side__sublink">Which command do I need?</a></li>
+          <li><a href="#drift" class="doc-side__sublink">Catch portal edits</a></li>
+          <li><a href="#backup" class="doc-side__sublink">Back up, restore, migrate</a></li>
+          <li><a href="#sources" class="doc-side__sublink">Check a new log source</a></li>
+          <li><a href="#rule-health" class="doc-side__sublink">Find broken rules</a></li>
+          <li><a href="#quality" class="doc-side__sublink">Vet vendor rules</a></li>
+          <li><a href="#tuning" class="doc-side__sublink">Tuning that survives upgrades</a></li>
+          <li><a href="#upgrade" class="doc-side__sublink">Upgrade templates safely</a></li>
+          <li><a href="#enable" class="doc-side__sublink">Enable a solution's rules</a></li>
+          <li><a href="#defender" class="doc-side__sublink">Move to the Defender portal</a></li>
+          <li><a href="#tables" class="doc-side__sublink">Tables &amp; retired connectors</a></li>
+          <li><a href="#promote" class="doc-side__sublink">Adopt &amp; promote</a></li>
+          <li><a href="#schedule" class="doc-side__sublink">Run it nightly</a></li>
+          <li><a href="#permissions" class="doc-side__sublink">Permissions</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <article class="doc-article">
+      <section class="doc-block" id="pick">
+        <h2>Which command do I need?</h2>
+        <p>Set the workspace once with environment variables, then pick the job. Add <code>--json</code> to any command for machine-readable output.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Workspace setup">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">bash / zsh</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code>az login
+<span class="tok-k">export</span> SENTINEL_SUBSCRIPTION_ID=&lt;subscription-id&gt;
+<span class="tok-k">export</span> SENTINEL_RESOURCE_GROUP=rg-secops
+<span class="tok-k">export</span> SENTINEL_WORKSPACE_NAME=law-sentinel</code></pre>
+        </div>
+
+        <table class="spec-table">
+          <thead>
+            <tr><th scope="col">I want to…</th><th scope="col">Run</th><th scope="col">Changes Sentinel?</th></tr>
+          </thead>
+          <tbody>
+            <tr><td data-label="I want to…">Know if anyone edited managed content in the portal</td><td data-label="Run"><a href="#drift"><code>drover drift</code></a></td><td data-label="Changes Sentinel?">No</td></tr>
+            <tr><td data-label="I want to…">Keep a restorable copy of everything</td><td data-label="Run"><a href="#backup"><code>drover backup create</code></a></td><td data-label="Changes Sentinel?">No</td></tr>
+            <tr><td data-label="I want to…">Restore, or copy content to another workspace</td><td data-label="Run"><a href="#backup"><code>drover restore</code> / <code>migrate</code></a></td><td data-label="Changes Sentinel?">Yes (dry-run first)</td></tr>
+            <tr><td data-label="I want to…">Check a log source I just connected</td><td data-label="Run"><a href="#sources"><code>drover sources health</code></a></td><td data-label="Changes Sentinel?">No</td></tr>
+            <tr><td data-label="I want to…">Find failing, silent or noisy rules</td><td data-label="Run"><a href="#rule-health"><code>drover rules health</code></a></td><td data-label="Changes Sentinel?">No</td></tr>
+            <tr><td data-label="I want to…">Check vendor rules before deploying them</td><td data-label="Run"><a href="#quality"><code>drover lint --upstream</code></a></td><td data-label="Changes Sentinel?">No</td></tr>
+            <tr><td data-label="I want to…">Keep exclusions through every upgrade</td><td data-label="Run"><a href="#tuning"><code>overlays:</code> in drover.yaml</a></td><td data-label="Changes Sentinel?">On <code>apply</code></td></tr>
+            <tr><td data-label="I want to…">Update rules created from Content Hub templates</td><td data-label="Run"><a href="#upgrade"><code>drover templates upgrade</code></a></td><td data-label="Changes Sentinel?">Yes (dry-run first)</td></tr>
+            <tr><td data-label="I want to…">Turn on a solution's rules without the noise</td><td data-label="Run"><a href="#enable"><code>drover backtest</code> / <code>rules enable --from-solution</code></a></td><td data-label="Changes Sentinel?">Enable only</td></tr>
+            <tr><td data-label="I want to…">Prepare for the Defender portal</td><td data-label="Run"><a href="#defender"><code>drover doctor unified</code></a></td><td data-label="Changes Sentinel?">No</td></tr>
+            <tr><td data-label="I want to…">See what reads a table, or find retired tables</td><td data-label="Run"><a href="#tables"><code>drover tables usage</code> / <code>migrate-tables</code></a></td><td data-label="Changes Sentinel?">No</td></tr>
+            <tr><td data-label="I want to…">Bring portal rules into Git, or ship dev to prod</td><td data-label="Run"><a href="#promote"><code>drover adopt</code> / <code>promote</code></a></td><td data-label="Changes Sentinel?"><code>promote</code> only</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="doc-block" id="drift">
+        <h2>Catch portal edits with a drift check</h2>
+        <p>Compares your <code>drover.yaml</code> bundle with the live workspace. It exits <code>5</code> when something drifted, so a scheduled pipeline fails and your normal alerts fire.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Drift">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">drover</span> drift drover.yaml                       <span class="tok-c"># exit 0 = in sync, 5 = drift</span>
+<span class="tok-k">drover</span> drift drover.yaml --unmanaged --attribute <span class="tok-c"># also list content not in Git, and who changed what</span>
+<span class="tok-k">drover</span> drift drover.yaml --absorb               <span class="tok-c"># write portal edits back into the rule YAML for a PR</span></code></pre>
+        </div>
+        <table class="spec-table">
+          <thead><tr><th scope="col">Result</th><th scope="col">Meaning</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Result"><code>Modified</code></td><td data-label="Meaning">Someone changed the rule, watchlist rows or automation rule in the portal. The detail names the fields.</td></tr>
+            <tr><td data-label="Result"><code>Missing</code></td><td data-label="Meaning">In Git but not in the workspace: deleted in the portal, or never deployed.</td></tr>
+            <tr><td data-label="Result"><code>Replaced</code></td><td data-label="Meaning">The rule kind changed (for example Scheduled to NRT).</td></tr>
+            <tr><td data-label="Result"><code>Unmanaged</code></td><td data-label="Meaning">Live content nobody put in Git (only with <code>--unmanaged</code>). Use <a href="#promote"><code>drover adopt</code></a> to bring it in.</td></tr>
+            <tr><td data-label="Result"><code>TemplateUpdate</code></td><td data-label="Meaning">A newer Content Hub template exists. See <a href="#upgrade">template upgrades</a>.</td></tr>
+          </tbody>
+        </table>
+        <div class="callout-info">
+          <strong>Attribution</strong> (<code>--attribute</code>) reads the AzureActivity table, so it needs the Azure Activity connector. <strong>Absorb</strong> (<code>--absorb</code>) only rewrites single-rule YAML files in your repo; it never touches Sentinel. Review the result with <code>git diff</code>.
+        </div>
+      </section>
+
+      <section class="doc-block" id="backup">
+        <h2>Back up, restore and migrate</h2>
+        <p>A backup is one zip with every content type as raw ARM JSON, including watchlist rows, workbooks, settings and data connectors, plus a SHA-256 manifest. Restore checks every hash before it writes anything.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Backup">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true" data-tab-group="backup" data-tab="file">To a file</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="backup" data-tab="blob">To Azure Storage</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="backup" data-tab="restore">Restore &amp; migrate</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-group="backup">Copy</button>
+          </div>
+<pre class="code-panel__body" data-panel-group="backup" data-panel="file"><code><span class="tok-k">drover</span> backup create --out ./backups/sentinel.zip
+<span class="tok-k">drover</span> backup verify ./backups/sentinel.zip</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="backup" data-panel="blob"><code><span class="tok-c"># Signs in to Storage with your Azure login. No account keys or SAS tokens.</span>
+<span class="tok-k">drover</span> backup create --storage-account stsentinelbackups --container sentinel-backups --keep 30
+<span class="tok-k">drover</span> backup list   --storage-account stsentinelbackups --container sentinel-backups</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="backup" data-panel="restore"><code><span class="tok-c"># Restore never deletes. Existing items are skipped unless you pass --overwrite.</span>
+<span class="tok-k">drover</span> restore ./backups/sentinel.zip --dry-run
+<span class="tok-k">drover</span> restore ./backups/sentinel.zip
+
+<span class="tok-c"># Copy a workspace to another one (takes a backup of the source first)</span>
+<span class="tok-k">drover</span> migrate --to-workspace law-sentinel-dr --to-rg rg-secops-dr --disable-rules --dry-run</code></pre>
+        </div>
+        <div class="callout-note">
+          <strong>Migrating?</strong> Workspace IDs inside content are rewritten for you. Use <code>--disable-rules</code> so the new workspace doesn't double-alert while the old one is still live, and <code>--rewrite old=new</code> for playbook IDs in another subscription. Drover warns about playbooks the target can't reach.
+        </div>
+      </section>
+
+      <section class="doc-block" id="sources">
+        <h2>Check a newly added log source</h2>
+        <p>After you connect a data source, run <code>sources health</code>. Any table whose first data arrived in the last 7 days counts as new and gets the full set of checks. Every other table gets the quick ones.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Source health">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">drover</span> sources health                         <span class="tok-c"># every source; new ones are checked in depth</span>
+<span class="tok-k">drover</span> sources health --table Acme_CL          <span class="tok-c"># the source you connected today</span>
+<span class="tok-k">drover</span> sources health --all --summary health.md <span class="tok-c"># full table as markdown</span></code></pre>
+        </div>
+        <table class="spec-table">
+          <thead><tr><th scope="col">Flag</th><th scope="col">What it means</th><th scope="col">What to do</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Flag"><code>stale</code></td><td data-label="What it means">No data for 26 hours, or for 6 hours from a source that normally sends every hour.</td><td data-label="What to do">Check the connector, agent or DCR.</td></tr>
+            <tr><td data-label="Flag"><code>latency</code></td><td data-label="What it means">Data arrives more than 30 minutes after the event (95th percentile).</td><td data-label="What to do">Rules with short lookbacks will miss events. Widen <code>queryPeriod</code> or fix the pipeline.</td></tr>
+            <tr><td data-label="Flag"><code>empty-columns</code></td><td data-label="What it means">Columns that were empty in a sample of recent rows.</td><td data-label="What to do">Check the parser or DCR mapping.</td></tr>
+            <tr><td data-label="Flag"><code>parse-failure</code></td><td data-label="What it means">A custom log with data only in <code>RawData</code>.</td><td data-label="What to do">Add a DCR transformation or parser.</td></tr>
+            <tr><td data-label="Flag"><code>rule-reads-empty-column</code></td><td data-label="What it means">An enabled rule filters on a column that is always empty, so it can never fire.</td><td data-label="What to do">Fix the mapping, or the rule.</td></tr>
+            <tr><td data-label="Flag"><code>no-detections</code></td><td data-label="What it means">Data is arriving but no enabled rule reads it.</td><td data-label="What to do">The output lists Content Hub rules that would cover it.</td></tr>
+            <tr><td data-label="Flag"><code>silent-connector</code></td><td data-label="What it means">The connector reports healthy but its table is empty.</td><td data-label="What to do">Check the connector's settings (a classic silent failure).</td></tr>
+            <tr><td data-label="Flag"><code>volume-drop</code> / <code>volume-spike</code></td><td data-label="What it means">Yesterday was under half, or over three times, the usual daily volume.</td><td data-label="What to do">Find out what changed upstream.</td></tr>
+          </tbody>
+        </table>
+        <div class="callout-info">
+          The command exits <code>2</code> when a flag in <code>--fail-on</code> is present (default: <code>stale</code>, <code>parse-failure</code>, <code>silent-connector</code>, <code>connector-failing</code>). Connector status needs <a href="https://learn.microsoft.com/en-us/azure/sentinel/health-audit" target="_blank" rel="noopener">health monitoring</a> turned on. Tables on the Basic or Auxiliary plan are skipped for in-depth checks because those queries are billed per GB.
+        </div>
+      </section>
+
+      <section class="doc-block" id="rule-health">
+        <h2>Find broken, silent and noisy rules</h2>
+        <p>Combines run history, alerts, incident outcomes and whether each rule's tables have data.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Rule health">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">drover</span> rules health --days 30             <span class="tok-c"># flagged rules only</span>
+<span class="tok-k">drover</span> rules health --flag no-data --csv blind-rules.csv
+<span class="tok-k">drover</span> lint --asim                        <span class="tok-c"># ASIM parser stubs and time-range checks</span></code></pre>
+        </div>
+        <p>Flags: <code>auto-disabled</code>, <code>failing</code>, <code>never-fired</code>, <code>noisy</code>, <code>high-false-positive</code>, <code>no-data</code>, <code>missing-table</code>, <code>missing-dependency</code> (a parser or watchlist the rule needs isn't deployed).</p>
+      </section>
+
+      <section class="doc-block" id="quality">
+        <h2>Vet vendor rules before they ship</h2>
+        <p>Checks Content Hub templates, or a local <code>Azure/Azure-Sentinel</code> checkout, against your workspace's real tables and columns. It catches the bugs that break vendor rules after an update, such as <code>AccountUPN</code> where the column is <code>AccountUpn</code>.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Upstream lint">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">drover</span> lint --upstream contenthub:* --skip-list upstream-skip.txt
+<span class="tok-k">drover</span> lint --upstream "../Azure-Sentinel/Solutions/**/Analytic Rules/*.yaml" --gcc</code></pre>
+        </div>
+        <ul class="doc-list">
+          <li><strong>Errors</strong> mean the rule can't run in this workspace (unknown or wrong-case column, syntax error, or a Sentinel + Defender XDR join on GCC). They go into the skip list.</li>
+          <li><strong>Warnings</strong> mean the rule's table isn't ingested yet. The rule would deploy but never fire.</li>
+          <li>Add the skip list to <code>drover.yaml</code> as <code>skipLists: [./upstream-skip.txt]</code> and <code>plan</code> / <code>apply</code> leave those rules out until they're fixed.</li>
+        </ul>
+      </section>
+
+      <section class="doc-block" id="tuning">
+        <h2>Tuning that survives upgrades</h2>
+        <p>Keep vendor rules exactly as shipped and put your changes in an overlay file. Drover adds them at deploy time and after every template upgrade, and the plan shows <code>[overlay: …]</code> next to each tuned rule.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Overlays">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true" data-tab-group="ovl" data-tab="file">overlays/prod.yaml</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ovl" data-tab="manifest">drover.yaml</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ovl" data-tab="cmds">Commands</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-group="ovl">Copy</button>
+          </div>
+<pre class="code-panel__body" data-panel-group="ovl" data-panel="file"><code><span class="tok-k">rules</span>:
+  <span class="tok-c"># Key by Content Hub template id, rule id, or display name</span>
+  3af9285d-bb98-4a35-ad29-5ea39ba0c628:
+    <span class="tok-k">severity</span>: Medium
+    <span class="tok-k">excludeWatchlists</span>:
+      - { <span class="tok-k">alias</span>: ServiceAccounts, <span class="tok-k">column</span>: UserPrincipalName }
+    <span class="tok-k">queryAppend</span>: "| where IPAddress !startswith '10.'"
+    <span class="tok-k">reason</span>: TICKET-1234</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ovl" data-panel="manifest"><code><span class="tok-k">name</span>: contoso-soc
+<span class="tok-k">analyticRules</span>: [./analytic-rules]
+<span class="tok-k">overlays</span>: [./overlays/prod.yaml]
+<span class="tok-k">skipLists</span>: [./upstream-skip.txt]</code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ovl" data-panel="cmds"><code><span class="tok-k">drover</span> tuning show drover.yaml --full              <span class="tok-c"># what each overlay does, and stale overlays</span>
+<span class="tok-k">drover</span> tuning catalog list                         <span class="tok-c"># community false-positive fixes</span>
+<span class="tok-k">drover</span> tuning catalog export entra-bypass-ca-benign-codes --out overlays/community.yaml
+<span class="tok-k">drover</span> templates fingerprint "Rule name"           <span class="tok-c"># hash for a guarded replaceQuery</span></code></pre>
+        </div>
+        <table class="spec-table">
+          <thead><tr><th scope="col">Overlay field</th><th scope="col">Effect</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Field"><code>excludeWatchlists</code></td><td data-label="Effect">Drops result rows whose column value is in the watchlist. Edit the watchlist, not the rule.</td></tr>
+            <tr><td data-label="Field"><code>queryAppend</code></td><td data-label="Effect">Adds a filter after the vendor query. Never patches the middle of it.</td></tr>
+            <tr><td data-label="Field"><code>severity</code>, <code>enabled</code>, <code>queryFrequency</code>, <code>queryPeriod</code>, <code>triggerThreshold</code>, <code>createIncident</code>, suppression</td><td data-label="Effect">Overrides that setting.</td></tr>
+            <tr><td data-label="Field"><code>replaceQuery</code> + <code>whenQuerySha256</code></td><td data-label="Effect">Swaps in your own query only while the vendor query is unchanged. If the vendor changes it, Drover warns and still applies your exclusions.</td></tr>
+          </tbody>
+        </table>
+        <div class="callout-note">
+          <strong>Review community fixes before using them.</strong> Each catalogue entry links to the Azure-Sentinel issue it came from and the rule version it was checked against. An exclusion that's right for one tenant can hide a real attack in another.
+        </div>
+      </section>
+
+      <section class="doc-block" id="upgrade">
+        <h2>Upgrade Content Hub templates safely</h2>
+        <p>Takes the new vendor query, MITRE mapping and entity mappings, keeps your name, enabled state, severity, schedule and incident settings, then re-applies your overlays. Before writing, it checks the new version against your workspace and holds anything that would break.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Templates">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">drover</span> templates outdated                                   <span class="tok-c"># what has a newer version</span>
+<span class="tok-k">drover</span> templates lock --out solutions.lock                    <span class="tok-c"># pin today's versions</span>
+<span class="tok-k">drover</span> templates upgrade --overlays overlays/prod.yaml --lock solutions.lock --dry-run
+<span class="tok-k">drover</span> templates upgrade --overlays overlays/prod.yaml --lock solutions.lock</code></pre>
+        </div>
+        <table class="spec-table">
+          <thead><tr><th scope="col">Status</th><th scope="col">Why it was held</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Status"><code>GateFailed</code></td><td data-label="Why">The new version doesn't compile in your workspace. The output shows the error.</td></tr>
+            <tr><td data-label="Status"><code>Pinned</code></td><td data-label="Why">Newer than the version in <code>solutions.lock</code>. Run <code>templates lock</code> again to approve.</td></tr>
+            <tr><td data-label="Status"><code>NeedsReview</code></td><td data-label="Why">The live query was edited by hand and no overlay explains it. Move the edit into an overlay, or pass <code>--accept-template-query</code>.</td></tr>
+          </tbody>
+        </table>
+        <p>Held upgrades make the command exit <code>2</code> so CI notices.</p>
+      </section>
+
+      <section class="doc-block" id="enable">
+        <h2>Turn on a solution's rules without the noise</h2>
+        <p><code>backtest</code> replays a rule's query over its own schedule for the past few days and estimates alerts per day. Use it before enabling anything.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Backtest">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">drover</span> backtest ./analytic-rules/new-rule.yaml --days 7
+<span class="tok-k">drover</span> backtest contenthub:azuresentinel.azure-sentinel-solution-azureactivedirectory
+
+<span class="tok-c"># Enable the High/Medium rules that have data and stay under 20 alerts/day</span>
+<span class="tok-k">drover</span> rules enable --from-solution azuresentinel.azure-sentinel-solution-azureactivedirectory --profile baseline --dry-run</code></pre>
+        </div>
+        <div class="callout-info">
+          Rules that are already deployed (disabled) are only switched on, so any tuning on them is kept. Backtest numbers are estimates: suppression, entity grouping and late-arriving data aren't modelled.
+        </div>
+      </section>
+
+      <section class="doc-block" id="defender">
+        <h2>Prepare for the Defender portal</h2>
+        <p>Microsoft Sentinel moves to the Defender portal on 31 March 2027. Two checks cover what changes, based on <a href="https://learn.microsoft.com/en-us/azure/sentinel/move-to-defender" target="_blank" rel="noopener">Microsoft's migration guide</a>.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Defender">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">drover</span> lint drover.yaml --defender-portal   <span class="tok-c"># rules and automation in your repo</span>
+<span class="tok-k">drover</span> doctor unified                       <span class="tok-c"># the live workspace, including playbooks</span>
+<span class="tok-k">drover</span> doctor install &lt;content-id&gt;          <span class="tok-c"># before installing a Content Hub solution</span></code></pre>
+        </div>
+        <ul class="doc-list">
+          <li>Fusion and Microsoft incident-creation rules are turned off on onboarding.</li>
+          <li>Alert-only rules (no incident) aren't visible in the Defender portal.</li>
+          <li>Automation conditions on incident provider, description or title stop matching or match too much.</li>
+          <li>Playbooks whose Sentinel trigger was renamed (for example by a non-English portal) don't appear in the automation-rule picker. The fix is to rename the trigger to <code>Microsoft_Sentinel_incident</code>.</li>
+          <li>Sentinel needs the <em>Microsoft Sentinel Automation Contributor</em> role on each playbook resource group.</li>
+          <li>Playbooks attached directly to analytics rules are deprecated. Move them to automation rules.</li>
+        </ul>
+      </section>
+
+      <section class="doc-block" id="tables">
+        <h2>Tables, tiers and retired connectors</h2>
+        <p>See everything that reads a table before you move it to a cheaper plan or drop columns. Analytics rules can only query tables on the Analytics plan.</p>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Tables">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-k">drover</span> tables usage                                 <span class="tok-c"># every table: plan, MB/day, readers, advice</span>
+<span class="tok-k">drover</span> tables usage --table SigninLogs              <span class="tok-c"># every rule, hunt, parser and workbook that reads it</span>
+
+<span class="tok-k">drover</span> migrate-tables catalog                        <span class="tok-c"># known retired tables and their sources</span>
+<span class="tok-k">drover</span> migrate-tables --playbook-rg rg-playbooks --out ./rewrites</code></pre>
+        </div>
+        <p><code>migrate-tables</code> finds content on retired tables (the legacy <code>ThreatIntelligenceIndicator</code> table, connectors that moved to the Codeless Connector Framework, and every custom table still fed by the HTTP Data Collector API, which lost support on 14 September 2026). It also finds Logic Apps that still post to that API. For tables with a documented mapping it writes a proposed rewrite per rule to <code>--out</code>. Nothing is changed in Sentinel; review the files and deploy them through Git.</p>
+      </section>
+
+      <section class="doc-block" id="promote">
+        <h2>Adopt portal rules and promote to prod</h2>
+        <div class="code-panel">
+          <div class="code-panel__bar">
+            <div class="code-tabs" role="tablist" aria-label="Adopt and promote">
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-panel>Copy</button>
+          </div>
+<pre class="code-panel__body"><code><span class="tok-c"># Write portal-created rules into the repo as YAML (existing files are never overwritten)</span>
+<span class="tok-k">drover</span> adopt drover.yaml --dry-run
+<span class="tok-k">drover</span> adopt drover.yaml
+
+<span class="tok-c"># Copy rules from dev to prod, applying prod's overlays and checking prod's tables first</span>
+<span class="tok-k">drover</span> promote "Brute force*" --all-matches --to-workspace law-sentinel-prod --overlays overlays/prod.yaml --dry-run</code></pre>
+        </div>
+      </section>
+
+      <section class="doc-block" id="schedule">
+        <h2>Run it nightly</h2>
+        <p>Copy <a href="https://github.com/jusso-dev/drover/blob/main/azure-pipelines/examples/sentinel-operations.yml" target="_blank" rel="noopener"><code>azure-pipelines/examples/sentinel-operations.yml</code></a> into your rules repo. It runs three independent jobs on a schedule, each publishing JUnit results and a summary tab:</p>
+        <table class="spec-table">
+          <thead><tr><th scope="col">Template</th><th scope="col">Does</th><th scope="col">Fails when</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Template"><code>drover-backup.yml</code></td><td data-label="Does">Backs up to Azure Storage and keeps the last 30</td><td data-label="Fails when">The backup can't be written</td></tr>
+            <tr><td data-label="Template"><code>drover-drift.yml</code></td><td data-label="Does">Drift check with attribution</td><td data-label="Fails when">Managed content drifted</td></tr>
+            <tr><td data-label="Template"><code>drover-source-health.yml</code></td><td data-label="Does">Log source health</td><td data-label="Fails when">A source is stale, unparsed or silent</td></tr>
+          </tbody>
+        </table>
+        <p>On GitHub, use <a href="https://github.com/jusso-dev/drover/blob/main/examples/github-actions/sentinel-operations.yml" target="_blank" rel="noopener"><code>examples/github-actions/sentinel-operations.yml</code></a>, which signs in with OIDC (no client secrets).</p>
+      </section>
+
+      <section class="doc-block" id="permissions">
+        <h2>Permissions</h2>
+        <table class="spec-table">
+          <thead><tr><th scope="col">Job</th><th scope="col">Role</th><th scope="col">Scope</th></tr></thead>
+          <tbody>
+            <tr><td data-label="Job">Drift, health, lint, doctor, tables, backtest</td><td data-label="Role">Microsoft Sentinel Reader + Log Analytics Reader</td><td data-label="Scope">Workspace</td></tr>
+            <tr><td data-label="Job">Backups</td><td data-label="Role">Storage Blob Data Contributor (Reader to restore)</td><td data-label="Scope">Backup container</td></tr>
+            <tr><td data-label="Job">Doctor playbook checks</td><td data-label="Role">Reader on playbook resource groups</td><td data-label="Scope">Resource group</td></tr>
+            <tr><td data-label="Job">Restore, migrate, upgrade, enable, promote</td><td data-label="Role">Microsoft Sentinel Contributor</td><td data-label="Scope">Target workspace</td></tr>
+          </tbody>
+        </table>
+        <p>Full role JSON and pipeline setup: <a href="./azure-devops.html#permissions">Azure DevOps &amp; RBAC</a>.</p>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a href="./agents.html" class="doc-pager__link">
+          <span class="doc-pager__dir">← Previous</span>
+          <span class="doc-pager__title">AI Agents &amp; Rapid Response</span>
+        </a>
+        <a href="./azure-devops.html" class="doc-pager__link doc-pager__link--next">
+          <span class="doc-pager__dir">Next →</span>
+          <span class="doc-pager__title">Azure DevOps &amp; RBAC</span>
+        </a>
+      </nav>
+    </article>
+  </main>
+
+  <footer class="foot-mast">
+    <div class="wrap">
+      <div class="foot-mast__row">
+        <div>
+          <div class="foot-mast__lockup">
+            <img src="./drover-logo.svg" alt="" width="28" height="28" class="nav__logo" />
+            <div class="foot-mast__brand">Drover</div>
+          </div>
+          <p class="foot-mast__tag">Bulk Microsoft Sentinel content management in C# and PowerShell.</p>
+        </div>
+        <div class="foot-mast__links">
+          <a href="./index.html">Overview</a>
+          <a href="./getting-started.html">Get Started</a>
+          <a href="./powershell.html">PowerShell</a>
+          <a href="./agents.html">Agents</a>
+          <a href="./operations.html">Operations</a>
+          <a href="./azure-devops.html">Azure DevOps</a>
+          <a href="./reference.html">Reference</a>
+          <a href="./sample-plan-report.html">Sample Report</a>
+          <a href="https://github.com/jusso-dev/drover" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+      <div class="foot-mast__meta">Drover 0.3.0 · Styled with Hallmark Cobalt (Light &amp; Dark) · Built by jusso-dev · Windows, macOS &amp; Linux</div>
+    </div>
+  </footer>
+
+  <div class="cmdk" id="cmdk" aria-hidden="true">
+    <div class="cmdk__backdrop" data-cmdk-close></div>
+    <div class="cmdk__panel" role="dialog" aria-modal="true" aria-label="Search Drover documentation">
+      <div class="cmdk__field">
+        <input id="cmdk-input" type="search" placeholder="Jump to page, PowerShell cmdlet, RBAC role, or recipe…" autocomplete="off" />
+        <kbd>esc</kbd>
+      </div>
+      <div class="cmdk__results" id="cmdk-results"></div>
+      <div class="cmdk__foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

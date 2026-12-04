@@ -17,6 +17,7 @@ public sealed partial class ContentValidator
         "Collection", "CommandAndControl", "Exfiltration", "Impact", "PreAttack",
         "ImpairProcessControl", "InhibitResponseFunction"
     };
+    public static bool IsValidTactic(string tactic) => ValidTactics.Contains(tactic);
     private static readonly HashSet<string> ValidSeverities = new(StringComparer.OrdinalIgnoreCase) { "Informational", "Low", "Medium", "High" };
     private static readonly HashSet<string> ValidEntityTypes = new(StringComparer.OrdinalIgnoreCase)
     {
