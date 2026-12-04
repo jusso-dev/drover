@@ -1,59 +1,48 @@
-# Azure Pipelines CI/CD for Drover Microsoft Sentinel Content Management
-# Supports Windows (windows-latest) and Linux (ubuntu-latest) hosted or self-hosted agents.
+# Drover's own Azure Pipeline: validates the example content on every PR and main build,
+# and can deploy it to a workspace when run manually with deployToSentinel = true.
+# To use Drover from your own repo, start from azure-pipelines/examples/sentinel-content.yml instead.
 
 trigger:
   branches:
-    include:
-      - main
+    include: [main]
 
 pr:
   branches:
-    include:
-      - main
+    include: [main]
 
 parameters:
-  - name: manifestPath
-    displayName: Path to drover.yaml manifest
-    type: string
-    default: examples/drover.yaml
   - name: deployToSentinel
-    displayName: Deploy bundle to Sentinel on main
+    displayName: Deploy the example bundle to Sentinel (main only)
     type: boolean
     default: false
   - name: azureServiceConnection
-    displayName: Azure Resource Manager Service Connection (Workload Identity Federation)
+    displayName: Azure Resource Manager service connection used for the deploy
     type: string
-    default: sentinel-wif-connection
-  - name: sentinelEnvironment
-    displayName: Azure DevOps Environment name (for approval gates)
-    type: string
-    default: sentinel-production
+    default: sc-sentinel-deploy
 
 variables:
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
-  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+  DOTNET_NOLOGO: 1
 
 stages:
-  - stage: BuildAndValidate
-    displayName: Build, Test & Validate Sentinel Bundle
+  - stage: Validate
     jobs:
       - template: azure-pipelines/templates/drover-validate-plan.yml
         parameters:
-          manifestPath: ${{ parameters.manifestPath }}
-          postPrComment: true
-          runSelfTests: true
+          manifestPath: examples/drover.yaml
+          droverSourcePath: $(Build.SourcesDirectory)   # build the CLI from this checkout
 
-  - stage: DeploySentinel
-    displayName: Deploy Content Bundle to Microsoft Sentinel
-    dependsOn: BuildAndValidate
-    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(${{ parameters.deployToSentinel }}, true))
-    jobs:
-      - template: azure-pipelines/templates/drover-deploy.yml
-        parameters:
-          environmentName: ${{ parameters.sentinelEnvironment }}
-          azureServiceConnection: ${{ parameters.azureServiceConnection }}
-          manifestPath: ${{ parameters.manifestPath }}
-          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
-          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
-          workspaceName: $(SENTINEL_WORKSPACE_NAME)
-          dryRun: false
+  - ${{ if eq(parameters.deployToSentinel, true) }}:
+    - stage: Deploy
+      dependsOn: Validate
+      condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+      jobs:
+        - template: azure-pipelines/templates/drover-deploy.yml
+          parameters:
+            environmentName: sentinel-production
+            azureServiceConnection: ${{ parameters.azureServiceConnection }}
+            subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+            resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+            workspaceName: $(SENTINEL_WORKSPACE_NAME)
+            manifestPath: examples/drover.yaml
+            droverSourcePath: $(Build.SourcesDirectory)

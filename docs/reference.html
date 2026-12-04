@@ -385,11 +385,11 @@
               <td data-label="Purpose">Cross-platform <code>Node20_1</code> Azure Pipelines task supporting WIF OIDC &amp; Service Principal auth for all commands.</td>
               <td data-label="Key flags"><code>command: validate|plan|apply|import-rules|export, skipExistingEnabled, checkRbac</code></td>
             </tr>
-            <tr data-surface="ado" data-search="drover-validate-plan.yml drover-deploy.yml templates">
+            <tr data-surface="ado" data-search="drover-validate-plan.yml drover-deploy.yml drover-install.yml templates starter pipeline sentinel-content.yml">
               <td data-label="Command"><span class="cmd-name">azure-pipelines/templates/*</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ado">Azure DevOps</span></td>
-              <td data-label="Purpose">Reusable two-stage templates for read-only PR drift plans + approval-gated production Sentinel deployments.</td>
-              <td data-label="Key flags"><code>azureServiceConnection, environmentName, rulesPath, skipExistingEnabled, usePowerShell</code></td>
+              <td data-label="Purpose">Validate/plan job for PRs, approval-gated deploy job, and an install step. Starter pipeline: <code>azure-pipelines/examples/sentinel-content.yml</code>.</td>
+              <td data-label="Key flags"><code>rulesPath | manifestPath, azureServiceConnection, environmentName, enableRules, skipExistingEnabled, checkRbac, extraArgs</code></td>
             </tr>
           </tbody>
         </table>

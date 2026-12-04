@@ -1,6 +1,24 @@
 # Azure DevOps Setup & Permissions Guide — Drover Microsoft Sentinel
 
-This guide covers configuring **DroverSentinel@1** (`Node20_1` cross-platform task), **least-privilege Azure RBAC permissions** for deploying and managing analytic rules, **Workload Identity Federation (OIDC)**, **pulling existing enabled rules and skipping over them during CI/CD rollouts**, and **Azure Repos PR validation**.
+Three ways to run Drover in Azure Pipelines:
+
+| Option | Use it when |
+|---|---|
+| **Starter pipeline** — [`azure-pipelines/examples/sentinel-content.yml`](../azure-pipelines/examples/sentinel-content.yml) | You want PR validation + approval-gated deploys with no YAML to write. Copy it, change the values marked `<-`. |
+| **Templates** — [`azure-pipelines/templates/`](../azure-pipelines/templates/) | You have your own pipeline and want the Drover jobs/steps in it. |
+| **`DroverSentinel@1` task** — [`azure-devops-extension/`](../azure-devops-extension/) | You publish the Marketplace extension in your organisation. |
+
+| Template | Type | What it does |
+|---|---|---|
+| `drover-validate-plan.yml` | job | Validates rules or a `drover.yaml`, diffs against the live workspace if given a connection, publishes JUnit + HTML report, posts the plan as a PR comment. Never writes to Sentinel. |
+| `drover-deploy.yml` | deployment job | Imports rules (`rulesPath`) or applies a bundle (`manifestPath`) behind an Environment approval. `checkRbac` is on by default. |
+| `drover-install.yml` | steps | Builds the `drover` CLI and puts it on `PATH`. Use it before your own `drover` steps. |
+| `drover-script.yml` | steps | Runs a PowerShell script in `AzureCLI@2` (with a connection) or plain `pwsh` (without). |
+
+**Tokens are never fetched or printed by the pipeline.** `AzureCLI@2` signs the Azure CLI in with the service
+connection and `drover` uses that login itself. Do not add `az account get-access-token` / `Write-Host $token` /
+`##vso[task.setsecret]$token` steps — masking only works after the value is already in the log, and
+a token in a variable can leak through `set -x`, debug logging or an error message.
 
 ---
 
@@ -12,7 +30,7 @@ Assign roles to the Entra ID Managed Identity or App Registration backing your A
 
 | Operation / Content Type | Minimum Built-in Azure Role | Exact ARM Resource Actions | Notes |
 |---|---|---|---|
-| **PR Drift Plan (`drover plan`) & Pull Enabled Rules (`drover export --enabled-only`)** | **Microsoft Sentinel Reader** | `Microsoft.SecurityInsights/alertRules/read`<br>`Microsoft.OperationalInsights/workspaces/read` | Ideal for a read-only PR validation service connection (`sc-sentinel-plan-wif`). |
+| **PR Drift Plan (`drover plan`) & Pull Enabled Rules (`drover export --enabled-only`)** | **Microsoft Sentinel Reader** | `Microsoft.SecurityInsights/alertRules/read`<br>`Microsoft.OperationalInsights/workspaces/read` | Ideal for a read-only PR validation service connection (`sc-sentinel-plan`). |
 | **Deploy, Update, Enable/Disable, or Delete Analytic Rules** | **Microsoft Sentinel Contributor** | `Microsoft.SecurityInsights/alertRules/read`<br>`Microsoft.SecurityInsights/alertRules/write`<br>`Microsoft.SecurityInsights/alertRules/delete` | Also covers Content Hub solutions, Watchlists, and Threat Intelligence uploads. **Note:** `Microsoft Sentinel Responder` is **not** enough (incidents only). |
 | **Hunting Queries, KQL/ASIM Parsers, `--test-query`, `drover schema export`** | **Log Analytics Contributor** (or `Log Analytics Reader` for query/schema only) | `Microsoft.OperationalInsights/workspaces/savedSearches/*`<br>`Microsoft.OperationalInsights/workspaces/query/read` | Required because Sentinel hunting queries and parsers are stored as Log Analytics `savedSearches`. |
 | **Workbooks** | **Workbook Contributor** | `Microsoft.Insights/workbooks/read`, `write`, `delete` | Required only if deploying Workbooks. |
@@ -57,8 +75,8 @@ az role assignment create \
 
 ### Recommended Two-Connection DevOps Separation
 
-1. **`sc-sentinel-plan-wif`** (**Microsoft Sentinel Reader**): Used in Pull Request build validation so PRs get live drift diffs (`+ create`, `~ update`, `= unchanged`, `skip enabled`) with **zero write access**.
-2. **`sc-sentinel-deploy-wif`** (**Microsoft Sentinel Contributor** or custom **Sentinel Analytic Rules DevOps Deployer**): Used only on `main` inside an **Azure DevOps Environment** (`sentinel-production`) protected by required human **Approvals and checks**.
+1. **`sc-sentinel-plan`** (**Microsoft Sentinel Reader**): Used in Pull Request build validation so PRs get live drift diffs (`+ create`, `~ update`, `= unchanged`, `skip enabled`) with **zero write access**.
+2. **`sc-sentinel-deploy`** (**Microsoft Sentinel Contributor** or custom **Sentinel Analytic Rules DevOps Deployer**): Used only on `main` inside an **Azure DevOps Environment** (`sentinel-production`) protected by required human **Approvals and checks**.
 
 ---
 
@@ -69,6 +87,10 @@ az role assignment create \
 3. Scope the connection to the Resource Group hosting your Sentinel Log Analytics workspace.
 4. Assign the RBAC role(s) from Section 1 to the created managed identity / app registration.
 5. Pass the connection name to `connectedServiceNameARM` in `DroverSentinel@1` or `azureServiceConnection` in the pipeline templates.
+6. To use the templates straight from GitHub, also create a **GitHub** service connection (any read-only account) and
+   reference it as `endpoint:` under `resources.repositories` (the starter pipeline calls it `github`).
+7. Create the Environment (**Pipelines → Environments → New → `sentinel-production`**) and add an **Approvals** check.
+8. Add pipeline variables `SENTINEL_SUBSCRIPTION_ID`, `SENTINEL_RESOURCE_GROUP`, `SENTINEL_WORKSPACE_NAME` (not secrets).
 
 ---
 
@@ -98,7 +120,7 @@ Export-DroverBundle -OutputDirectory ./enabled-baseline -EnabledOnly -AnalyticRu
 - task: DroverSentinel@1
   displayName: Export Enabled Analytic Rules Baseline
   inputs:
-    connectedServiceNameARM: 'sc-sentinel-plan-wif'
+    connectedServiceNameARM: 'sc-sentinel-plan'
     command: 'export'
     enabledOnly: true
     analyticRulesOnly: true
@@ -116,7 +138,7 @@ Set `skipExistingEnabled: true` (or `--skip-existing-enabled` / `-SkipExistingEn
 - task: DroverSentinel@1
   displayName: Import Sentinel Analytic Rules (Protect Existing Enabled)
   inputs:
-    connectedServiceNameARM: 'sc-sentinel-deploy-wif'
+    connectedServiceNameARM: 'sc-sentinel-deploy'
     command: 'import-rules'
     rulesPath: |
       frameworks/*/sentinel/analytics/*.yaml
@@ -132,37 +154,73 @@ Set `skipExistingEnabled: true` (or `--skip-existing-enabled` / `-SkipExistingEn
 ```
 
 ```yaml
-# Option B: Reusable templates (live PR plan + environment-gated deploy)
+# Option B: Templates (or just use azure-pipelines/examples/sentinel-content.yml)
+resources:
+  repositories:
+    - repository: drover
+      type: github
+      name: jusso-dev/drover
+      endpoint: github
+
 stages:
   - stage: Validate
     jobs:
-      - template: azure-pipelines/templates/drover-validate-plan.yml
+      - template: azure-pipelines/templates/drover-validate-plan.yml@drover
         parameters:
           rulesPath: 'frameworks/*/sentinel/analytics/*.yaml,general/sentinel/analytics/*.yaml'
-          azureServiceConnection: 'sc-sentinel-plan-wif'
+          azureServiceConnection: 'sc-sentinel-plan'
           subscriptionId: '$(SENTINEL_SUBSCRIPTION_ID)'
           resourceGroupName: '$(SENTINEL_RESOURCE_GROUP)'
           workspaceName: '$(SENTINEL_WORKSPACE_NAME)'
           skipExistingEnabled: true
-          postPrComment: true
 
   - stage: Deploy
     dependsOn: Validate
     condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
     jobs:
-      - template: azure-pipelines/templates/drover-deploy.yml
+      - template: azure-pipelines/templates/drover-deploy.yml@drover
         parameters:
           environmentName: 'sentinel-production'
-          azureServiceConnection: 'sc-sentinel-deploy-wif'
-          rulesPath: 'frameworks/*/sentinel/analytics/*.yaml,general/sentinel/analytics/*.yaml'
-          enableRules: 'true'
-          skipExistingEnabled: true
-          checkRbac: true
-          usePowerShell: false # set true to execute via PowerShell Import-DroverAnalyticRule
+          azureServiceConnection: 'sc-sentinel-deploy'
           subscriptionId: '$(SENTINEL_SUBSCRIPTION_ID)'
           resourceGroupName: '$(SENTINEL_RESOURCE_GROUP)'
           workspaceName: '$(SENTINEL_WORKSPACE_NAME)'
+          rulesPath: 'frameworks/*/sentinel/analytics/*.yaml,general/sentinel/analytics/*.yaml'
+          enableRules: 'true'
+          skipExistingEnabled: true
 ```
+
+### Template parameters
+
+`drover-validate-plan.yml`
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `rulesPath` | `''` | Rule files, folders or globs (comma or newline separated). Runs `drover import analytic-rules --dry-run`. |
+| `manifestPath` | `drover.yaml` | Used when `rulesPath` is empty. Runs `drover plan`. |
+| `azureServiceConnection` | `''` | Read-only connection for a live diff. Empty = offline validation, no Azure access. |
+| `subscriptionId` / `resourceGroupName` / `workspaceName` | `''` | Workspace to diff against. |
+| `skipExistingEnabled` | `false` | Report rules already enabled in Sentinel as skipped. |
+| `postPrComment` | `true` | Post/update one plan comment on Azure Repos PRs. |
+| `extraArgs` | `''` | Extra `drover` flags, e.g. `--redact-kql`. |
+| `vmImage`, `droverVersion`, `droverSourcePath` | `ubuntu-latest`, `main`, `''` | Agent image; Drover branch/tag to build; or build from a local checkout instead. |
+
+`drover-deploy.yml`
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `environmentName` | `sentinel-production` | Environment the deployment job targets — put an Approvals check on it. |
+| `azureServiceConnection`, `subscriptionId`, `resourceGroupName`, `workspaceName` | required | Write connection and target workspace. |
+| `rulesPath` / `manifestPath` | `''` / `drover.yaml` | Same as above; runs `drover import analytic-rules` or `drover apply`. |
+| `enableRules` | `keep` | `rulesPath` only: keep the files' `enabled` value or force `true`/`false`. |
+| `skipExistingEnabled` | `false` | Don't touch rules already enabled in Sentinel. |
+| `checkRbac` | `true` | Check the connection's permissions before writing (exit 3 if missing). |
+| `dryRun` | `false` | Show what would change without writing. |
+| `prune` | `false` | `manifestPath` only: delete managed content removed from the repo. |
+| `extraArgs` | `''` | Extra flags, e.g. `--max-changes 50`. |
+| `vmImage`, `droverVersion`, `droverSourcePath` | as above | |
+
+Both templates publish their reports as a pipeline artifact (`drover-plan-*` / `drover-deploy-*`).
 
 ---
 
@@ -180,8 +238,8 @@ To run Drover automatically on every Pull Request and post/update a single drift
 ### Security Boundary for `SYSTEM_ACCESSTOKEN`
 
 `azure-pipelines/templates/drover-validate-plan.yml` isolates PR evaluation from Azure Repos write tokens:
-- **Step 1 (`Validate & Plan`)** never receives `SYSTEM_ACCESSTOKEN` and enables `--redact-ti=true` so TLP:RED/AMBER indicators are never leaked into HTML artifacts.
-- **Step 2 (`Publish Trusted Azure Repos PR Plan Comment`)** receives `SYSTEM_ACCESSTOKEN` only to run `drover pr-comment <summary.md>` on the generated Markdown file.
+- **`Validate and plan`** reads the PR's content but never receives `SYSTEM_ACCESSTOKEN`. In pipeline mode (`--ado`) the HTML report redacts TLP:RED/AMBER indicators by default.
+- **`Post plan as PR comment`** is the only step that receives `SYSTEM_ACCESSTOKEN`, and only runs `drover pr-comment <summary.md>` on the generated Markdown file. The token is passed as an environment variable and never printed.
 
 ---
 

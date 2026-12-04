@@ -135,83 +135,88 @@
     <article class="doc-article">
       <section class="doc-block" id="pipelines">
         <span class="doc-eyebrow">01 · Pipeline Recipes</span>
-        <h2>Native Azure DevOps CI/CD without client secrets</h2>
-        <p>Use the cross-platform <code>DroverSentinel@1</code> extension task, reusable two-stage templates, or run the PowerShell module directly inside <code>AzureCLI@2</code>.</p>
+        <h2>Azure DevOps pipelines without secrets or tokens in the log</h2>
+        <p>The quickest start is the starter pipeline: copy <a href="https://github.com/jusso-dev/drover/blob/main/azure-pipelines/examples/sentinel-content.yml" target="_blank" rel="noopener"><code>azure-pipelines/examples/sentinel-content.yml</code></a> into the repo that holds your rules and change the values marked <code>&lt;-</code>. Pull requests are validated and get the plan as a PR comment. Merges to <code>main</code> wait for approval, then deploy.</p>
+        <p>No step fetches or prints an access token. <code>AzureCLI@2</code> signs the Azure CLI in with your service connection, and <code>drover</code> uses that login directly.</p>
 
         <div class="code-panel">
           <div class="code-panel__bar">
             <div class="code-tabs" role="tablist" aria-label="Azure DevOps pipeline recipe">
-              <button type="button" class="code-tab is-active" role="tab" aria-selected="true" data-tab-group="ado-guide" data-tab="task">DroverSentinel@1 Task</button>
-              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ado-guide" data-tab="templates">Reusable Templates</button>
-              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ado-guide" data-tab="baseline">Export Baseline / PowerShell</button>
+              <button type="button" class="code-tab is-active" role="tab" aria-selected="true" data-tab-group="ado-guide" data-tab="templates">Starter pipeline</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ado-guide" data-tab="script">Your own script</button>
+              <button type="button" class="code-tab" role="tab" aria-selected="false" data-tab-group="ado-guide" data-tab="task">DroverSentinel@1 task</button>
             </div>
             <button type="button" class="copy-btn" data-copy-group="ado-guide">Copy</button>
           </div>
-<pre class="code-panel__body" data-panel-group="ado-guide" data-panel="task"><code><span class="tok-c"># Direct analytic rule import in Azure Pipelines (WIF OIDC or Service Principal)</span>
-- <span class="tok-k">task</span>: DroverSentinel@1
-  <span class="tok-k">displayName</span>: Import Sentinel Analytic Rules (Skip Existing Enabled)
-  <span class="tok-k">inputs</span>:
-    <span class="tok-k">connectedServiceNameARM</span>: 'sc-sentinel-deploy-wif'
-    <span class="tok-k">command</span>: 'import-rules'
-    <span class="tok-k">rulesPath</span>: |
-      frameworks/*/sentinel/analytics/*.yaml
-      general/sentinel/analytics/*.yaml
-      deploy/sentinel/artex.json
-    <span class="tok-k">enableRules</span>: 'true'             <span class="tok-c"># keep | true | false</span>
-    <span class="tok-k">skipExistingEnabled</span>: true       <span class="tok-c"># never overwrite or disable live enabled rules</span>
-    <span class="tok-k">checkRbac</span>: true                 <span class="tok-c"># fail fast if service connection lacks permissions</span>
-    <span class="tok-k">resourceGroupName</span>: '$(SENTINEL_RESOURCE_GROUP)'
-    <span class="tok-k">workspaceName</span>: '$(SENTINEL_WORKSPACE_NAME)'
-    <span class="tok-k">junitReportPath</span>: '$(Agent.TempDirectory)/drover-validation.xml'
-    <span class="tok-k">htmlReportPath</span>: '$(Build.ArtifactStagingDirectory)/drover-deploy.html'</code></pre>
-<pre class="code-panel__body is-hidden" data-panel-group="ado-guide" data-panel="templates"><code><span class="tok-c"># Two-stage pipeline: read-only live PR drift plan -&gt; approval-gated deploy</span>
-<span class="tok-k">stages</span>:
-  - <span class="tok-k">stage</span>: ValidateAndPlan
-    <span class="tok-k">jobs</span>:
-      - <span class="tok-k">template</span>: azure-pipelines/templates/drover-validate-plan.yml
-        <span class="tok-k">parameters</span>:
-          <span class="tok-k">rulesPath</span>: 'frameworks/*/sentinel/analytics/*.yaml,general/sentinel/analytics/*.yaml'
-          <span class="tok-k">azureServiceConnection</span>: 'sc-sentinel-plan-wif'  <span class="tok-c"># Microsoft Sentinel Reader</span>
-          <span class="tok-k">subscriptionId</span>: '$(SENTINEL_SUBSCRIPTION_ID)'
-          <span class="tok-k">resourceGroupName</span>: '$(SENTINEL_RESOURCE_GROUP)'
-          <span class="tok-k">workspaceName</span>: '$(SENTINEL_WORKSPACE_NAME)'
-          <span class="tok-k">skipExistingEnabled</span>: true
-          <span class="tok-k">postPrComment</span>: true
+<pre class="code-panel__body" data-panel-group="ado-guide" data-panel="templates"><code><span class="tok-c"># azure-pipelines.yml in your rules repo</span>
+<span class="tok-k">trigger</span>: { <span class="tok-k">branches</span>: { <span class="tok-k">include</span>: [main] } }
+<span class="tok-k">pr</span>: { <span class="tok-k">branches</span>: { <span class="tok-k">include</span>: [main] } }
 
-  - <span class="tok-k">stage</span>: DeploySentinel
-    <span class="tok-k">dependsOn</span>: ValidateAndPlan
+<span class="tok-k">resources</span>:
+  <span class="tok-k">repositories</span>:
+    - <span class="tok-k">repository</span>: drover
+      <span class="tok-k">type</span>: github
+      <span class="tok-k">name</span>: jusso-dev/drover
+      <span class="tok-k">endpoint</span>: github                  <span class="tok-c"># your GitHub service connection</span>
+
+<span class="tok-k">variables</span>:
+  <span class="tok-k">rulesPath</span>: 'analytic-rules/**/*.yaml'
+
+<span class="tok-k">stages</span>:
+  - <span class="tok-k">stage</span>: Validate                     <span class="tok-c"># every PR: validate + live diff, nothing written</span>
+    <span class="tok-k">jobs</span>:
+      - <span class="tok-k">template</span>: azure-pipelines/templates/drover-validate-plan.yml@drover
+        <span class="tok-k">parameters</span>:
+          <span class="tok-k">rulesPath</span>: $(rulesPath)
+          <span class="tok-k">azureServiceConnection</span>: sc-sentinel-plan      <span class="tok-c"># Microsoft Sentinel Reader</span>
+          <span class="tok-k">subscriptionId</span>: $(SENTINEL_SUBSCRIPTION_ID)
+          <span class="tok-k">resourceGroupName</span>: $(SENTINEL_RESOURCE_GROUP)
+          <span class="tok-k">workspaceName</span>: $(SENTINEL_WORKSPACE_NAME)
+
+  - <span class="tok-k">stage</span>: Deploy                       <span class="tok-c"># main only, after approval</span>
+    <span class="tok-k">dependsOn</span>: Validate
     <span class="tok-k">condition</span>: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
     <span class="tok-k">jobs</span>:
-      - <span class="tok-k">template</span>: azure-pipelines/templates/drover-deploy.yml
+      - <span class="tok-k">template</span>: azure-pipelines/templates/drover-deploy.yml@drover
         <span class="tok-k">parameters</span>:
-          <span class="tok-k">environmentName</span>: 'sentinel-production'          <span class="tok-c"># Environment approval gate</span>
-          <span class="tok-k">azureServiceConnection</span>: 'sc-sentinel-deploy-wif' <span class="tok-c"># Sentinel Contributor / custom role</span>
-          <span class="tok-k">rulesPath</span>: 'frameworks/*/sentinel/analytics/*.yaml,general/sentinel/analytics/*.yaml'
-          <span class="tok-k">enableRules</span>: 'true'
-          <span class="tok-k">skipExistingEnabled</span>: true
-          <span class="tok-k">checkRbac</span>: true
-          <span class="tok-k">usePowerShell</span>: false                            <span class="tok-c"># set true for PowerShell cmdlets</span>
-          <span class="tok-k">subscriptionId</span>: '$(SENTINEL_SUBSCRIPTION_ID)'
-          <span class="tok-k">resourceGroupName</span>: '$(SENTINEL_RESOURCE_GROUP)'
-          <span class="tok-k">workspaceName</span>: '$(SENTINEL_WORKSPACE_NAME)'</code></pre>
-<pre class="code-panel__body is-hidden" data-panel-group="ado-guide" data-panel="baseline"><code><span class="tok-c"># Scheduled DevOps job: pull existing enabled analytic rules &amp; publish as artifact</span>
-- <span class="tok-k">task</span>: DroverSentinel@1
-  <span class="tok-k">displayName</span>: Export Enabled Analytic Rules Baseline
-  <span class="tok-k">inputs</span>:
-    <span class="tok-k">connectedServiceNameARM</span>: 'sc-sentinel-plan-wif'
-    <span class="tok-k">command</span>: 'export'
-    <span class="tok-k">enabledOnly</span>: true
-    <span class="tok-k">analyticRulesOnly</span>: true
-    <span class="tok-k">resourceGroupName</span>: '$(SENTINEL_RESOURCE_GROUP)'
-    <span class="tok-k">workspaceName</span>: '$(SENTINEL_WORKSPACE_NAME)'
-    <span class="tok-k">outputDirectory</span>: '$(Build.ArtifactStagingDirectory)/enabled-baseline'
+          <span class="tok-k">environmentName</span>: sentinel-production          <span class="tok-c"># add an Approvals check</span>
+          <span class="tok-k">azureServiceConnection</span>: sc-sentinel-deploy    <span class="tok-c"># Microsoft Sentinel Contributor</span>
+          <span class="tok-k">subscriptionId</span>: $(SENTINEL_SUBSCRIPTION_ID)
+          <span class="tok-k">resourceGroupName</span>: $(SENTINEL_RESOURCE_GROUP)
+          <span class="tok-k">workspaceName</span>: $(SENTINEL_WORKSPACE_NAME)
+          <span class="tok-k">rulesPath</span>: $(rulesPath)
+          <span class="tok-k">enableRules</span>: keep                             <span class="tok-c"># keep | true | false</span></code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ado-guide" data-panel="script"><code><span class="tok-c"># Any drover command in your own step. AzureCLI@2 signs in with the service connection;</span>
+<span class="tok-c"># drover picks that login up itself, so there is no token to fetch, pass or mask.</span>
+<span class="tok-k">steps</span>:
+  - <span class="tok-k">template</span>: azure-pipelines/templates/drover-install.yml@drover   <span class="tok-c"># puts drover on PATH</span>
 
-<span class="tok-c"># Or run directly in AzureCLI@2 with PowerShell 7.6+</span>
-<span class="tok-k">$token</span> = az account get-access-token --subscription "$(SENTINEL_SUBSCRIPTION_ID)" --resource https://management.azure.com/ --query accessToken -o tsv
-Write-Host "##vso[task.setsecret]$token"
-<span class="tok-k">Import-Module</span> ./module/Drover/Drover.psd1 -Force
-<span class="tok-k">Connect-DroverSentinel</span> -SubscriptionId "$(SENTINEL_SUBSCRIPTION_ID)" -ResourceGroupName "$(SENTINEL_RESOURCE_GROUP)" -WorkspaceName "$(SENTINEL_WORKSPACE_NAME)" -AccessToken $token | Out-Null
-<span class="tok-k">Import-DroverAnalyticRule</span> -Path './deploy/sentinel/artex.json' -Enable -SkipExistingEnabled</code></pre>
+  - <span class="tok-k">task</span>: AzureCLI@2
+    <span class="tok-k">displayName</span>: Export enabled analytic rules
+    <span class="tok-k">inputs</span>:
+      <span class="tok-k">azureSubscription</span>: sc-sentinel-plan
+      <span class="tok-k">scriptType</span>: pscore
+      <span class="tok-k">scriptLocation</span>: inlineScript
+      <span class="tok-k">inlineScript</span>: |
+        drover export $(Build.ArtifactStagingDirectory)/baseline --enabled-only --analytic-rules-only `
+          --subscription $(SENTINEL_SUBSCRIPTION_ID) --rg $(SENTINEL_RESOURCE_GROUP) --workspace $(SENTINEL_WORKSPACE_NAME)
+
+<span class="tok-c"># PowerShell module instead of the CLI: connect without -AccessToken, it uses the same az login</span>
+<span class="tok-c">#   Connect-DroverSentinel -SubscriptionId ... -ResourceGroupName ... -WorkspaceName ...</span></code></pre>
+<pre class="code-panel__body is-hidden" data-panel-group="ado-guide" data-panel="task"><code><span class="tok-c"># Marketplace task (build the VSIX with azure-devops-extension/build-extension.ps1)</span>
+- <span class="tok-k">task</span>: DroverSentinel@1
+  <span class="tok-k">displayName</span>: Import Sentinel analytic rules
+  <span class="tok-k">inputs</span>:
+    <span class="tok-k">connectedServiceNameARM</span>: sc-sentinel-deploy
+    <span class="tok-k">command</span>: import-rules                <span class="tok-c"># validate | plan | apply | import-rules | export</span>
+    <span class="tok-k">rulesPath</span>: |
+      analytic-rules/**/*.yaml
+    <span class="tok-k">enableRules</span>: keep                    <span class="tok-c"># keep | true | false</span>
+    <span class="tok-k">skipExistingEnabled</span>: true            <span class="tok-c"># leave rules already enabled in Sentinel alone</span>
+    <span class="tok-k">checkRbac</span>: true                      <span class="tok-c"># fail fast if the connection lacks permissions</span>
+    <span class="tok-k">resourceGroupName</span>: $(SENTINEL_RESOURCE_GROUP)
+    <span class="tok-k">workspaceName</span>: $(SENTINEL_WORKSPACE_NAME)
+    <span class="tok-k">htmlReportPath</span>: $(Build.ArtifactStagingDirectory)/drover-deploy.html</code></pre>
         </div>
       </section>
 
@@ -223,7 +228,7 @@ Write-Host "##vso[task.setsecret]$token"
           <ul class="spec-list">
             <li>
               <strong>Automatic Azure Pipelines integration</strong>
-              <p>When <code>TF_BUILD=True</code> or <code>--ado</code> is set, Drover emits inline <code>##vso[task.logissue]</code> annotations, sets output variables, masks acquired tokens via <code>##vso[task.setsecret]</code>, and uploads Markdown summaries.</p>
+              <p>When <code>TF_BUILD=True</code> or <code>--ado</code> is set, Drover emits inline <code>##vso[task.logissue]</code> annotations, sets output variables and uploads Markdown summaries. Drover never writes access tokens to the log.</p>
             </li>
             <li>
               <strong>Zero-secret OIDC + Service Principal fallback</strong>
@@ -302,7 +307,7 @@ Write-Host "##vso[task.setsecret]$token"
         </div>
 
         <div class="callout-info">
-          <strong>Recommended Two-Connection DevOps Pattern:</strong> Use a read-only WIF service connection (<code>sc-sentinel-plan-wif</code> with <code>Microsoft Sentinel Reader</code>) for Pull Request drift plans and baseline exports, and a separate write connection (<code>sc-sentinel-deploy-wif</code> with <code>Microsoft Sentinel Contributor</code> or the custom role below) bound to an Azure DevOps <strong>Environment</strong> requiring human approval before deploying to <code>main</code>.
+          <strong>Recommended Two-Connection DevOps Pattern:</strong> Use a read-only WIF service connection (<code>sc-sentinel-plan</code> with <code>Microsoft Sentinel Reader</code>) for Pull Request drift plans and baseline exports, and a separate write connection (<code>sc-sentinel-deploy</code> with <code>Microsoft Sentinel Contributor</code> or the custom role below) bound to an Azure DevOps <strong>Environment</strong> requiring human approval before deploying to <code>main</code>.
         </div>
       </section>
 

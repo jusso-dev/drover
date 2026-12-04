@@ -1,0 +1,50 @@
+# Step template: build the drover CLI and put it on PATH for the rest of the job.
+#
+#   steps:
+#     - template: drover-install.yml
+#
+# By default it builds Drover from GitHub (jusso-dev/drover) at `droverVersion`.
+# Set `droverSourcePath` to build from a Drover checkout that is already on the agent instead.
+
+parameters:
+  - name: droverVersion
+    displayName: Drover branch or tag to build from GitHub
+    type: string
+    default: main
+  - name: droverSourcePath
+    displayName: Build from this local Drover checkout instead of GitHub
+    type: string
+    default: ''
+
+steps:
+  - task: UseDotNet@2
+    displayName: Install .NET 10 SDK
+    inputs:
+      packageType: sdk
+      version: 10.0.x
+
+  - pwsh: |
+      $source = $env:DROVER_SOURCE_PATH
+      if (-not $source) {
+        $source = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-src'
+        if (Test-Path $source) { Remove-Item -Recurse -Force $source }
+        git clone --quiet --depth 1 --branch $env:DROVER_VERSION https://github.com/jusso-dev/drover.git $source
+        if ($LASTEXITCODE -ne 0) { throw "Could not clone Drover at '$env:DROVER_VERSION'." }
+      }
+
+      $out = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-cli'
+      dotnet publish (Join-Path $source 'src/Drover.Cli/Drover.Cli.csproj') -c Release -o $out --nologo -v quiet
+      if ($LASTEXITCODE -ne 0) { throw 'Building the drover CLI failed.' }
+
+      if (-not $env:DOTNET_ROOT) {
+        $dotnetRoot = Split-Path (Get-Command dotnet).Source
+        Write-Host "##vso[task.setvariable variable=DOTNET_ROOT]$dotnetRoot"
+      }
+      Write-Host "##vso[task.prependpath]$out"
+    displayName: Install drover CLI
+    env:
+      DROVER_VERSION: ${{ parameters.droverVersion }}
+      DROVER_SOURCE_PATH: ${{ parameters.droverSourcePath }}
+
+  - pwsh: drover --version
+    displayName: Check drover

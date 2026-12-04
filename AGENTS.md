@@ -16,6 +16,7 @@ Non-negotiables: confirm the target workspace, dry-run before every write, prefe
 - Build: `pwsh ./build.ps1 -SkipTests` (needs .NET 10 SDK and PowerShell 7.6+).
 - Test: `dotnet test tests/Drover.Core.Tests`.
 - Layout: `src/Drover.Core` (loaders, validation, REST client, orchestration), `src/Drover.Cli` (`drover` CLI),
-  `src/Drover.PowerShell` (cmdlets), `module/Drover` (PowerShell module manifest), `azure-devops-extension/`.
+  `src/Drover.PowerShell` (cmdlets), `module/Drover` (PowerShell module manifest), `azure-pipelines/` (pipeline templates),
+  `azure-devops-extension/`. Pipelines must never fetch, echo or `setsecret` an access token.
 - New CLI commands: add to the switch in `src/Drover.Cli/Program.cs`, support `--json` and `--dry-run` for anything
   that writes, add tests using `InMemorySentinelClient`, and update `skills/drover-sentinel/SKILL.md`.

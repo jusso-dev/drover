@@ -233,6 +233,7 @@
     { group: 'CLI', label: 'drover ti add / revoke (push or revoke IOCs)', meta: 'agents.html#ti', href: './agents.html#ti' },
     { group: 'Guides', label: 'Install agent skills (Claude Code, Codex, Cursor)', meta: 'agents.html#skills', href: './agents.html#skills' },
     { group: 'Guides', label: 'Agent JSON output & exit codes', meta: 'agents.html#contract', href: './agents.html#contract' },
+    { group: 'Azure DevOps', label: 'Starter pipeline & templates (validate PRs, approval-gated deploy)', meta: 'azure-devops.html#pipelines', href: './azure-devops.html#pipelines' },
     { group: 'Azure DevOps', label: 'DroverSentinel@1 (WIF OIDC + import-rules)', meta: 'Pipeline task', href: './azure-devops.html#pipelines' },
     { group: 'Reports', label: 'Open live sample HTML Plan Report', meta: 'sample-plan-report.html', href: './sample-plan-report.html' }
   ];

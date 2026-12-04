@@ -1,0 +1,63 @@
+# Starter pipeline for a repo that holds your Sentinel analytic rules.
+# Copy this file into your repo, change the values marked with <-, and create a pipeline from it.
+#
+#   Pull request -> validate the rules and comment the plan on the PR (read-only connection)
+#   Merge to main -> wait for approval on the environment, then deploy (write connection)
+#
+# One-time setup (details in docs/azure-devops-setup.md):
+#   1. A GitHub service connection so Azure DevOps can read the Drover templates.
+#   2. Two Azure Resource Manager service connections (workload identity federation, no secrets):
+#        sc-sentinel-plan    -> Microsoft Sentinel Reader on the workspace
+#        sc-sentinel-deploy  -> Microsoft Sentinel Contributor on the workspace
+#   3. An environment named sentinel-production with an Approvals check.
+#   4. Pipeline variables SENTINEL_SUBSCRIPTION_ID, SENTINEL_RESOURCE_GROUP, SENTINEL_WORKSPACE_NAME.
+#   5. For PR comments: allow "Contribute to pull requests" for the project's Build Service identity.
+#
+# No access token is fetched or printed anywhere: AzureCLI@2 signs in with the service connection
+# and drover uses that login.
+
+trigger:
+  branches:
+    include: [main]
+
+pr:
+  branches:
+    include: [main]
+
+resources:
+  repositories:
+    - repository: drover
+      type: github
+      name: jusso-dev/drover
+      endpoint: github                    # <- your GitHub service connection
+      ref: refs/heads/main                # to pin a release: refs/tags/<tag> here, and droverVersion: <tag> below
+
+variables:
+  rulesPath: 'analytic-rules/**/*.yaml'   # <- where your rule files live (comma separate several globs)
+
+stages:
+  - stage: Validate
+    jobs:
+      - template: azure-pipelines/templates/drover-validate-plan.yml@drover
+        parameters:
+          rulesPath: $(rulesPath)
+          azureServiceConnection: sc-sentinel-plan          # <- read-only connection
+          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+          workspaceName: $(SENTINEL_WORKSPACE_NAME)
+          droverVersion: main                               # drover CLI branch/tag to build
+
+  - stage: Deploy
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - template: azure-pipelines/templates/drover-deploy.yml@drover
+        parameters:
+          environmentName: sentinel-production             # <- environment with an approval check
+          azureServiceConnection: sc-sentinel-deploy        # <- write connection
+          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+          workspaceName: $(SENTINEL_WORKSPACE_NAME)
+          rulesPath: $(rulesPath)
+          enableRules: keep                                 # keep | true | false
+          droverVersion: main

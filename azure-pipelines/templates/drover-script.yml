@@ -1,0 +1,33 @@
+# Step template: run a PowerShell script that calls `drover`.
+#
+# With `azureServiceConnection` the script runs inside AzureCLI@2, which signs the Azure CLI in with the
+# service connection. Drover picks that login up by itself, so the pipeline never fetches, stores or prints
+# an access token. Without a connection the script runs as a plain pwsh step (offline, no Azure access).
+
+parameters:
+  - name: displayName
+    type: string
+  - name: script
+    type: string
+  - name: azureServiceConnection
+    type: string
+    default: ''
+  - name: env
+    type: object
+    default: {}
+
+steps:
+  - ${{ if eq(parameters.azureServiceConnection, '') }}:
+    - pwsh: ${{ parameters.script }}
+      displayName: ${{ parameters.displayName }}
+      env: ${{ parameters.env }}
+
+  - ${{ else }}:
+    - task: AzureCLI@2
+      displayName: ${{ parameters.displayName }}
+      inputs:
+        azureSubscription: ${{ parameters.azureServiceConnection }}
+        scriptType: pscore
+        scriptLocation: inlineScript
+        inlineScript: ${{ parameters.script }}
+      env: ${{ parameters.env }}

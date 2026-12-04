@@ -270,7 +270,8 @@ az account set --subscription '00000000-0000-0000-0000-000000000000'
   -WorkspaceName 'law-sentinel-prod'
 
 <span class="tok-k">Get-DroverContext</span></code></pre>
-<pre class="code-panel__body is-hidden" data-panel-group="ps-auth" data-panel="token"><code><span class="tok-c"># Pass a pre-acquired ARM bearer token (great for AzureCLI@2 or Managed Identity scripts)</span>
+<pre class="code-panel__body is-hidden" data-panel-group="ps-auth" data-panel="token"><code><span class="tok-c"># Pass a pre-acquired ARM bearer token. Keep it in a variable: never echo it or write it to a log.</span>
+<span class="tok-c"># In Azure Pipelines you do not need this: inside AzureCLI@2 use Option B (no -AccessToken).</span>
 $token = az account get-access-token --resource https://management.azure.com/ --query accessToken -o tsv
 
 <span class="tok-k">Connect-DroverSentinel</span> `

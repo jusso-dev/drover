@@ -189,7 +189,13 @@ roll back) and `drover-rule-authoring` (rule YAML that validates first time). In
 
 ## Azure DevOps Pipelines & Required Permissions
 
-Drover runs natively in **Azure DevOps** on Linux and Windows agents using either `DroverSentinel@1`, the reusable templates in [azure-pipelines/templates/](azure-pipelines/templates/), or `AzureCLI@2` (C# CLI or PowerShell).
+Drover runs in **Azure DevOps** on Linux and Windows agents. Fastest start: copy
+[`azure-pipelines/examples/sentinel-content.yml`](azure-pipelines/examples/sentinel-content.yml) into your rules repo and
+change the values marked `<-` — PRs get validated with the plan posted as a comment, merges to `main` deploy after
+approval. The jobs come from [`azure-pipelines/templates/`](azure-pipelines/templates/) (`drover-validate-plan.yml`,
+`drover-deploy.yml`, `drover-install.yml`); the `DroverSentinel@1` extension task is the alternative.
+
+No step fetches or prints an access token: `AzureCLI@2` signs in with the service connection and `drover` uses that login.
 
 ### Azure RBAC Permissions Required
 

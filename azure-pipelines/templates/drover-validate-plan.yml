@@ -1,17 +1,29 @@
-# Reusable Azure Pipelines template: Validate & Plan a Drover Microsoft Sentinel bundle (or direct analytic rules)
-# Security boundary: PR validation/plan runs WITHOUT SYSTEM_ACCESSTOKEN; PR comment publishing
-# runs in a separate trusted post-validation step that reads only the generated Markdown summary.
+# Job template: validate Sentinel content and show what would change. Safe to run on every pull request.
+#
+#   jobs:
+#     - template: templates/drover-validate-plan.yml
+#       parameters:
+#         rulesPath: 'analytic-rules/**/*.yaml'          # or leave empty and set manifestPath
+#
+# What it does:
+#   1. Builds the drover CLI (drover-install.yml).
+#   2. Validates the content. With `azureServiceConnection` it also reads the live workspace and reports
+#      create / update / unchanged per rule. Nothing is written to Sentinel.
+#   3. Publishes the HTML report and JUnit results, and (on PRs) posts the plan as a PR comment.
+#
+# Use a read-only service connection here (Microsoft Sentinel Reader).
 
 parameters:
-  - name: vmImage
-    type: string
-    default: ubuntu-latest
-  - name: manifestPath
-    type: string
-    default: drover.yaml
+  # What to validate: analytic rule files/folders/globs (comma or newline separated) ...
   - name: rulesPath
     type: string
     default: ''
+  # ... or a drover.yaml bundle (used when rulesPath is empty).
+  - name: manifestPath
+    type: string
+    default: drover.yaml
+
+  # Optional live diff against a workspace. Leave azureServiceConnection empty for offline validation.
   - name: azureServiceConnection
     type: string
     default: ''
@@ -24,146 +36,106 @@ parameters:
   - name: workspaceName
     type: string
     default: ''
-  - name: runSelfTests
+
+  - name: skipExistingEnabled
+    displayName: Leave rules that are already enabled in Sentinel alone
     type: boolean
     default: false
   - name: postPrComment
     type: boolean
     default: true
-  - name: redactThreatIntel
-    type: boolean
-    default: true
-  - name: skipExistingEnabled
-    type: boolean
-    default: false
+  - name: extraArgs
+    displayName: Extra drover flags, space separated (for example --redact-kql)
+    type: string
+    default: ''
+
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+  - name: droverVersion
+    type: string
+    default: main
+  - name: droverSourcePath
+    type: string
+    default: ''
 
 jobs:
-  - job: ValidateAndPlan
-    displayName: Validate & Plan Sentinel Content
+  - job: DroverValidate
+    displayName: Validate and plan Sentinel content
     pool:
       vmImage: ${{ parameters.vmImage }}
     steps:
-      - task: UseDotNet@2
-        displayName: Install .NET 10 SDK
-        inputs:
-          packageType: sdk
-          version: '10.0.x'
+      - checkout: self
 
-      - pwsh: |
-          if (-not (Get-Module -ListAvailable Pester | Where-Object { $_.Version.Major -ge 5 })) {
-            Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser
-          }
-          if ('${{ parameters.runSelfTests }}' -eq 'True') {
-            ./build.ps1 -Configuration Release
-          } else {
-            ./build.ps1 -Configuration Release -SkipTests
-          }
-        displayName: Build Drover (and run unit/Pester tests)
+      - template: drover-install.yml
+        parameters:
+          droverVersion: ${{ parameters.droverVersion }}
+          droverSourcePath: ${{ parameters.droverSourcePath }}
 
-      # Step 1a: Live PR drift plan (when azureServiceConnection is provided) — NEVER receives SYSTEM_ACCESSTOKEN
-      - ${{ if ne(parameters.azureServiceConnection, '') }}:
-        - task: AzureCLI@2
-          displayName: Validate & Live Plan Sentinel Content (Isolated)
-          name: droverPlanLive
-          inputs:
-            azureSubscription: ${{ parameters.azureServiceConnection }}
-            scriptType: pscore
-            scriptLocation: inlineScript
-            inlineScript: |
-              $tokenArgs = @('account', 'get-access-token', '--resource', 'https://management.azure.com/', '--query', 'accessToken', '-o', 'tsv')
-              if (-not [string]::IsNullOrWhiteSpace($env:DROVER_SUBSCRIPTION_ID)) {
-                $tokenArgs += @('--subscription', $env:DROVER_SUBSCRIPTION_ID)
-              }
-              $token = & az @tokenArgs
-              if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($token)) {
-                throw "Failed to acquire ARM access token from AzureCLI@2 service connection."
-              }
-              Write-Host "##vso[task.setsecret]$token"
-              $env:AZURE_ACCESS_TOKEN = $token
-
-              $junit = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-validation.xml'
-              $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-plan-summary.md'
-              $htmlReport = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-plan-report.html'
-              $redactFlag = if ($env:DROVER_REDACT_TI -eq 'False') { '--redact-ti=false' } else { '--redact-ti=true' }
-
-              $cliDll = 'src/Drover.Cli/bin/Release/net10.0/drover.dll'
-              if (-not [string]::IsNullOrWhiteSpace($env:DROVER_RULES_PATH)) {
-                $specs = $env:DROVER_RULES_PATH -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
-                $argsList = @($cliDll, 'import', 'analytic-rules') + $specs + @(
-                  '--dry-run', '--ado', '--junit', $junit, '--html', $htmlReport, '--summary', $summary,
-                  '--subscription', $env:DROVER_SUBSCRIPTION_ID, '--rg', $env:DROVER_RESOURCE_GROUP, '--workspace', $env:DROVER_WORKSPACE_NAME
-                )
-              } else {
-                $argsList = @(
-                  $cliDll, 'plan', $env:DROVER_MANIFEST_PATH, '--ado', $redactFlag,
-                  '--junit', $junit, '--html', $htmlReport, '--summary', $summary,
-                  '--subscription', $env:DROVER_SUBSCRIPTION_ID, '--rg', $env:DROVER_RESOURCE_GROUP, '--workspace', $env:DROVER_WORKSPACE_NAME
-                )
-              }
-              if ($env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $argsList += '--skip-existing-enabled' }
-              & dotnet @argsList
-              exit $LASTEXITCODE
+      # No System.AccessToken here: this step reads PR content and must not be able to write to the repo.
+      - template: drover-script.yml
+        parameters:
+          displayName: Validate and plan
+          azureServiceConnection: ${{ parameters.azureServiceConnection }}
           env:
-            DROVER_MANIFEST_PATH: ${{ parameters.manifestPath }}
-            DROVER_RULES_PATH: ${{ parameters.rulesPath }}
-            DROVER_REDACT_TI: ${{ parameters.redactThreatIntel }}
-            DROVER_SKIP_EXISTING_ENABLED: ${{ parameters.skipExistingEnabled }}
-            DROVER_SUBSCRIPTION_ID: ${{ parameters.subscriptionId }}
+            DROVER_RULES: ${{ parameters.rulesPath }}
+            DROVER_MANIFEST: ${{ parameters.manifestPath }}
+            DROVER_LIVE: ${{ ne(parameters.azureServiceConnection, '') }}
+            DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
             DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
-            DROVER_WORKSPACE_NAME: ${{ parameters.workspaceName }}
+            DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+            DROVER_SKIP_EXISTING_ENABLED: ${{ parameters.skipExistingEnabled }}
+            DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
+          script: |
+            $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover'
+            New-Item -ItemType Directory -Force -Path $reports | Out-Null
+            $live = $env:DROVER_LIVE -eq 'True'
+            # Offline: ignore any SENTINEL_* pipeline variables so drover never tries to reach Azure.
+            if (-not $live) { Remove-Item Env:SENTINEL_* -ErrorAction SilentlyContinue }
 
-      # Step 1b: Offline validation & drift plan (default when no service connection) — NEVER receives SYSTEM_ACCESSTOKEN
-      - ${{ if eq(parameters.azureServiceConnection, '') }}:
-        - pwsh: |
-            $junit = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-validation.xml'
-            $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-plan-summary.md'
-            $htmlReport = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-plan-report.html'
-            $redactFlag = if ($env:DROVER_REDACT_TI -eq 'False') { '--redact-ti=false' } else { '--redact-ti=true' }
-            $cliDll = 'src/Drover.Cli/bin/Release/net10.0/drover.dll'
-            if (-not [string]::IsNullOrWhiteSpace($env:DROVER_RULES_PATH)) {
-              $specs = $env:DROVER_RULES_PATH -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
-              $argsList = @($cliDll, 'import', 'analytic-rules') + $specs + @(
-                '--dry-run', '--ado', '--junit', $junit, '--html', $htmlReport, '--summary', $summary
-              )
+            if ($env:DROVER_RULES) {
+              $paths = $env:DROVER_RULES -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+              $cli = @('import', 'analytic-rules') + $paths + '--dry-run'
             } else {
-              $argsList = @(
-                $cliDll, 'plan', $env:DROVER_MANIFEST_PATH, '--offline', '--ado', $redactFlag,
-                '--junit', $junit, '--html', $htmlReport, '--summary', $summary
-              )
+              $cli = @('plan', $env:DROVER_MANIFEST)
+              if (-not $live) { $cli += '--offline' }
             }
-            & dotnet @argsList
-            exit $LASTEXITCODE
-          displayName: Validate & Plan Sentinel Bundle (Isolated)
-          name: droverPlan
-          env:
-            DROVER_MANIFEST_PATH: ${{ parameters.manifestPath }}
-            DROVER_RULES_PATH: ${{ parameters.rulesPath }}
-            DROVER_REDACT_TI: ${{ parameters.redactThreatIntel }}
 
-      # Step 2: Trusted PR comment publisher — only reads generated Markdown summary, never evaluates PR content
+            $cli += '--ado', '--junit', "$reports/validation.xml", '--html', "$reports/plan.html",
+                    '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-summary.md')
+            if ($live) {
+              if ($env:DROVER_SUBSCRIPTION)   { $cli += '--subscription', $env:DROVER_SUBSCRIPTION }
+              if ($env:DROVER_RESOURCE_GROUP) { $cli += '--rg', $env:DROVER_RESOURCE_GROUP }
+              if ($env:DROVER_WORKSPACE)      { $cli += '--workspace', $env:DROVER_WORKSPACE }
+            }
+            if ($env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cli += '--skip-existing-enabled' }
+            if ($env:DROVER_EXTRA_ARGS) { $cli += -split $env:DROVER_EXTRA_ARGS }
+
+            Write-Host "drover $cli"
+            drover @cli
+            exit $LASTEXITCODE
+
+      # Separate step: the only one that gets System.AccessToken, and it only reads the generated summary.
       - ${{ if eq(parameters.postPrComment, true) }}:
         - pwsh: |
-            $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-plan-summary.md'
-            if ((Test-Path $summary) -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID) {
-              & dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll pr-comment $summary
-            }
-          displayName: Publish Trusted Azure Repos PR Plan Comment
-          condition: and(always(), eq(variables['Build.Reason'], 'PullRequest'))
+            $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-summary.md'
+            if (Test-Path $summary) { drover pr-comment $summary }
+          displayName: Post plan as PR comment
+          condition: and(succeededOrFailed(), eq(variables['Build.Reason'], 'PullRequest'))
           env:
             SYSTEM_ACCESSTOKEN: $(System.AccessToken)
 
-      - task: PublishPipelineArtifact@1
-        displayName: Publish Drover HTML Plan Report
-        condition: always()
-        inputs:
-          targetPath: '$(Build.ArtifactStagingDirectory)/drover-plan-report.html'
-          artifact: 'drover-html-report'
-
       - task: PublishTestResults@2
-        displayName: Publish Drover Validation Results (JUnit)
-        condition: always()
+        displayName: Publish validation results
+        condition: succeededOrFailed()
         inputs:
           testResultsFormat: JUnit
-          testResultsFiles: '$(Agent.TempDirectory)/drover-validation.xml'
-          testRunTitle: 'Drover Sentinel Content Validation'
-          failTaskOnFailedTests: true
+          testResultsFiles: $(Build.ArtifactStagingDirectory)/drover/validation.xml
+          testRunTitle: Drover content validation
+
+      - task: PublishPipelineArtifact@1
+        displayName: Publish HTML plan report
+        condition: succeededOrFailed()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/drover
+          artifact: drover-plan-$(System.StageName)-$(System.JobAttempt)

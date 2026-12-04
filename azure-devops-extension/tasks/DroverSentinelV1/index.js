@@ -140,7 +140,6 @@ async function exchangeAzureTokenIfConfigured(endpointId) {
       throw new Error('Entra ID WIF token response did not contain access_token.');
     }
 
-    console.log(`##vso[task.setsecret]${tokenJson.access_token}`);
     return { token: tokenJson.access_token, subscriptionId };
   }
 
@@ -174,7 +173,6 @@ async function exchangeAzureTokenIfConfigured(endpointId) {
       throw new Error('Entra ID Service Principal token response did not contain access_token.');
     }
 
-    console.log(`##vso[task.setsecret]${tokenJson.access_token}`);
     return { token: tokenJson.access_token, subscriptionId };
   }
 
