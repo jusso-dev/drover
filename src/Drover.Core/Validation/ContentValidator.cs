@@ -234,5 +234,5 @@ public sealed partial class ContentValidator
         catch { return false; }
     }
 
-    [GeneratedRegex("^[A-Za-z][A-Za-z0-9_]{0,63}$")] private static partial Regex WatchlistAliasRegex();
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]{0,63}\z")] private static partial Regex WatchlistAliasRegex();
 }

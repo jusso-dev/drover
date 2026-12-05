@@ -78,7 +78,7 @@ public static class OverlayService
         return null;
     }
 
-    private static readonly System.Text.RegularExpressions.Regex WatchlistAlias = new("^[A-Za-z][A-Za-z0-9_]{0,63}$"); // DR-WL-001
+    private static readonly System.Text.RegularExpressions.Regex WatchlistAlias = new(@"^[A-Za-z][A-Za-z0-9_]{0,63}\z"); // DR-WL-001; \z, because $ also matches before a final newline
 
     /// <summary>The KQL tail an overlay appends (exclusions first, then free-form append). Empty when the overlay does not append.</summary>
     public static string BuildSuffix(RuleOverlay o) => BuildSuffixChecked(o).Suffix;
@@ -117,24 +117,38 @@ public static class OverlayService
             else baseQuery = o.ReplaceQuery;
         }
         if (suffix.Length == 0) return (baseQuery.TrimEnd(), Problem());
-        // Already ends with this suffix, trailing comment or ';' included: nothing to add.
-        if (NormalizeQuery(baseQuery).EndsWith(NormalizeQuery(suffix), StringComparison.Ordinal)) return (baseQuery.TrimEnd(), Problem());
+        // Already ends with this suffix as executable code (comments, whitespace and a trailing ';' aside): nothing to add.
+        if (SuffixStart(baseQuery, suffix) >= 0) return (baseQuery.TrimEnd(), Problem());
         // Append after the last real token: a trailing ';' or comment would otherwise swallow or break the filter.
-        var trimmed = Validation.KqlText.TrimTail(baseQuery);
-        return (NormalizeQuery(trimmed).EndsWith(NormalizeQuery(suffix), StringComparison.Ordinal) ? trimmed : $"{trimmed}\n{suffix}", Problem());
+        return ($"{Validation.KqlText.TrimTail(baseQuery)}\n{suffix}", Problem());
     }
 
     /// <summary>True when <paramref name="query"/> is this overlay's own output: the replacement followed by the suffix.</summary>
     private static bool IsMerged(string query, string replacement, string suffix)
     {
-        var n = NormalizeQuery(query);
-        if (suffix.Length > 0)
+        var at = suffix.Length == 0 ? query.Length : SuffixStart(query, suffix);
+        return at >= 0 && SameQuery(query[..at], replacement);
+    }
+
+    /// <summary>
+    /// Where <paramref name="suffix"/> starts in <paramref name="query"/> when the query ends with the suffix's KQL tokens (so text
+    /// inside a comment or string never matches, and comments, whitespace and trailing ';' are ignored); -1 otherwise.
+    /// </summary>
+    private static int SuffixStart(string query, string suffix)
+    {
+        static List<Kusto.Language.Syntax.SyntaxToken> Tokens(string q)
         {
-            var s = NormalizeQuery(suffix);
-            if (!n.EndsWith(s, StringComparison.Ordinal)) return false;
-            n = n[..^s.Length];
+            var list = new List<Kusto.Language.Syntax.SyntaxToken>();
+            for (var t = Kusto.Language.KustoCode.Parse(q).Syntax.GetFirstToken(); t is not null; t = t.GetNextToken())
+                if (t.Kind != Kusto.Language.Syntax.SyntaxKind.EndOfTextToken && t.Text.Length > 0) list.Add(t);
+            while (list.Count > 0 && list[^1].Kind == Kusto.Language.Syntax.SyntaxKind.SemicolonToken) list.RemoveAt(list.Count - 1);
+            return list;
         }
-        return SameQuery(n, replacement);
+        var q = Tokens(query); var s = Tokens(suffix);
+        if (s.Count == 0) return query.TrimEnd().Length;
+        if (s.Count > q.Count) return -1;
+        for (var i = 1; i <= s.Count; i++) if (q[^i].Text != s[^i].Text) return -1;
+        return q[^s.Count].TextStart;
     }
 
     private static bool SameQuery(string a, string b) => NormalizeQuery(Validation.KqlText.TrimTail(a)) == NormalizeQuery(Validation.KqlText.TrimTail(b));
@@ -151,9 +165,9 @@ public static class OverlayService
         var core = liveQuery;
         if (suffix.Length > 0)
         {
-            var n = NormalizeQuery(liveQuery); var s = NormalizeQuery(suffix);
-            if (!n.EndsWith(s, StringComparison.Ordinal)) return null;
-            core = n[..^s.Length].TrimEnd();
+            var at = SuffixStart(liveQuery, suffix);
+            if (at < 0) return null;
+            core = liveQuery[..at].TrimEnd(); // cut the original text: normalising would change multi-line string literals
         }
         if (!string.IsNullOrWhiteSpace(o.ReplaceQuery))
         {

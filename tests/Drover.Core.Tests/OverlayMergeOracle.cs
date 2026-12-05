@@ -83,10 +83,10 @@ public sealed class OverlayMergeOracle
 
     private static string Esc(string s) => s.Replace("\r", "\\r").Replace("\n", "\\n");
 
-    private static readonly string[] Ops = ["| where ResultType == '50126'", "| summarize c = count() by IPAddress, UserPrincipalName", "| where s == 'x // not a comment;'", "| extend n = 1", "| project IPAddress, UserPrincipalName, c"];
+    private static readonly string[] Ops = ["| where s == ```a  \nb```", "| where ResultType == '50126'", "| summarize c = count() by IPAddress, UserPrincipalName", "| where s == 'x // not a comment;'", "| extend n = 1", "| project IPAddress, UserPrincipalName, c"];
     private static readonly string[] Seps = [" ", "\n", "\r\n"];
-    private static readonly string[] Tails = ["", ";", " // vendor note", "\n", "\n\n", ";\n// trailing comment\n", "  ", "\r\n", ";;"];
-    private static readonly string[] Aliases = ["ServiceAccounts", "VIPs", "svc_2", "o'brien", "bad alias", "1abc", "", "a\\b"];
+    private static readonly string[] Tails = ["", ";", " // vendor note", "\n", "\n\n", ";\n// trailing comment\n", "  ", "\r\n", ";;", " // | where c > 5", "\n// | where IPAddress !startswith '10.'"];
+    private static readonly string[] Aliases = ["ServiceAccounts", "VIPs", "svc_2", "o'brien", "bad alias", "1abc", "", "a\\b", "VIPs\n"];
     private static readonly string[] Cols = ["IPAddress", "UserPrincipalName", "a b", "Acc]ount", "Acc'ount", "Acc\\ount", "", "Acc\nount"];
     private static readonly string[] Filters = ["| where IPAddress !startswith '10.'", "| where c > 5", "| where UserPrincipalName !endswith '@contoso.com'\n| where c > 1"];
     private static readonly string[] Trailers = ["", " // TICKET-1234", ";", "  ", "\n// reviewed by the SOC", "\r\n"];
@@ -118,8 +118,9 @@ public sealed class OverlayMergeOracle
     }
 
     // ---------- model ----------
-    private static readonly Regex AliasRule = new("^[A-Za-z][A-Za-z0-9_]{0,63}$"); // DR-WL-001
-    private static bool ValidEx(Ex e) => AliasRule.IsMatch(e.Alias) && e.Column.Length > 0 && e.Column.IndexOfAny(['\'', '\\', '\r', '\n']) < 0;
+    // DR-WL-001: a letter, then letters, digits or '_', 1-64 characters in all. Spelled out per character, not as a regex.
+    private static bool AliasOk(string a) => a.Length is >= 1 and <= 64 && char.IsAsciiLetter(a[0]) && a.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
+    private static bool ValidEx(Ex e) => AliasOk(e.Alias) && e.Column.Length > 0 && e.Column.IndexOfAny(['\'', '\\', '\r', '\n']) < 0;
     private static bool Matches(Case c) => c.ReplaceMode is "match" or "match-upper";
 
     private sealed record Expect(string Base, List<Ex> Lines, string? Append, bool Warn);
@@ -183,6 +184,9 @@ public sealed class OverlayMergeOracle
         ("quote in alias", new("SigninLogs | take 1", "", [new("o'brien", "IPAddress"), new("VIPs", "UserPrincipalName")], null, "none", "", "")),
         ("backslash in column", new("SigninLogs | take 1", "", [new("ServiceAccounts", "Acc\\ount")], null, "none", "", "")),
         ("empty alias", new("SigninLogs | take 1", "", [new("", "IPAddress")], null, "none", "", "")),
+        ("alias with a final newline", new("SigninLogs | take 1", "", [new("VIPs\n", "IPAddress")], null, "none", "", "")),
+        ("filter text inside a trailing comment", new("SigninLogs", " // | where c > 5", [], "| where c > 5", "none", "", "")),
+        ("multi-line string with trailing spaces", new("SigninLogs\n| where s == ```a  \nb```", "", [], "| where c > 5", "none", "", "")),
         ("two exclusions then a filter", new("SigninLogs | take 1", ";", [new("ServiceAccounts", "IPAddress"), new("VIPs", "UserPrincipalName")], "| where c > 5\n// reviewed by the SOC", "none", "", "")),
     ];
 
@@ -257,8 +261,10 @@ public sealed class OverlayMergeOracle
             var after = ws.AnalyticRules.Single().Query;
             if (after != before) return $"L6 absorb round trip: live query before absorb [{Esc(before)}], after redeploy [{Esc(after)}]";
             var git = Drover.Core.Loaders.ContentLoaders.LoadAnalyticRules(rulePath).Single().Query;
-            if (Model(c).Lines.Any(l => git.Contains($"_GetWatchlist('{l.Alias}')", StringComparison.Ordinal)) || (Model(c).Append is { } a && git.Contains(a, StringComparison.Ordinal)))
-                return $"L6 absorb round trip: Git now holds the tuned query [{Esc(git)}]";
+            // Git must hold the vendor query: what was there before, or (after a vendor-part edit) that edit with no overlay after it.
+            var expectedGit = rt.EditVendorPart ? Model(c).Base + " | where Debug == 0" : c.Vendor;
+            if (OverlayService.NormalizeQuery(git) != OverlayService.NormalizeQuery(expectedGit) && OverlayService.NormalizeQuery(Drover.Core.Validation.KqlText.TrimTail(git)) != OverlayService.NormalizeQuery(Drover.Core.Validation.KqlText.TrimTail(expectedGit)))
+                return $"L6 absorb round trip: Git holds [{Esc(git)}], expected the vendor query [{Esc(expectedGit)}]";
             return null;
         }
         finally { Directory.Delete(dir, true); }
@@ -275,6 +281,41 @@ public sealed class OverlayMergeOracle
         await Prop.ForAllAsync("L6 absorb round trip", r => { Case c; do c = L6Domain(GenCase(r)); while (!InDomain(c)); return new RoundTrip(c, !Matches(c) && r.Bool()); },
             async rt => { if (await RoundTripViolation(rt) is { } v) throw new XunitException($"{v}\ncase: {rt}"); },
             rt => ShrinkCase(rt.C).Where(InDomain).Select(c => rt with { C = c }), trials: Runs(60));
+    }
+
+    // ---------- boundaries outside the generator: a portal rename, and adopt with no Git query ----------
+    [Fact]
+    public async Task Absorb_AfterPortalRename_StillStripsTheOverlayAndSaysTheKeyNoLongerMatches()
+    {
+        var c = Constructed.Single(x => x.Name == "filter with ticket comment").C;
+        var dir = Directory.CreateTempSubdirectory("drover-overlay-rename").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "rules"));
+            var manifest = Path.Combine(dir, "drover.yaml");
+            File.WriteAllText(manifest, "name: oracle\nanalyticRules: [./rules]\noverlays: [./tuning.yaml]\n");
+            File.WriteAllText(Path.Combine(dir, "tuning.yaml"), "rules:\n  Brute force:\n    queryAppend: \"| where c > 5 // TICKET-1234\"\n");
+            var rulePath = Path.Combine(dir, "rules", "brute.yaml");
+            File.WriteAllText(rulePath, DriftService.SerializeRuleForRepo(new AnalyticRuleDefinition { Id = "11111111-1111-1111-1111-111111111111", DisplayName = "Brute force", Kind = "Scheduled", Enabled = true, Severity = "High", Query = c.Vendor, QueryFrequency = "PT1H", QueryPeriod = "PT1H", TriggerOperator = "GreaterThan", TriggerThreshold = 0 }));
+            var ws = new InMemorySentinelClient(); var orch = new BundleOrchestrator();
+            foreach (var r in orch.LoadBundleFromManifest(manifest).AnalyticRules) await ws.UpsertAnalyticRuleAsync(r);
+            ws.AnalyticRules.Single().DisplayName = "Brute force (renamed)";
+            var report = await DriftService.DetectAsync(orch.LoadBundleFromManifest(manifest), ws, new() { Absorb = true });
+            Assert.Equal(c.Vendor, Drover.Core.Loaders.ContentLoaders.LoadAnalyticRules(rulePath).Single().Query);
+            Assert.Contains("no longer matches", Assert.Single(report.Items, i => i.ResourceType == "AnalyticRule").Detail);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Adopt_LiveReplacement_WithNoGitQuery_IsNotWrittenAsVendorText()
+    {
+        var overlays = new RuleOverlayFile(); overlays.Rules["Brute force"] = new() { ReplaceQuery = "AuditLogs | take 10", WhenQuerySha256 = new string('a', 64), QueryAppend = "| where c > 5" };
+        var live = new AnalyticRuleDefinition { Id = "1", DisplayName = "Brute force", Query = "AuditLogs | take 10\n| where c > 5" };
+        Assert.Null(DriftService.WithoutOverlay(live, overlays, null, out var note));
+        Assert.Contains("cannot be recovered", note);
+        live.Query = "SigninLogs | take 1\n| where c > 5";                                    // suffix only: the vendor query is recoverable
+        Assert.Equal("SigninLogs | take 1", DriftService.WithoutOverlay(live, overlays, null, out _)!.Query);
     }
 
     // ---------- calibration ----------

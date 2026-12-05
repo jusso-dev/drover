@@ -210,7 +210,7 @@
           </tbody>
         </table>
         <div class="callout-info">
-          <strong>Attribution</strong> (<code>--attribute</code>) reads the AzureActivity table, so it needs the Azure Activity connector. <strong>Absorb</strong> (<code>--absorb</code>) only rewrites single-rule YAML files in your repo; it never touches Sentinel. It takes your overlay's filters back out of the query first, so Git keeps the vendor query and the next deploy adds them once. Review the result with <code>git diff</code>.
+          <strong>Attribution</strong> (<code>--attribute</code>) reads the AzureActivity table, so it needs the Azure Activity connector. <strong>Absorb</strong> (<code>--absorb</code>) only rewrites single-rule YAML files in your repo; it never touches Sentinel. It takes your overlay's filters back out of the query first, so Git keeps the vendor query and the next deploy adds them once. If someone edited the query after your overlay's filter, or inside a <code>replaceQuery</code>, absorb keeps the query already in Git and still takes the other changes. The drift <em>Detail</em> says so, and <code>git diff</code> won't show that query edit: move it into the overlay before you deploy again. Review the result with <code>git diff</code>.
         </div>
       </section>
 
