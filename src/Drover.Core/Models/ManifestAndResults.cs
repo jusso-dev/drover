@@ -78,6 +78,8 @@ public sealed class DroverBundle
     public List<KqlParserDefinition> Parsers { get; set; } = []; public List<string> LoadWarnings { get; set; } = [];
     /// <summary>What overlays did to which rules (shown in plans).</summary>
     public List<Drover.Core.Services.OverlayApplication> OverlayResults { get; set; } = [];
+    /// <summary>The merged overlay files the bundle was loaded with (absorb and adopt strip them from live queries).</summary>
+    public RuleOverlayFile? Overlays { get; set; }
 }
 
 public enum ValidationSeverity { Info, Warning, Error }

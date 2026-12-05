@@ -83,7 +83,8 @@ public sealed class BundleOrchestrator
         var tuningFiles = manifest.Overlays.Concat(overlay?.Overlays ?? []).Select(Rooted).ToList();
         if (tuningFiles.Count > 0)
         {
-            bundle.OverlayResults = OverlayService.Apply(bundle.AnalyticRules, OverlayService.LoadFiles(tuningFiles));
+            bundle.Overlays = OverlayService.LoadFiles(tuningFiles);
+            bundle.OverlayResults = OverlayService.Apply(bundle.AnalyticRules, bundle.Overlays);
             foreach (var r in bundle.OverlayResults.Where(r => r.Problem is not null)) bundle.LoadWarnings.Add($"Overlay '{r.OverlayKey}' ({r.DisplayName}): {r.Problem}");
         }
         foreach (var sl in manifest.SkipLists.Select(Rooted))

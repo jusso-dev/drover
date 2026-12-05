@@ -124,7 +124,7 @@ drover convert yara  ./yara --out ./converted
 
 ```bash
 drover drift drover.yaml --unmanaged --json             # read-only; exit 5 = drift. items[].kind: Modified|Missing|Replaced|Unmanaged|TemplateUpdate
-drover drift drover.yaml --absorb                       # WRITES repo files (not Sentinel): live rule -> its YAML. Show the git diff after.
+drover drift drover.yaml --absorb                       # WRITES repo files (not Sentinel): live rule -> its YAML (overlay filters stripped, so Git keeps the vendor query). Show the git diff after. A query edit after the overlay's filter or inside a replaceQuery is NOT absorbed (other fields are): read each item's Detail and move that edit into the overlay.
 drover rules health --json                              # flagged rules; --flag no-data|failing|noisy|... to filter, --all for everything
 drover rules set --where-source contenthub --severity High --dry-run --json   # bulk patch; selectors and/or --where-* required
 drover templates outdated --json                        # Content Hub template upgrades; queryConflict=true means local query edits

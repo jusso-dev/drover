@@ -68,7 +68,7 @@ public static class DriftService
                 report.Items.Add(new("Watchlist", w.Alias, w.DisplayName, DriftKind.Unmanaged, "Live watchlist not in the bundle"));
         }
 
-        if (options.Absorb) Absorb(report, liveRules!, liveHunts!);
+        if (options.Absorb) Absorb(report, liveRules!, liveHunts!, bundle.Overlays, bundle.AnalyticRules);
         if (options.Attribute) await AttributeAsync(report, client, options.AttributionDays, ct);
         return report;
     }
@@ -88,7 +88,7 @@ public static class DriftService
     /// Overwrites the source file of each Modified analytic rule / hunting query with its live definition (native YAML).
     /// Only single-resource YAML files are rewritten; ARM JSON, multi-rule files, Sigma/YARA output and other types are reported, not touched.
     /// </summary>
-    private static void Absorb(DriftReport report, List<AnalyticRuleDefinition> liveRules, List<HuntingQueryDefinition> liveHunts)
+    private static void Absorb(DriftReport report, List<AnalyticRuleDefinition> liveRules, List<HuntingQueryDefinition> liveHunts, RuleOverlayFile? overlays, List<AnalyticRuleDefinition> managed)
     {
         var rulesById = liveRules.GroupBy(r => r.ResolveRuleId(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var huntsById = liveHunts.GroupBy(h => h.ResolveSearchId(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
@@ -105,14 +105,48 @@ public static class DriftService
             else if (item.ResourceType == "AnalyticRule" && rulesById.TryGetValue(item.ResourceId, out var live))
             {
                 if (IsSigmaSource(path)) note = "not absorbed: generated from a Sigma rule (edit the Sigma source instead)";
-                else yaml = SerializeRuleForRepo(live);
+                else
+                {
+                    var git = Loaders.ContentLoaders.LoadAnalyticRules(path).FirstOrDefault()?.Query;
+                    // Match the overlay against the rule as Git has it (by id), so a portal rename does not lose it.
+                    var repoRule = managed.FirstOrDefault(m => string.Equals(m.ResolveRuleId(), item.ResourceId, StringComparison.OrdinalIgnoreCase));
+                    yaml = WithoutOverlay(live, overlays, git, out var kept, repoRule) is { } absorbed ? SerializeRuleForRepo(absorbed) : null;
+                    if (kept is not null) note = kept;
+                    if (overlays is not null && repoRule is not null && OverlayService.Find(overlays, repoRule, out var key) is not null && OverlayService.Find(overlays, live, out _) is null)
+                        note = (note is null ? "" : note + "; ") + $"renamed in the portal: overlay key '{key}' no longer matches this rule, so the next deploy would not tune it; key the overlay by rule id or the new name";
+                }
             }
             else if (item.ResourceType == "HuntingQuery" && huntsById.TryGetValue(item.ResourceId, out var hunt)) { var h = Clone(hunt); h.SourcePath = null; yaml = DroverInternal.YamlCamelSerializer.Serialize(h); }
             else note = $"not absorbed: {item.ResourceType} absorb is not supported";
 
-            if (yaml is not null) { File.WriteAllText(path, yaml); report.Items[idx] = item with { AbsorbedTo = path }; }
+            if (yaml is not null) { File.WriteAllText(path, yaml); report.Items[idx] = item with { AbsorbedTo = path, Detail = note is null ? item.Detail : $"{item.Detail} ({note})" }; }
             else if (note is not null) report.Items[idx] = item with { Detail = $"{item.Detail} ({note})" };
         }
+    }
+
+    /// <summary>
+    /// The live rule with its overlay taken back out of the query, so Git keeps the vendor query and the next deploy re-applies
+    /// the overlay once. <paramref name="gitQuery"/> is the query in Git (null when there is none). When the live query was edited
+    /// after the overlay's filter or inside its replacement, the Git query (or the live query, when there is none) is kept and
+    /// <paramref name="note"/> says so; with no query to keep, the result is null (do not write it). The overlay is found through
+    /// <paramref name="repoRule"/> (the rule as Git has it) when given, so a portal rename does not hide it.
+    /// </summary>
+    public static AnalyticRuleDefinition? WithoutOverlay(AnalyticRuleDefinition live, RuleOverlayFile? overlays, string? gitQuery, out string? note, AnalyticRuleDefinition? repoRule = null)
+    {
+        note = null;
+        if (overlays is null || string.IsNullOrEmpty(live.Query)) return live;
+        var o = (repoRule is null ? null : OverlayService.Find(overlays, repoRule, out _)) ?? OverlayService.Find(overlays, live, out _);
+        if (o is not { ChangesQuery: true }) return live;
+        var vendor = OverlayService.StripOverlay(live.Query, o, gitQuery);
+        if (vendor is null && gitQuery is null)
+        {
+            note = "not adopted: the live query carries an overlay replacement or an edit after the overlay's filter, so the vendor query cannot be recovered; add the vendor rule to Git by hand";
+            return null;
+        }
+        if (vendor is null) note = "query not absorbed: the live query was edited after the overlay's filter or inside its replacement; move that edit into the overlay";
+        var r = DroverInternal.YamlCamel.Deserialize<AnalyticRuleDefinition>(DroverInternal.YamlCamelSerializer.Serialize(live))!;
+        r.Id = live.ResolveRuleId(); r.Query = vendor ?? gitQuery!;
+        return r;
     }
 
     public static string SerializeRuleForRepo(AnalyticRuleDefinition live)
