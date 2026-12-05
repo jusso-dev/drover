@@ -10,8 +10,9 @@ public sealed record KqlDependencies(IReadOnlyList<string> Tables, IReadOnlyList
 }
 
 /// <summary>
-/// Syntax-only dependency extraction (no schema needed). A bare name in a tabular position (pipe source, union/join/lookup
-/// operand, whole statement) is a table, unless a <c>let</c> declares it. A call to a name that is not a Kusto built-in is a
+/// Syntax-only dependency extraction (no schema needed). A bare name in a tabular position (pipe source, let value, function
+/// body, union/join/lookup/find operand, materialize/toscalar, <c>in (T)</c>, a tabular function argument, whole statement) is a
+/// table, unless a <c>let</c>, function parameter or <c>| as</c> in scope there declares it. A call to a name that is not a Kusto built-in is a
 /// workspace function (ASIM / KQL parser). <c>_GetWatchlist('alias')</c> yields a watchlist.
 /// </summary>
 public static class KqlDependencyExtractor
@@ -25,8 +26,7 @@ public static class KqlDependencyExtractor
     public static KqlDependencies Extract(string? query)
     {
         if (string.IsNullOrWhiteSpace(query)) return KqlDependencies.Empty;
-        KustoCode code;
-        try { code = KustoCode.Parse(query); } catch { return KqlDependencies.Empty; }
+        var code = KustoCode.Parse(query); // reports syntax errors as diagnostics, never throws (KqlTablesOracle L3 holds this)
 
         var declared = new HashSet<string>(StringComparer.Ordinal);
         foreach (var let in code.Syntax.GetDescendants<LetStatement>()) declared.Add(let.Name.SimpleName);
@@ -50,14 +50,45 @@ public static class KqlDependencyExtractor
             functions.Add(name);
         }
 
+        var binders = Binders(code.Syntax);
         foreach (var nr in code.Syntax.GetDescendants<NameReference>())
         {
             if (nr.Parent is FunctionCallExpression || !IsTabularPosition(nr)) continue;
             var name = nr.SimpleName;
-            if (string.IsNullOrWhiteSpace(name) || declared.Contains(name)) continue;
+            if (string.IsNullOrWhiteSpace(name) || binders.Any(b => b.Name == name && nr.TextStart >= b.From && nr.End <= b.To)) continue;
             tables.Add(name);
         }
         return new([.. tables], [.. functions], [.. watchlists]);
+    }
+
+    /// <summary>
+    /// Where each declared name is in scope, as a text range: a <c>let</c> from its end to the end of its query or function body,
+    /// a function parameter over the function body, and <c>| as n</c> over the rest of its pipeline. A bare name inside a range
+    /// with the same name is that declaration, not a table (so <c>let s = SigninLogs; s</c> still reads SigninLogs).
+    /// </summary>
+    private static List<(string Name, int From, int To)> Binders(SyntaxNode root)
+    {
+        var binders = new List<(string, int, int)>();
+        foreach (var let in root.GetDescendants<LetStatement>())
+            if (let.GetFirstAncestor<SyntaxNode>(a => a is QueryBlock or FunctionBody) is { } block) binders.Add((let.Name.SimpleName, let.End, block.End));
+        foreach (var fd in root.GetDescendants<FunctionDeclaration>())
+            foreach (var p in fd.Parameters.Parameters) binders.Add((p.Element.NameAndType.Name.SimpleName, fd.Body.TextStart, fd.Body.End));
+        foreach (var op in root.GetDescendants<AsOperator>())
+        {
+            SyntaxNode pipeline = op.Parent;
+            while (pipeline.Parent is PipeExpression outer && ReferenceEquals(outer.Expression, pipeline)) pipeline = outer;
+            binders.Add((op.Name.SimpleName, op.End, pipeline.End));
+        }
+        return binders;
+    }
+
+    /// <summary>True when <paramref name="arg"/> is passed to a <c>let</c> function whose parameter at that place is tabular (<c>(T:(*))</c>).</summary>
+    private static bool IsTabularArgument(SyntaxNode arg, FunctionCallExpression call)
+    {
+        var index = -1;
+        for (var i = 0; i < call.ArgumentList.Expressions.Count; i++) if (ReferenceEquals(call.ArgumentList.Expressions[i], arg)) index = i;
+        var decl = call.Root.GetDescendants<LetStatement>(l => l.Name.SimpleName == call.Name.SimpleName && l.End <= call.TextStart).LastOrDefault()?.Expression as FunctionDeclaration;
+        return decl is not null && index >= 0 && index < decl.Parameters.Parameters.Count && decl.Parameters.Parameters[index].Element.NameAndType.Type is SchemaTypeExpression;
     }
 
     /// <summary>Every bare name the query references (columns, tables, variables). Used to spot columns a rule filters on.</summary>
@@ -76,8 +107,14 @@ public static class KqlDependencyExtractor
         JoinOperator j => ReferenceEquals(j.Expression, nr),
         LookupOperator l => ReferenceEquals(l.Expression, nr),
         ExpressionStatement => true,
+        LetStatement let => ReferenceEquals(let.Expression, nr),
+        FunctionBody body => ReferenceEquals(body.Expression, nr),
+        MaterializeExpression or ToScalarExpression or ToTableExpression => true,
         ParenthesizedExpression pe => pe.Parent is not (BinaryExpression or FunctionCallExpression or SeparatedElement<Expression> { Parent.Parent: ExpressionList }),
-        SeparatedElement<Expression> { Parent.Parent: UnionOperator } => true,
+        SeparatedElement<Expression> { Parent.Parent: UnionOperator or FindInClause } => true,
+        // `x in (T)`: a single bare name is a table (or a let, which the binders exclude); `x in (a, b)` is a scalar list.
+        SeparatedElement<Expression> { Parent.Parent: ExpressionList { Parent: InExpression, Expressions.Count: 1 } } => true,
+        SeparatedElement<Expression> { Parent.Parent: ExpressionList { Parent: FunctionCallExpression call } } se => IsTabularArgument(se, call),
         _ => false
     };
 }
