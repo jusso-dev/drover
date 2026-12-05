@@ -199,7 +199,12 @@ public static class SourceHealthService
                 e.DeepChecked = true;
                 e.RowsLast24h = (long)Num(s, "Rows"); e.FutureRows = (long)Num(s, "FutureRows");
                 e.LagP50Minutes = Math.Round(Num(s, "LagP50") / 60, 1); e.LagP95Minutes = Math.Round(Num(s, "LagP95") / 60, 1);
-                if (Date(s, "LastRow") is { } lr && (e.LastSeen is null || lr > e.LastSeen)) e.LastSeen = lr;
+                if (Date(s, "LastRow") is { } lr && (e.LastSeen is null || lr > e.LastSeen))
+                {
+                    e.LastSeen = lr;
+                    // Usage lags by hours; if the direct table query shows fresh rows, clear any pre-seeded stale flag.
+                    if (e.RowsLast24h > 0 && at - lr <= TimeSpan.FromHours(o.StaleAfterHours)) e.Flags.Remove(FlagStale);
+                }
                 if (e.LagP95Minutes > o.LagP95MinutesThreshold) e.Flags.Add(FlagLatency);
                 if (e.RowsLast24h is > 0 and var rows24 && e.FutureRows > Math.Max(1L, rows24 / 100)) e.Flags.Add(FlagFutureTimestamps);
             }

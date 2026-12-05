@@ -62,9 +62,16 @@ public static class OverlayService
         var merged = new RuleOverlayFile();
         foreach (var p in paths)
         {
-            var file = DroverInternal.YamlCamel.Deserialize<RuleOverlayFile>(File.ReadAllText(p)) ?? new();
+            RuleOverlayFile? file;
+            try { file = DroverInternal.YamlCamel.Deserialize<RuleOverlayFile>(File.ReadAllText(p)); }
+            catch (YamlDotNet.Core.YamlException ex) { throw new InvalidOperationException($"Failed to parse overlay file '{p}': {ex.Message}", ex); }
+            if (file?.Rules is null) continue;
             foreach (var (k, v) in file.Rules)
-                if (!merged.Rules.TryAdd(k, v)) throw new InvalidOperationException($"Overlay key '{k}' is defined in more than one overlay file (second: {p}).");
+            {
+                var entry = v ?? new RuleOverlay();
+                entry.ExcludeWatchlists ??= [];
+                if (!merged.Rules.TryAdd(k, entry)) throw new InvalidOperationException($"Overlay key '{k}' is defined in more than one overlay file (second: {p}).");
+            }
         }
         return merged;
     }
@@ -72,10 +79,20 @@ public static class OverlayService
     public static RuleOverlay? Find(RuleOverlayFile? file, AnalyticRuleDefinition rule, out string? key)
     {
         key = null;
-        if (file is null) return null;
+        if (file?.Rules is null) return null;
         foreach (var k in new[] { rule.AlertRuleTemplateName, rule.Id, rule.ResolveRuleId(), rule.DisplayName })
-            if (!string.IsNullOrWhiteSpace(k) && file.Rules.TryGetValue(k, out var o)) { key = k; return o; }
+            if (!string.IsNullOrWhiteSpace(k) && file.Rules.TryGetValue(k, out var o)) { key = k; return o ?? new RuleOverlay(); }
         return null;
+    }
+
+    internal static List<string> FindAllKeys(RuleOverlayFile? file, AnalyticRuleDefinition rule)
+    {
+        var keys = new List<string>();
+        if (file?.Rules is null) return keys;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var k in new[] { rule.AlertRuleTemplateName, rule.Id, rule.ResolveRuleId(), rule.DisplayName })
+            if (!string.IsNullOrWhiteSpace(k) && seen.Add(k) && file.Rules.ContainsKey(k)) keys.Add(k);
+        return keys;
     }
 
     private static readonly System.Text.RegularExpressions.Regex WatchlistAlias = new(@"^[A-Za-z][A-Za-z0-9_]{0,63}\z"); // DR-WL-001; \z, because $ also matches before a final newline
@@ -83,17 +100,26 @@ public static class OverlayService
     /// <summary>The KQL tail an overlay appends (exclusions first, then free-form append). Empty when the overlay does not append.</summary>
     public static string BuildSuffix(RuleOverlay o) => BuildSuffixChecked(o).Suffix;
 
-    /// <summary>The suffix, plus one problem per exclusion that was left out because its alias or column cannot be written safely.</summary>
+    /// <summary>The suffix, plus one problem per exclusion or append that cannot be written safely.</summary>
     public static (string Suffix, List<string> Problems) BuildSuffixChecked(RuleOverlay o)
     {
         var parts = new List<string>(); var problems = new List<string>();
-        foreach (var w in o.ExcludeWatchlists)
+        foreach (var w in o.ExcludeWatchlists ?? [])
         {
-            if (!WatchlistAlias.IsMatch(w.Alias ?? "")) problems.Add($"excludeWatchlists alias '{w.Alias}' is not a watchlist alias (letters, digits and '_', starting with a letter); exclusion skipped.");
+            if (w is null) problems.Add("excludeWatchlists contains a null entry; exclusion skipped.");
+            else if (!WatchlistAlias.IsMatch(w.Alias ?? "")) problems.Add($"excludeWatchlists alias '{w.Alias}' is not a watchlist alias (letters, digits and '_', starting with a letter); exclusion skipped.");
             else if (string.IsNullOrWhiteSpace(w.Column) || w.Column.IndexOfAny(['\'', '\\', '\r', '\n']) >= 0) problems.Add($"excludeWatchlists column '{w.Column}' for '{w.Alias}' is empty or holds a quote, backslash or line break; exclusion skipped.");
             else parts.Add($"| where tostring(['{w.Column}']) !in~ ((_GetWatchlist('{w.Alias}') | project SearchKey))");
         }
-        if (!string.IsNullOrWhiteSpace(o.QueryAppend)) parts.Add(o.QueryAppend.Trim());
+        if (!string.IsNullOrWhiteSpace(o.QueryAppend))
+        {
+            var append = o.QueryAppend.Trim();
+            var toks = ParseTokens(append);
+            if (toks.Count == 0) problems.Add("queryAppend contains no KQL operators (comment or semicolon only); append skipped.");
+            else if (toks[0].Kind != Kusto.Language.Syntax.SyntaxKind.BarToken) problems.Add("queryAppend must start with '|' (for example '| where ...'); append skipped.");
+            else if (Kusto.Language.KustoCode.Parse("T\n" + append).GetSyntaxDiagnostics() is { Count: > 0 } diags) problems.Add($"queryAppend is not valid KQL ({diags[0].Message}); append skipped.");
+            else parts.Add(append);
+        }
         return (string.Join('\n', parts), problems);
     }
 
@@ -130,25 +156,45 @@ public static class OverlayService
         return at >= 0 && SameQuery(query[..at], replacement);
     }
 
+    private static List<Kusto.Language.Syntax.SyntaxToken> ParseTokens(string q)
+    {
+        var list = new List<Kusto.Language.Syntax.SyntaxToken>();
+        for (var t = Kusto.Language.KustoCode.Parse(q).Syntax.GetFirstToken(); t is not null; t = t.GetNextToken())
+            if (t.Kind != Kusto.Language.Syntax.SyntaxKind.EndOfTextToken && t.Text.Length > 0) list.Add(t);
+        while (list.Count > 0 && list[^1].Kind == Kusto.Language.Syntax.SyntaxKind.SemicolonToken) list.RemoveAt(list.Count - 1);
+        return list;
+    }
+
     /// <summary>
     /// Where <paramref name="suffix"/> starts in <paramref name="query"/> when the query ends with the suffix's KQL tokens (so text
     /// inside a comment or string never matches, and comments, whitespace and trailing ';' are ignored); -1 otherwise.
     /// </summary>
-    private static int SuffixStart(string query, string suffix)
+    internal static int SuffixStart(string query, string suffix)
     {
-        static List<Kusto.Language.Syntax.SyntaxToken> Tokens(string q)
-        {
-            var list = new List<Kusto.Language.Syntax.SyntaxToken>();
-            for (var t = Kusto.Language.KustoCode.Parse(q).Syntax.GetFirstToken(); t is not null; t = t.GetNextToken())
-                if (t.Kind != Kusto.Language.Syntax.SyntaxKind.EndOfTextToken && t.Text.Length > 0) list.Add(t);
-            while (list.Count > 0 && list[^1].Kind == Kusto.Language.Syntax.SyntaxKind.SemicolonToken) list.RemoveAt(list.Count - 1);
-            return list;
-        }
-        var q = Tokens(query); var s = Tokens(suffix);
+        var q = ParseTokens(query); var s = ParseTokens(suffix);
         if (s.Count == 0) return query.TrimEnd().Length;
         if (s.Count > q.Count) return -1;
         for (var i = 1; i <= s.Count; i++) if (q[^i].Text != s[^i].Text) return -1;
-        return q[^s.Count].TextStart;
+        var start = q[^s.Count].TextStart;
+        // If the suffix itself started with comment lines (e.g. "// TICKET-1\n| where ..."), strip those comment lines too when present.
+        if (s[0].TextStart > 0)
+        {
+            var lead = suffix[..s[0].TextStart].Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).ToArray();
+            if (lead.Length > 0)
+            {
+                var pos = start;
+                var matched = true;
+                for (var i = lead.Length - 1; i >= 0; i--)
+                {
+                    while (pos > 0 && query[pos - 1] is '\r' or '\n' or ' ' or '\t') pos--;
+                    var lineStart = pos > 0 ? query.LastIndexOf('\n', pos - 1) + 1 : 0;
+                    if (query[lineStart..pos].TrimEnd() != lead[i]) { matched = false; break; }
+                    pos = lineStart;
+                }
+                if (matched) start = pos;
+            }
+        }
+        return start;
     }
 
     private static bool SameQuery(string a, string b) => NormalizeQuery(Validation.KqlText.TrimTail(a)) == NormalizeQuery(Validation.KqlText.TrimTail(b));
@@ -178,16 +224,19 @@ public static class OverlayService
         return vendorQuery is not null && SameQuery(core, vendorQuery) ? vendorQuery : core;
     }
 
-    /// <summary>Applies matching overlays in place. Returns one entry per applied overlay plus problems (unmatched keys, stale replacements).</summary>
+    /// <summary>Applies matching overlays in place. Returns one entry per applied overlay plus problems (unmatched keys, conflicts, stale replacements).</summary>
     public static List<OverlayApplication> Apply(IList<AnalyticRuleDefinition> rules, RuleOverlayFile? file)
     {
         var results = new List<OverlayApplication>();
-        if (file is null || file.Rules.Count == 0) return results;
+        if (file?.Rules is null || file.Rules.Count == 0) return results;
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in rules)
         {
-            if (Find(file, r, out var key) is not { } o) continue;
-            used.Add(key!);
+            var matchingKeys = FindAllKeys(file, r);
+            if (matchingKeys.Count == 0) continue;
+            var key = matchingKeys[0];
+            var o = file.Rules[key] ?? new RuleOverlay();
+            foreach (var mk in matchingKeys) used.Add(mk);
             var changes = new List<string>(); string? problem = null;
             if (o.Enabled is { } en && en != r.Enabled) { r.Enabled = en; changes.Add($"enabled={en}"); }
             if (o.Severity is { } sev) { r.Severity = SentinelPayloadBuilder.NormalizeSeverity(sev); changes.Add($"severity={r.Severity}"); }
@@ -207,8 +256,10 @@ public static class OverlayService
                     if (!string.Equals(q, r.Query, StringComparison.Ordinal)) { r.Query = q; changes.Add(o.ReplaceQuery is not null && p is null ? "query replaced" : "query appended"); }
                 }
             }
-            r.Metadata[MetadataKey] = key!;
-            results.Add(new(r.ResolveRuleId(), r.DisplayName, key!, changes, problem));
+            r.Metadata[MetadataKey] = key;
+            results.Add(new(r.ResolveRuleId(), r.DisplayName, key, changes, problem));
+            foreach (var extra in matchingKeys.Skip(1))
+                results.Add(new(r.ResolveRuleId(), r.DisplayName, extra, [], $"conflicts with overlay key '{key}' for the same rule '{r.DisplayName}'; only '{key}' was applied (merge them under one key)."));
         }
         foreach (var k in file.Rules.Keys.Where(k => !used.Contains(k)))
             results.Add(new("", k, k, [], "overlay key matches no rule in the bundle (renamed or removed?)."));

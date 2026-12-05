@@ -63,9 +63,13 @@ public sealed class RuleEdit
             var next = cur.Where(t => !RemoveTactics.Contains(t, StringComparer.OrdinalIgnoreCase)).Concat(AddTactics.Where(t => !cur.Contains(t, StringComparer.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (!next.SequenceEqual(cur, StringComparer.OrdinalIgnoreCase)) { props["tactics"] = DroverInternal.ToJsonArray(next); changed.Add("tactics"); }
         }
-        if (!string.IsNullOrWhiteSpace(QueryAppend) && queryable && props["query"]?.GetValue<string>() is { } q && !q.TrimEnd().EndsWith(QueryAppend.Trim(), StringComparison.Ordinal))
+        if (!string.IsNullOrWhiteSpace(QueryAppend) && queryable && props["query"]?.GetValue<string>() is { } q)
         {
-            props["query"] = $"{q.TrimEnd()}\n{QueryAppend.Trim()}"; changed.Add("query");
+            var append = QueryAppend.Trim();
+            if (OverlayService.SuffixStart(q, append) < 0)
+            {
+                props["query"] = $"{Validation.KqlText.TrimTail(q)}\n{append}"; changed.Add("query");
+            }
         }
         return changed;
     }

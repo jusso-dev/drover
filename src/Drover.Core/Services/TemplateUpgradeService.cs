@@ -107,7 +107,7 @@ public static class TemplateUpgradeService
         if (Norm(live.Query) != Norm(template.Query))
         {
             if (overlay?.ChangesQuery != true) queryConflict = true;
-            else if (string.IsNullOrWhiteSpace(overlay.ReplaceQuery) && OverlayService.BuildSuffix(overlay) is { Length: > 0 } suffix && !Norm(live.Query).EndsWith(Norm(suffix), StringComparison.Ordinal)) queryConflict = true;
+            else if (string.IsNullOrWhiteSpace(overlay.ReplaceQuery) && OverlayService.BuildSuffix(overlay) is { Length: > 0 } suffix && OverlayService.SuffixStart(live.Query, suffix) < 0) queryConflict = true;
         }
         return new(live, m, live.TemplateVersion ?? "(unknown)", toVersion, changes, kept, queryConflict);
     }

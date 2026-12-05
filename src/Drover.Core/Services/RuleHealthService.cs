@@ -116,7 +116,18 @@ public static class RuleHealthService
             var deps = KqlDependencyExtractor.Extract(r.Query);
             foreach (var t in deps.Tables)
             {
-                if (functions.Contains(t)) continue; // parser invoked without parentheses
+                if (t.StartsWith('_') || functions.Contains(t)) continue; // Sentinel built-in view (_ASim_*, _Im_*) or parser invoked without parentheses
+                if (t.EndsWith('*'))
+                {
+                    var prefix = t[..^1];
+                    if (knownTables is not null)
+                    {
+                        var matched = knownTables.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (matched.Count == 0) e.MissingTables.Add(t);
+                        else foreach (var m in matched) { e.Tables.Add(m); allTables.Add(m); }
+                    }
+                    continue;
+                }
                 if (knownTables is not null && !knownTables.Contains(t)) { e.MissingTables.Add(t); continue; }
                 e.Tables.Add(t); allTables.Add(t);
             }
