@@ -7,6 +7,8 @@ namespace Drover.Core.Validation;
 public sealed record KqlDependencies(IReadOnlyList<string> Tables, IReadOnlyList<string> Functions, IReadOnlyList<string> Watchlists)
 {
     public static readonly KqlDependencies Empty = new([], [], []);
+    /// <summary>Tables referenced only through cross-workspace/cluster/database/app qualifiers (never locally unqualified).</summary>
+    public IReadOnlyList<string> RemoteOnlyTables { get; init; } = [];
 }
 
 /// <summary>
@@ -34,6 +36,8 @@ public static class KqlDependencyExtractor
         var code = KustoCode.Parse(query); // reports syntax errors as diagnostics, never throws (KqlTablesOracle L3 holds this)
 
         var tables = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var localTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var remoteTables = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var functions = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var watchlists = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var globals = GlobalState.Default;
@@ -54,7 +58,12 @@ public static class KqlDependencyExtractor
                     && call.ArgumentList.Expressions[0].Element is LiteralExpression { LiteralValue: string tbl } && !string.IsNullOrWhiteSpace(tbl))
                 {
                     var host = qualified ? call.Parent : (SyntaxNode)call;
-                    if (IsTabularExpression(host)) tables.Add(tbl.Trim());
+                    if (IsTabularExpression(host))
+                    {
+                        var cleaned = tbl.Trim();
+                        tables.Add(cleaned);
+                        if (qualified) remoteTables.Add(cleaned); else localTables.Add(cleaned);
+                    }
                 }
                 continue;
             }
@@ -71,8 +80,10 @@ public static class KqlDependencyExtractor
             var qualified = nr.Parent is PathExpression p && ReferenceEquals(p.Selector, nr) && IsScopePath(p.Expression);
             if (!qualified && IsBound(binders, name, nr)) continue;
             tables.Add(name);
+            if (qualified) remoteTables.Add(name); else localTables.Add(name);
         }
-        return new([.. tables], [.. functions], [.. watchlists]);
+        remoteTables.ExceptWith(localTables);
+        return new([.. tables], [.. functions], [.. watchlists]) { RemoteOnlyTables = [.. remoteTables] };
     }
 
     private static bool IsBound(List<(string Name, int From, int To)> binders, string name, SyntaxNode node) =>

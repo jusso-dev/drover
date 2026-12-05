@@ -178,6 +178,7 @@ public sealed class SentinelApiContractTests
                 {
                     ["value"] = new JsonArray(
                         ArmTable("Fresh_CL", "Analytics", "", "src_s"),
+                        ArmTable("FutureOnly_CL", "Analytics", "", "src_s"),
                         ArmTable("BrokenStats_CL", "Analytics", "", "col_s"))
                 }.ToJsonString());
             }
@@ -217,11 +218,17 @@ public sealed class SentinelApiContractTests
                 if (kql.Contains("['Acme_CL']") && kql.Contains("pack_all"))
                     return JsonResp(HttpStatusCode.OK, LaTableJson(["_k", "Sampled", "NonEmpty"], ["RawData", 500, 500], ["action_s", 500, 500], ["user_s", 500, 0]));
 
-                // Fresh_CL was absent from Usage (lag), but direct deep query finds rows from 2m ago -> must NOT stay stale
+                // Fresh_CL was absent from Usage (lag), but direct deep query finds non-future rows from 2m ago -> must NOT stay stale
                 if (kql.Contains("['Fresh_CL']") && kql.Contains("LagP95"))
-                    return JsonResp(HttpStatusCode.OK, LaTableJson(["Rows", "LagP50", "LagP95", "FutureRows", "LastRow"], [120, 15, 45, 0, now.AddMinutes(-2).ToString("O")]));
+                    return JsonResp(HttpStatusCode.OK, LaTableJson(["Rows", "LagP50", "LagP95", "FutureRows", "LastRow", "LastNonFutureRow"], [120, 15, 45, 0, now.AddMinutes(-2).ToString("O"), now.AddMinutes(-2).ToString("O")]));
                 if (kql.Contains("['Fresh_CL']") && kql.Contains("pack_all"))
                     return JsonResp(HttpStatusCode.OK, LaTableJson(["_k", "Sampled", "NonEmpty"], ["src_s", 120, 120]));
+
+                // FutureOnly_CL has only a row 23h in the future -> negative age must NOT clear stale flag
+                if (kql.Contains("['FutureOnly_CL']") && kql.Contains("LagP95"))
+                    return JsonResp(HttpStatusCode.OK, LaTableJson(["Rows", "LagP50", "LagP95", "FutureRows", "LastRow", "LastNonFutureRow"], [1, -82800, -82800, 1, now.AddHours(23).ToString("O"), null]));
+                if (kql.Contains("['FutureOnly_CL']") && kql.Contains("pack_all"))
+                    return JsonResp(HttpStatusCode.OK, LaTableJson(["_k", "Sampled", "NonEmpty"], ["src_s", 1, 1]));
 
                 // Partial failure: BrokenStats_CL deep query fails with 400 -> warning recorded, other sources unaffected
                 if (kql.Contains("['BrokenStats_CL']"))
@@ -241,7 +248,7 @@ public sealed class SentinelApiContractTests
         using var http = new HttpClient(handler);
         using var client = new SentinelRestClient(CreateTarget(), tokens, http, FastOptions());
 
-        var report = await SourceHealthService.BuildAsync(client, new() { LookbackDays = 30, NewSinceDays = 7, Tables = ["Fresh_CL"] }, now);
+        var report = await SourceHealthService.BuildAsync(client, new() { LookbackDays = 30, NewSinceDays = 7, Tables = ["Fresh_CL", "FutureOnly_CL"] }, now);
 
         // Verified both ARM and Log Analytics scopes were requested
         Assert.Contains("https://management.azure.com/.default", scopesSeen);
@@ -264,11 +271,16 @@ public sealed class SentinelApiContractTests
         Assert.Contains(SourceHealthService.FlagLatency, acme.Flags);
         Assert.Contains(SourceHealthService.FlagRuleReadsEmptyColumn, acme.Flags);
 
-        // Fresh_CL: absent from Usage, but direct deep query saw data 2m ago -> stale flag cleared!
+        // Fresh_CL: absent from Usage, but direct deep query saw non-future data 2m ago -> stale flag cleared!
         var fresh = report.Sources.Single(s => s.Table == "Fresh_CL");
         Assert.True(fresh.DeepChecked);
         Assert.Equal(120, fresh.RowsLast24h);
         Assert.DoesNotContain(SourceHealthService.FlagStale, fresh.Flags);
+
+        // FutureOnly_CL: only a future-dated row (+23h) -> must stay stale!
+        var futureOnly = report.Sources.Single(s => s.Table == "FutureOnly_CL");
+        Assert.True(futureOnly.DeepChecked);
+        Assert.Contains(SourceHealthService.FlagStale, futureOnly.Flags);
 
         // BrokenStats_CL partial failure captured as warning without crashing the report
         Assert.Contains(report.Warnings, w => w.Contains("BrokenStats_CL stats") && w.Contains("temporarily unavailable"));
@@ -302,7 +314,11 @@ public sealed class SentinelApiContractTests
 
             if (path.EndsWith("/alertRules") && url.Contains("page=2"))
             {
-                var arr = new JsonArray(ArmRule("33333333-3333-3333-3333-333333333333", "Bulk Union", "union " + string.Join(", ", extraTables)));
+                var arr = new JsonArray(
+                    ArmRule("33333333-3333-3333-3333-333333333333", "Bulk Union", "union " + string.Join(", ", extraTables)),
+                    ArmRule("44444444-4444-4444-4444-444444444444", "Underscore Table", "_Audit_CL | take 1"),
+                    ArmRule("55555555-5555-5555-5555-555555555555", "Wrong Case Wildcard", "union Lower* | take 1"),
+                    ArmRule("66666666-6666-6666-6666-666666666666", "Remote Workspace", "workspace('remote-ws').RemoteOnly_CL | take 1"));
                 return JsonResp(HttpStatusCode.OK, new JsonObject { ["value"] = arr }.ToJsonString());
             }
 
@@ -311,7 +327,7 @@ public sealed class SentinelApiContractTests
 
             if (path.EndsWith("/tables"))
             {
-                var arr = new JsonArray(ArmTable("Custom_CL", "Analytics", "", "a_s"));
+                var arr = new JsonArray(ArmTable("Custom_CL", "Analytics", "", "a_s"), ArmTable("lower_CL", "Analytics", "", "a_s"));
                 foreach (var t in extraTables) arr.Add(ArmTable(t, "Analytics", "", "a_s"));
                 return JsonResp(HttpStatusCode.OK, new JsonObject { ["value"] = arr }.ToJsonString());
             }
@@ -359,6 +375,22 @@ public sealed class SentinelApiContractTests
         var asim = report.Rules.Single(r => r.DisplayName == "ASIM Bare View");
         Assert.Empty(asim.MissingTables);
         Assert.DoesNotContain(RuleHealthService.FlagMissingTable, asim.Flags);
+
+        // Ordinary underscore-prefixed table (_Audit_CL) IS flagged missing-table
+        var underscore = report.Rules.Single(r => r.DisplayName == "Underscore Table");
+        Assert.Contains("_Audit_CL", underscore.MissingTables);
+        Assert.Contains(RuleHealthService.FlagMissingTable, underscore.Flags);
+
+        // Wildcard prefix matching is case-sensitive (Lower* must NOT match lower_CL)
+        var wrongCase = report.Rules.Single(r => r.DisplayName == "Wrong Case Wildcard");
+        Assert.Contains("Lower*", wrongCase.MissingTables);
+        Assert.Contains(RuleHealthService.FlagMissingTable, wrongCase.Flags);
+
+        // Remote-only cross-workspace table is NOT checked against local schema or freshness
+        var remote = report.Rules.Single(r => r.DisplayName == "Remote Workspace");
+        Assert.Empty(remote.MissingTables);
+        Assert.DoesNotContain(RuleHealthService.FlagMissingTable, remote.Flags);
+        Assert.All(freshnessBatches, q => Assert.DoesNotContain("RemoteOnly_CL", q));
 
         // 46 concrete tables split across 2 freshness queries (chunks of 40)
         Assert.Equal(2, freshnessBatches.Count);

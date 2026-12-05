@@ -57,7 +57,8 @@ public static partial class UpstreamContentChecker
             var deps = KqlDependencyExtractor.Extract(rule.Query);
             // Parsers called by bare name (ZPAEvent) parse as tables; built-in _Im_/_ASim_ parsers are always present.
             bool IsFunction(string n) => options.Functions.Contains(n) || n.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase) || n.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase);
-            var missingTables = known is null ? [] : deps.Tables.Where(t => !IsFunction(t) && (t.EndsWith('*') ? !known.Keys.Any(k => k.StartsWith(t[..^1], StringComparison.OrdinalIgnoreCase)) : !known.ContainsKey(t))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var remoteOnly = deps.RemoteOnlyTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var missingTables = known is null ? [] : deps.Tables.Where(t => !remoteOnly.Contains(t) && !IsFunction(t) && (t.EndsWith('*') ? !known.Keys.Any(k => k.StartsWith(t[..^1], StringComparison.Ordinal)) : !known.ContainsKey(t))).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var usesFunctions = deps.Functions.Count > 0 || deps.Tables.Any(IsFunction);
 
             // A rule over an un-ingested table cannot be compiled against this schema; validate it schema-free so syntax errors still surface.

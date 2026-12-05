@@ -75,7 +75,7 @@ public static class SourceHealthService
         ['{{Clean(table)}}']
         | where TimeGenerated > ago(1d)
         | extend _lagSec = datetime_diff('second', ingestion_time(), TimeGenerated)
-        | summarize Rows = count(), LagP50 = percentile(_lagSec, 50), LagP95 = percentile(_lagSec, 95), FutureRows = countif(TimeGenerated > now() + 5m), LastRow = max(TimeGenerated)
+        | summarize Rows = count(), LagP50 = percentile(_lagSec, 50), LagP95 = percentile(_lagSec, 95), FutureRows = countif(TimeGenerated > now() + 5m), LastRow = max(TimeGenerated), LastNonFutureRow = maxif(TimeGenerated, TimeGenerated <= now() + 5m)
         """;
 
     internal static string ColumnFillQuery(string table, int sample) => $$"""
@@ -199,12 +199,11 @@ public static class SourceHealthService
                 e.DeepChecked = true;
                 e.RowsLast24h = (long)Num(s, "Rows"); e.FutureRows = (long)Num(s, "FutureRows");
                 e.LagP50Minutes = Math.Round(Num(s, "LagP50") / 60, 1); e.LagP95Minutes = Math.Round(Num(s, "LagP95") / 60, 1);
-                if (Date(s, "LastRow") is { } lr && (e.LastSeen is null || lr > e.LastSeen))
-                {
-                    e.LastSeen = lr;
-                    // Usage lags by hours; if the direct table query shows fresh rows, clear any pre-seeded stale flag.
-                    if (e.RowsLast24h > 0 && at - lr <= TimeSpan.FromHours(o.StaleAfterHours)) e.Flags.Remove(FlagStale);
-                }
+                if (Date(s, "LastRow") is { } lr && (e.LastSeen is null || lr > e.LastSeen)) e.LastSeen = lr;
+                // Usage lags by hours; clear a pre-seeded stale flag only when a non-future row is within StaleAfterHours.
+                var lastNonFuture = Date(s, "LastNonFutureRow") ?? (Date(s, "LastRow") is { } r && r <= at.AddMinutes(5) ? r : null);
+                if (lastNonFuture is { } nf && e.RowsLast24h > e.FutureRows && nf <= at.AddMinutes(5) && at - nf <= TimeSpan.FromHours(o.StaleAfterHours))
+                    e.Flags.Remove(FlagStale);
                 if (e.LagP95Minutes > o.LagP95MinutesThreshold) e.Flags.Add(FlagLatency);
                 if (e.RowsLast24h is > 0 and var rows24 && e.FutureRows > Math.Max(1L, rows24 / 100)) e.Flags.Add(FlagFutureTimestamps);
             }

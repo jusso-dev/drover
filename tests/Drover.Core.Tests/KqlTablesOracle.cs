@@ -840,6 +840,12 @@ public sealed class KqlTablesOracle
             Hold(CheckClean(deps.Tables, KqlDependencyExtractor.Extract(query).Tables), query);
             Assert.Equal(expectedFunctions.Order(StringComparer.OrdinalIgnoreCase), deps.Functions);
         }
+
+        // RemoteOnlyTables preserves workspace scope: remote-only vs mixed local+remote
+        var remoteOnly = KqlDependencyExtractor.Extract("SigninLogs | join (workspace('remote').SecurityEvent) on a");
+        Assert.Equal(["SecurityEvent"], remoteOnly.RemoteOnlyTables);
+        var mixedLocalAndRemote = KqlDependencyExtractor.Extract("SecurityEvent | union workspace('remote').SecurityEvent");
+        Assert.Empty(mixedLocalAndRemote.RemoteOnlyTables);
     }
 
     // ---------- calibration: a wrong answer that each check must reject, under its own law ----------

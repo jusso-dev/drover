@@ -207,7 +207,10 @@ public static class OverlayService
     public static string? StripOverlay(string liveQuery, RuleOverlay o, string? vendorQuery)
     {
         if (!o.ChangesQuery) return liveQuery;
-        var suffix = BuildSuffix(o);
+        var (suffix, problems) = BuildSuffixChecked(o);
+        // If an exclusion or queryAppend is invalid, we cannot prove the live query carries no prior overlay suffix:
+        // refuse to strip so absorb keeps Git's vendor query instead of writing tuned live text back into Git.
+        if (problems.Count > 0) return null;
         var core = liveQuery;
         if (suffix.Length > 0)
         {

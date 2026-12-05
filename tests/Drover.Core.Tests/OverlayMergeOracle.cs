@@ -498,6 +498,14 @@ public sealed class OverlayMergeOracle
             Assert.DoesNotContain("where c > 5", q);
             Assert.Empty(KustoCode.Parse(q).GetSyntaxDiagnostics());
 
+            // Invalid queryAppend during absorb must refuse stripping (not treat empty suffix as absent and write old filter to Git).
+            var invalidAppendOverlay = new RuleOverlayFile { Rules = { ["Brute force"] = new() { QueryAppend = "where c > 9" } } };
+            var liveWithOldFilter = new AnalyticRuleDefinition { Id = "1", DisplayName = "Brute force", Query = "SigninLogs | take 1\n| where c > 5" };
+            Assert.Null(OverlayService.StripOverlay(liveWithOldFilter.Query, invalidAppendOverlay.Rules["Brute force"], "SigninLogs | take 1"));
+            var absorbed = DriftService.WithoutOverlay(liveWithOldFilter, invalidAppendOverlay, "SigninLogs | take 1", out var absorbNote);
+            Assert.Equal("SigninLogs | take 1", absorbed!.Query);
+            Assert.Contains("query not absorbed", absorbNote);
+
             // Overlay with ChangesQuery targeting a Fusion rule (no query).
             var fusion = new AnalyticRuleDefinition { Id = "f1", DisplayName = "Fusion Rule", Kind = "Fusion", Query = "" };
             var res = OverlayService.Apply([fusion], new RuleOverlayFile { Rules = { ["Fusion Rule"] = new() { QueryAppend = "| where c > 1" } } });
