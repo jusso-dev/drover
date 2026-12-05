@@ -383,7 +383,9 @@ public static partial class Program
         {
             var file = Path.Combine(intoFull, $"{BundleOrchestrator.SafeFileName(r.DisplayName)}-{ShortId(r.ResolveRuleId())}.yaml");
             if (File.Exists(file)) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Skipped", $"{file} exists")); continue; }
-            if (!opts.ContainsKey("dry-run")) { Directory.CreateDirectory(intoFull); await File.WriteAllTextAsync(file, DriftService.SerializeRuleForRepo(r), ct); }
+            var vendor = DriftService.WithoutOverlay(r, bundle.Overlays, null, out var kept);
+            if (kept is not null) Console.Error.WriteLine($"  {r.DisplayName}: {kept}");
+            if (!opts.ContainsKey("dry-run")) { Directory.CreateDirectory(intoFull); await File.WriteAllTextAsync(file, DriftService.SerializeRuleForRepo(vendor), ct); }
             results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, opts.ContainsKey("dry-run") ? "WouldAdopt" : "Adopted", Path.GetRelativePath(baseDir, file)));
         }
         var covered = manifest.AnalyticRules.Any(p => { var full = Path.GetFullPath(Path.IsPathRooted(p) ? p : Path.Combine(baseDir, p)); return intoFull.StartsWith(full.TrimEnd('/', '*'), StringComparison.Ordinal) || p.Contains('*'); });

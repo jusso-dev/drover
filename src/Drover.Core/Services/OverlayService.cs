@@ -78,40 +78,90 @@ public static class OverlayService
         return null;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex WatchlistAlias = new("^[A-Za-z][A-Za-z0-9_]{0,63}$"); // DR-WL-001
+
     /// <summary>The KQL tail an overlay appends (exclusions first, then free-form append). Empty when the overlay does not append.</summary>
-    public static string BuildSuffix(RuleOverlay o)
+    public static string BuildSuffix(RuleOverlay o) => BuildSuffixChecked(o).Suffix;
+
+    /// <summary>The suffix, plus one problem per exclusion that was left out because its alias or column cannot be written safely.</summary>
+    public static (string Suffix, List<string> Problems) BuildSuffixChecked(RuleOverlay o)
     {
-        var parts = new List<string>();
+        var parts = new List<string>(); var problems = new List<string>();
         foreach (var w in o.ExcludeWatchlists)
         {
-            if (string.IsNullOrWhiteSpace(w.Alias) || string.IsNullOrWhiteSpace(w.Column)) throw new InvalidOperationException("excludeWatchlists entries need both 'alias' and 'column'.");
-            parts.Add($"| where tostring(['{w.Column.Replace("'", "")}']) !in~ ((_GetWatchlist('{w.Alias.Replace("'", "")}') | project SearchKey))");
+            if (!WatchlistAlias.IsMatch(w.Alias ?? "")) problems.Add($"excludeWatchlists alias '{w.Alias}' is not a watchlist alias (letters, digits and '_', starting with a letter); exclusion skipped.");
+            else if (string.IsNullOrWhiteSpace(w.Column) || w.Column.IndexOfAny(['\'', '\\', '\r', '\n']) >= 0) problems.Add($"excludeWatchlists column '{w.Column}' for '{w.Alias}' is empty or holds a quote, backslash or line break; exclusion skipped.");
+            else parts.Add($"| where tostring(['{w.Column}']) !in~ ((_GetWatchlist('{w.Alias}') | project SearchKey))");
         }
         if (!string.IsNullOrWhiteSpace(o.QueryAppend)) parts.Add(o.QueryAppend.Trim());
-        return string.Join('\n', parts);
+        return (string.Join('\n', parts), problems);
     }
 
-    /// <summary>Merges an overlay's query changes into a vendor query. Idempotent: a query that already ends with the suffix is not appended twice.</summary>
+    /// <summary>
+    /// Merges an overlay's query changes into a vendor query. Idempotent: merging an already-merged query (a second deploy, or a
+    /// query absorbed from the workspace) returns it unchanged, including a suffix that ends in a comment or ';' and a replacement.
+    /// </summary>
     public static (string Query, string? Problem) MergeQuery(string vendorQuery, RuleOverlay o)
     {
+        var (suffix, problems) = BuildSuffixChecked(o);
+        string? Problem() => problems.Count == 0 ? null : string.Join(" ", problems);
         var baseQuery = vendorQuery;
         if (!string.IsNullOrWhiteSpace(o.ReplaceQuery))
         {
-            if (string.IsNullOrWhiteSpace(o.WhenQuerySha256)) return (vendorQuery, "replaceQuery needs whenQuerySha256 (run 'drover tuning fingerprint' on the vendor rule).");
-            if (!QueryFingerprint(vendorQuery).Equals(o.WhenQuerySha256.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
+            if (IsMerged(vendorQuery, o.ReplaceQuery, suffix)) return (vendorQuery, Problem());
+            if (string.IsNullOrWhiteSpace(o.WhenQuerySha256))
+                problems.Insert(0, "replaceQuery needs whenQuerySha256 (run 'drover templates fingerprint' on the vendor rule); replacement NOT applied (append-only exclusions still applied).");
+            else if (!QueryFingerprint(vendorQuery).Equals(o.WhenQuerySha256.Trim(), StringComparison.OrdinalIgnoreCase))
                 // Still apply the overlay's append-only parts to the new vendor query so allowlists are not lost while it is reviewed.
-                var stale = BuildSuffix(o);
-                var keep = stale.Length == 0 ? vendorQuery : $"{Validation.KqlText.TrimTail(vendorQuery)}\n{stale}";
-                return (keep, "vendor query changed since this replacement was written; replacement NOT applied (append-only exclusions still applied), review the new vendor query and update whenQuerySha256.");
-            }
-            baseQuery = o.ReplaceQuery;
+                problems.Insert(0, "vendor query changed since this replacement was written; replacement NOT applied (append-only exclusions still applied), review the new vendor query and update whenQuerySha256.");
+            else baseQuery = o.ReplaceQuery;
         }
-        var suffix = BuildSuffix(o);
-        if (suffix.Length == 0) return (baseQuery.TrimEnd(), null);
+        if (suffix.Length == 0) return (baseQuery.TrimEnd(), Problem());
+        // Already ends with this suffix, trailing comment or ';' included: nothing to add.
+        if (NormalizeQuery(baseQuery).EndsWith(NormalizeQuery(suffix), StringComparison.Ordinal)) return (baseQuery.TrimEnd(), Problem());
         // Append after the last real token: a trailing ';' or comment would otherwise swallow or break the filter.
         var trimmed = Validation.KqlText.TrimTail(baseQuery);
-        return (NormalizeQuery(trimmed).EndsWith(NormalizeQuery(suffix), StringComparison.Ordinal) ? trimmed : $"{trimmed}\n{suffix}", null);
+        return (NormalizeQuery(trimmed).EndsWith(NormalizeQuery(suffix), StringComparison.Ordinal) ? trimmed : $"{trimmed}\n{suffix}", Problem());
+    }
+
+    /// <summary>True when <paramref name="query"/> is this overlay's own output: the replacement followed by the suffix.</summary>
+    private static bool IsMerged(string query, string replacement, string suffix)
+    {
+        var n = NormalizeQuery(query);
+        if (suffix.Length > 0)
+        {
+            var s = NormalizeQuery(suffix);
+            if (!n.EndsWith(s, StringComparison.Ordinal)) return false;
+            n = n[..^s.Length];
+        }
+        return SameQuery(n, replacement);
+    }
+
+    private static bool SameQuery(string a, string b) => NormalizeQuery(Validation.KqlText.TrimTail(a)) == NormalizeQuery(Validation.KqlText.TrimTail(b));
+
+    /// <summary>
+    /// The vendor query behind a live query this overlay produced: the live query minus the overlay's suffix, or
+    /// <paramref name="vendorQuery"/> (the query in Git) when the rest is that query or its replacement. Null when the live query
+    /// was edited after the suffix or inside the replacement, so the vendor query cannot be recovered.
+    /// </summary>
+    public static string? StripOverlay(string liveQuery, RuleOverlay o, string? vendorQuery)
+    {
+        if (!o.ChangesQuery) return liveQuery;
+        var suffix = BuildSuffix(o);
+        var core = liveQuery;
+        if (suffix.Length > 0)
+        {
+            var n = NormalizeQuery(liveQuery); var s = NormalizeQuery(suffix);
+            if (!n.EndsWith(s, StringComparison.Ordinal)) return null;
+            core = n[..^s.Length].TrimEnd();
+        }
+        if (!string.IsNullOrWhiteSpace(o.ReplaceQuery))
+        {
+            var replaced = vendorQuery is null ? SameQuery(core, o.ReplaceQuery)
+                : !string.IsNullOrWhiteSpace(o.WhenQuerySha256) && QueryFingerprint(vendorQuery).Equals(o.WhenQuerySha256.Trim(), StringComparison.OrdinalIgnoreCase);
+            if (replaced) return vendorQuery is not null && SameQuery(core, o.ReplaceQuery) ? vendorQuery : null;
+        }
+        return vendorQuery is not null && SameQuery(core, vendorQuery) ? vendorQuery : core;
     }
 
     /// <summary>Applies matching overlays in place. Returns one entry per applied overlay plus problems (unmatched keys, stale replacements).</summary>
