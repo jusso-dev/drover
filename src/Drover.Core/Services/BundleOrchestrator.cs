@@ -46,7 +46,11 @@ public sealed class BundleOrchestrator
     public DroverBundle LoadBundle(DroverManifest manifest, string baseDir, WorkspaceOverlayConfig? overlay = null)
     {
         var bundle = new DroverBundle { Name = manifest.Name, ContentHubSolutions = [.. manifest.ContentHub] };
-        foreach (var p in manifest.AnalyticRules) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json")) bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add));
+        var seenAnalyticRuleFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in manifest.AnalyticRules)
+            foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json"))
+                if (seenAnalyticRuleFiles.Add(Path.GetFullPath(f)))
+                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add));
         foreach (var src in manifest.Sigma)
         {
             var opts = new SigmaConversionOptions { Profile = overlay?.SigmaProfile ?? src.Profile ?? manifest.Defaults.SigmaProfile, CustomMappingYaml = !string.IsNullOrWhiteSpace(src.MappingFile) ? File.ReadAllText(Path.IsPathRooted(src.MappingFile) ? src.MappingFile : Path.Combine(baseDir, src.MappingFile)) : null, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
@@ -433,7 +437,9 @@ public sealed class BundleOrchestrator
             if (File.Exists(full)) return [full];
             if (!Directory.Exists(full)) return [];
             var extSet = new HashSet<string>(extensions, StringComparer.OrdinalIgnoreCase);
-            return Directory.EnumerateFiles(full, "*", EnumOpts(true)).Where(f => extSet.Count == 0 || extSet.Contains(Path.GetExtension(f))).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+            return Directory.EnumerateFiles(full, "*", EnumOpts(true))
+                .Where(f => !IsInsideGitDir(full, f) && (extSet.Count == 0 || extSet.Contains(Path.GetExtension(f))))
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
         }
         var normalized = (Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec)).Replace('\\', '/');
         var prefixEnd = normalized.LastIndexOf('/', normalized.IndexOfAny(['*', '?'], devPrefix));
@@ -454,6 +460,8 @@ public sealed class BundleOrchestrator
     // IgnoreInaccessible: one unreadable subfolder (common on Windows, e.g. legacy junctions) must not abort the whole glob.
     // AttributesToSkip = 0 keeps hidden/system files, matching the previous SearchOption behaviour.
     private static EnumerationOptions EnumOpts(bool recurse) => new() { RecurseSubdirectories = recurse, IgnoreInaccessible = true, AttributesToSkip = 0 };
+    private static bool IsInsideGitDir(string root, string file) =>
+        Path.GetRelativePath(root, file).Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)[..^1].Any(s => s.Equals(".git", StringComparison.OrdinalIgnoreCase));
 
     private static Regex GlobToRegex(string glob)
     {

@@ -29,7 +29,7 @@ public static partial class Program
         {
             return args[0].ToLowerInvariant() switch
             {
-                "init" => RunInit(args[1..]), "convert" => RunConvert(args[1..]),
+                "init" => RunInit(args[1..]), "discover" => RunDiscover(args[1..]), "convert" => RunConvert(args[1..]),
                 "validate" => await RunValidateAsync(args[1..], cts.Token), "plan" => await RunPlanAsync(args[1..], cts.Token),
                 "apply" => await RunApplyAsync(args[1..], cts.Token), "import" => await RunImportAsync(args[1..], cts.Token),
                 "export" => await RunExportAsync(args[1..], cts.Token), "hub" => await RunHubAsync(args[1..], cts.Token),
@@ -57,21 +57,106 @@ public static partial class Program
         if (label is not null) Console.WriteLine($"Wrote {label} -> {full}");
     }
 
-    private static int RunInit(string[] args)
+    internal static int RunInit(string[] args)
     {
-        var dir = args.Length > 0 ? Path.GetFullPath(args[0]) : Directory.GetCurrentDirectory();
-        foreach (var d in new[] { "analytic-rules", "sigma", "yara", "hunting-queries", "threat-intel", "watchlists", "automation-rules", "workbooks", "parsers" }) Directory.CreateDirectory(Path.Combine(dir, d));
+        var pos = args.TakeWhile(a => !a.StartsWith("--")).ToArray();
+        var opts = ParseOptions(args[pos.Length..], ["discover", "dry-run", "json"], ["name"]);
+        var dir = pos.Length > 0 ? Path.GetFullPath(pos[0]) : Directory.GetCurrentDirectory();
         var mp = Path.Combine(dir, "drover.yaml");
-        if (!File.Exists(mp))
-            File.WriteAllText(mp, YamlSer.Serialize(new DroverManifest
+        var discoverFlag = opts.ContainsKey("discover");
+        var dryRun = opts.ContainsKey("dry-run");
+        var json = opts.ContainsKey("json");
+
+        if (discoverFlag)
+        {
+            var res = RuleDiscoveryService.DiscoverAndAdd(dir, mp, dryRun, opts.GetValueOrDefault("name"));
+            PrintDiscovery(res, addMode: true, dryRun, json);
+            return 0;
+        }
+
+        // If the target folder already holds analytic rule YAMLs in subfolders and has no manifest yet, discover them automatically.
+        if (!File.Exists(mp) && Directory.Exists(dir))
+        {
+            var probe = RuleDiscoveryService.Discover(dir);
+            if (probe.Folders.Count > 0)
             {
-                Name = Path.GetFileName(dir), Description = "Managed Microsoft Sentinel content bundle powered by Drover.",
-                AnalyticRules = ["./analytic-rules"], Sigma = [new() { Path = "./sigma", Profile = "DefenderXDR" }],
-                Yara = [new() { Path = "./yara", TargetMode = "DefenderXDR", ExtractThreatIntel = true }],
-                HuntingQueries = ["./hunting-queries"], ThreatIntel = [new() { Path = "./threat-intel", Format = "Auto" }],
-                AutomationRules = ["./automation-rules"], Workbooks = ["./workbooks"], Parsers = ["./parsers"]
-            }));
-        Console.WriteLine($"Initialized Drover Sentinel bundle at {dir}"); return 0;
+                var res = RuleDiscoveryService.DiscoverAndAdd(dir, mp, dryRun, opts.GetValueOrDefault("name"));
+                PrintDiscovery(res, addMode: true, dryRun, json);
+                return 0;
+            }
+        }
+
+        if (!dryRun)
+        {
+            foreach (var d in new[] { "analytic-rules", "sigma", "yara", "hunting-queries", "threat-intel", "watchlists", "automation-rules", "workbooks", "parsers" }) Directory.CreateDirectory(Path.Combine(dir, d));
+            if (!File.Exists(mp))
+                File.WriteAllText(mp, YamlSer.Serialize(new DroverManifest
+                {
+                    Name = opts.GetValueOrDefault("name") ?? Path.GetFileName(dir), Description = "Managed Microsoft Sentinel content bundle powered by Drover.",
+                    AnalyticRules = ["./analytic-rules"], Sigma = [new() { Path = "./sigma", Profile = "DefenderXDR" }],
+                    Yara = [new() { Path = "./yara", TargetMode = "DefenderXDR", ExtractThreatIntel = true }],
+                    HuntingQueries = ["./hunting-queries"], ThreatIntel = [new() { Path = "./threat-intel", Format = "Auto" }],
+                    AutomationRules = ["./automation-rules"], Workbooks = ["./workbooks"], Parsers = ["./parsers"]
+                }));
+        }
+        if (json) PrintJson(new { directory = dir, manifestPath = mp, dryRun, discovered = false });
+        else Console.WriteLine($"{(dryRun ? "Would initialize" : "Initialized")} Drover Sentinel bundle at {dir}");
+        return 0;
+    }
+
+    internal static int RunDiscover(string[] args)
+    {
+        var pos = args.TakeWhile(a => !a.StartsWith("--")).ToArray();
+        var opts = ParseOptions(args[pos.Length..], ["add", "dry-run", "json"], ["manifest", "name"]);
+        var root = pos.Length > 0 ? Path.GetFullPath(pos[0]) : Directory.GetCurrentDirectory();
+        var add = opts.ContainsKey("add");
+        var dryRun = opts.ContainsKey("dry-run");
+        var json = opts.ContainsKey("json");
+        var defaultManifest = Path.Combine(root, "drover.yaml");
+        var manifestPath = opts.TryGetValue("manifest", out var mp) ? Path.GetFullPath(mp) : (add || File.Exists(defaultManifest) ? defaultManifest : null);
+
+        var res = add
+            ? RuleDiscoveryService.DiscoverAndAdd(root, manifestPath!, dryRun, opts.GetValueOrDefault("name"))
+            : RuleDiscoveryService.Discover(root, manifestPath);
+        PrintDiscovery(res, add, dryRun, json);
+        return 0;
+    }
+
+    private static void PrintDiscovery(RuleDiscoveryResult res, bool addMode, bool dryRun, bool json)
+    {
+        if (json)
+        {
+            PrintJson(new
+            {
+                rootDirectory = res.RootDirectory,
+                manifestPath = res.ManifestPath,
+                addMode,
+                dryRun,
+                manifestWritten = res.ManifestWritten,
+                totalFolders = res.Folders.Count,
+                totalRules = res.TotalRules,
+                addedEntries = res.AddedEntries,
+                folders = res.Folders.Select(f => new
+                {
+                    folder = f.RelativeFolder,
+                    ruleCount = f.Rules.Count,
+                    alreadyCovered = f.AlreadyCovered,
+                    rules = f.Rules.Select(r => new { r.RelativePath, r.RuleId, r.DisplayName, r.Kind, r.AlreadyCovered })
+                }),
+                skippedFiles = res.SkippedFiles
+            });
+            return;
+        }
+        Console.WriteLine($"Discovered {res.TotalRules} analytic rule(s) across {res.Folders.Count} folder(s) under {res.RootDirectory}:");
+        foreach (var f in res.Folders)
+            Console.WriteLine($"  {(f.AlreadyCovered ? "[covered]" : "[new]    ")} {f.RelativeFolder} ({f.Rules.Count} rule(s))");
+        if (addMode)
+        {
+            if (res.AddedEntries.Count == 0) Console.WriteLine($"No new analyticRules entries to add to {res.ManifestPath}.");
+            else Console.WriteLine($"{(dryRun ? "Would add" : "Added")} {res.AddedEntries.Count} entry/entries to {res.ManifestPath}: {string.Join(", ", res.AddedEntries)}");
+        }
+        if (res.SkippedFiles.Count > 0)
+            Console.Error.WriteLine($"Skipped {res.SkippedFiles.Count} file(s): {string.Join("; ", res.SkippedFiles.Take(5))}{(res.SkippedFiles.Count > 5 ? " ..." : "")}");
     }
 
     private static int RunConvert(string[] args)
@@ -202,6 +287,7 @@ public static partial class Program
         if (!isRules && kind is not ("hunting-queries" or "hunting" or "hunts")) return Err($"Unknown import type '{kind}'. Expected: analytic-rules, hunting-queries.");
         string[] exts = isRules ? [".yaml", ".yml", ".json"] : [".kql", ".yaml", ".yml", ".json"];
         var fileCount = 0;
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var spec in specs)
         {
             var files = BundleOrchestrator.ResolveFiles(cwd, spec, exts);
@@ -209,6 +295,7 @@ public static partial class Program
             if (files.Count == 0) Console.Error.WriteLine($"  warning: no {string.Join("/", exts)} files matched '{spec}' (relative to '{cwd}').");
             foreach (var f in files)
             {
+                if (!seenFiles.Add(Path.GetFullPath(f))) continue;
                 fileCount++;
                 var rel = Path.GetRelativePath(cwd, f);
                 if (isRules)
@@ -562,7 +649,8 @@ public static partial class Program
         Drover — Bulk Microsoft Sentinel Content Manager (C# + PowerShell)
 
         Usage:
-          drover init [dir]
+          drover init [dir] [--discover] [--name <bundle>] [--dry-run] [--json]
+          drover discover [dir] [--manifest <drover.yaml>] [--add] [--name <bundle>] [--dry-run] [--json]
           drover convert sigma <path> [--profile SentinelNative|DefenderXDR|ASIM] [--mapping <file>] [--out <dir>] [--format yaml|json]
           drover convert yara  <path> [--mode DefenderXDR|SentinelNative] [--kind AnalyticRule|HuntingQuery] [--extract-ti] [--out <dir>]
           drover convert ti    <path> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--tlp TLP:AMBER] [--out <file>]
