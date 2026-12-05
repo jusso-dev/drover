@@ -142,3 +142,26 @@ public sealed class ExportDroverBundleCmdlet : DroverCmdletBase
     [Parameter] public SwitchParameter EnabledOnly { get; set; } [Parameter] public SwitchParameter AnalyticRulesOnly { get; set; }
     protected override void EndProcessing() => WriteObject(new BundleOrchestrator().ExportWorkspaceBundleAsync(DroverSession.RequireClient(), ResolvePsPath(OutputDirectory), new ExportOptions { EnabledOnly = EnabledOnly.IsPresent, AnalyticRulesOnly = AnalyticRulesOnly.IsPresent }, CancellationToken).GetAwaiter().GetResult());
 }
+
+[Cmdlet(VerbsCommon.Find, "DroverAnalyticRule", SupportsShouldProcess = true), OutputType(typeof(RuleDiscoveryResult))]
+public sealed class FindDroverAnalyticRuleCmdlet : DroverCmdletBase
+{
+    [Parameter(Position = 0)] public string Path { get; set; } = ".";
+    [Parameter] public string? ManifestPath { get; set; }
+    [Parameter] public SwitchParameter Add { get; set; }
+    [Parameter] public string? Name { get; set; }
+
+    protected override void EndProcessing()
+    {
+        var root = ResolvePsPath(Path);
+        var defaultManifest = System.IO.Path.Combine(root, "drover.yaml");
+        var manifest = !string.IsNullOrWhiteSpace(ManifestPath) ? ResolvePsPath(ManifestPath) : (Add.IsPresent || File.Exists(defaultManifest) ? defaultManifest : null);
+        if (!Add.IsPresent)
+        {
+            WriteObject(RuleDiscoveryService.Discover(root, manifest));
+            return;
+        }
+        var dryRun = !ShouldProcess(manifest!, "Add discovered analytic rule folders to Drover manifest");
+        WriteObject(RuleDiscoveryService.DiscoverAndAdd(root, manifest!, dryRun, Name));
+    }
+}

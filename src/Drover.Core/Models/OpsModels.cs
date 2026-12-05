@@ -72,7 +72,7 @@ public sealed class RuleOverlay
     public string? WhenQuerySha256 { get; set; }
     /// <summary>Why this overlay exists (ticket, issue URL). Shown in plans.</summary>
     public string? Reason { get; set; }
-    public bool ChangesQuery => !string.IsNullOrWhiteSpace(QueryAppend) || ExcludeWatchlists.Count > 0 || !string.IsNullOrWhiteSpace(ReplaceQuery);
+    public bool ChangesQuery => !string.IsNullOrWhiteSpace(QueryAppend) || (ExcludeWatchlists is { Count: > 0 }) || !string.IsNullOrWhiteSpace(ReplaceQuery);
 }
 
 public sealed class WatchlistExclusion { public string Alias { get; set; } = ""; public string Column { get; set; } = ""; }

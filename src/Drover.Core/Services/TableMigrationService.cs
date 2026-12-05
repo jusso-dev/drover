@@ -98,7 +98,7 @@ public static partial class TableMigrationService
     public static async Task<List<MigrationFinding>> ScanWorkspaceAsync(ISentinelClient client, MigrationCatalog catalog, CancellationToken ct = default)
     {
         var tables = await SafeAsync(() => client.ListTablesAsync(ct), []);
-        var schema = await SafeAsync(() => client.ExportWorkspaceSchemaAsync(ct), null);
+        var schema = await SafeAsync<WorkspaceSchemaCache?>(async () => await client.ExportWorkspaceSchemaAsync(ct), null);
         if (schema is { Tables.Count: 0 }) schema = null;
         var content = new List<(string, string, string, string?, string?)>();
         foreach (var r in await client.ListAnalyticRulesAsync(ct)) content.Add(("AnalyticRule", r.ResolveRuleId(), r.DisplayName, r.SourcePath, r.Query));

@@ -114,9 +114,22 @@ public static class RuleHealthService
         {
             if (!byId.TryGetValue(r.ResolveRuleId(), out var e)) continue;
             var deps = KqlDependencyExtractor.Extract(r.Query);
+            var remoteOnly = deps.RemoteOnlyTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var t in deps.Tables)
             {
-                if (functions.Contains(t)) continue; // parser invoked without parentheses
+                if (remoteOnly.Contains(t)) continue; // cross-workspace table: not validated against local workspace schema/freshness
+                if (t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) || t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase) || functions.Contains(t)) continue;
+                if (t.EndsWith('*'))
+                {
+                    var prefix = t[..^1];
+                    if (knownTables is not null)
+                    {
+                        var matched = knownTables.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+                        if (matched.Count == 0) e.MissingTables.Add(t);
+                        else foreach (var m in matched) { e.Tables.Add(m); allTables.Add(m); }
+                    }
+                    continue;
+                }
                 if (knownTables is not null && !knownTables.Contains(t)) { e.MissingTables.Add(t); continue; }
                 e.Tables.Add(t); allTables.Add(t);
             }

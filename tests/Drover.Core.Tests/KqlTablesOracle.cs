@@ -63,35 +63,40 @@ public sealed class KqlTablesOracle
 {
     // ---------- histories: a KQL syntax tree whose every name is already resolved by the generator ----------
     public abstract record Tab;
-    public sealed record TableRef(string Name) : Tab;          // a free name in a source position: a table
-    public sealed record NameRef(string Name) : Tab;           // a let, `as` or parameter name in scope
-    public sealed record Wildcard(string Prefix) : Tab;        // only as a union leg
+    public sealed record TableRef(string Name, bool Bracketed = false, bool ViaTableCall = false) : Tab; // a free name in a source position: a table
+    public sealed record NameRef(string Name) : Tab;                                                      // a let, `as` or parameter name in scope
+    public sealed record Wildcard(string Prefix) : Tab;                                                   // only as a union leg
     public sealed record Paren(Tab Inner) : Tab;
+    public sealed record ExternalData : Tab;                                                              // externaldata(...)[...] with (format="csv")
     public sealed record Piped(Tab Src, Op Op) : Tab;
-    public sealed record UnionOf(List<Tab> Legs) : Tab;
+    public sealed record UnionOf(List<Tab> Legs, string? WithSource = null) : Tab;
     public sealed record FindIn(List<string> Tables, bool Search) : Tab;
-    public sealed record CallFn(string Fn, Tab? Arg) : Tab;    // Arg null: a scalar-parameter function called with 'x'
+    public sealed record CallFn(string Fn, Tab? Arg, bool ParenArg = false) : Tab;                        // Arg null: a scalar-parameter function called with 'x'
+    public sealed record CallMultiFn(string Fn, Tab First, Tab? Second, bool Named, bool ParenArgs = false) : Tab; // multi-param (P, k, [Q])
 
     public abstract record Op;
-    public sealed record Filter(string Column, string? Scalar, bool ParenColumn = false) : Op;
+    public sealed record Filter(string Column, string? Scalar, int ParenDepth = 0, bool LiteralNoise = false) : Op;
+    public sealed record ExtendParen(string Column) : Op;                                                 // extend x = (Column)
     public sealed record Summarize : Op;
     public sealed record Project : Op;
     public sealed record Take : Op;
     public sealed record Join(Tab Right, bool Parens) : Op;
     public sealed record Lookup(Tab Right, bool Parens = true) : Op;
-    public sealed record UnionWith(Tab Right) : Op;
+    public sealed record UnionWith(Tab Right, string? WithSource = null) : Op;
     public sealed record InList(Tab Right, bool ProjectColumn) : Op;
     public sealed record InScalar(string Name) : Op;
-    public sealed record InColumns(string Column) : Op;                 // where a in (Column, 'x'): a scalar list
-    public sealed record ScalarCall(string Fn, string Column) : Op;     // where f(Column) == 'yx': a scalar function on a column
+    public sealed record InColumns(string Column, bool ParenLeft = false) : Op;                           // where (a) in (Column, 'x'): a scalar list
+    public sealed record ScalarCall(string Fn, string Column) : Op;                                       // where f(Column) == 'yx': a scalar function on a column
     public sealed record ScalarSub(Tab Right) : Op;
-    public sealed record As(string Name) : Op;
+    public sealed record As(string Name, bool HintMaterialized = false) : Op;
+    public sealed record InvokeOp(string Fn, Tab? SecondArg, bool Named, string? ScalarCol = null) : Op;  // | invoke fn('x', [SecondArg])
 
     public abstract record Let(string Name);
-    public sealed record LetTabular(string Name, string Kind, Tab Body) : Let(Name);   // Kind: plain | materialize | view
-    public sealed record LetFn(string Name, string Param, List<LetTabular> Inner, Tab Body) : Let(Name); // tabular parameter, lets inside the body
-    public sealed record LetScalarFn(string Name, Tab Body) : Let(Name);               // (k:string) { Body | where a == k }
-    public sealed record LetScalarExprFn(string Name) : Let(Name);                     // (k:string) { strcat(k, 'x') }
+    public sealed record LetTabular(string Name, string Kind, Tab Body) : Let(Name);                      // Kind: plain | materialize | view
+    public sealed record LetFn(string Name, string Param, List<LetTabular> Inner, Tab Body) : Let(Name);  // tabular parameter, lets inside the body
+    public sealed record LetMultiFn(string Name, string Param1, string ScalarParam, string? Param2, List<LetTabular> Inner, Tab Body) : Let(Name); // (P:(a:string), k:string[, Q:(a:string)])
+    public sealed record LetScalarFn(string Name, Tab Body) : Let(Name);                                  // (k:string) { Body | where a == k }
+    public sealed record LetScalarExprFn(string Name) : Let(Name);                                        // (k:string) { strcat(k, 'x') }
     public sealed record LetNum(string Name) : Let(Name);
     public sealed record LetList(string Name) : Let(Name);
 
@@ -99,6 +104,7 @@ public sealed class KqlTablesOracle
     {
         LetTabular t => [t.Body],
         LetFn f => f.Inner.Select(i => i.Body).Append(f.Body),
+        LetMultiFn m => m.Inner.Select(i => i.Body).Append(m.Body),
         LetScalarFn g => [g.Body],
         _ => []
     };
@@ -112,71 +118,103 @@ public sealed class KqlTablesOracle
     private static readonly string[] Prefixes = ["Custom", "Signin"];
     private static readonly string[] Columns = ["a", "b", "Account", "UserPrincipalName"];
 
-    private sealed record Scope(ImmutableHashSet<string> Tab, ImmutableHashSet<string> Fn, ImmutableHashSet<string> SFn, ImmutableHashSet<string> SEx, ImmutableHashSet<string> Num, ImmutableHashSet<string> Lst)
+    private sealed record MultiSig(string Param1, string ScalarParam, string? Param2);
+
+    private sealed record Scope(
+        ImmutableHashSet<string> Tab,
+        ImmutableHashSet<string> Fn,
+        ImmutableDictionary<string, MultiSig> MultiFn,
+        ImmutableHashSet<string> SFn,
+        ImmutableHashSet<string> SEx,
+        ImmutableHashSet<string> Num,
+        ImmutableHashSet<string> Lst)
     {
-        public static readonly Scope Empty = new([], [], [], [], [], []);
-        public bool Binds(string n) => Tab.Contains(n) || Fn.Contains(n) || SFn.Contains(n) || SEx.Contains(n) || Num.Contains(n) || Lst.Contains(n);
+        public static readonly Scope Empty = new([], [], ImmutableDictionary<string, MultiSig>.Empty, [], [], [], []);
+        public bool Binds(string n) => Tab.Contains(n) || Fn.Contains(n) || MultiFn.ContainsKey(n) || SFn.Contains(n) || SEx.Contains(n) || Num.Contains(n) || Lst.Contains(n);
         public Scope WithTab(IEnumerable<string> names) => names.Aggregate(this, (s, n) => s.Declare(n, "tab"));
         /// <summary>A redeclared name takes its new kind (`let f = (k:string) {...}; let f = (T:(*)) {...}` leaves f tabular).</summary>
-        public Scope Declare(string n, string kind)
+        public Scope Declare(string n, string kind, MultiSig? multi = null)
         {
-            var s = new Scope(Tab.Remove(n), Fn.Remove(n), SFn.Remove(n), SEx.Remove(n), Num.Remove(n), Lst.Remove(n));
+            var s = new Scope(Tab.Remove(n), Fn.Remove(n), MultiFn.Remove(n), SFn.Remove(n), SEx.Remove(n), Num.Remove(n), Lst.Remove(n));
             return kind switch
             {
-                "tab" => s with { Tab = s.Tab.Add(n) }, "fn" => s with { Fn = s.Fn.Add(n) }, "sfn" => s with { SFn = s.SFn.Add(n) },
+                "tab" => s with { Tab = s.Tab.Add(n) }, "fn" => s with { Fn = s.Fn.Add(n) },
+                "mfn" => s with { MultiFn = s.MultiFn.SetItem(n, multi!) },
+                "sfn" => s with { SFn = s.SFn.Add(n) },
                 "sex" => s with { SEx = s.SEx.Add(n) }, "num" => s with { Num = s.Num.Add(n) }, _ => s with { Lst = s.Lst.Add(n) }
             };
         }
     }
 
-    private static Scope Declare(Scope s, Let l) => s.Declare(l.Name, l switch
+    private static Scope Declare(Scope s, Let l) => l switch
     {
-        LetTabular => "tab", LetFn => "fn", LetScalarFn => "sfn", LetScalarExprFn => "sex", LetNum => "num", _ => "lst"
-    });
+        LetMultiFn m => s.Declare(m.Name, "mfn", new MultiSig(m.Param1, m.ScalarParam, m.Param2)),
+        _ => s.Declare(l.Name, l switch
+        {
+            LetTabular => "tab", LetFn => "fn", LetScalarFn => "sfn", LetScalarExprFn => "sex", LetNum => "num", _ => "lst"
+        })
+    };
 
     private static List<string> Sorted(IEnumerable<string> s) => s.Order(StringComparer.Ordinal).ToList();
-    private static bool IsSimple(Tab t) => t is TableRef or NameRef;
+    private static bool IsSimple(Tab t) => t is TableRef { Bracketed: false, ViaTableCall: false } or NameRef;
     private static string[] FreeTables(Scope s) => Tables.Where(t => !s.Binds(t)).ToArray();
 
     /// <summary>Names an `as` in this pipeline has bound for the operators after it.</summary>
     private static IEnumerable<string> AsNames(Tab t) => t is Piped p ? AsNames(p.Src).Concat(p.Op is As a ? [a.Name] : []) : [];
 
     // ---------- grammar ----------
-    private static Tab Simple(PropRng r, Scope s)
+    private static Tab Simple(PropRng r, Scope s, bool allowForms = false)
     {
         var free = FreeTables(s);
         if (s.Tab.Count > 0 && (free.Length == 0 || r.Bool(0.4))) return new NameRef(r.Pick(Sorted(s.Tab)));
-        return new TableRef(r.Pick(free));
+        var t = r.Pick(free);
+        if (!allowForms) return new TableRef(t);
+        return r.Int(0, 10) switch
+        {
+            0 => new TableRef(t, Bracketed: true),
+            1 => new TableRef(t, ViaTableCall: true),
+            _ => new TableRef(t)
+        };
     }
 
     private static Tab GenTab(PropRng r, Scope s, int depth)
     {
-        if (depth <= 0) return Simple(r, s);
-        switch (r.Int(0, 10))
+        if (depth <= 0) return Simple(r, s, allowForms: true);
+        switch (r.Int(0, 13))
         {
-            case 0: case 1: return Simple(r, s);
+            case 0: case 1: return Simple(r, s, allowForms: true);
             case 2:
-                if (s.Fn.Count > 0 && r.Bool(0.6)) return new CallFn(r.Pick(Sorted(s.Fn)), Simple(r, s));
+                if (s.MultiFn.Count > 0 && r.Bool(0.45))
+                {
+                    var fn = r.Pick(Sorted(s.MultiFn.Keys));
+                    var sig = s.MultiFn[fn];
+                    return new CallMultiFn(fn, Simple(r, s), sig.Param2 is null ? null : Simple(r, s), r.Bool(0.5), r.Bool(0.3));
+                }
+                if (s.Fn.Count > 0 && r.Bool(0.6)) return new CallFn(r.Pick(Sorted(s.Fn)), Simple(r, s), r.Bool(0.3));
                 if (s.SFn.Count > 0) return new CallFn(r.Pick(Sorted(s.SFn)), null);
-                return Simple(r, s);
+                return Simple(r, s, allowForms: true);
             case 3: return new Paren(GenTab(r, s, depth - 1));
             case 4: case 5: case 6:
                 {
                     var src = GenTab(r, s, depth - 1);
                     return new Piped(src, GenOp(r, s.WithTab(AsNames(src)), depth - 1));
                 }
-            case 7: return new UnionOf(Enumerable.Range(0, r.Int(2, 3)).Select(_ => r.Bool(0.15) ? new Wildcard(r.Pick(Prefixes)) : GenTab(r, s, depth - 1)).ToList());
+            case 7:
+                return new UnionOf(
+                    Enumerable.Range(0, r.Int(2, 3)).Select(_ => r.Bool(0.15) ? new Wildcard(r.Pick(Prefixes)) : GenTab(r, s, depth - 1)).ToList(),
+                    r.Bool(0.35) ? "src_tbl" : null);
             case 8:
                 {
                     var free = FreeTables(s); var a = r.Pick(free); var b = r.Pick(free);
                     return new FindIn(a == b ? [a] : [a, b], r.Bool());
                 }
+            case 9: return new ExternalData();
             default:
                 {
                     var n = AsName(r, s);
-                    var src = new Piped(GenTab(r, s, depth - 1), new As(n));
+                    var src = new Piped(GenTab(r, s, depth - 1), new As(n, r.Bool(0.35)));
                     Tab right = r.Bool() ? new NameRef(n) : new Piped(new NameRef(n), new Filter(r.Pick(Columns), null));
-                    return new Piped(src, r.Bool() ? new Join(right, true) : new UnionWith(right));
+                    return new Piped(src, r.Bool() ? new Join(right, true) : new UnionWith(right, r.Bool(0.3) ? "src_tbl" : null));
                 }
         }
     }
@@ -186,34 +224,44 @@ public sealed class KqlTablesOracle
 
     private static Op GenOp(PropRng r, Scope s, int depth)
     {
-        switch (r.Int(0, 13))
+        switch (r.Int(0, 16))
         {
-            case 0: return new Filter(r.Pick(Columns), s.Num.Count > 0 && r.Bool() ? r.Pick(Sorted(s.Num)) : null, r.Bool(0.3));
+            case 0: return new Filter(r.Pick(Columns), s.Num.Count > 0 && r.Bool() ? r.Pick(Sorted(s.Num)) : null, r.Int(0, 3), r.Bool(0.25));
             case 1: return new Summarize();
-            case 2: return r.Bool() ? new Project() : new InColumns(r.Pick(Columns));
-            case 3: return s.SEx.Count > 0 ? new ScalarCall(r.Pick(Sorted(s.SEx)), r.Pick(Columns)) : new Take();
+            case 2: return r.Bool() ? new Project() : new InColumns(r.Pick(Columns), r.Bool(0.35));
+            case 3: return s.SEx.Count > 0 ? new ScalarCall(r.Pick(Sorted(s.SEx)), r.Pick(Columns)) : new ExtendParen(r.Pick(Columns));
             case 4: { var right = GenTab(r, s, depth); return new Join(right, !IsSimple(right) || r.Bool()); }
             case 5: { var right = GenTab(r, s, depth); return new Lookup(right, !IsSimple(right) || r.Bool()); }
-            case 6: return new UnionWith(r.Bool(0.15) ? new Wildcard(r.Pick(Prefixes)) : GenTab(r, s, depth));
+            case 6: return new UnionWith(r.Bool(0.15) ? new Wildcard(r.Pick(Prefixes)) : GenTab(r, s, depth), r.Bool(0.35) ? "src_tbl" : null);
             case 7: { var right = r.Bool() ? Simple(r, s) : GenTab(r, s, depth); return new InList(right, !IsSimple(right) || r.Bool(0.3)); }
             case 8: return s.Lst.Count > 0 ? new InScalar(r.Pick(Sorted(s.Lst))) : new Take();
             case 9: return new ScalarSub(GenTab(r, s, depth));
             case 10: return new Take();
-            default: return new As(AsName(r, s));
+            case 11:
+                if (s.MultiFn.Count > 0)
+                {
+                    var fn = r.Pick(Sorted(s.MultiFn.Keys));
+                    var sig = s.MultiFn[fn];
+                    return new InvokeOp(fn, sig.Param2 is null ? null : Simple(r, s), r.Bool(0.4));
+                }
+                return new Take();
+            case 12: return new ExtendParen(r.Pick(Columns));
+            default: return new As(AsName(r, s), r.Bool(0.3));
         }
     }
 
     private static Hist GenHist(PropRng r, int size)
     {
         var s = Scope.Empty; var lets = new List<Let>(); var d = Math.Max(0, size - 1);
-        for (int i = 0, n = r.Int(0, Math.Min(5, size + 1)); i < n; i++)
+        for (int i = 0, n = r.Int(0, Math.Min(6, size + 1)); i < n; i++)
         {
-            Let l = r.Int(0, 7) switch
+            Let l = r.Int(0, 9) switch
             {
                 0 or 1 or 2 => new LetTabular(LetName(r, s, "v", 3), r.Pick(new[] { "plain", "materialize", "view" }), GenTab(r, s, d)),
                 3 or 4 => GenLetFn(r, s, d),
-                5 => r.Bool() ? new LetScalarFn("g" + r.Int(0, 1), GenTab(r, s, d)) : new LetScalarExprFn("f" + r.Int(0, 1)),
-                6 => new LetNum("n" + r.Int(0, 1)),
+                5 => GenLetMultiFn(r, s, d),
+                6 => r.Bool() ? new LetScalarFn("g" + r.Int(0, 1), GenTab(r, s, d)) : new LetScalarExprFn("f" + r.Int(0, 1)),
+                7 => new LetNum("n" + r.Int(0, 1)),
                 _ => new LetList("wl" + r.Int(0, 1))
             };
             lets.Add(l); s = Declare(s, l);
@@ -233,6 +281,22 @@ public sealed class KqlTablesOracle
         return new LetFn("f" + r.Int(0, 1), p, lets, GenTab(r, inner, d));
     }
 
+    /// <summary>`let m = (P:(a:string), k:string[, Q:(a:string)]) { ... }` for multi-param calls, named args and `| invoke`.</summary>
+    private static LetMultiFn GenLetMultiFn(PropRng r, Scope s, int d)
+    {
+        var p1 = "P";
+        var hasSecond = r.Bool(0.6);
+        var p2 = hasSecond ? "Q" : null;
+        var inner = s.WithTab(p2 is null ? [p1] : [p1, p2]).Declare("k", "lst");
+        var lets = new List<LetTabular>();
+        if (r.Bool(0.4)) { var l = new LetTabular(LetName(r, inner, "i", 1), "plain", GenTab(r, inner, Math.Max(0, d - 1))); lets.Add(l); inner = Declare(inner, l); }
+        Tab body = p2 is null
+            ? new Piped(new NameRef(p1), new Take())
+            : new Piped(new NameRef(p1), new Join(new NameRef(p2), true));
+        if (r.Bool(0.5)) body = GenTab(r, inner, Math.Max(0, d - 1));
+        return new LetMultiFn("m" + r.Int(0, 1), p1, "k", p2, lets, body);
+    }
+
     // Legality: the same scope walk the generator uses. Shrinking keeps only histories that pass it.
     private static bool Valid(Hist h)
     {
@@ -249,6 +313,13 @@ public sealed class KqlTablesOracle
                         if (!ValidTab(f.Body, inner)) return false;
                         break;
                     }
+                case LetMultiFn m:
+                    {
+                        var inner = s.WithTab(m.Param2 is null ? [m.Param1] : [m.Param1, m.Param2]).Declare(m.ScalarParam, "lst");
+                        foreach (var i in m.Inner) { if (!ValidTab(i.Body, inner)) return false; inner = Declare(inner, i); }
+                        if (!ValidTab(m.Body, inner)) return false;
+                        break;
+                    }
                 case LetScalarFn g: if (!ValidTab(g.Body, s)) return false; break;
             }
             s = Declare(s, l);
@@ -261,10 +332,13 @@ public sealed class KqlTablesOracle
         TableRef x => !s.Binds(x.Name),
         NameRef x => s.Tab.Contains(x.Name),
         Paren p => ValidTab(p.Inner, s),
+        ExternalData => true,
         Piped p => ValidTab(p.Src, s) && ValidOp(p.Op, s.WithTab(AsNames(p.Src))),
         UnionOf u => u.Legs.Count >= 1 && u.Legs.All(l => l is Wildcard || ValidTab(l, s)),
         FindIn f => f.Tables.Count >= 1 && f.Tables.All(x => !s.Binds(x)),
         CallFn c => c.Arg is null ? s.SFn.Contains(c.Fn) : s.Fn.Contains(c.Fn) && IsSimple(c.Arg) && ValidTab(c.Arg, s),
+        CallMultiFn c => s.MultiFn.TryGetValue(c.Fn, out var sig) && IsSimple(c.First) && ValidTab(c.First, s)
+            && ((sig.Param2 is null && c.Second is null) || (sig.Param2 is not null && c.Second is not null && IsSimple(c.Second) && ValidTab(c.Second, s))),
         _ => false // a wildcard outside a union leg
     };
 
@@ -278,6 +352,8 @@ public sealed class KqlTablesOracle
         InScalar i => s.Lst.Contains(i.Name),
         ScalarCall c => s.SEx.Contains(c.Fn),
         ScalarSub x => ValidTab(x.Right, s),
+        InvokeOp inv => s.MultiFn.TryGetValue(inv.Fn, out var sig)
+            && ((sig.Param2 is null && inv.SecondArg is null) || (sig.Param2 is not null && inv.SecondArg is not null && IsSimple(inv.SecondArg) && ValidTab(inv.SecondArg, s))),
         _ => true
     };
 
@@ -303,6 +379,12 @@ public sealed class KqlTablesOracle
                         for (var k = 0; k < f.Inner.Count; k++)
                             foreach (var b in Rewrites(f.Inner[k].Body)) { var inner = f.Inner.ToList(); inner[k] = inner[k] with { Body = b }; yield return With(f with { Inner = inner }); }
                         break;
+                    case LetMultiFn m:
+                        for (var k = 0; k < m.Inner.Count; k++) yield return With(m with { Inner = m.Inner.Where((_, j) => j != k).ToList() });
+                        foreach (var b in Rewrites(m.Body)) yield return With(m with { Body = b });
+                        for (var k = 0; k < m.Inner.Count; k++)
+                            foreach (var b in Rewrites(m.Inner[k].Body)) { var inner = m.Inner.ToList(); inner[k] = inner[k] with { Body = b }; yield return With(m with { Inner = inner }); }
+                        break;
                     case LetScalarFn g:
                         foreach (var b in Rewrites(g.Body)) yield return With(g with { Body = b });
                         break;
@@ -316,6 +398,9 @@ public sealed class KqlTablesOracle
     {
         switch (t)
         {
+            case TableRef x when x.Bracketed || x.ViaTableCall:
+                yield return new TableRef(x.Name);
+                break;
             case Paren p:
                 yield return p.Inner;
                 foreach (var x in Rewrites(p.Inner)) yield return new Paren(x);
@@ -331,10 +416,11 @@ public sealed class KqlTablesOracle
                 foreach (var x in Rewrites(p.Src)) yield return p with { Src = x };
                 break;
             case UnionOf u:
+                if (u.WithSource is not null) yield return u with { WithSource = null };
                 foreach (var l in u.Legs.Where(l => l is not Wildcard)) yield return l;
-                for (var i = 0; i < u.Legs.Count && u.Legs.Count > 2; i++) yield return new UnionOf(u.Legs.Where((_, j) => j != i).ToList());
+                for (var i = 0; i < u.Legs.Count && u.Legs.Count > 2; i++) yield return u with { Legs = u.Legs.Where((_, j) => j != i).ToList() };
                 for (var i = 0; i < u.Legs.Count; i++)
-                    foreach (var x in Rewrites(u.Legs[i])) { var legs = u.Legs.ToList(); legs[i] = x; yield return new UnionOf(legs); }
+                    foreach (var x in Rewrites(u.Legs[i])) { var legs = u.Legs.ToList(); legs[i] = x; yield return u with { Legs = legs }; }
                 break;
             case FindIn f when f.Tables.Count > 1:
                 yield return f with { Tables = [f.Tables[0]] };
@@ -346,10 +432,14 @@ public sealed class KqlTablesOracle
             case CallFn { Arg: { } arg }:
                 yield return arg;
                 break;
+            case CallMultiFn c:
+                yield return c.First;
+                if (c.Second is { } sec) yield return sec;
+                break;
         }
     }
 
-    private static Tab? Right(Op o) => o switch { Join j => j.Right, Lookup l => l.Right, UnionWith u => u.Right, InList i => i.Right, ScalarSub x => x.Right, _ => null };
+    private static Tab? Right(Op o) => o switch { Join j => j.Right, Lookup l => l.Right, UnionWith u => u.Right, InList i => i.Right, ScalarSub x => x.Right, InvokeOp inv => inv.SecondArg, _ => null };
     private static Op WithRight(Op o, Tab r) => o switch
     {
         Join j => j with { Right = r, Parens = j.Parens || !IsSimple(r) },
@@ -357,6 +447,7 @@ public sealed class KqlTablesOracle
         UnionWith u => u with { Right = r },
         InList i => i with { Right = r, ProjectColumn = i.ProjectColumn || !IsSimple(r) },
         ScalarSub x => x with { Right = r },
+        InvokeOp inv => inv with { SecondArg = r },
         _ => o
     };
 
@@ -369,53 +460,91 @@ public sealed class KqlTablesOracle
     private static string Render(Hist h, Style st)
     {
         string N(string n) => st.Rename is not null && st.Rename.TryGetValue(n, out var m) ? m : n;
+        var multiSigs = new Dictionary<string, MultiSig>(StringComparer.Ordinal);
         var pipe = st.Lines ? "\n| " : " | ";
-        string Leg(Tab t) => t is TableRef or NameRef or Wildcard ? T(t) : "(" + T(t) + ")";
+        string Leg(Tab t) => t is TableRef { ViaTableCall: false } or NameRef or Wildcard ? T(t) : "(" + T(t) + ")";
+        string Wrap(string s, int depth) => new string('(', depth) + s + new string(')', depth);
         string T(Tab t) => t switch
         {
+            TableRef x when x.ViaTableCall => $"table('{x.Name}')",
+            TableRef x when x.Bracketed => $"['{x.Name}']",
             TableRef x => x.Name,
             NameRef x => N(x.Name),
             Wildcard w => w.Prefix + "*",
             Paren p => "(" + T(p.Inner) + ")",
+            ExternalData => "externaldata(a:string, b:long)[@\"https://example.com/iocs.csv\"] with (format=\"csv\")",
             Piped p => T(p.Src) + pipe + O(p.Op),
-            UnionOf u => "union " + string.Join(", ", u.Legs.Select(Leg)),
+            UnionOf u => "union " + (u.WithSource is null ? "" : $"withsource={u.WithSource} isfuzzy=true ") + string.Join(", ", u.Legs.Select(Leg)),
             FindIn f => (f.Search ? "search in (" : "find in (") + string.Join(", ", f.Tables) + (f.Search ? ") 'x'" : ") where a == 'x'"),
-            CallFn c => N(c.Fn) + "(" + (c.Arg is null ? "'x'" : T(c.Arg)) + ")",
+            CallFn c => N(c.Fn) + "(" + (c.Arg is null ? "'x'" : c.ParenArg ? "(" + T(c.Arg) + ")" : T(c.Arg)) + ")",
+            CallMultiFn c => RenderCallMulti(c),
             _ => throw new InvalidOperationException(t.ToString())
         };
+        string RenderCallMulti(CallMultiFn c)
+        {
+            var sig = multiSigs[c.Fn];
+            var a1 = c.ParenArgs ? "(" + T(c.First) + ")" : T(c.First);
+            var a2 = c.Second is null ? null : (c.ParenArgs ? "(" + T(c.Second) + ")" : T(c.Second));
+            if (c.Named)
+            {
+                return a2 is null
+                    ? $"{N(c.Fn)}({N(sig.ScalarParam)}='x', {N(sig.Param1)}={a1})"
+                    : $"{N(c.Fn)}({N(sig.Param2!)}={a2}, {N(sig.ScalarParam)}='x', {N(sig.Param1)}={a1})";
+            }
+            return a2 is null ? $"{N(c.Fn)}({a1}, 'x')" : $"{N(c.Fn)}({a1}, 'x', {a2})";
+        }
+        string RenderInvoke(InvokeOp inv)
+        {
+            var sig = multiSigs[inv.Fn];
+            var scalar = inv.ScalarCol ?? "'x'";
+            if (inv.Named)
+            {
+                return inv.SecondArg is null
+                    ? $"invoke {N(inv.Fn)}({N(sig.ScalarParam)}={scalar})"
+                    : $"invoke {N(inv.Fn)}({N(sig.Param2!)}={T(inv.SecondArg)}, {N(sig.ScalarParam)}={scalar})";
+            }
+            return inv.SecondArg is null
+                ? $"invoke {N(inv.Fn)}({scalar})"
+                : $"invoke {N(inv.Fn)}({scalar}, {T(inv.SecondArg)})";
+        }
         string O(Op o) => o switch
         {
-            Filter f => "where " + (f.ParenColumn ? $"({f.Column})" : f.Column) + (f.Scalar is null ? " == 'x'" : $" > {N(f.Scalar)}"),
+            Filter f => "where " + Wrap(f.Column, f.ParenDepth) + (f.Scalar is null ? " == 'x'" : $" > {N(f.Scalar)}")
+                + (f.LiteralNoise ? " and a != \"AuditLogs | join (SecurityEvent) on a\" and a != @'Syslog | take 1'" : ""),
+            ExtendParen e => $"extend _ep = ({e.Column})",
             Summarize => "summarize c = count() by a",
             Project => "project a, b",
             Take => "take 5",
             Join j => "join kind=inner " + (j.Parens ? "(" + T(j.Right) + ")" : T(j.Right)) + " on a",
             Lookup l => "lookup kind=leftouter " + (l.Parens ? "(" + T(l.Right) + ")" : T(l.Right)) + " on a",
-            InColumns c => $"where a in ({c.Column}, 'x')",
+            InColumns c => $"where {(c.ParenLeft ? "(a)" : "a")} in ({c.Column}, 'x')",
             ScalarCall c => $"where {N(c.Fn)}({c.Column}) == 'yx'",
-            UnionWith u => "union " + Leg(u.Right),
+            UnionWith u => "union " + (u.WithSource is null ? "" : $"withsource={u.WithSource} ") + Leg(u.Right),
             InList i => "where a in (" + T(i.Right) + (i.ProjectColumn ? pipe + "project a" : "") + ")",
             InScalar i => $"where a in ({N(i.Name)})",
             ScalarSub x => "extend c = toscalar(" + T(x.Right) + pipe + "count)",
-            As a => "as " + N(a.Name),
+            As a => (a.HintMaterialized ? "as hint.materialized=true " : "as ") + N(a.Name),
+            InvokeOp inv => RenderInvoke(inv),
             _ => throw new InvalidOperationException(o.ToString())
         };
         var sb = new StringBuilder();
         foreach (var l in h.Lets)
         {
-            if (st.Comments) sb.Append("// reads SigninLogs | join (Syslog)\n");
+            if (st.Comments) sb.Append("// reads SigninLogs | join (Syslog) on a | union workspace('ws').CommonSecurityLog\n");
             sb.Append(l switch
             {
                 LetTabular t => $"let {N(t.Name)} = " + t.Kind switch { "view" => "view() { " + T(t.Body) + " }", "materialize" => "materialize(" + T(t.Body) + ")", _ => T(t.Body) },
                 LetFn f => $"let {N(f.Name)} = ({N(f.Param)}:(a:string)) {{ " + string.Concat(f.Inner.Select(i => $"let {N(i.Name)} = {T(i.Body)}; ")) + $"{T(f.Body)} }}",
+                LetMultiFn m => $"let {N(m.Name)} = ({N(m.Param1)}:(a:string), {N(m.ScalarParam)}:string" + (m.Param2 is null ? "" : $", {N(m.Param2)}:(a:string)") + ") { " + string.Concat(m.Inner.Select(i => $"let {N(i.Name)} = {T(i.Body)}; ")) + $"{T(m.Body)} }}",
                 LetScalarExprFn e => $"let {N(e.Name)} = (k:string) {{ strcat(k, 'x') }}",
                 LetScalarFn g => $"let {N(g.Name)} = (k:string) {{ {T(g.Body)}{pipe}where a == k }}",
                 LetNum n => $"let {N(n.Name)} = 5",
                 LetList w => $"let {N(w.Name)} = dynamic(['x'])",
                 _ => throw new InvalidOperationException(l.ToString())
             }).Append(';').Append(st.Lines ? "\n" : " ");
+            if (l is LetMultiFn mf) multiSigs[mf.Name] = new(mf.Param1, mf.ScalarParam, mf.Param2);
         }
-        if (st.Comments) sb.Append("// find in (AuditLogs) | union OfficeActivity\n");
+        if (st.Comments) sb.Append("// find in (AuditLogs) | union withsource=x OfficeActivity\n");
         sb.Append(T(h.Final));
         if (st.Comments) sb.Append("\n// SecurityEvent\n");
         return sb.ToString();
@@ -430,12 +559,14 @@ public sealed class KqlTablesOracle
             Piped p => InTab(p.Src).Concat(p.Op is As a ? [a.Name] : []).Concat(Right(p.Op) is { } r ? InTab(r) : []),
             UnionOf u => u.Legs.SelectMany(InTab),
             CallFn { Arg: { } a } => InTab(a),
+            CallMultiFn c => InTab(c.First).Concat(c.Second is { } s ? InTab(s) : []),
             _ => []
         };
         foreach (var l in h.Lets)
         {
             yield return l.Name;
             if (l is LetFn f) { yield return f.Param; foreach (var i in f.Inner) yield return i.Name; }
+            if (l is LetMultiFn m) { yield return m.Param1; yield return m.ScalarParam; if (m.Param2 is not null) yield return m.Param2; foreach (var i in m.Inner) yield return i.Name; }
             foreach (var n in Bodies(l).SelectMany(InTab)) yield return n;
         }
         foreach (var n in InTab(h.Final)) yield return n;
@@ -451,6 +582,7 @@ public sealed class KqlTablesOracle
             Piped p => Right(p.Op) is { } r ? new[] { p.Src, r } : [p.Src],
             UnionOf u => u.Legs.ToArray(),
             CallFn { Arg: { } a } => [a],
+            CallMultiFn c => c.Second is { } s ? new[] { c.First, s } : [c.First],
             _ => Array.Empty<Tab>()
         };
         foreach (var k in kids) foreach (var n in Nodes(k)) yield return n;
@@ -533,8 +665,23 @@ public sealed class KqlTablesOracle
         ("scalar function on a column", new([new LetScalarExprFn("f0")], new Piped(new TableRef("AuditLogs"), new ScalarCall("f0", "Account")))),
         ("function redefined as tabular", new([new LetScalarExprFn("f0"), new LetFn("f0", "P", [], new NameRef("P"))], new CallFn("f0", new TableRef("SigninLogs")))),
         ("function redefined as scalar", new([new LetFn("f0", "P", [], new NameRef("P")), new LetScalarExprFn("f0")], new Piped(new TableRef("AuditLogs"), new ScalarCall("f0", "Account")))),
-        ("parenthesised column", new([], new Piped(new TableRef("AuditLogs"), new Filter("Account", null, true)))),
+        ("parenthesised column", new([], new Piped(new TableRef("AuditLogs"), new Filter("Account", null, 1)))),
+        ("double-parenthesised column", new([], new Piped(new TableRef("AuditLogs"), new Filter("Account", null, 2)))),
+        ("parenthesised column in extend and in-list", new([], new Piped(new Piped(new TableRef("AuditLogs"), new ExtendParen("Account")), new InColumns("UserPrincipalName", ParenLeft: true)))),
+        ("parenthesised table argument to function", new([new LetFn("f0", "P", [], new NameRef("P"))], new CallFn("f0", new TableRef("SigninLogs"), ParenArg: true))),
         ("unparenthesised lookup", new([], new Piped(new TableRef("SigninLogs"), new Lookup(new TableRef("AuditLogs"), false)))),
+        ("union withsource", new([], new UnionOf([new TableRef("SigninLogs"), new Piped(new TableRef("AuditLogs"), new Take())], WithSource: "SourceTable"))),
+        ("piped union withsource", new([], new Piped(new TableRef("SigninLogs"), new UnionWith(new TableRef("AuditLogs"), WithSource: "SourceTable")))),
+        ("materialize chain with subquery", new([new LetTabular("m1", "materialize", new Piped(new TableRef("SigninLogs"), new Join(new TableRef("AuditLogs"), true))), new LetTabular("m2", "materialize", new Piped(new NameRef("m1"), new Take()))], new Piped(new NameRef("m2"), new UnionWith(new TableRef("Syslog"))))),
+        ("externaldata alone and joined", new([new LetTabular("iocs", "plain", new ExternalData())], new Piped(new TableRef("SigninLogs"), new Join(new NameRef("iocs"), true)))),
+        ("invoke with second tabular arg", new([new LetMultiFn("m0", "P", "k", "Q", [], new Piped(new NameRef("P"), new Join(new NameRef("Q"), true)))], new Piped(new TableRef("SigninLogs"), new InvokeOp("m0", new TableRef("AuditLogs"), false)))),
+        ("invoke with named args", new([new LetMultiFn("m0", "P", "k", "Q", [], new Piped(new NameRef("P"), new Join(new NameRef("Q"), true)))], new Piped(new TableRef("SigninLogs"), new InvokeOp("m0", new TableRef("AuditLogs"), true)))),
+        ("invoke with scalar arg only", new([new LetMultiFn("m0", "P", "k", null, [], new Piped(new NameRef("P"), new Take()))], new Piped(new TableRef("SigninLogs"), new InvokeOp("m0", null, false)))),
+        ("named args to parameterized function", new([new LetMultiFn("m0", "P", "k", "Q", [], new Piped(new NameRef("P"), new Join(new NameRef("Q"), true)))], new CallMultiFn("m0", new TableRef("SigninLogs"), new TableRef("AuditLogs"), Named: true, ParenArgs: true))),
+        ("as hint.materialized", new([], new Piped(new Piped(new TableRef("SigninLogs"), new As("s0", HintMaterialized: true)), new Join(new NameRef("s0"), true)))),
+        ("bracketed and table() refs", new([], new UnionOf([new TableRef("SigninLogs", Bracketed: true), new TableRef("AuditLogs", ViaTableCall: true)]))),
+        ("string literals with table tokens", new([], new Piped(new TableRef("SigninLogs"), new Filter("Account", null, 0, LiteralNoise: true)))),
+        ("nested subqueries across toscalar join in", new([], new Piped(new Piped(new TableRef("SigninLogs"), new ScalarSub(new Piped(new TableRef("AuditLogs"), new InList(new TableRef("SecurityEvent"), true)))), new Join(new Piped(new TableRef("OfficeActivity"), new Lookup(new TableRef("Syslog"), true)), true)))),
     ];
 
     private static int Runs(int baseRuns) => baseRuns * (int.TryParse(Environment.GetEnvironmentVariable("DROVER_ORACLE_RUNS_MULTIPLIER"), out var m) && m > 0 ? m : 1);
@@ -602,9 +749,13 @@ public sealed class KqlTablesOracle
     private static readonly GlobalState Workspace = GlobalState.Default.WithDatabase(new DatabaseSymbol("ws",
         Tables.Select(t => (Symbol)new TableSymbol(t, "(TimeGenerated:datetime, a:string, b:long, Account:string, UserPrincipalName:string)")).ToArray()));
 
-    private static HashSet<string> Resolver(string q) =>
-        KustoCode.ParseAndAnalyze(q, Workspace).Syntax.GetDescendants<SyntaxNode>().Select(n => n.ReferencedSymbol).OfType<TableSymbol>()
-            .Select(t => t.Name).Where(Tables.Contains).ToHashSet(StringComparer.Ordinal);
+    private static HashSet<string> Resolver(string q)
+    {
+        var nodes = KustoCode.ParseAndAnalyze(q, Workspace).Syntax.GetDescendants<SyntaxNode>().ToList();
+        var refs = nodes.Select(n => n.ReferencedSymbol).OfType<TableSymbol>().Select(t => t.Name);
+        var viaTable = nodes.OfType<FunctionCallExpression>().Where(fc => fc.Name.SimpleName == "table").Select(fc => fc.ResultType).OfType<TableSymbol>().Select(t => t.Name);
+        return refs.Concat(viaTable).Where(Tables.Contains).ToHashSet(StringComparer.Ordinal);
+    }
 
     private static void AgreesWithKusto(Hist h, string label)
     {
@@ -635,6 +786,66 @@ public sealed class KqlTablesOracle
     {
         foreach (var (name, h) in Constructed) AgreesWithKusto(h, name);
         Prop.ForAll("model vs Kusto", Histories(), h => AgreesWithKusto(h, "generated"), ShrinkHist, trials: Runs(400));
+    }
+
+    // ---------- adversarial edge cases outside the single-workspace Kusto resolver ----------
+    [Fact]
+    public void Adversarial_CrossWorkspace_InvokeOffset_ScopedInnerLet_AndStringLiterals()
+    {
+        // Cross-workspace workspace(...), database(...), cluster(...).database(...), table(...), bracketed & wildcard
+        var crossCases = new (string Query, string[] ExpectedTables, string[] ExpectedFunctions)[]
+        {
+            ("workspace('other-ws').SigninLogs | where a == 'x'", ["SigninLogs"], []),
+            ("workspace(\"ws-2\").AuditLogs | join (workspace('ws-3').SecurityEvent | take 5) on a", ["AuditLogs", "SecurityEvent"], []),
+            ("union withsource=ws_src workspace('ws1').SigninLogs, workspace('ws2').['Custom_CL'], workspace('ws3').Custom*", ["Custom*", "Custom_CL", "SigninLogs"], []),
+            ("let SigninLogs = AuditLogs | take 1; workspace('other-ws').SigninLogs | union SigninLogs", ["AuditLogs", "SigninLogs"], []),
+            ("cluster('c').database('d').SecurityEvent | lookup (database('ws').Syslog) on a", ["SecurityEvent", "Syslog"], []),
+            ("workspace('ws').table('OfficeActivity') | union (table('DeviceProcessEvents'))", ["DeviceProcessEvents", "OfficeActivity"], []),
+            ("workspace('ws').MyCrossWsParser() | join (SigninLogs) on a", ["SigninLogs"], ["MyCrossWsParser"]),
+            ("SigninLogs | extend x = ExtendedProperties.RuleId | where isnotempty(x)", ["SigninLogs"], []),
+            // Out-of-scope inner let with the same name as an outer tabular function must not hijack lookup
+            ("let f = (T:(a:string)) { T | take 1 }; let g = (P:(a:string)) { let f = (k:string) { strcat(k, 'x') }; P | where f(a) == 'yx' }; f(SigninLogs)", ["SigninLogs"], []),
+            // Out-of-scope inner tabular function must not treat a scalar column argument as a table
+            ("let f = (k:string) { strcat(k, 'x') }; let g = (P:(a:string)) { let f = (T:(a:string)) { T | take 1 }; f(P) }; AuditLogs | where f(Account) == 'yx'", ["AuditLogs"], []),
+            // invoke binds piped input to param 0 so scalar column at arg 0 is NOT tabular
+            ("let f = (T:(a:string), k:string) { T | where a == k }; SigninLogs | invoke f(Account)", ["SigninLogs"], []),
+            // Multi-line triple-backtick, verbatim, obfuscated, and comment table-like tokens never leak
+            ("""
+                // workspace('fake').SecurityEvent | union Syslog
+                let fake = "AuditLogs | join (OfficeActivity) on a";
+                let raw = @"DeviceProcessEvents | take 1";
+                let multi = ```CommonSecurityLog
+                | union withsource=s Custom_CL
+                | find in (SecurityEvent) where a == 'x'```;
+                let obf = h'Syslog';
+                SigninLogs | where a != fake and a != raw and a != multi and a != obf
+                """, ["SigninLogs"], []),
+            // Deep let chain with materialize, view, externaldata, and nested subqueries
+            ("""
+                let iocs = materialize(externaldata(IP:string)[@"https://example.com/iocs.csv"] with (format="csv"));
+                let step1 = view() { SigninLogs | where IPAddress in (iocs) };
+                let step2 = materialize(step1 | where b > toscalar(AuditLogs | where a in (SecurityEvent | project a) | count));
+                let step3 = (T:(a:string), k:string, U:(a:string)) { let inner = T | where a == k; inner | join kind=inner (U) on a };
+                step2 | invoke step3('admin', OfficeActivity)
+                """, ["AuditLogs", "OfficeActivity", "SecurityEvent", "SigninLogs"], []),
+        };
+
+        foreach (var (query, expectedTables, expectedFunctions) in crossCases)
+        {
+            Assert.Empty(KustoCode.Parse(query).GetSyntaxDiagnostics());
+            var deps = KqlDependencyExtractor.Extract(query);
+            var expected = expectedTables.ToHashSet(StringComparer.Ordinal);
+            Hold(CheckFindsEvery(expected, deps.Tables), query);
+            Hold(CheckNothingElse(expected, deps.Tables), query);
+            Hold(CheckClean(deps.Tables, KqlDependencyExtractor.Extract(query).Tables), query);
+            Assert.Equal(expectedFunctions.Order(StringComparer.OrdinalIgnoreCase), deps.Functions);
+        }
+
+        // RemoteOnlyTables preserves workspace scope: remote-only vs mixed local+remote
+        var remoteOnly = KqlDependencyExtractor.Extract("SigninLogs | join (workspace('remote').SecurityEvent) on a");
+        Assert.Equal(["SecurityEvent"], remoteOnly.RemoteOnlyTables);
+        var mixedLocalAndRemote = KqlDependencyExtractor.Extract("SecurityEvent | union workspace('remote').SecurityEvent");
+        Assert.Empty(mixedLocalAndRemote.RemoteOnlyTables);
     }
 
     // ---------- calibration: a wrong answer that each check must reject, under its own law ----------

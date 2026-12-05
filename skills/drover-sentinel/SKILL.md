@@ -104,6 +104,9 @@ Defanged input (`hxxp`, `[.]`) is refanged. Bare words are rejected unless `--al
 ### Bundles (GitOps)
 
 ```bash
+drover discover [dir] [--manifest drover.yaml] [--json]               # read-only scan for analytic YAML rule subfolders
+drover discover [dir] --add [--manifest drover.yaml] [--dry-run] [--json]  # WRITES drover.yaml: adds uncovered rule subfolders
+drover init [dir] [--discover] [--dry-run] [--json]                   # scaffold drover.yaml (auto-discovers existing rule subfolders)
 drover validate drover.yaml
 drover plan drover.yaml [--offline]        # diff vs workspace (+ create ~ update - delete)
 drover apply drover.yaml --dry-run

@@ -18,6 +18,7 @@
         'ConvertFrom-YaraRule'
         'ConvertTo-DroverThreatIntel'
         'Get-DroverAnalyticRule'
+        'Find-DroverAnalyticRule'
         'Import-DroverAnalyticRule'
         'Import-DroverHuntingQuery'
         'Import-DroverThreatIntel'

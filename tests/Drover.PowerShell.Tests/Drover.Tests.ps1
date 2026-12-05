@@ -19,6 +19,7 @@ Describe 'Drover PowerShell Module' {
         $exported | Should -Contain 'Import-DroverBundle'
         $exported | Should -Contain 'Test-DroverContent'
         $exported | Should -Contain 'Get-DroverPlan'
+        $exported | Should -Contain 'Find-DroverAnalyticRule'
         $exported | Should -Contain 'Install-DroverContentHubSolution'
         $exported | Should -Contain 'Export-DroverSchema'
         $exported | Should -Contain 'New-DroverBundleScaffold'
@@ -87,6 +88,32 @@ Describe 'Drover PowerShell Module' {
             Test-Path (Join-Path $tempDir 'sigma') | Should -BeTrue
             Test-Path (Join-Path $tempDir 'yara') | Should -BeTrue
             Test-Path (Join-Path $tempDir 'threat-intel') | Should -BeTrue
+        }
+        finally {
+            if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+        }
+    }
+
+    It 'Discovers analytic YAML rules across multiple subfolders and adds them to drover.yaml' {
+        $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-discover-ps-" + [guid]::NewGuid().ToString('N'))
+        try {
+            $sub1 = Join-Path $tempDir 'detections/entra'
+            $sub2 = Join-Path $tempDir 'detections/aws'
+            New-Item -ItemType Directory -Path $sub1, $sub2 -Force | Out-Null
+            Set-Content -Path (Join-Path $sub1 'r1.yaml') -Value "id: 11111111-2222-3333-4444-555555555501`nname: Entra Rule`nkind: Scheduled`nseverity: High`nquery: SigninLogs | take 1"
+            Set-Content -Path (Join-Path $sub2 'r2.yaml') -Value "id: 11111111-2222-3333-4444-555555555502`nname: AWS Rule`nkind: Scheduled`nseverity: Medium`nquery: AWSCloudTrail | take 1"
+
+            $dry = Find-DroverAnalyticRule -Path $tempDir -Add -WhatIf
+            $dry.TotalRules | Should -Be 2
+            $dry.ManifestWritten | Should -BeFalse
+            Test-Path (Join-Path $tempDir 'drover.yaml') | Should -BeFalse
+
+            $res = Find-DroverAnalyticRule -Path $tempDir -Add
+            $res.ManifestWritten | Should -BeTrue
+            $res.AddedEntries.Count | Should -Be 2
+
+            $plan = Get-DroverPlan -ManifestPath (Join-Path $tempDir 'drover.yaml') -Offline
+            $plan.CreateCount | Should -Be 2
         }
         finally {
             if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
