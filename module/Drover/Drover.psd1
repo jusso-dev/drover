@@ -52,6 +52,9 @@
         'Find-DroverTableMigration'
         'Test-DroverWorkspaceDoctor'
         'Get-DroverFalsePositiveFix'
+        'Test-DroverIngestion'
+        'Export-DroverIngestionWatchdog'
+        'Get-DroverTableLedger'
     )
     FunctionsToExport = @(
         'Connect-DroverFromAzContext'
