@@ -1,0 +1,29 @@
+{
+  "id": "office-encoded-powershell",
+  "displayName": "Suspicious encoded PowerShell from Office",
+  "description": "Detects encoded PowerShell processes launched by Office applications, a common phishing payload pattern.",
+  "status": "enabled",
+  "queryCondition": {
+    "queryText": "DeviceProcessEvents\n| where InitiatingProcessFileName in~ ('winword.exe','excel.exe','outlook.exe')\n| where FileName =~ 'powershell.exe' and ProcessCommandLine has '-enc'\n| project Timestamp, DeviceId, DeviceName, ReportId, AccountName, AccountDomain, AccountSid, FileName, SHA256, ProcessCommandLine"
+  },
+  "schedule": { "frequency": "PT1H" },
+  "detectionAction": {
+    "alertTemplate": {
+      "title": "Encoded PowerShell on {{DeviceName}}",
+      "description": "An Office app launched an encoded PowerShell command, which may indicate phishing-driven code execution.",
+      "severity": "high",
+      "recommendedActions": "Investigate the parent Office document and isolate the device.",
+      "customDetails": { "CommandLine": "ProcessCommandLine" },
+      "entityMappings": {
+        "accounts": [ { "nameColumn": "AccountName", "ntDomainColumn": "AccountDomain", "sidColumn": "AccountSid" } ],
+        "hosts": [ { "deviceIdColumn": "DeviceId", "nameColumn": "DeviceName" } ],
+        "files": [ { "nameColumn": "FileName", "sha256Column": "SHA256" } ]
+      },
+      "tactics": [ { "tactic": "Execution", "techniques": [ { "technique": "T1059", "subTechniques": [ "T1059.001" ] } ] } ]
+    },
+    "automatedActions": {
+      "isolateDevices": [ { "deviceIdColumn": "DeviceId", "isolationType": "full" } ]
+    },
+    "organizationalScope": { "deviceGroups": [ "Tier0" ] }
+  }
+}
