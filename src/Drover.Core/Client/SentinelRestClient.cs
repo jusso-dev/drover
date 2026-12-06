@@ -62,6 +62,15 @@ public interface ISentinelClient
     Task<List<TableInfo>> ListTablesAsync(CancellationToken ct = default) => Task.FromResult(new List<TableInfo>());
     /// <summary>A Content Hub catalog package with its packagedContent ARM template, or null.</summary>
     Task<JsonObject?> GetContentProductPackageAsync(string contentId, CancellationToken ct = default) => Task.FromResult<JsonObject?>(null);
+    /// <summary>
+    /// GET a Microsoft Graph object (relative URL such as <c>v1.0/groups/{id}?$select=securityEnabled</c>). Null when not found.
+    /// Uses a Graph-audience token; a static <c>--token</c> (ARM audience) cannot call Graph.
+    /// </summary>
+    Task<JsonObject?> GetGraphAsync(string relativeUrl, CancellationToken ct = default) => Task.FromResult<JsonObject?>(null);
+    /// <summary>GET a paged Microsoft Graph collection (follows <c>@odata.nextLink</c> on the Graph host only).</summary>
+    Task<List<JsonObject>> ListGraphCollectionAsync(string relativeUrl, CancellationToken ct = default) => Task.FromResult(new List<JsonObject>());
+    /// <summary>POST/PATCH/DELETE a Microsoft Graph resource. Write path: only call behind an explicit CLI flag after a dry-run.</summary>
+    Task<JsonObject?> SendGraphAsync(HttpMethod method, string relativeUrl, JsonObject? body, CancellationToken ct = default) => throw new NotSupportedException("This client cannot write to Microsoft Graph.");
     /// <summary>Read-modify-writes a live rule's ARM <c>properties</c>. Default re-upserts the parsed model; the REST client patches the raw resource so unmodelled properties survive.</summary>
     async Task UpdateAnalyticRuleRawAsync(AnalyticRuleDefinition rule, Action<JsonObject> mutateProperties, CancellationToken ct = default)
     {
@@ -568,6 +577,40 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     }
 
     public Task<JsonObject?> GetContentProductPackageAsync(string contentId, CancellationToken ct = default) => ResolveContentProductPackageAsync(contentId, ct);
+
+    // --- Microsoft Graph (groups for RBAC checks, Defender custom detection rules) ---
+    // Endpoints per national cloud: https://learn.microsoft.com/graph/deployments
+    private string GraphEndpoint => Target.GraphEndpoint;
+    private string GraphUrl(string relativeUrl) => relativeUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? relativeUrl : $"{GraphEndpoint.TrimEnd('/')}/{relativeUrl.TrimStart('/')}";
+
+    public async Task<JsonObject?> GetGraphAsync(string relativeUrl, CancellationToken ct = default)
+    {
+        var url = GraphUrl(relativeUrl); DroverInternal.EnsureAllowedEndpoint(new Uri(GraphEndpoint), url, "Graph");
+        try { return await SendJsonAsync(HttpMethod.Get, url, null, ct, scopeOverride: $"{GraphEndpoint.TrimEnd('/')}/.default", applyArmWriteLimiter: false) as JsonObject; }
+        catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return null; }
+    }
+
+    public async Task<List<JsonObject>> ListGraphCollectionAsync(string relativeUrl, CancellationToken ct = default)
+    {
+        var graph = new Uri(GraphEndpoint); var results = new List<JsonObject>(); string? next = GraphUrl(relativeUrl);
+        for (var page = 0; !string.IsNullOrWhiteSpace(next) && page < 200; page++)
+        {
+            DroverInternal.EnsureAllowedEndpoint(graph, next, "Graph @odata.nextLink");
+            JsonObject? obj;
+            try { obj = await SendJsonAsync(HttpMethod.Get, next, null, ct, scopeOverride: $"{GraphEndpoint.TrimEnd('/')}/.default", applyArmWriteLimiter: false) as JsonObject; }
+            catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { break; }
+            if (obj is null) break;
+            if (obj["value"] is JsonArray arr) results.AddRange(arr.OfType<JsonObject>());
+            next = Str(obj, "@odata.nextLink");
+        }
+        return results;
+    }
+
+    public async Task<JsonObject?> SendGraphAsync(HttpMethod method, string relativeUrl, JsonObject? body, CancellationToken ct = default)
+    {
+        var url = GraphUrl(relativeUrl); DroverInternal.EnsureAllowedEndpoint(new Uri(GraphEndpoint), url, "Graph");
+        return await SendJsonAsync(method, url, body, ct, scopeOverride: $"{GraphEndpoint.TrimEnd('/')}/.default") as JsonObject;
+    }
 
     private async Task<KqlQueryResult> QueryLogsCoreAsync(string kql, string timespan, CancellationToken ct)
     {

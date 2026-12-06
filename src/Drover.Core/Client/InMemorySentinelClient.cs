@@ -21,7 +21,7 @@ public sealed class InMemorySentinelClient : ISentinelClient
     public InMemorySentinelClient(string subscriptionId = "sub-test", string resourceGroupName = "rg-test", string workspaceName = "ws-test") =>
         Target = new() { SubscriptionId = subscriptionId, ResourceGroupName = resourceGroupName, WorkspaceName = workspaceName, Location = "australiaeast" };
 
-    private Task<List<T>> Snap<T>(List<T> list) { lock (_gate) return Task.FromResult(list.ToList()); }
+    private Task<List<T>> Snap<T>(List<T> list) { if (FailReads?.Invoke() is { } ex) return Task.FromException<List<T>>(ex); lock (_gate) return Task.FromResult(list.ToList()); }
     private Task Write<T>(string call, List<T> list, Predicate<T> match, T item, string? failCheck = null)
     {
         lock (_gate)
@@ -97,6 +97,26 @@ public sealed class InMemorySentinelClient : ISentinelClient
     public Task<List<JsonObject>> ListArmCollectionAsync(string path, string apiVersion, string? extraQuery = null, CancellationToken ct = default) { lock (_gate) return Task.FromResult(ArmCollections.TryGetValue(path.TrimEnd('/'), out var l) ? l.Select(o => (JsonObject)o.DeepClone()).ToList() : []); }
     public Task<JsonObject?> GetContentProductPackageAsync(string contentId, CancellationToken ct = default) { lock (_gate) return Task.FromResult(ProductPackages.TryGetValue(contentId, out var o) ? (JsonObject?)o.DeepClone() : null); }
     public Task<JsonObject?> GetArmResourceAsync(string resourceId, string apiVersion, CancellationToken ct = default) { lock (_gate) return Task.FromResult(ArmResources.TryGetValue(resourceId, out var o) ? (JsonObject?)o.DeepClone() : null); }
+    /// <summary>Graph objects keyed by relative URL without query string (e.g. <c>v1.0/groups/{id}</c>); collections keyed the same way.</summary>
+    public Dictionary<string, JsonObject> GraphObjects { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, List<JsonObject>> GraphCollections { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Every Graph write as "METHOD url" plus its body, for assertions.</summary>
+    public List<(string Call, JsonObject? Body)> GraphWrites { get; } = [];
+    /// <summary>Simulates throttling/failure for a target: when set and returns an exception, every read throws it.</summary>
+    public Func<Exception?>? FailReads { get; set; }
+    private static string GraphKey(string url) { var u = url; var i = u.IndexOf('?'); if (i >= 0) u = u[..i]; var h = u.IndexOf("://", StringComparison.Ordinal); if (h >= 0) { var s = u.IndexOf('/', h + 3); u = s >= 0 ? u[(s + 1)..] : ""; } return u.Trim('/'); }
+    public Task<JsonObject?> GetGraphAsync(string relativeUrl, CancellationToken ct = default) { lock (_gate) return Task.FromResult(GraphObjects.TryGetValue(GraphKey(relativeUrl), out var o) ? (JsonObject?)o.DeepClone() : null); }
+    public Task<List<JsonObject>> ListGraphCollectionAsync(string relativeUrl, CancellationToken ct = default) { lock (_gate) return Task.FromResult(GraphCollections.TryGetValue(GraphKey(relativeUrl), out var l) ? l.Select(o => (JsonObject)o.DeepClone()).ToList() : []); }
+    public Task<JsonObject?> SendGraphAsync(HttpMethod method, string relativeUrl, JsonObject? body, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            GraphWrites.Add(($"{method.Method} {GraphKey(relativeUrl)}", (JsonObject?)body?.DeepClone()));
+            var key = GraphKey(relativeUrl);
+            if (method == HttpMethod.Post && body is not null) { if (!GraphCollections.TryGetValue(key, out var l)) GraphCollections[key] = l = []; l.Add((JsonObject)body.DeepClone()); }
+            return Task.FromResult((JsonObject?)body?.DeepClone());
+        }
+    }
     public Task<List<Dictionary<string, object?>>> ListWatchlistItemsAsync(string alias, CancellationToken ct = default) { lock (_gate) return Task.FromResult(WatchlistItems.TryGetValue(alias, out var l) ? l.Select(d => new Dictionary<string, object?>(d, StringComparer.OrdinalIgnoreCase)).ToList() : []); }
 
     public Task<List<JsonObject>> ListRawResourcesAsync(string kind, CancellationToken ct = default)

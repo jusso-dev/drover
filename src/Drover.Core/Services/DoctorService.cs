@@ -5,7 +5,24 @@ using Drover.Core.Validation;
 
 namespace Drover.Core.Services;
 
-public sealed record DoctorFinding(string Severity, string Code, string Area, string Subject, string Message, string? Fix = null);
+/// <summary>
+/// A finding from doctor / lint / audit checks. Severity is Error, Warning or Info. The optional members let audits rank and
+/// export findings (Markdown, JSON, SARIF) without a second model: <see cref="Priority"/> 1 is most urgent.
+/// </summary>
+public sealed record DoctorFinding(string Severity, string Code, string Area, string Subject, string Message, string? Fix = null)
+{
+    /// <summary>1 (fix first) to 5 (nice to have). Null = derived from severity.</summary>
+    public int? Priority { get; init; }
+    /// <summary>Workspace (or tenant/workspace) the finding belongs to, for multi-workspace audits.</summary>
+    public string? Workspace { get; init; }
+    /// <summary>Path of a generated patch file that fixes this finding, when one was written.</summary>
+    public string? PatchFile { get; init; }
+    /// <summary>Documentation that backs the finding.</summary>
+    public string? DocUrl { get; init; }
+    /// <summary>Source file (repo content) the finding is about, used as the SARIF location.</summary>
+    public string? SourcePath { get; init; }
+    public int EffectivePriority => Priority ?? Severity switch { "Error" => 1, "Warning" => 3, _ => 5 };
+}
 
 /// <summary>
 /// Live workspace checks that static lint cannot do: playbook wiring for the Defender portal, and Content Hub install preflight.

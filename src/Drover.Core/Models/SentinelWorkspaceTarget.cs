@@ -17,6 +17,11 @@ public sealed class SentinelWorkspaceTarget
     public string ThreatIntelApiVersion { get; set; } = "2024-03-01";
     public string WorkbooksApiVersion { get; set; } = "2023-06-01";
 
+    /// <summary>Microsoft Graph root for this cloud (https://learn.microsoft.com/graph/deployments). Override for other sovereign clouds.</summary>
+    public string? GraphEndpointOverride { get; set; }
+    public string GraphEndpoint => GraphEndpointOverride ?? (ManagementEndpoint.Contains("usgovcloudapi", StringComparison.OrdinalIgnoreCase) ? "https://graph.microsoft.us"
+        : ManagementEndpoint.Contains("chinacloudapi", StringComparison.OrdinalIgnoreCase) ? "https://microsoftgraph.chinacloudapi.cn" : "https://graph.microsoft.com");
+
     public string WorkspaceResourcePath =>
         $"/subscriptions/{SubscriptionId}/resourceGroups/{ResourceGroupName}/providers/Microsoft.OperationalInsights/workspaces/{WorkspaceName}";
     public string SecurityInsightsBasePath => $"{WorkspaceResourcePath}/providers/Microsoft.SecurityInsights";
