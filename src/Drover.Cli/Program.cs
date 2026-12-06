@@ -676,6 +676,8 @@ public static partial class Program
           drover coverage [<drover.yaml>] [--navigator <layer.json>] [--summary <f.md>] [--enabled-only] [--json]
           drover lint     [<drover.yaml>] --defender-portal | --upstream <src> | --asim   ('drover lint' for details)
           drover doctor   unified | install <content-id>      (Defender portal playbook wiring; Content Hub install preflight)
+          drover doctor   cutover [<drover.yaml>] [--targets-file <f>] [--playbook-rg <rg>] [--patch-dir <d>] [--sarif <f>] [--summary <f.md>]
+                                                              (Defender portal cutover audit: prioritised fix list, SARIF, patch files)
           drover sources  health [--table <t>] [--new-since 7]   (log source health, deep checks on newly added sources)
           drover tables   usage [--table <t>]                 (which content reads each table; safe tier moves)
           drover migrate-tables [--catalog <f>] [--playbook-rg <rg>] [--out <dir>]   (retired tables / Data Collector API)

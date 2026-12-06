@@ -42,7 +42,10 @@ public static partial class Program
                                                              playbook state, Sentinel's role on playbook resource groups, rule-attached playbooks.
               drover doctor install <content-id> [--json]    Content Hub install preflight: RBAC, duplicate install, parameters Drover cannot
                                                              fill, missing location, function name collisions.
+              drover doctor cutover [<drover.yaml>] ...      Full Defender-portal cutover audit (one or many workspaces, playbooks, RBAC,
+                                                             connectors, cost) with Markdown/JSON/SARIF and patch files. 'drover doctor cutover --help'.
             """;
+        if (args.Length > 0 && args[0] == "cutover") return args.Skip(1).Any(a => a is "-h" or "--help") ? Err(CutoverUsage) : await RunDoctorCutoverAsync(args[1..], ct);
         if (args.Length == 0 || args[0] is not ("unified" or "install")) return Err(usage);
         var sub = args[0]; var id = sub == "install" && args.Length > 1 && !args[1].StartsWith("--") ? args[1] : null;
         if (sub == "install" && id is null) return Err(usage);

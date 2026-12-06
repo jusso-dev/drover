@@ -238,9 +238,23 @@ drover backtest contenthub:<solution-id> --days 7
 
 # Defender portal and tables
 drover doctor unified
+drover doctor cutover drover.yaml --playbook-rg rg-playbooks --summary cutover.md --sarif cutover.sarif --patch-dir ./cutover-patches
 drover tables usage --table SigninLogs
 drover migrate-tables --playbook-rg rg-playbooks --out ./rewrites
 ```
+
+#### Defender portal cutover audit
+
+Azure-portal Sentinel retires on **31 March 2027** and the MDE / Defender XDR Advanced Hunting APIs stop on **1 February 2027**.
+`drover doctor cutover` audits one workspace (or every workspace in `targets:` / `--targets-file`) plus its Logic Apps and returns a
+prioritised fix list as Markdown (`--summary`), JSON (`--json`, `--out-json`) and SARIF (`--sarif`), with a CI exit code
+(`--fail-on error|warning|info|none`). It folds in `lint --defender-portal` and `doctor unified` and adds: automation keyed to
+incident titles, duplicate rule titles, `#DONT_CORR#` candidates, playbooks calling retiring APIs or reading `Description` /
+provider fields, API/manual incidents that will not sync, connectors onboarding switches with the ingestion cost of Defender tables,
+Sentinel RBAC mapped to unified RBAC (plus groups that are not security-enabled), and workspace manager. It is read-only;
+`--patch-dir` writes repo-ready YAML fixes for alert-only rules, title/provider automation conditions and correlation tags.
+See [docs/defender-cutover.md](docs/defender-cutover.md). **Live-tenant validation is pending**: checks are tested against recorded
+fixtures and the in-memory client only.
 
 Tuning lives in an overlay file referenced from `drover.yaml` (`overlays: [./overlays/prod.yaml]`):
 

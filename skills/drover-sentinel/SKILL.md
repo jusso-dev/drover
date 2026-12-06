@@ -148,6 +148,10 @@ drover sources health --table <NewTable_CL> --json      # deep checks for a just
 drover lint --upstream contenthub:* --json              # verdicts[].blocking = cannot run here; DR-UP-001 = table not ingested
 drover doctor unified --json                            # findings[].fix says exactly what to change
 drover doctor install <content-id> --json               # before 'drover hub install'
+drover doctor cutover [drover.yaml] --json              # Defender-portal cutover audit; findings ranked by priority (1 = fix first)
+drover doctor cutover --targets-file t.yaml --playbook-rg rg-pb --summary cut.md --sarif cut.sarif --fail-on error
+                                                        # many workspaces + their Logic Apps; exit 2 at/above --fail-on
+drover doctor cutover drover.yaml --patch-dir ./cutover-patches   # WRITES repo-ready YAML fixes to that folder only (never Sentinel)
 drover tables usage --table <T> --json                  # who reads T (rules, hunts, parsers, workbooks)
 drover migrate-tables --json                            # retired tables / Data Collector API; --out <dir> writes rewrites (files only)
 drover backtest <rules|contenthub:<id>> --json          # alerts/day estimate; verdict ok|noisy|no-data|error
@@ -158,6 +162,12 @@ drover rules enable --from-solution <id> --profile baseline --dry-run --json   #
 drover adopt drover.yaml --dry-run --json               # WRITES repo files without --dry-run
 drover promote <rule> --to-workspace <ws> --dry-run --json   # WRITES the target workspace without --dry-run
 ```
+
+Cutover audit codes: DR-DEF-0xx (static rule/automation lint, also in `lint --defender-portal`), DR-DOC-0xx (playbook wiring),
+DR-CUT-010 title conditions, 050-055 playbooks (050 = MDE/XDR Advanced Hunting API, dead 1 Feb 2027), 060/061 incidents that will not
+sync / lose Description, 070 correlation (#DONT_CORR#), 080-082 connectors and Defender table cost, 090 workspace manager, 100-102 RBAC.
+Report P1/P2 first with their `fix`. Patches only change files in `--patch-dir`; review them, copy into the repo, then plan/apply.
+`--no-graph` skips Entra group checks when the identity has no Graph permission. Results are unverified against a live tenant.
 
 A new log source is healthy when: not `stale`, no `latency`/`future-timestamps`, no `parse-failure` or `empty-columns` on columns
 rules read, and `EnabledRules` is non-empty (or `AvailableTemplates` lists rules to enable). Report flags with the fix, do not

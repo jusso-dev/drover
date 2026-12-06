@@ -206,6 +206,9 @@ async function main() {
   const junitReportPath = getInput('junitReportPath');
   const htmlReportPath = getInput('htmlReportPath');
   const outputDirectory = getInput('outputDirectory');
+  const failOn = getInput('failOn', 'error').toLowerCase();
+  const playbookResourceGroups = getInput('playbookResourceGroups');
+  let uploadSummary = false;
 
   const tempDir = process.env.AGENT_TEMPDIRECTORY || os.tmpdir();
   const summaryPath = path.join(tempDir, `drover-${command}-summary.md`);
@@ -309,6 +312,20 @@ async function main() {
       appendWorkspaceArgs();
       break;
 
+    case 'cutover-audit': {
+      // Read-only. A service-connection token is ARM-audience only, so Entra group checks (Microsoft Graph) are skipped.
+      const outDir = outputDirectory || path.join(tempDir, 'drover-cutover');
+      cliArgs.push('doctor', 'cutover');
+      if (manifestPath && fs.existsSync(manifestPath)) cliArgs.push(manifestPath);
+      cliArgs.push('--summary', summaryPath, '--sarif', path.join(outDir, 'drover-cutover.sarif'), '--out-json', path.join(outDir, 'drover-cutover.json'), '--fail-on', failOn);
+      if (authRes.token) cliArgs.push('--no-graph');
+      if (playbookResourceGroups) cliArgs.push('--playbook-rg', playbookResourceGroups);
+      if (targetsFile) cliArgs.push('--targets-file', targetsFile);
+      else appendWorkspaceArgs();
+      uploadSummary = true;
+      break;
+    }
+
     default:
       throw new Error(`Unsupported Drover command '${command}'.`);
   }
@@ -320,6 +337,10 @@ async function main() {
 
   if (result.error) {
     throw result.error;
+  }
+
+  if (uploadSummary && fs.existsSync(summaryPath)) {
+    console.log(`##vso[task.uploadsummary]${summaryPath}`);
   }
 
   process.exit(result.status ?? 1);

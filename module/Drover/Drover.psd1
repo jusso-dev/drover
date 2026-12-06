@@ -52,6 +52,8 @@
         'Find-DroverTableMigration'
         'Test-DroverWorkspaceDoctor'
         'Get-DroverFalsePositiveFix'
+        # --- Defender portal cutover audit ---
+        'Test-DroverDefenderCutover'
     )
     FunctionsToExport = @(
         'Connect-DroverFromAzContext'

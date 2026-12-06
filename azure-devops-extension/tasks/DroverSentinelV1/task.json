@@ -37,7 +37,8 @@
         "apply": "Apply (Deploy to Sentinel)",
         "import-rules": "Import Analytic Rules (Direct YAML/ARM glob)",
         "export": "Export (Snapshot workspace)",
-        "schema-export": "Schema Export (Cache workspace tables)"
+        "schema-export": "Schema Export (Cache workspace tables)",
+        "cutover-audit": "Defender Cutover Audit (read-only; Markdown + SARIF + JSON)"
       }
     },
     {
@@ -210,6 +211,30 @@
       "label": "Export Output Directory",
       "defaultValue": "$(Build.ArtifactStagingDirectory)/sentinel-export",
       "required": false
+    },
+    {
+      "name": "failOn",
+      "type": "pickList",
+      "label": "Fail On (audit commands)",
+      "defaultValue": "error",
+      "required": false,
+      "options": {
+        "error": "Errors",
+        "warning": "Warnings or errors",
+        "info": "Any finding",
+        "none": "Never"
+      },
+      "visibleRule": "command = cutover-audit",
+      "helpMarkDown": "Fail the step when an audit finding is at or above this severity."
+    },
+    {
+      "name": "playbookResourceGroups",
+      "type": "string",
+      "label": "Playbook Resource Groups",
+      "defaultValue": "",
+      "required": false,
+      "visibleRule": "command = cutover-audit",
+      "helpMarkDown": "Comma-separated resource groups whose Logic Apps are scanned for retiring APIs and changed incident fields."
     }
   ],
   "execution": {
