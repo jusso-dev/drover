@@ -256,6 +256,15 @@ Sentinel RBAC mapped to unified RBAC (plus groups that are not security-enabled)
 See [docs/defender-cutover.md](docs/defender-cutover.md). **Live-tenant validation is pending**: checks are tested against recorded
 fixtures and the in-memory client only.
 
+#### MSSP fleet dashboard
+
+`drover fleet discover --out targets.yaml` lists every Sentinel workspace the identity can read (including Azure Lighthouse
+delegated subscriptions). `drover fleet report [drover.yaml] --targets-file targets.yaml --html fleet.html --out-json fleet.json`
+checks each workspace for drift, rule health, ingestion health, Defender cutover readiness, Content Hub version skew and
+billable volume/cost, fanning out per workspace with a shared Log Analytics query budget (no 100-workspace cross-query cap),
+and writes a self-contained static HTML dashboard to publish as a pipeline artifact. Read-only. See
+[docs/fleet-dashboard.md](docs/fleet-dashboard.md). **Live-tenant validation is pending.**
+
 Tuning lives in an overlay file referenced from `drover.yaml` (`overlays: [./overlays/prod.yaml]`):
 
 ```yaml

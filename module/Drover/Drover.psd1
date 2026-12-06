@@ -54,6 +54,8 @@
         'Get-DroverFalsePositiveFix'
         # --- Defender portal cutover audit ---
         'Test-DroverDefenderCutover'
+        # --- MSSP fleet dashboard ---
+        'Get-DroverFleetReport'
     )
     FunctionsToExport = @(
         'Connect-DroverFromAzContext'

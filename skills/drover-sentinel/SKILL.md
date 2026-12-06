@@ -152,6 +152,9 @@ drover doctor cutover [drover.yaml] --json              # Defender-portal cutove
 drover doctor cutover --targets-file t.yaml --playbook-rg rg-pb --summary cut.md --sarif cut.sarif --fail-on error
                                                         # many workspaces + their Logic Apps; exit 2 at/above --fail-on
 drover doctor cutover drover.yaml --patch-dir ./cutover-patches   # WRITES repo-ready YAML fixes to that folder only (never Sentinel)
+drover fleet discover --out targets.yaml               # WRITES a local targets file; lists Sentinel workspaces incl. Lighthouse-delegated
+drover fleet report [drover.yaml] --targets-file targets.yaml --html fleet.html --out-json fleet.json --json
+                                                        # many workspaces: drift, rule/ingestion health, cutover, version skew, cost; exit 2 if any critical
 drover tables usage --table <T> --json                  # who reads T (rules, hunts, parsers, workbooks)
 drover migrate-tables --json                            # retired tables / Data Collector API; --out <dir> writes rewrites (files only)
 drover backtest <rules|contenthub:<id>> --json          # alerts/day estimate; verdict ok|noisy|no-data|error

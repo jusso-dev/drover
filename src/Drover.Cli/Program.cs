@@ -43,6 +43,7 @@ public static partial class Program
                 "tables" => await RunTablesAsync(args[1..], cts.Token), "migrate-tables" => await RunMigrateTablesAsync(args[1..], cts.Token),
                 "backtest" => await RunBacktestAsync(args[1..], cts.Token), "tuning" => await RunTuningAsync(args[1..], cts.Token),
                 "adopt" => await RunAdoptAsync(args[1..], cts.Token), "promote" => await RunPromoteAsync(args[1..], cts.Token),
+                "fleet" => await RunFleetCommandAsync(args[1..], cts.Token),
                 var u => Err($"Unknown command '{u}'. Run 'drover --help' for usage.")
             };
         }
@@ -685,6 +686,8 @@ public static partial class Program
           drover tuning   show <drover.yaml> | catalog list|export|match   (overlays; community false-positive fixes)
           drover adopt    <drover.yaml> [--into <dir>]         (portal-created rules -> repo YAML)
           drover promote  <rule...> --to-workspace <ws> [--overlays <f>]   (dev -> prod with per-workspace overlays)
+          drover fleet    discover | report [<drover.yaml>] [--targets-file <f>|--discover] [--html <f>] [--out-json <f>]
+                                                              (MSSP dashboard: drift, rule/ingestion health, cutover, version skew, cost)
 
         Exit codes: 0 ok, 1 failure, 2 validation/lint failed, 3 RBAC preflight failed, 4 rule selector not found/ambiguous, 5 drift found.
         Agents: most commands accept --json and --dry-run; see skills/drover-sentinel/SKILL.md.

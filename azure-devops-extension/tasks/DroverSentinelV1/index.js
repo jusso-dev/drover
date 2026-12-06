@@ -326,6 +326,17 @@ async function main() {
       break;
     }
 
+    case 'fleet-report': {
+      // Read-only multi-workspace dashboard; publish outputDirectory as a pipeline artifact.
+      if (!targetsFile) throw new Error("Input 'targetsFile' is required when command is 'fleet-report'.");
+      const outDir = outputDirectory || path.join(tempDir, 'drover-fleet');
+      cliArgs.push('fleet', 'report');
+      if (manifestPath && fs.existsSync(manifestPath)) cliArgs.push(manifestPath);
+      cliArgs.push('--targets-file', targetsFile, '--html', htmlReportPath || path.join(outDir, 'fleet.html'), '--out-json', path.join(outDir, 'fleet.json'), '--summary', summaryPath, '--fail-on', failOn === 'error' ? 'critical' : failOn === 'info' ? 'warning' : failOn);
+      uploadSummary = true;
+      break;
+    }
+
     default:
       throw new Error(`Unsupported Drover command '${command}'.`);
   }

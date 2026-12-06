@@ -38,7 +38,8 @@
         "import-rules": "Import Analytic Rules (Direct YAML/ARM glob)",
         "export": "Export (Snapshot workspace)",
         "schema-export": "Schema Export (Cache workspace tables)",
-        "cutover-audit": "Defender Cutover Audit (read-only; Markdown + SARIF + JSON)"
+        "cutover-audit": "Defender Cutover Audit (read-only; Markdown + SARIF + JSON)",
+        "fleet-report": "Fleet Report (read-only multi-workspace HTML dashboard + JSON)"
       }
     },
     {
@@ -224,7 +225,7 @@
         "info": "Any finding",
         "none": "Never"
       },
-      "visibleRule": "command = cutover-audit",
+      "visibleRule": "command = cutover-audit || command = fleet-report",
       "helpMarkDown": "Fail the step when an audit finding is at or above this severity."
     },
     {
