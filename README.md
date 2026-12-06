@@ -236,6 +236,10 @@ drover lint --upstream contenthub:* --skip-list upstream-skip.txt
 drover templates upgrade --overlays overlays/prod.yaml --lock solutions.lock --dry-run
 drover backtest contenthub:<solution-id> --days 7
 
+# Silent sources and table value
+drover sources watchdog --config expected-sources.yaml --snapshot schema.json --out ./watchdog --fail-on error
+drover tables ledger --prices prices.yaml --csv ledger.csv
+
 # Defender portal and tables
 drover doctor unified
 drover doctor cutover drover.yaml --playbook-rg rg-playbooks --summary cutover.md --sarif cutover.sarif --patch-dir ./cutover-patches
@@ -264,6 +268,13 @@ checks each workspace for drift, rule health, ingestion health, Defender cutover
 billable volume/cost, fanning out per workspace with a shared Log Analytics query budget (no 100-workspace cross-query cap),
 and writes a self-contained static HTML dashboard to publish as a pipeline artifact. Read-only. See
 [docs/fleet-dashboard.md](docs/fleet-dashboard.md). **Live-tenant validation is pending.**
+
+**Ingestion watchdog and value ledger.** `drover sources watchdog` checks an expected-source list (`expected-sources.yaml`,
+plus auto-discovered steady tables and agents) against what actually arrived, traces AMA -> DCR -> table, reads ingestion errors,
+diffs table schemas against a snapshot and flags rules running on empty or missing tables. `--out` writes one analytic rule and
+one workbook that keep checking every hour; deploy them with `drover apply`. `drover tables ledger` shows GB/day, cost (placeholder
+prices unless you pass `--prices`), the content that reads each table, and the detections you would lose by moving it off the
+Analytics plan. See [docs/ingestion-watchdog.md](docs/ingestion-watchdog.md); live-tenant validation is pending.
 
 Tuning lives in an overlay file referenced from `drover.yaml` (`overlays: [./overlays/prod.yaml]`):
 

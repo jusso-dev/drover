@@ -56,6 +56,10 @@
         'Test-DroverDefenderCutover'
         # --- MSSP fleet dashboard ---
         'Get-DroverFleetReport'
+        # --- Ingestion watchdog and value ledger ---
+        'Test-DroverIngestion'
+        'Export-DroverIngestionWatchdog'
+        'Get-DroverTableLedger'
     )
     FunctionsToExport = @(
         'Connect-DroverFromAzContext'

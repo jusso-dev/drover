@@ -172,6 +172,26 @@ sync / lose Description, 070 correlation (#DONT_CORR#), 080-082 connectors and D
 Report P1/P2 first with their `fix`. Patches only change files in `--patch-dir`; review them, copy into the repo, then plan/apply.
 `--no-graph` skips Entra group checks when the identity has no Graph permission. Results are unverified against a live tenant.
 
+### Silent ingestion and table value (read-only; `--out` / `--snapshot` / `--csv` only write local files)
+
+```bash
+drover sources watchdog --init expected-sources.yaml    # WRITES a starter config (table, computer, filter, maxSilenceMinutes, severity, owner)
+drover sources watchdog --config expected-sources.yaml --json            # findings[] DR-ING-0xx with priority/fix/docUrl; sources[] status
+drover sources watchdog --config es.yaml --snapshot schema.json --json   # first run writes the snapshot, later runs report column drift
+drover sources watchdog --config es.yaml --out ./watchdog                # WRITES one analytic rule + workbook; deploy via plan/apply
+drover sources watchdog --offline --config es.yaml --out ./watchdog      # same, without a workspace (config sources only)
+drover sources watchdog --sarif f.sarif --summary s.md --fail-on warning # exit 2 at/above --fail-on (default error)
+drover tables ledger --prices prices.yaml --json        # GB/day, cost, readers, recommendation, detectionsYouWouldLose per table
+drover tables prices --out prices.yaml                  # WRITES a price template; built-in prices are placeholders
+```
+
+Watchdog codes: 001 silent, 002 no data, 003 agent heartbeating but table silent (collection broken), 004 agent down,
+005 non-Analytics table watched via Usage, 010 DCR without associations, 011 DCR region != workspace, 012 DCR table without data,
+013 Operation warnings/errors, 014 DCRLogErrors, 015 DCR transformation errors, 016 WEF in WindowsEvent while rules read
+SecurityEvent, 017 the reverse, 019 DCR error logs not collected, 020/021/022 column removed / retyped / table removed since the
+snapshot, 030/031 enabled rule on a missing/empty table, 032/033 other content on a missing/empty table. Unknown evidence never
+becomes a finding (it is a `notes` entry). Never move a table's plan for the user: report `detectionsYouWouldLose` and ask.
+
 A new log source is healthy when: not `stale`, no `latency`/`future-timestamps`, no `parse-failure` or `empty-columns` on columns
 rules read, and `EnabledRules` is non-empty (or `AvailableTemplates` lists rules to enable). Report flags with the fix, do not
 enable rules for the user without asking.
