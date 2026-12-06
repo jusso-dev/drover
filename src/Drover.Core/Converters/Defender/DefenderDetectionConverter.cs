@@ -463,7 +463,7 @@ public static partial class DefenderDetectionConverter
                 if (plan(t) is { } p && !p.Equals("Analytics", StringComparison.OrdinalIgnoreCase))
                     Add("DR-CONV-063", ConversionSeverity.Error, "data", $"Table '{t}' is on the {p} plan; analytics rules need Analytics-tier data.");
 
-        if (a.OnlyDefenderData && a.Tables.Any(t => !t.Equals("IdentityInfo", StringComparison.OrdinalIgnoreCase)))
+        if (a.OnlyDefenderData)
             // UNVERIFIED: Defender XDR tables in Log Analytics also carry a Timestamp column; TimeGenerated is used as the standard time column.
             renames["Timestamp"] = "TimeGenerated";
         if (a.Tables.Contains("IdentityInfo", StringComparer.OrdinalIgnoreCase))

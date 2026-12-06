@@ -388,6 +388,7 @@ public sealed class DefenderDetectionConverterTests
         Assert.Contains("AccountUPN =~", back.Rule.Query);
         Assert.Contains("MailAddress", back.Rule.Query);
         Assert.Contains("AccountSID", back.Rule.Query);
+        Assert.Contains("project TimeGenerated,", back.Rule.Query);
     }
 
     [Fact]
