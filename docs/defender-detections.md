@@ -28,7 +28,9 @@ drover detections advise  <path|drover.yaml> [--from-workspace] [--json] [--summ
   resource JSON). Defender input: Graph JSON (a single rule, an array, or a `{"value": [...]}` list response).
 - `convert detection` is offline. Without `--out` it prints the converted rules.
 - `detections list|export|publish` and `advise --from-workspace` need workspace options (`--subscription --rg --workspace`, or
-  `drover.yaml`) and an identity that can get a Microsoft Graph token. A static `--token` is an ARM token and cannot call Graph.
+  `drover.yaml`) and a Microsoft Graph token: an Entra identity (az login, managed identity, workload identity, Azure DevOps OIDC) or
+  `--graph-token` / `DROVER_GRAPH_TOKEN`. `--token` / `AZURE_ACCESS_TOKEN` are ARM tokens; the Graph commands refuse them instead of
+  sending them to Graph.
 - Graph permissions: `CustomDetection.Read.All` to list/export, `CustomDetection.ReadWrite.All` to publish.
 
 PowerShell: `ConvertTo-DroverDefenderDetection`, `ConvertFrom-DroverDefenderDetection`, `Get-DroverDefenderDetection`,

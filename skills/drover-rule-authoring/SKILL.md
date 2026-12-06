@@ -64,6 +64,18 @@ over the last minute of ingested data).
 - **customDetails**: optional `Key: ColumnName` map, max 20.
 - Severity for active-incident detections: High. For broad hunting-style rules: Medium/Low.
 
+## Writing rules that also convert to Defender XDR custom detections
+
+Check with `drover convert detection rule.yaml --to defender --json` and `drover detections advise rule.yaml --json`. To convert cleanly:
+
+- Defender tables (`Device*`, `Email*`, `Identity*`, `CloudAppEvents`, ...): project `TimeGenerated` (becomes `Timestamp`), `ReportId`,
+  and for `Device*` also `DeviceId`. After `summarize`, keep them with `(TimeGenerated, ReportId)=arg_max(TimeGenerated, ReportId)`.
+- No workspace functions or ASIM parsers (`im*`, `ASim*`), no `workspace()`; inline the logic (DR-CONV-060/062 are errors).
+- Avoid `triggerThreshold` and `suppressionEnabled` (no Defender equivalent; DR-CONV-050..052). Put count conditions in the query.
+- `alertDetailsOverride` title/description: at most 3 `{{Column}}` placeholders each (DR-CONV-032). Severity/tactics from a column do not convert.
+- Custom details: at most 20, keep values short (Defender drops all of them above 4 KB per alert).
+- NRT: one table from the NRT list, no join/union/externaldata/functions; comments are stripped.
+
 ## Validate loop
 
 ```bash

@@ -256,6 +256,21 @@ rules:
 
 Exit codes: `0` ok, `1` failure, `2` validation/lint/health check failed, `3` RBAC preflight failed, `4` rule selector not found/ambiguous, `5` drift found.
 
+### Defender XDR custom detections
+
+Convert analytics rules to and from Defender XDR custom detections (Microsoft Graph v1.0 `security/rules/detectionRules`), and get a
+per-rule recommendation of which platform a detection belongs on. Every lossy step prints a coded `DR-CONV-0xx` warning.
+Live-tenant validation is pending; see [docs/defender-detections.md](docs/defender-detections.md) for the mapping, limits and unverified items.
+
+```bash
+drover convert detection ./analytic-rules --to defender --out ./defender          # offline; Sentinel-only settings kept in a sidecar
+drover convert detection ./defender --to sentinel --out ./analytic-rules          # round trip restores them
+drover detections advise drover.yaml --summary advice.md --csv advice.csv         # Sentinel vs Defender, with reasons
+drover detections list                                                             # read-only (Graph: CustomDetection.Read.All)
+drover detections publish ./analytic-rules                                         # DRY-RUN: prints exact Graph calls and bodies
+drover detections publish ./analytic-rules --apply                                 # writes (CustomDetection.ReadWrite.All)
+```
+
 ---
 
 ## AI Agent Skills
