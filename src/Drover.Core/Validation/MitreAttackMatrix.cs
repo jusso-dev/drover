@@ -41,6 +41,10 @@ public static class MitreAttackMatrix
         return true;
     }
 
+    /// <summary>Known tactics for a technique (T#### or T####.###); empty when the technique is not in the built-in table.</summary>
+    public static IReadOnlyList<string> KnownTactics(string? technique) =>
+        !string.IsNullOrWhiteSpace(technique) && technique.Trim().Length >= 5 && Known.TryGetValue(technique.Trim()[..5], out var t) ? t : [];
+
     public static bool IsSentinelSupportedTechniqueId(string? technique) =>
         !string.IsNullOrWhiteSpace(technique) && TryParseTech(technique, out var n) && n is >= MinId and <= MaxId;
 

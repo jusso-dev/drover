@@ -60,6 +60,12 @@
         'Test-DroverIngestion'
         'Export-DroverIngestionWatchdog'
         'Get-DroverTableLedger'
+        # Defender XDR custom detections
+        'ConvertTo-DroverDefenderDetection'
+        'ConvertFrom-DroverDefenderDetection'
+        'Get-DroverDefenderDetection'
+        'Publish-DroverDefenderDetection'
+        'Get-DroverDetectionAdvice'
     )
     FunctionsToExport = @(
         'Connect-DroverFromAzContext'

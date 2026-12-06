@@ -192,6 +192,22 @@ SecurityEvent, 017 the reverse, 019 DCR error logs not collected, 020/021/022 co
 snapshot, 030/031 enabled rule on a missing/empty table, 032/033 other content on a missing/empty table. Unknown evidence never
 becomes a finding (it is a `notes` entry). Never move a table's plan for the user: report `detectionsYouWouldLose` and ask.
 
+### Defender XDR custom detections (docs/defender-detections.md)
+
+```bash
+drover convert detection <path> --to defender|sentinel --out <dir> --json   # offline; WRITES files only with --out; exit 2 if any rule has errors
+drover detections advise <drover.yaml|path> [--from-workspace] --json      # recommendation per rule: Defender | Sentinel | Either, reasons[] with DR-ADV codes
+drover detections list --json                                               # read-only Graph (CustomDetection.Read.All)
+drover detections export <dir>                                              # read-only Graph; WRITES local files
+drover detections publish <path> --json                                     # dry-run: results[].method/url/payload are the exact Graph calls
+drover detections publish <path> --apply                                    # WRITES Defender XDR (CustomDetection.ReadWrite.All)
+```
+
+Graph needs a Graph-audience token: an Entra identity (az login, managed identity, workload identity) or `--graph-token` /
+`DROVER_GRAPH_TOKEN`. `--token` / `AZURE_ACCESS_TOKEN` (ARM) is rejected for these commands. Read `warnings[]` (`code`, `severity`,
+`message`) after every conversion and report Warning/Error ones to the user. Do not add `--apply` or `--allow-errors` without the
+user asking; show the dry-run payload first. Results are not validated against a live tenant yet.
+
 A new log source is healthy when: not `stale`, no `latency`/`future-timestamps`, no `parse-failure` or `empty-columns` on columns
 rules read, and `EnabledRules` is non-empty (or `AvailableTemplates` lists rules to enable). Report flags with the fix, do not
 enable rules for the user without asking.

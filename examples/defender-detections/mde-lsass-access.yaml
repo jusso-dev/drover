@@ -1,0 +1,39 @@
+id: 3c1f6a2e-8d4b-4b8e-9b61-5a2f1e7c9d10
+name: LSASS memory access by unsigned process
+description: Detects unsigned processes opening LSASS, a common credential-dumping pattern.
+severity: High
+kind: Scheduled
+enabled: true
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1003.001
+query: |
+  DeviceEvents
+  | where TimeGenerated > ago(1h)
+  | where ActionType == "OpenProcessApiCall" and FileName =~ "lsass.exe"
+  | where InitiatingProcessSignatureStatus != "Valid"
+  | project TimeGenerated, DeviceId, DeviceName, ReportId, InitiatingProcessAccountSid, InitiatingProcessFileName, InitiatingProcessSHA256
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: DeviceName
+  - entityType: Account
+    fieldMappings:
+      - identifier: Sid
+        columnName: InitiatingProcessAccountSid
+  - entityType: FileHash
+    fieldMappings:
+      - identifier: Algorithm
+        columnName: HashAlgo
+      - identifier: Value
+        columnName: InitiatingProcessSHA256
+customDetails:
+  Initiator: InitiatingProcessFileName
+alertDetailsOverride:
+  alertDisplayNameFormat: LSASS access on {{DeviceName}} by {{InitiatingProcessFileName}}

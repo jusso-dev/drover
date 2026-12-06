@@ -44,6 +44,7 @@ public static partial class Program
                 "backtest" => await RunBacktestAsync(args[1..], cts.Token), "tuning" => await RunTuningAsync(args[1..], cts.Token),
                 "adopt" => await RunAdoptAsync(args[1..], cts.Token), "promote" => await RunPromoteAsync(args[1..], cts.Token),
                 "fleet" => await RunFleetCommandAsync(args[1..], cts.Token),
+                "detections" => await RunDetectionsAsync(args[1..], cts.Token), // Sentinel <-> Defender XDR custom detections (DetectionCommands.cs)
                 var u => Err($"Unknown command '{u}'. Run 'drover --help' for usage.")
             };
         }
@@ -162,7 +163,8 @@ public static partial class Program
 
     private static int RunConvert(string[] args)
     {
-        if (args.Length < 2) return Err("Usage: drover convert <sigma|yara|ti> <path> [options]");
+        if (args.Length < 2) return Err("Usage: drover convert <sigma|yara|ti|detection> <path> [options]");
+        if (args[0].Equals("detection", StringComparison.OrdinalIgnoreCase)) return RunConvertDetection(args[1..]); // DetectionCommands.cs
         var (sub, inputPath, opts, cwd) = (args[0].ToLowerInvariant(), args[1], ParseOptions(args[2..]), Directory.GetCurrentDirectory());
         if (sub == "sigma")
         {
@@ -198,7 +200,7 @@ public static partial class Program
             if (opts.TryGetValue("out", out var outFile)) { File.WriteAllText(outFile, json); Console.WriteLine($"Wrote {inds.Count} STIX 2.1 indicator(s) -> {outFile}"); } else Console.WriteLine(json);
             return 0;
         }
-        return Err($"Unknown convert target '{sub}'. Expected: sigma, yara, ti.");
+        return Err($"Unknown convert target '{sub}'. Expected: sigma, yara, ti, detection.");
     }
 
     private static async Task<int> RunValidateAsync(string[] args, CancellationToken ct)
@@ -691,6 +693,12 @@ public static partial class Program
           drover promote  <rule...> --to-workspace <ws> [--overlays <f>]   (dev -> prod with per-workspace overlays)
           drover fleet    discover | report [<drover.yaml>] [--targets-file <f>|--discover] [--html <f>] [--out-json <f>]
                                                               (MSSP dashboard: drift, rule/ingestion health, cutover, version skew, cost)
+
+        Defender XDR custom detections (docs/defender-detections.md):
+          drover convert detection <path> --to defender|sentinel [--out <dir>] [--no-threshold-rewrite] [--no-sidecar] [--json]
+          drover detections list|export <out-dir>                 (read-only, Microsoft Graph)
+          drover detections publish <path> [--apply] [--allow-errors]   (dry-run unless --apply; prints the exact Graph payload)
+          drover detections advise [<path|drover.yaml>] [--from-workspace] [--json] [--summary <f.md>] [--csv <f.csv>]
 
         Exit codes: 0 ok, 1 failure, 2 validation/lint failed, 3 RBAC preflight failed, 4 rule selector not found/ambiguous, 5 drift found.
         Agents: most commands accept --json and --dry-run; see skills/drover-sentinel/SKILL.md.
