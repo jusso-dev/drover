@@ -28,7 +28,9 @@ public sealed class FleetOptions
     public string? ManifestBaseDir { get; set; }
     public bool Drift { get; set; } = true; public bool RuleHealth { get; set; } = true; public bool Ingestion { get; set; } = true;
     public bool Cutover { get; set; } = true; public bool ContentVersions { get; set; } = true; public bool Cost { get; set; } = true;
-    /// <summary>Ingestion probe. Defaults to <see cref="DefaultIngestionProbeAsync"/>; the ingestion watchdog plugs in here.</summary>
+    /// <summary>Expected-source inventory for the ingestion watchdog (applies to every workspace; auto-discovery still runs per workspace).</summary>
+    public ExpectedSourcesConfig? ExpectedSources { get; set; }
+    /// <summary>Ingestion probe. Defaults to <see cref="DefaultIngestionProbeAsync"/> (the ingestion watchdog).</summary>
     public Func<ISentinelClient, FleetOptions, CancellationToken, Task<FleetIngestion>>? IngestionProbe { get; set; }
     public Action<string>? Progress { get; set; }
     public DateTimeOffset? Now { get; set; }
@@ -221,18 +223,20 @@ public static class FleetService
         | summarize GB = sum(Quantity) / 1024.0 by DataType
         """;
 
-    /// <summary>Default ingestion probe: the existing log-source health check (stale, parse failures, silent or failing connectors).</summary>
+    /// <summary>
+    /// Default ingestion probe: the silent-ingestion watchdog (expected sources vs Heartbeat/Usage, DCR trace, ingestion errors,
+    /// rules on dead tables). DCR metrics are skipped to keep the fleet's ARM call count per workspace small.
+    /// </summary>
     public static async Task<FleetIngestion> DefaultIngestionProbeAsync(ISentinelClient client, FleetOptions o, CancellationToken ct)
     {
-        var h = await SourceHealthService.BuildAsync(client, new() { LookbackDays = 30, NewSinceDays = 7 }, o.Now, ct);
-        string[] critical = [SourceHealthService.FlagStale, SourceHealthService.FlagParseFailure, SourceHealthService.FlagSilentConnector, SourceHealthService.FlagConnectorFailing];
-        var flagged = h.Sources.Select(s => (s.Table, s.Flags)).Concat(h.Connectors.Select(c => (c.Name, c.Flags))).Where(x => x.Flags.Count > 0).ToList();
+        var w = await IngestionWatchdogService.RunAsync(client, new() { Config = o.ExpectedSources ?? new(), LookbackDays = Math.Max(o.Days, 7), DcrMetrics = false }, o.Now, ct);
+        if (w.Sources.Count == 0 && w.Findings.Count == 0 && w.Warnings.Count > 0) throw new InvalidOperationException(w.Warnings[0]);
         return new()
         {
-            SourcesChecked = h.Sources.Count + h.Connectors.Count,
-            Failing = flagged.Count(x => x.Flags.Any(critical.Contains)),
-            Warnings = flagged.Count(x => !x.Flags.Any(critical.Contains) && x.Flags.Any(f => f != SourceHealthService.FlagNew)),
-            Problems = flagged.Where(x => x.Flags.Any(f => f != SourceHealthService.FlagNew)).Select(x => $"{x.Item1}: {string.Join(", ", x.Flags)}").ToList()
+            SourcesChecked = w.Sources.Count,
+            Failing = w.Findings.Count(f => f.Severity == "Error"),
+            Warnings = w.Findings.Count(f => f.Severity == "Warning"),
+            Problems = Reporting.FindingsRenderer.Ordered(w.Findings).Where(f => f.Severity != "Info").Select(f => $"{f.Code} {f.Subject}: {f.Message.Split(". ")[0]}").ToList()
         };
     }
 

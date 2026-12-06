@@ -168,6 +168,29 @@ public sealed class FleetTests
     }
 
     [Fact]
+    public async Task Fleet_DefaultIngestionProbe_IsTheWatchdog_WithSharedExpectedSources()
+    {
+        var now = Now;
+        ISentinelClient F(SentinelWorkspaceTarget t)
+        {
+            var c = new InMemorySentinelClient(t.SubscriptionId, t.ResourceGroupName, t.WorkspaceName);
+            c.Tables.Add(new() { Name = "SigninLogs" });
+            c.QueryResponder = q => q.Contains("let expected", StringComparison.Ordinal)
+                ? new KqlQueryResult { Columns = ["Key", "LastSeen"], Rows = [new() { ["Key"] = "signinlogs", ["LastSeen"] = (t.WorkspaceName == "ws-001" ? now.AddHours(-6) : now.AddMinutes(-5)).ToString("O") }] }
+                : null;
+            return c;
+        }
+        var cfg = IngestionWatchdogService.ParseConfig("sources:\n  - { table: SigninLogs, maxSilenceMinutes: 120, severity: High }\n");
+        cfg.AutoDiscover.Enabled = false;
+        var r = await FleetService.RunAsync(Targets(2), F, Fast(o => { o.ContentVersions = false; o.Cost = false; o.ExpectedSources = cfg; }));
+        var silent = r.Workspaces.Single(w => w.WorkspaceName == "ws-001").Ingestion;
+        Assert.Equal("critical", silent.Status);
+        Assert.Contains(silent.Details, d => d.StartsWith("DR-ING-001", StringComparison.Ordinal));
+        Assert.Equal("good", r.Workspaces.Single(w => w.WorkspaceName == "ws-000").Ingestion.Status);
+        Assert.Equal(1, r.Workspaces[0].Ingestion.Metrics["sources"]);
+    }
+
+    [Fact]
     public async Task Discover_ListsSentinelWorkspaces_IncludingLighthouseDelegated()
     {
         var arm = new InMemorySentinelClient();

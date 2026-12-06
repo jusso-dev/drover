@@ -30,7 +30,7 @@ PowerShell: `Get-DroverFleetReport -TargetsFile targets.yaml -ManifestPath drove
 |---|---|---|---|
 | Drift | `drover drift` against the repo (per-target overlays apply) | content drifted/missing | unmanaged content exists |
 | Rule health | `drover rules health` | rules failing or auto-disabled | rules on empty/missing tables, noisy rules |
-| Ingestion | log-source health (stale, parse failures, silent/failing connectors); pluggable probe for the ingestion watchdog | a critical source flag | other source flags |
+| Ingestion | the silent-ingestion watchdog (`drover sources watchdog`): expected sources vs Heartbeat/Usage, AMA→DCR→table trace, ingestion errors, rules on dead tables. `--expected-sources <yaml>` applies one inventory to every workspace; auto-discovery runs per workspace. DCR metrics are skipped in fleet runs. | any error finding | any warning finding |
 | Cutover | `drover doctor cutover` (Graph group checks off) | any error | any warning |
 | Content | installed Content Hub versions vs the newest in the fleet, rules on outdated templates | | a solution behind the fleet, or outdated templates |
 | Cost | billable `Usage` GB/day (and cost with `--price-per-gb`) | | |
