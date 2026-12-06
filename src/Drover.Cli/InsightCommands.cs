@@ -68,7 +68,8 @@ public static partial class Program
                        rule-reads-empty-column, no-detections, rules-on-non-analytics-plan, silent-connector, connector-failing.
                 Exit 2 when any --fail-on flag is present (default: stale, parse-failure, silent-connector, connector-failing).
             """;
-        if (args.Length == 0 || args[0] != "health") return Err(usage);
+        if (args.Length > 0 && args[0] == "watchdog") return await RunWatchdogAsync(args[1..], ct);
+        if (args.Length == 0 || args[0] != "health") return Err(usage + WatchdogUsage[6..]);
         var opts = ParseOptions(args[1..], ["json", "deep-all", "all"], [.. WsOpts, "table", "new-since", "days", "fail-on", "junit", "summary"]);
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
         var o = new SourceHealthOptions { DeepAll = opts.ContainsKey("deep-all"), Tables = opts.TryGetValue("table", out var t) ? [.. t.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)] : [] };
@@ -133,7 +134,9 @@ public static partial class Program
                 Which analytic rules, hunting queries, parsers and workbooks read each table (through parsers), with plan and MB/day.
                 Use it before moving a table to Basic/Auxiliary or dropping columns in a DCR: analytics rules can only query Analytics-plan tables.
             """;
-        if (args.Length == 0 || args[0] != "usage") return Err(usage);
+        if (args.Length > 0 && args[0] == "ledger") return await RunTablesLedgerAsync(args[1..], ct);
+        if (args.Length > 0 && args[0] == "prices") return RunTablesPrices(args[1..]);
+        if (args.Length == 0 || args[0] != "usage") return Err(usage + LedgerUsage);
         var opts = ParseOptions(args[1..], ["json", "no-workbooks"], [.. WsOpts, "table", "days", "csv"]);
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
         var days = opts.TryGetValue("days", out var d) && int.TryParse(d, out var dd) && dd is >= 1 and <= 90 ? dd : 30;

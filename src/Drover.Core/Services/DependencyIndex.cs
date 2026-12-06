@@ -26,6 +26,23 @@ public sealed class TableUsage
         : "";
 }
 
+/// <summary>Raw usage of one table over <see cref="DependencySnapshot.UsageDays"/>: total MB, billable MB, last Usage record.</summary>
+public sealed record TableVolume(double Mb, double BillableMb, DateTimeOffset? Last);
+
+/// <summary>A partial-failure tolerant read of everything <see cref="DependencyIndex"/> needs, with the index built from it.</summary>
+public sealed class DependencySnapshot
+{
+    public int UsageDays { get; set; }
+    public List<AnalyticRuleDefinition> Rules { get; set; } = []; public List<HuntingQueryDefinition> Hunts { get; set; } = [];
+    public List<KqlParserDefinition> Parsers { get; set; } = []; public List<WorkbookDefinition> Workbooks { get; set; } = [];
+    public List<TableInfo> Tables { get; set; } = [];
+    public Dictionary<string, TableVolume> Usage { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<TableUsage> Index { get; set; } = [];
+    /// <summary>False when the read failed: absence from the list is then not evidence.</summary>
+    public bool RulesKnown { get; set; } public bool TablesKnown { get; set; } public bool UsageKnown { get; set; }
+    public List<string> Warnings { get; set; } = [];
+}
+
 /// <summary>
 /// Cross-content dependency index: which analytic rules, hunting queries, parsers (functions), workbooks and playbooks read which tables.
 /// Parser calls are resolved one level (a rule calling <c>MyParser()</c> depends on MyParser's tables), which is what makes
@@ -52,6 +69,45 @@ public static class DependencyIndex
         catch (Exception ex) when (ex is not OperationCanceledException) { }
         return Build(rules, hunts, parsers, workbooks, tables, usage);
     }
+
+    /// <summary>Usage query behind <see cref="SnapshotAsync"/>. Usage.Quantity is MB and IsBillable a bool (https://learn.microsoft.com/azure/azure-monitor/reference/tables/usage).</summary>
+    internal static string SnapshotUsageQuery(int days) =>
+        $"Usage | where TimeGenerated > ago({days}d) | summarize Mb = sum(Quantity), BillableMb = sumif(Quantity, IsBillable == true), Last = max(TimeGenerated) by DataType";
+
+    /// <summary>
+    /// Same index as <see cref="BuildAsync"/>, plus the raw inputs, and it never throws on a failed read (permission gaps, throttling):
+    /// each failure becomes a warning and the matching <c>*Known</c> flag stays false so callers never draw conclusions from missing evidence.
+    /// Used by the ingestion watchdog, the value ledger and the fleet dashboard.
+    /// </summary>
+    public static async Task<DependencySnapshot> SnapshotAsync(ISentinelClient client, int usageDays = 30, bool includeWorkbooks = true, CancellationToken ct = default)
+    {
+        var s = new DependencySnapshot { UsageDays = usageDays };
+        async Task<List<T>> Read<T>(string label, Func<Task<List<T>>> f, Action? onOk = null)
+        {
+            try { var r = await f(); onOk?.Invoke(); return r; }
+            catch (Exception ex) when (ex is not OperationCanceledException) { s.Warnings.Add($"{label}: {ex.Message.Split('\n')[0]}"); return []; }
+        }
+        s.Rules = await Read("analytic rules", () => client.ListAnalyticRulesAsync(ct), () => s.RulesKnown = true);
+        s.Hunts = await Read("hunting queries", () => client.ListHuntingQueriesAsync(ct));
+        s.Parsers = await Read("parsers", () => client.ListParsersAsync(ct));
+        s.Workbooks = includeWorkbooks ? await Read("workbooks", () => client.ListWorkbooksAsync(ct)) : [];
+        s.Tables = await Read("workspace tables", () => client.ListTablesAsync(ct));
+        s.TablesKnown = s.Tables.Count > 0;
+        try
+        {
+            var u = await client.QueryLogsAsync(SnapshotUsageQuery(usageDays), TimeSpan.FromDays(usageDays + 1), ct);
+            foreach (var row in u.Rows)
+                if (row.GetValueOrDefault("DataType") is { Length: > 0 } dt)
+                    s.Usage[dt] = new(Num(row.GetValueOrDefault("Mb")), row.ContainsKey("BillableMb") ? Num(row.GetValueOrDefault("BillableMb")) : Num(row.GetValueOrDefault("Mb")),
+                        DateTimeOffset.TryParse(row.GetValueOrDefault("Last"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var l) ? l : null);
+            s.UsageKnown = true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { s.Warnings.Add($"Usage table: {ex.Message.Split('\n')[0]}"); }
+        s.Index = Build(s.Rules, s.Hunts, s.Parsers, s.Workbooks, s.Tables, s.Usage.ToDictionary(kv => kv.Key, kv => (kv.Value.Mb / Math.Max(1, usageDays), kv.Value.Last), StringComparer.OrdinalIgnoreCase));
+        return s;
+    }
+
+    private static double Num(string? s) => double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0;
 
     internal static List<TableUsage> Build(List<AnalyticRuleDefinition> rules, List<HuntingQueryDefinition> hunts, List<KqlParserDefinition> parsers, List<WorkbookDefinition> workbooks,
         List<TableInfo> tables, Dictionary<string, (double Mb, DateTimeOffset? Last)> usage)
