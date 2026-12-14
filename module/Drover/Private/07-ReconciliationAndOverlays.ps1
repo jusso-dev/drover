@@ -1,0 +1,767 @@
+# Tuning overlays, false-positive catalog, reconciliation diffing, signed plans, state, and bundle orchestrator
+
+function Normalize-DroverQueryText {
+    param([string]$Query)
+    if ([string]::IsNullOrEmpty($Query)) { return '' }
+    $lines = ($Query -replace "`r`n", "`n" -replace "`r", "`n").Split("`n") | ForEach-Object { $_.TrimEnd() }
+    return ($lines -join "`n").Trim()
+}
+
+function Get-DroverQueryFingerprint {
+    param([string]$Query)
+    return Get-DroverSha256Hex (Normalize-DroverQueryText $Query)
+}
+
+function Load-DroverOverlayFiles {
+    param([string[]]$Paths)
+    $merged = [ordered]@{}
+    foreach ($p in $Paths) {
+        if (-not (Test-Path -LiteralPath $p)) { throw "Overlay file not found: '$p'." }
+        $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p))
+        $rules = Get-DroverDictValue $doc @('rules')
+        if (-not ($rules -is [System.Collections.IDictionary])) { continue }
+        foreach ($k in $rules.Keys) {
+            if ($merged.Contains([string]$k)) { throw "Overlay key '$k' is defined in more than one overlay file (second: $p)." }
+            $merged[[string]$k] = $rules[$k]
+        }
+    }
+    return $merged
+}
+
+function Build-DroverOverlaySuffix {
+    param([System.Collections.IDictionary]$Overlay)
+    $parts = [System.Collections.Generic.List[string]]::new()
+    $problems = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($w in @(Get-DroverDictValue $Overlay @('excludeWatchlists') @())) {
+        $alias = [string](Get-DroverDictValue $w @('alias') '')
+        $col   = [string](Get-DroverDictValue $w @('column') '')
+        if (-not ($alias -cmatch '^[A-Za-z][A-Za-z0-9_]{0,63}\z')) {
+            $problems.Add("excludeWatchlists alias '$alias' is invalid; skipped.")
+        }
+        elseif ([string]::IsNullOrWhiteSpace($col) -or $col.IndexOfAny([char[]]@("'", '\', "`r", "`n")) -ge 0) {
+            $problems.Add("excludeWatchlists column '$col' for '$alias' is invalid; skipped.")
+        }
+        else {
+            $parts.Add("| where tostring(['$col']) !in~ ((_GetWatchlist('$alias') | project SearchKey))")
+        }
+    }
+
+    $qa = [string](Get-DroverDictValue $Overlay @('queryAppend') '')
+    if (-not [string]::IsNullOrWhiteSpace($qa)) {
+        $trimmed = $qa.Trim()
+        if (-not $trimmed.StartsWith('|')) {
+            $problems.Add("queryAppend must start with '|' (e.g. '| where ...'); skipped.")
+        }
+        else {
+            $parts.Add($trimmed)
+        }
+    }
+
+    return @{ Suffix = ($parts -join "`n"); Problems = $problems.ToArray() }
+}
+
+function Merge-DroverOverlayQuery {
+    param([string]$VendorQuery, [System.Collections.IDictionary]$Overlay)
+    $sRes = Build-DroverOverlaySuffix $Overlay
+    $suffix = $sRes.Suffix
+    $problems = [System.Collections.Generic.List[string]]::new([string[]]$sRes.Problems)
+
+    $baseQuery = $VendorQuery
+    $rep = [string](Get-DroverDictValue $Overlay @('replaceQuery') '')
+    $sha = [string](Get-DroverDictValue $Overlay @('whenQuerySha256') '')
+
+    if (-not [string]::IsNullOrWhiteSpace($rep)) {
+        $normCur = Normalize-DroverQueryText $VendorQuery
+        $normRep = Normalize-DroverQueryText $rep
+        if ($normCur -eq $normRep -or ($suffix -and $normCur.EndsWith((Normalize-DroverQueryText $suffix)))) {
+            return @{ Query = $VendorQuery; Problem = if ($problems.Count -gt 0) { $problems -join ' ' } else { $null } }
+        }
+        if ([string]::IsNullOrWhiteSpace($sha)) {
+            $problems.Insert(0, 'replaceQuery requires whenQuerySha256; replacement not applied.')
+        }
+        elseif ((Get-DroverQueryFingerprint $VendorQuery) -ine $sha.Trim()) {
+            $problems.Insert(0, 'Vendor query changed since replacement was written; replacement not applied.')
+        }
+        else { $baseQuery = $rep }
+    }
+
+    $probStr = if ($problems.Count -gt 0) { $problems -join ' ' } else { $null }
+    if ([string]::IsNullOrEmpty($suffix)) { return @{ Query = $baseQuery.TrimEnd(); Problem = $probStr } }
+
+    $normBase = Normalize-DroverQueryText $baseQuery
+    $normSuf  = Normalize-DroverQueryText $suffix
+    if ($normBase.TrimEnd(';').TrimEnd().EndsWith($normSuf, [StringComparison]::Ordinal)) {
+        return @{ Query = $baseQuery.TrimEnd(); Problem = $probStr }
+    }
+    return @{ Query = "$($baseQuery.TrimEnd().TrimEnd(';').TrimEnd())`n$suffix"; Problem = $probStr }
+}
+
+function Remove-DroverOverlayFromQuery {
+    param([string]$LiveQuery, [System.Collections.IDictionary]$Overlay, [string]$VendorQuery = $null)
+    $sRes = Build-DroverOverlaySuffix $Overlay
+    if ($sRes.Problems.Count -gt 0) { return $null }
+    $core = $LiveQuery.TrimEnd()
+    if (-not [string]::IsNullOrEmpty($sRes.Suffix)) {
+        $normLive = Normalize-DroverQueryText $LiveQuery
+        $normSuf  = Normalize-DroverQueryText $sRes.Suffix
+        if (-not $normLive.EndsWith($normSuf, [StringComparison]::Ordinal)) { return $null }
+        $idx = $core.LastIndexOf($sRes.Suffix.Split("`n")[0], [StringComparison]::Ordinal)
+        if ($idx -lt 0) { return $null }
+        $core = $core.Substring(0, $idx).TrimEnd()
+    }
+    $rep = [string](Get-DroverDictValue $Overlay @('replaceQuery') '')
+    if (-not [string]::IsNullOrWhiteSpace($rep)) {
+        if ($VendorQuery -and (Normalize-DroverQueryText $core) -eq (Normalize-DroverQueryText $rep)) { return $VendorQuery }
+        return $null
+    }
+    if ($VendorQuery -and (Normalize-DroverQueryText $core) -eq (Normalize-DroverQueryText $VendorQuery)) { return $VendorQuery }
+    return $core
+}
+
+function Invoke-DroverApplyOverlays {
+    param([object[]]$Rules, [System.Collections.IDictionary]$OverlayMap)
+    $results = [System.Collections.Generic.List[object]]::new()
+    if (-not $OverlayMap -or $OverlayMap.Count -eq 0) { return ,$results.ToArray() }
+
+    $used = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in $Rules) {
+        $matchedKey = $null
+        foreach ($cand in @($r.AlertRuleTemplateName, $r.Id, (Resolve-DroverRuleId $r), $r.DisplayName)) {
+            if (-not [string]::IsNullOrWhiteSpace($cand) -and $OverlayMap.Contains($cand)) { $matchedKey = $cand; break }
+        }
+        if (-not $matchedKey) { continue }
+        [void]$used.Add($matchedKey)
+        $o = $OverlayMap[$matchedKey]
+        $changes = [System.Collections.Generic.List[string]]::new()
+        $problem = $null
+
+        $en = Get-DroverDictValue $o @('enabled')
+        if ($null -ne $en) { $r.Enabled = [bool]$en; $changes.Add("enabled=$($r.Enabled)") }
+        $sev = Get-DroverDictValue $o @('severity')
+        if ($sev) { $r.Severity = Normalize-DroverSeverity ([string]$sev); $changes.Add("severity=$($r.Severity)") }
+        $qf = Get-DroverDictValue $o @('queryFrequency')
+        if ($qf) { $r.QueryFrequency = ConvertTo-DroverIsoDuration ([string]$qf); $changes.Add("queryFrequency=$($r.QueryFrequency)") }
+        $qp = Get-DroverDictValue $o @('queryPeriod')
+        if ($qp) { $r.QueryPeriod = ConvertTo-DroverIsoDuration ([string]$qp); $changes.Add("queryPeriod=$($r.QueryPeriod)") }
+        $tt = Get-DroverDictValue $o @('triggerThreshold')
+        if ($null -ne $tt) { $r.TriggerThreshold = [int]$tt; $changes.Add("triggerThreshold=$($r.TriggerThreshold)") }
+
+        $hasQChange = (Get-DroverDictValue $o @('queryAppend')) -or (Get-DroverDictValue $o @('replaceQuery')) -or (@(Get-DroverDictValue $o @('excludeWatchlists') @()).Count -gt 0)
+        if ($hasQChange -and -not [string]::IsNullOrWhiteSpace($r.Query)) {
+            $m = Merge-DroverOverlayQuery -VendorQuery $r.Query -Overlay $o
+            $problem = $m.Problem
+            if ($m.Query -cne $r.Query) { $r.Query = $m.Query; $changes.Add('query overlay applied') }
+        }
+        $r.Metadata['droverOverlay'] = $matchedKey
+        $results.Add([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; OverlayKey = $matchedKey; Changes = $changes.ToArray(); Problem = $problem })
+    }
+    return ,$results.ToArray()
+}
+
+function Load-DroverFpCatalog {
+    $catPath = Join-Path $script:DroverModuleRoot 'Catalogs/fp-catalog.yaml'
+    if (-not (Test-Path -LiteralPath $catPath)) { return ,@() }
+    $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($catPath))
+    return ,(@(Get-DroverDictValue $doc @('entries') @() | ForEach-Object {
+        [PSCustomObject]@{
+            PSTypeName     = 'Drover.FpCatalogEntry'
+            Id             = [string](Get-DroverDictValue $_ @('id') '')
+            Rule           = [string](Get-DroverDictValue $_ @('rule') '')
+            TemplateId     = [string](Get-DroverDictValue $_ @('templateId') '')
+            CheckedVersion = [string](Get-DroverDictValue $_ @('checkedVersion') '')
+            Source         = [string](Get-DroverDictValue $_ @('source') '')
+            Summary        = [string](Get-DroverDictValue $_ @('summary') '')
+            Caution        = [string](Get-DroverDictValue $_ @('caution') '')
+            Overlay        = Get-DroverDictValue $_ @('overlay') @{}
+        }
+    }))
+}
+
+function Compare-DroverAnalyticRule {
+    param([object]$Current, [object]$Desired)
+    $ck = if ($Current.Kind) { $Current.Kind } else { 'Scheduled' }
+    $dk = if ($Desired.Kind) { $Desired.Kind } else { 'Scheduled' }
+    if ($ck -ine $dk) { return @{ Operation = 'Replace'; Reason = "Kind changed ($ck -> $dk); requires delete + create" } }
+
+    $changed = [System.Collections.Generic.List[string]]::new()
+    if (($Current.DisplayName ?? '').Trim() -cne ($Desired.DisplayName ?? '').Trim()) { $changed.Add('displayName') }
+    if (($Current.Description ?? '').Trim() -cne ($Desired.Description ?? '').Trim()) { $changed.Add('description') }
+    if ([bool]$Current.Enabled -ne [bool]$Desired.Enabled) { $changed.Add('enabled') }
+    if ($ck -ine 'MicrosoftSecurityIncidentCreation') {
+        if ((Normalize-DroverSeverity $Current.Severity) -cne (Normalize-DroverSeverity $Desired.Severity)) { $changed.Add('severity') }
+    }
+    if ($ck -ieq 'Scheduled' -or $ck -ieq 'NRT') {
+        if ((Normalize-DroverQueryText $Current.Query) -cne (Normalize-DroverQueryText $Desired.Query)) { $changed.Add('query') }
+    }
+    if ($ck -ieq 'Scheduled') {
+        if ((ConvertTo-DroverIsoDuration $Current.QueryFrequency 'PT1H') -cne (ConvertTo-DroverIsoDuration $Desired.QueryFrequency 'PT1H')) { $changed.Add('queryFrequency') }
+        if ((ConvertTo-DroverIsoDuration $Current.QueryPeriod 'PT1H') -cne (ConvertTo-DroverIsoDuration $Desired.QueryPeriod 'PT1H')) { $changed.Add('queryPeriod') }
+        if ((Normalize-DroverTriggerOperator $Current.TriggerOperator) -cne (Normalize-DroverTriggerOperator $Desired.TriggerOperator)) { $changed.Add('triggerOperator') }
+        if ([int]$Current.TriggerThreshold -ne [int]$Desired.TriggerThreshold) { $changed.Add('triggerThreshold') }
+    }
+    if ($changed.Count -eq 0) { return @{ Operation = 'Unchanged'; Reason = 'In sync' } }
+    return @{ Operation = 'Update'; Reason = "Changed: $($changed -join ', ')" }
+}
+
+function Build-DroverWorkspaceKey {
+    param([object]$Target)
+    if (-not $Target) { return $null }
+    return "$($Target.SubscriptionId)/$($Target.ResourceGroupName)/$($Target.WorkspaceName)".ToLowerInvariant()
+}
+
+function Save-DroverSignedPlan {
+    param([object]$Plan, [string]$BundleName, [string]$WorkspaceKey, [string]$OutputPath)
+    $planJson = $Plan | ConvertTo-Json -Depth 20 -Compress
+    $digest = Get-DroverSha256Hex "$BundleName|$WorkspaceKey|$planJson"
+    $artifact = [ordered]@{
+        bundleName   = $BundleName
+        workspaceKey = $WorkspaceKey
+        sha256       = $digest
+        signedAt     = [DateTimeOffset]::UtcNow.ToString('o')
+        plan         = $Plan
+    }
+    Write-DroverFileEnsuringDir -Path $OutputPath -Content ($artifact | ConvertTo-Json -Depth 20) | Out-Null
+}
+
+function Load-DroverSignedPlan {
+    param([string]$PlanPath, [string]$ExpectedWorkspaceKey)
+    $raw = [System.IO.File]::ReadAllText($PlanPath) | ConvertFrom-Json -Depth 20
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedWorkspaceKey)) {
+        if ([string]::IsNullOrWhiteSpace([string]$raw.workspaceKey) -or ([string]$raw.workspaceKey) -ine $ExpectedWorkspaceKey) {
+            throw "Signed plan workspace mismatch (plan targets '$($raw.workspaceKey)', expected '$ExpectedWorkspaceKey')."
+        }
+    }
+    $planJson = $raw.plan | ConvertTo-Json -Depth 20 -Compress
+    $expected = Get-DroverSha256Hex "$($raw.bundleName)|$($raw.workspaceKey)|$planJson"
+    if ($expected -ine [string]$raw.sha256) {
+        throw "Signed plan SHA-256 verification failed for '$PlanPath'."
+    }
+    return $raw
+}
+
+function Load-DroverState {
+    param([string]$StatePath)
+    if ([string]::IsNullOrWhiteSpace($StatePath) -or -not (Test-Path -LiteralPath $StatePath)) {
+        return [PSCustomObject]@{ WorkspaceKey = ''; Resources = @(); ThreatIntelFeeds = @{} }
+    }
+    return ([System.IO.File]::ReadAllText($StatePath) | ConvertFrom-Json -Depth 20)
+}
+
+function Save-DroverState {
+    param([string]$StatePath, [object]$State)
+    Write-DroverFileEnsuringDir -Path $StatePath -Content ($State | ConvertTo-Json -Depth 20) | Out-Null
+}
+
+function Load-DroverBundleFromManifest {
+    param([string]$ManifestPath)
+    $full = [System.IO.Path]::GetFullPath($ManifestPath)
+    $manifest = Load-DroverManifest $full
+    $baseDir = [System.IO.Path]::GetDirectoryName($full)
+    return Load-DroverBundle -Manifest $manifest -BaseDir $baseDir
+}
+
+function Load-DroverBundle {
+    param([System.Collections.IDictionary]$Manifest, [string]$BaseDir)
+
+    $defaults = Get-DroverDictValue $Manifest @('defaults') @{}
+    $defSigmaProf = [string](Get-DroverDictValue $defaults @('sigmaProfile') 'SentinelNative')
+    $defYaraMode  = [string](Get-DroverDictValue $defaults @('yaraTargetMode') 'DefenderXDR')
+    $defEnabled   = [bool](Get-DroverDictValue $defaults @('enableImportedRules') $true)
+    $defFreq      = [string](Get-DroverDictValue $defaults @('queryFrequency') 'PT1H')
+    $defPeriod    = [string](Get-DroverDictValue $defaults @('queryPeriod') 'PT1H')
+    $defTiSrc     = [string](Get-DroverDictValue $defaults @('threatIntelSource') 'Drover')
+    $defTiTlp     = [string](Get-DroverDictValue $defaults @('threatIntelTlp') 'TLP:AMBER')
+    $defTiConf    = [int](Get-DroverDictValue $defaults @('threatIntelConfidence') 75)
+    $defTiDays    = [int](Get-DroverDictValue $defaults @('threatIntelValidDays') 90)
+
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    $rules    = [System.Collections.Generic.List[object]]::new()
+    $hunts    = [System.Collections.Generic.List[object]]::new()
+    $tis      = [System.Collections.Generic.List[object]]::new()
+    $wls      = [System.Collections.Generic.List[object]]::new()
+    $autos    = [System.Collections.Generic.List[object]]::new()
+    $wbs      = [System.Collections.Generic.List[object]]::new()
+    $parsers  = [System.Collections.Generic.List[object]]::new()
+    $hubSols  = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($ch in @(Get-DroverDictValue $Manifest @('contentHub') @())) {
+        if ($ch -is [System.Collections.IDictionary]) {
+            $hubSols.Add([PSCustomObject]@{
+                ContentId                   = [string](Get-DroverDictValue $ch @('contentId') '')
+                DisplayName                 = [string](Get-DroverDictValue $ch @('displayName') '')
+                Version                     = [string](Get-DroverDictValue $ch @('version') $null)
+                DeployAnalyticRuleTemplates = [bool](Get-DroverDictValue $ch @('deployAnalyticRuleTemplates') $false)
+                EnableDeployedRules         = [bool](Get-DroverDictValue $ch @('enableDeployedRules') $false)
+                IncludeTemplates            = ConvertTo-DroverStringList (Get-DroverDictValue $ch @('includeTemplates'))
+                ExcludeTemplates            = ConvertTo-DroverStringList (Get-DroverDictValue $ch @('excludeTemplates'))
+            })
+        }
+    }
+
+    $seenRuleFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('analyticRules')))) {
+        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.yaml', '.yml', '.json'))) {
+            if ($seenRuleFiles.Add($f)) {
+                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) })) { $rules.Add($r) }
+            }
+        }
+    }
+
+    foreach ($src in @(Get-DroverDictValue $Manifest @('sigma') @())) {
+        if (-not ($src -is [System.Collections.IDictionary])) { continue }
+        $sp = [string](Get-DroverDictValue $src @('path') '')
+        $prof = [string](Get-DroverDictValue $src @('profile') $defSigmaProf)
+        $mf = [string](Get-DroverDictValue $src @('mappingFile') '')
+        $cmYaml = if ($mf) { [System.IO.File]::ReadAllText((Resolve-DroverPath $mf $BaseDir)) } else { $null }
+        $enRaw = Get-DroverDictValue $src @('enabled')
+        $en = if ($null -ne $enRaw) { [bool]$enRaw } else { $defEnabled }
+        $qf = [string](Get-DroverDictValue $src @('queryFrequency') $defFreq)
+        $qp = [string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)
+        $np = [string](Get-DroverDictValue $src @('namePrefix') $null)
+        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($sp) -Extensions @('.yaml', '.yml'))) {
+            foreach ($r in (Convert-DroverSigmaYaml -YamlText ([System.IO.File]::ReadAllText($f)) -Profile $prof -CustomMappingYaml $cmYaml -Enabled $en -QueryFrequency $qf -QueryPeriod $qp -NamePrefix $np -SourcePath $f)) {
+                $rules.Add($r)
+            }
+        }
+    }
+
+    foreach ($src in @(Get-DroverDictValue $Manifest @('yara') @())) {
+        if (-not ($src -is [System.Collections.IDictionary])) { continue }
+        $yp = [string](Get-DroverDictValue $src @('path') '')
+        $tm = [string](Get-DroverDictValue $src @('targetMode') $defYaraMode)
+        $ok = [string](Get-DroverDictValue $src @('outputKind') 'AnalyticRule')
+        $extTi = [bool](Get-DroverDictValue $src @('extractThreatIntel') $false)
+        $enRaw = Get-DroverDictValue $src @('enabled')
+        $en = if ($null -ne $enRaw) { [bool]$enRaw } else { $defEnabled }
+        $qf = [string](Get-DroverDictValue $src @('queryFrequency') $defFreq)
+        $qp = [string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)
+        $np = [string](Get-DroverDictValue $src @('namePrefix') $null)
+        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($yp) -Extensions @('.yar', '.yara'))) {
+            $res = Convert-DroverYaraSource -Source ([System.IO.File]::ReadAllText($f)) -TargetMode $tm -OutputKind $ok -ExtractThreatIntel $extTi -Enabled $en -QueryFrequency $qf -QueryPeriod $qp -NamePrefix $np -SourcePath $f
+            foreach ($r in $res.AnalyticRules) { $rules.Add($r) }
+            foreach ($h in $res.HuntingQueries) { $hunts.Add($h) }
+            if ($extTi) { foreach ($ind in $res.ExtractedIndicators) { $tis.Add($ind) } }
+        }
+    }
+
+    foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('huntingQueries')))) {
+        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.yaml', '.yml', '.json', '.kql'))) {
+            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) })) { $hunts.Add($h) }
+        }
+    }
+
+    foreach ($src in @(Get-DroverDictValue $Manifest @('threatIntel') @())) {
+        if (-not ($src -is [System.Collections.IDictionary])) { continue }
+        $tp = [string](Get-DroverDictValue $src @('path') '')
+        $fmt = [string](Get-DroverDictValue $src @('format') 'Auto')
+        $sName = [string](Get-DroverDictValue $src @('source') $defTiSrc)
+        $tlp = [string](Get-DroverDictValue $src @('tlpLevel') $defTiTlp)
+        $conf = [int](Get-DroverDictValue $src @('confidence') $defTiConf)
+        $days = [int](Get-DroverDictValue $src @('validDays') $defTiDays)
+        $lbls = ConvertTo-DroverStringList (Get-DroverDictValue $src @('labels'))
+        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($tp) -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc'))) {
+            foreach ($ind in (Parse-DroverThreatIntel -Content ([System.IO.File]::ReadAllText($f)) -Format $fmt -Source $sName -TlpLevel $tlp -Confidence $conf -ValidDays $days -Labels $lbls -SourcePath $f)) {
+                $tis.Add($ind)
+            }
+        }
+    }
+
+    foreach ($wl in @(Get-DroverDictValue $Manifest @('watchlists') @())) {
+        if (-not ($wl -is [System.Collections.IDictionary])) { continue }
+        $wp = Resolve-DroverPath ([string](Get-DroverDictValue $wl @('path') '')) $BaseDir
+        if (-not (Test-Path -LiteralPath $wp)) { $warnings.Add("Watchlist file not found: $wp"); continue }
+        $wls.Add((Load-DroverWatchlistFromFile -Config $wl -ResolvedPath $wp))
+    }
+
+    foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('automationRules')))) {
+        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.yaml', '.yml', '.json'))) {
+            $autos.Add((Load-DroverAutomationRuleFromFile -FilePath $f))
+        }
+    }
+
+    foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('workbooks')))) {
+        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.json'))) {
+            $wbs.Add((Load-DroverWorkbookFromFile -FilePath $f))
+        }
+    }
+
+    foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('parsers')))) {
+        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.yaml', '.yml', '.kql'))) {
+            $parsers.Add((Load-DroverParserFromFile -FilePath $f))
+        }
+    }
+
+    $overlayList = ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('overlays'))
+    $overlayFiles = @(foreach ($ovPath in $overlayList) { if (-not [string]::IsNullOrWhiteSpace($ovPath)) { Resolve-DroverPath $ovPath $BaseDir } })
+    $overlays = $null
+    $overlayResults = @()
+    if ($overlayFiles.Count -gt 0) {
+        $overlays = Load-DroverOverlayFiles -Paths $overlayFiles
+        $overlayResults = Invoke-DroverApplyOverlays -Rules $rules.ToArray() -OverlayMap $overlays
+        foreach ($ov in $overlayResults) { if ($ov.Problem) { $warnings.Add("Overlay '$($ov.OverlayKey)' ($($ov.DisplayName)): $($ov.Problem)") } }
+    }
+
+    $skipListEntries = ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('skipLists'))
+    foreach ($slRaw in $skipListEntries) {
+        if ([string]::IsNullOrWhiteSpace($slRaw)) { continue }
+        $sl = Resolve-DroverPath $slRaw $BaseDir
+        if (-not (Test-Path -LiteralPath $sl)) { $warnings.Add("Skip list not found: $sl"); continue }
+        $skipSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($line in [System.IO.File]::ReadAllLines($sl)) {
+            $t = ($line -replace '#.*$', '').Trim()
+            if ($t) { [void]$skipSet.Add($t) }
+        }
+        for ($i = $rules.Count - 1; $i -ge 0; $i--) {
+            $r = $rules[$i]
+            if ($skipSet.Contains((Resolve-DroverRuleId $r)) -or ($r.AlertRuleTemplateName -and $skipSet.Contains($r.AlertRuleTemplateName))) {
+                $warnings.Add("Skipped '$($r.DisplayName)' ($(Resolve-DroverRuleId $r)): listed in $([System.IO.Path]::GetFileName($sl)).")
+                $rules.RemoveAt($i)
+            }
+        }
+    }
+
+    [PSCustomObject]@{
+        PSTypeName            = 'Drover.Bundle'
+        Name                  = [string](Get-DroverDictValue $Manifest @('name') 'sentinel-content-bundle')
+        ContentHubSolutions   = $hubSols.ToArray()
+        AnalyticRules         = $rules.ToArray()
+        HuntingQueries        = $hunts.ToArray()
+        ThreatIntelIndicators = $tis.ToArray()
+        Watchlists            = $wls.ToArray()
+        AutomationRules       = $autos.ToArray()
+        Workbooks             = $wbs.ToArray()
+        Parsers               = $parsers.ToArray()
+        LoadWarnings          = $warnings.ToArray()
+        Overlays              = $overlays
+        OverlayResults        = $overlayResults
+    }
+}
+
+function Build-DroverDeploymentPlan {
+    param(
+        [PSCustomObject]$Bundle,
+        [object]$Client = $null,
+        [object]$State = $null,
+        [bool]$IncludeOrphans = $false,
+        [bool]$SkipExistingEnabled = $false
+    )
+
+    $validation = Invoke-DroverValidateBundle -Bundle $Bundle
+    $items = [System.Collections.Generic.List[object]]::new()
+
+    $exRules = @{}; $exHunts = @{}; $exParsers = @{}; $exAutos = @{}; $exWls = @{}; $exWbs = @{}; $exPkgs = @{}
+    if ($Client) {
+        foreach ($r in (Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')) { $exRules[(Resolve-DroverRuleId $r).ToLowerInvariant()] = $r }
+        foreach ($h in (Invoke-DroverClient -Client $Client -Action 'ListHuntingQueries')) { $exHunts[(Resolve-DroverSearchId $h 'hunt').ToLowerInvariant()] = $h }
+        foreach ($p in (Invoke-DroverClient -Client $Client -Action 'ListParsers')) { $exParsers[(Resolve-DroverSearchId $p 'parser').ToLowerInvariant()] = $p }
+        foreach ($a in (Invoke-DroverClient -Client $Client -Action 'ListAutomationRules')) { $exAutos[(Resolve-DroverRuleId $a).ToLowerInvariant()] = $a }
+        foreach ($w in (Invoke-DroverClient -Client $Client -Action 'ListWatchlists')) { $exWls[$w.Alias.ToLowerInvariant()] = $w }
+        foreach ($wb in (Invoke-DroverClient -Client $Client -Action 'ListWorkbooks')) { $exWbs[(Resolve-DroverWorkbookId $wb).ToLowerInvariant()] = $wb }
+        foreach ($pk in (Invoke-DroverClient -Client $Client -Action 'ListInstalledPackages')) { $exPkgs[$pk.ContentId.ToLowerInvariant()] = $pk }
+    }
+
+    function Add-PlanItem([string]$Type, [string]$Id, [string]$Name, [string]$Op, [string]$Reason, [string]$Src = $null) {
+        $items.Add([PSCustomObject]@{
+            PSTypeName   = 'Drover.PlanItem'
+            ResourceType = $Type; ResourceId = $Id; DisplayName = $Name; Operation = $Op; Reason = $Reason; SourcePath = $Src
+        })
+    }
+
+    foreach ($sol in @($Bundle.ContentHubSolutions)) {
+        $k = $sol.ContentId.ToLowerInvariant()
+        $disp = if ($sol.DisplayName) { $sol.DisplayName } else { $sol.ContentId }
+        if ($exPkgs.ContainsKey($k)) {
+            $inst = $exPkgs[$k]
+            if ($sol.Version -and $inst.Version -and $sol.Version -ine $inst.Version) { Add-PlanItem 'ContentHubSolution' $sol.ContentId $disp 'Update' "Version $($inst.Version) -> $($sol.Version)" }
+            else { Add-PlanItem 'ContentHubSolution' $sol.ContentId $disp 'Unchanged' 'Installed' }
+        }
+        else { Add-PlanItem 'ContentHubSolution' $sol.ContentId $disp 'Create' 'Install Content Hub solution' }
+    }
+
+    foreach ($p in @($Bundle.Parsers)) {
+        $id = Resolve-DroverSearchId $p 'parser'; $k = $id.ToLowerInvariant()
+        if ($exParsers.ContainsKey($k)) {
+            $op = if ((Normalize-DroverQueryText $exParsers[$k].Query) -ceq (Normalize-DroverQueryText $p.Query)) { 'Unchanged' } else { 'Update' }
+            Add-PlanItem 'KqlParser' $id $p.FunctionAlias $op $(if ($op -eq 'Unchanged') { 'In sync' } else { 'Query changed' }) $p.SourcePath
+        }
+        else { Add-PlanItem 'KqlParser' $id $p.FunctionAlias 'Create' 'New KQL parser' $p.SourcePath }
+    }
+
+    foreach ($wl in @($Bundle.Watchlists)) {
+        $k = $wl.Alias.ToLowerInvariant()
+        if ($exWls.ContainsKey($k)) {
+            $cur = $exWls[$k]
+            if ($cur.ItemsSearchKey -and $cur.ItemsSearchKey -ine $wl.ItemsSearchKey) {
+                Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Replace' "Immutable itemsSearchKey changed ($($cur.ItemsSearchKey) -> $($wl.ItemsSearchKey))" $wl.SourcePath
+            }
+            elseif ($wl.Items.Count -eq 0) { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Unchanged' 'In sync' $wl.SourcePath }
+            else { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Update' "Delta sync $($wl.Items.Count) item(s)" $wl.SourcePath }
+        }
+        else { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Create' "New watchlist ($($wl.Items.Count) items)" $wl.SourcePath }
+    }
+
+    foreach ($r in @($Bundle.AnalyticRules)) {
+        $id = Resolve-DroverRuleId $r; $k = $id.ToLowerInvariant()
+        $ovTag = if ($r.Metadata -and $r.Metadata['droverOverlay']) { " [overlay: $($r.Metadata['droverOverlay'])]" } else { '' }
+        if ($exRules.ContainsKey($k)) {
+            $cur = $exRules[$k]
+            if ($SkipExistingEnabled -and $cur.Enabled) { Add-PlanItem 'AnalyticRule' $id $r.DisplayName 'Skip' 'Already enabled in workspace' $r.SourcePath; continue }
+            $diff = Compare-DroverAnalyticRule -Current $cur -Desired $r
+            Add-PlanItem 'AnalyticRule' $id $r.DisplayName $diff.Operation "$($diff.Reason)$ovTag" $r.SourcePath
+        }
+        else { Add-PlanItem 'AnalyticRule' $id $r.DisplayName 'Create' "New $($r.Kind) analytic rule$ovTag" $r.SourcePath }
+    }
+
+    foreach ($h in @($Bundle.HuntingQueries)) {
+        $id = Resolve-DroverSearchId $h 'hunt'; $k = $id.ToLowerInvariant()
+        if ($exHunts.ContainsKey($k)) {
+            $op = if ((Normalize-DroverQueryText $exHunts[$k].Query) -ceq (Normalize-DroverQueryText $h.Query)) { 'Unchanged' } else { 'Update' }
+            Add-PlanItem 'HuntingQuery' $id $h.DisplayName $op $(if ($op -eq 'Unchanged') { 'In sync' } else { 'Query changed' }) $h.SourcePath
+        }
+        else { Add-PlanItem 'HuntingQuery' $id $h.DisplayName 'Create' 'New hunting query' $h.SourcePath }
+    }
+
+    foreach ($a in @($Bundle.AutomationRules)) {
+        $id = Resolve-DroverRuleId $a; $k = $id.ToLowerInvariant()
+        if ($exAutos.ContainsKey($k)) { Add-PlanItem 'AutomationRule' $id $a.DisplayName 'Update' 'Sync automation rule' $a.SourcePath }
+        else { Add-PlanItem 'AutomationRule' $id $a.DisplayName 'Create' 'New automation rule' $a.SourcePath }
+    }
+
+    foreach ($wb in @($Bundle.Workbooks)) {
+        $id = Resolve-DroverWorkbookId $wb; $k = $id.ToLowerInvariant()
+        if ($exWbs.ContainsKey($k)) { Add-PlanItem 'Workbook' $id $wb.DisplayName 'Update' 'Sync workbook' $wb.SourcePath }
+        else { Add-PlanItem 'Workbook' $id $wb.DisplayName 'Create' 'New workbook' $wb.SourcePath }
+    }
+
+    if ($Bundle.ThreatIntelIndicators.Count -gt 0) {
+        Add-PlanItem 'ThreatIntel' 'stix-upload' "$($Bundle.ThreatIntelIndicators.Count) indicator(s)" 'Upload' "Upload $($Bundle.ThreatIntelIndicators.Count) STIX 2.1 indicator(s)"
+    }
+
+    if ($IncludeOrphans -and $State -and $State.Resources) {
+        $desiredKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($it in $items) { [void]$desiredKeys.Add("$($it.ResourceType):$($it.ResourceId)") }
+        foreach ($prev in $State.Resources) {
+            $pk = "$($prev.ResourceType):$($prev.ResourceId)"
+            if (-not $desiredKeys.Contains($pk)) {
+                Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Delete' 'Removed from manifest (--prune)' $prev.SourcePath
+            }
+        }
+    }
+
+    $plan = [PSCustomObject]@{
+        PSTypeName    = 'Drover.DeploymentPlan'
+        GeneratedAt   = [DateTimeOffset]::UtcNow
+        WorkspaceName = if ($Client) { $Client.Target.WorkspaceName } else { $null }
+        OfflineMode   = ($null -eq $Client)
+        Items         = $items.ToArray()
+        Validation    = $validation
+    }
+    $plan | Add-Member -MemberType ScriptProperty -Name CreateCount      -Value { (@($this.Items | Where-Object Operation -eq 'Create')).Count }
+    $plan | Add-Member -MemberType ScriptProperty -Name UpdateCount      -Value { (@($this.Items | Where-Object Operation -eq 'Update')).Count }
+    $plan | Add-Member -MemberType ScriptProperty -Name ReplaceCount     -Value { (@($this.Items | Where-Object Operation -eq 'Replace')).Count }
+    $plan | Add-Member -MemberType ScriptProperty -Name DeleteCount      -Value { (@($this.Items | Where-Object Operation -eq 'Delete')).Count }
+    $plan | Add-Member -MemberType ScriptProperty -Name UploadCount      -Value { (@($this.Items | Where-Object Operation -eq 'Upload')).Count }
+    $plan | Add-Member -MemberType ScriptProperty -Name UnchangedCount   -Value { (@($this.Items | Where-Object Operation -eq 'Unchanged')).Count }
+    $plan | Add-Member -MemberType ScriptProperty -Name TotalChangeCount -Value { (@($this.Items | Where-Object { $_.Operation -in 'Create', 'Update', 'Replace', 'Delete', 'Upload' })).Count }
+    return $plan
+}
+
+function New-DroverDeploymentSummary {
+    param([bool]$DryRun, [object[]]$Results)
+    $s = [PSCustomObject]@{
+        PSTypeName  = 'Drover.DeploymentSummary'
+        DryRun      = $DryRun
+        StartedAt   = [DateTimeOffset]::UtcNow
+        CompletedAt = [DateTimeOffset]::UtcNow
+        Results     = @($Results)
+    }
+    $s | Add-Member -MemberType ScriptProperty -Name SucceededCount -Value { (@($this.Results | Where-Object Succeeded)).Count }
+    $s | Add-Member -MemberType ScriptProperty -Name FailedCount    -Value { (@($this.Results | Where-Object { -not $_.Succeeded })).Count }
+    $s | Add-Member -MemberType ScriptProperty -Name AllSucceeded   -Value { (@($this.Results | Where-Object { -not $_.Succeeded })).Count -eq 0 }
+    return $s
+}
+
+function Invoke-DroverDeployBundle {
+    param(
+        [PSCustomObject]$Bundle,
+        [object]$Client,
+        [bool]$DryRun = $false,
+        [bool]$Prune = $false,
+        [string]$StatePath = $null,
+        [Nullable[int]]$MaxChanges = $null,
+        [bool]$SkipExistingEnabled = $false,
+        [object]$ReviewedPlan = $null
+    )
+
+    $state = if ($StatePath) { Load-DroverState $StatePath } else { $null }
+    $plan = if ($ReviewedPlan) { $ReviewedPlan } else { Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client -State $state -IncludeOrphans $Prune -SkipExistingEnabled $SkipExistingEnabled }
+
+    if ($null -ne $MaxChanges -and $plan.TotalChangeCount -gt $MaxChanges.Value) {
+        throw "Plan has $($plan.TotalChangeCount) change(s), exceeding -MaxChanges $($MaxChanges.Value)."
+    }
+
+    $opMap = @{}
+    foreach ($it in $plan.Items) { $opMap["$($it.ResourceType):$($it.ResourceId)".ToLowerInvariant()] = $it.Operation }
+    $results = [System.Collections.Generic.List[object]]::new()
+
+    function Exec-Step([string]$Type, [string]$Id, [string]$Name, [scriptblock]$Work) {
+        $op = $opMap["${Type}:${Id}".ToLowerInvariant()]
+        if ($op -eq 'Unchanged' -or $op -eq 'Skip') {
+            $results.Add((New-DroverItemDeploymentResult $Type $Id $Name $true 'Skipped' $(if ($op -eq 'Skip') { 'Already enabled in workspace' } else { 'In sync' })))
+            return
+        }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            if (-not $DryRun) { & $Work $op }
+            $act = if ($DryRun) { "Would$op" } elseif ($op -eq 'Replace') { 'Replaced' } else { 'Upserted' }
+            $results.Add((New-DroverItemDeploymentResult $Type $Id $Name $true $act $null $sw.Elapsed))
+        }
+        catch {
+            $results.Add((New-DroverItemDeploymentResult $Type $Id $Name $false 'Failed' $_.Exception.Message $sw.Elapsed))
+        }
+    }
+
+    foreach ($sol in @($Bundle.ContentHubSolutions)) {
+        Exec-Step 'ContentHubSolution' $sol.ContentId ($sol.DisplayName ?? $sol.ContentId) {
+            param($op) Invoke-DroverClient -Client $Client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $sol.ContentId; Version = $sol.Version }
+        }
+    }
+    foreach ($p in @($Bundle.Parsers)) {
+        Exec-Step 'KqlParser' (Resolve-DroverSearchId $p 'parser') $p.FunctionAlias {
+            param($op) Invoke-DroverClient -Client $Client -Action 'UpsertParser' -Payload @{ Parser = $p }
+        }
+    }
+    foreach ($wl in @($Bundle.Watchlists)) {
+        Exec-Step 'Watchlist' $wl.Alias $wl.DisplayName {
+            param($op)
+            if ($op -eq 'Replace') { Invoke-DroverClient -Client $Client -Action 'DeleteWatchlist' -Payload @{ Alias = $wl.Alias } }
+            Invoke-DroverClient -Client $Client -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
+        }
+    }
+    foreach ($r in @($Bundle.AnalyticRules)) {
+        $id = Resolve-DroverRuleId $r
+        Exec-Step 'AnalyticRule' $id $r.DisplayName {
+            param($op)
+            if ($op -eq 'Replace') { Invoke-DroverClient -Client $Client -Action 'DeleteAnalyticRule' -Payload @{ RuleId = $id } }
+            Invoke-DroverClient -Client $Client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $r }
+        }
+    }
+    foreach ($h in @($Bundle.HuntingQueries)) {
+        Exec-Step 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName {
+            param($op) Invoke-DroverClient -Client $Client -Action 'UpsertHuntingQuery' -Payload @{ Hunt = $h }
+        }
+    }
+    foreach ($a in @($Bundle.AutomationRules)) {
+        Exec-Step 'AutomationRule' (Resolve-DroverRuleId $a) $a.DisplayName {
+            param($op) Invoke-DroverClient -Client $Client -Action 'UpsertAutomationRule' -Payload @{ Rule = $a }
+        }
+    }
+    foreach ($wb in @($Bundle.Workbooks)) {
+        Exec-Step 'Workbook' (Resolve-DroverWorkbookId $wb) $wb.DisplayName {
+            param($op) Invoke-DroverClient -Client $Client -Action 'UpsertWorkbook' -Payload @{ Workbook = $wb }
+        }
+    }
+    if ($Bundle.ThreatIntelIndicators.Count -gt 0) {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            if (-not $DryRun) { [void](Invoke-DroverClient -Client $Client -Action 'UploadThreatIntel' -Payload @{ Indicators = $Bundle.ThreatIntelIndicators }) }
+            $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($Bundle.ThreatIntelIndicators.Count) indicator(s)" $true $(if ($DryRun) { 'WouldUpload' } else { 'Uploaded' }) $null $sw.Elapsed))
+        }
+        catch {
+            $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($Bundle.ThreatIntelIndicators.Count) indicator(s)" $false 'Failed' $_.Exception.Message $sw.Elapsed))
+        }
+    }
+    if ($Prune) {
+        foreach ($del in ($plan.Items | Where-Object Operation -eq 'Delete')) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                if (-not $DryRun) {
+                    switch ($del.ResourceType) {
+                        'AnalyticRule'   { Invoke-DroverClient -Client $Client -Action 'DeleteAnalyticRule' -Payload @{ RuleId = $del.ResourceId } }
+                        'HuntingQuery'   { Invoke-DroverClient -Client $Client -Action 'DeleteSavedSearch' -Payload @{ SearchId = $del.ResourceId } }
+                        'KqlParser'      { Invoke-DroverClient -Client $Client -Action 'DeleteSavedSearch' -Payload @{ SearchId = $del.ResourceId } }
+                        'Watchlist'      { Invoke-DroverClient -Client $Client -Action 'DeleteWatchlist' -Payload @{ Alias = $del.ResourceId } }
+                        'AutomationRule' { Invoke-DroverClient -Client $Client -Action 'DeleteAutomationRule' -Payload @{ RuleId = $del.ResourceId } }
+                        'Workbook'       { Invoke-DroverClient -Client $Client -Action 'DeleteWorkbook' -Payload @{ WorkbookId = $del.ResourceId } }
+                    }
+                }
+                $results.Add((New-DroverItemDeploymentResult $del.ResourceType $del.ResourceId $del.DisplayName $true $(if ($DryRun) { 'WouldDelete' } else { 'Deleted' }) $del.Reason $sw.Elapsed))
+            }
+            catch {
+                $results.Add((New-DroverItemDeploymentResult $del.ResourceType $del.ResourceId $del.DisplayName $false 'DeleteFailed' $_.Exception.Message $sw.Elapsed))
+            }
+        }
+    }
+
+    if (-not $DryRun -and $StatePath) {
+        $failedUpserts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $failedDeletes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($r in $results) {
+            if (-not $r.Succeeded -and $r.Action -eq 'Failed') { [void]$failedUpserts.Add("$($r.ResourceType):$($r.ResourceId)") }
+            if (-not $r.Succeeded -and $r.Action -eq 'DeleteFailed') { [void]$failedDeletes.Add("$($r.ResourceType):$($r.ResourceId)") }
+        }
+        $prevMap = @{}
+        if ($state -and $state.Resources) { foreach ($pr in $state.Resources) { $prevMap["$($pr.ResourceType):$($pr.ResourceId)".ToLowerInvariant()] = $pr } }
+        $tracked = [System.Collections.Generic.List[object]]::new()
+        foreach ($it in $plan.Items) {
+            if ($it.Operation -eq 'Delete' -or $it.ResourceType -in 'ThreatIntel', 'ContentHubSolution') { continue }
+            $k = "$($it.ResourceType):$($it.ResourceId)"
+            if ($failedUpserts.Contains($k) -and -not $prevMap.ContainsKey($k.ToLowerInvariant())) { continue }
+            $tracked.Add(@{ ResourceType = $it.ResourceType; ResourceId = $it.ResourceId; DisplayName = $it.DisplayName; SourcePath = $it.SourcePath })
+        }
+        foreach ($fk in $failedDeletes) {
+            if ($prevMap.ContainsKey($fk.ToLowerInvariant())) { $tracked.Add($prevMap[$fk.ToLowerInvariant()]) }
+        }
+        Save-DroverState -StatePath $StatePath -State @{ WorkspaceKey = Build-DroverWorkspaceKey $Client.Target; UpdatedAt = [DateTimeOffset]::UtcNow.ToString('o'); Resources = $tracked.ToArray() }
+    }
+
+    return New-DroverDeploymentSummary -DryRun $DryRun -Results $results.ToArray()
+}
+
+function Invoke-DroverExportBundle {
+    param([object]$Client, [string]$OutputDirectory, [bool]$EnabledOnly = $false, [bool]$AnalyticRulesOnly = $false)
+    $root = [System.IO.Path]::GetFullPath($OutputDirectory)
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+
+    $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
+    if ($EnabledOnly) { $rules = @($rules | Where-Object Enabled) }
+    $rulesDir = Join-Path $root 'analytic-rules'
+    New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null
+    foreach ($r in $rules) {
+        $safe = ($r.DisplayName -replace '[^A-Za-z0-9_-]', '-').Trim('-')
+        $rid = Resolve-DroverRuleId $r
+        $fn = "$($safe)-$($rid.Substring(0, [Math]::Min(8, $rid.Length))).yaml"
+        Write-DroverFileEnsuringDir -Path (Join-Path $rulesDir $fn) -Content (ConvertTo-DroverYaml $r) | Out-Null
+    }
+
+    $manifest = [ordered]@{
+        apiVersion    = 'drover/v1'
+        name          = "$($Client.Target.WorkspaceName)-export"
+        analyticRules = @('./analytic-rules')
+    }
+
+    if (-not $AnalyticRulesOnly) {
+        $hunts = @(Invoke-DroverClient -Client $Client -Action 'ListHuntingQueries')
+        if ($hunts.Count -gt 0) {
+            $hDir = Join-Path $root 'hunting-queries'
+            New-Item -ItemType Directory -Path $hDir -Force | Out-Null
+            foreach ($h in $hunts) {
+                $safe = ($h.DisplayName -replace '[^A-Za-z0-9_-]', '-').Trim('-')
+                Write-DroverFileEnsuringDir -Path (Join-Path $hDir "$safe.yaml") -Content (ConvertTo-DroverYaml $h) | Out-Null
+            }
+            $manifest['huntingQueries'] = @('./hunting-queries')
+        }
+        $parsers = @(Invoke-DroverClient -Client $Client -Action 'ListParsers')
+        if ($parsers.Count -gt 0) {
+            $pDir = Join-Path $root 'parsers'
+            New-Item -ItemType Directory -Path $pDir -Force | Out-Null
+            foreach ($p in $parsers) { Write-DroverFileEnsuringDir -Path (Join-Path $pDir "$($p.FunctionAlias).yaml") -Content (ConvertTo-DroverYaml $p) | Out-Null }
+            $manifest['parsers'] = @('./parsers')
+        }
+    }
+
+    $manifestPath = Join-Path $root 'drover.yaml'
+    Write-DroverFileEnsuringDir -Path $manifestPath -Content (ConvertTo-DroverYaml $manifest) | Out-Null
+    return $manifestPath
+}

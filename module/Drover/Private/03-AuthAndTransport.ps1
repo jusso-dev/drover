@@ -1,0 +1,1102 @@
+# Native PowerShell authentication, HTTP/ARM transport, rate limiting, and in-memory mock client
+
+$script:DroverSession = @{
+    Client   = $null
+    Target   = $null
+    AuthMode = 'Disconnected'
+}
+
+$script:DroverRawResourceKinds = @(
+    'contentPackages', 'savedSearches', 'watchlists', 'alertRules',
+    'automationRules', 'workbooks', 'settings', 'metadata', 'dataConnectors'
+)
+
+function New-DroverWorkspaceTarget {
+    param(
+        [string]$SubscriptionId,
+        [string]$ResourceGroupName,
+        [string]$WorkspaceName,
+        [string]$Location = $null,
+        [string]$Cloud = 'AzurePublic'
+    )
+    $endpoint = switch ($Cloud.Trim().ToLowerInvariant()) {
+        'azureusgovernment' { 'https://management.usgovcloudapi.net' }
+        'usgov'             { 'https://management.usgovcloudapi.net' }
+        'azurechina'        { 'https://management.chinacloudapi.cn' }
+        'china'             { 'https://management.chinacloudapi.cn' }
+        default             { 'https://management.azure.com' }
+    }
+    $wsPath = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/Microsoft.OperationalInsights/workspaces/$WorkspaceName"
+    [PSCustomObject]@{
+        PSTypeName                      = 'Drover.WorkspaceTarget'
+        SubscriptionId                  = $SubscriptionId
+        ResourceGroupName               = $ResourceGroupName
+        WorkspaceName                   = $WorkspaceName
+        WorkspaceId                     = $null
+        Location                        = $Location
+        Cloud                           = $Cloud
+        ManagementEndpoint              = $endpoint
+        SecurityInsightsApiVersion      = '2024-09-01'
+        SecurityInsightsPreviewApiVersion = '2024-10-01-preview'
+        OperationalInsightsApiVersion   = '2023-09-01'
+        ThreatIntelApiVersion           = '2024-03-01'
+        WorkbooksApiVersion             = '2023-06-01'
+        WorkspaceResourcePath           = $wsPath
+        SecurityInsightsBasePath        = "$wsPath/providers/Microsoft.SecurityInsights"
+    }
+}
+
+function Resolve-DroverAuthorityHost {
+    param([string]$CloudOrEndpoint)
+    if ([string]::IsNullOrWhiteSpace($CloudOrEndpoint)) { return 'https://login.microsoftonline.com' }
+    $v = $CloudOrEndpoint.Trim().ToLowerInvariant()
+    if ($v.Contains('usgov') -or $v -eq 'azureusgovernment') { return 'https://login.microsoftonline.us' }
+    if ($v.Contains('chinacloud') -or $v -eq 'azurechina') { return 'https://login.chinacloudapi.cn' }
+    return 'https://login.microsoftonline.com'
+}
+
+function Test-DroverAllowedEndpoint {
+    param([string]$Url, [string]$ManagementEndpoint)
+    $u = [Uri]::new($Url)
+    $m = [Uri]::new($ManagementEndpoint)
+    if ($u.Scheme -ine 'https' -or $u.Host -ine $m.Host -or $u.Port -ne $m.Port) {
+        throw "Blocked request to disallowed endpoint '$Url' (expected $($m.Scheme)://$($m.Host):$($m.Port))."
+    }
+}
+
+function New-DroverTokenCache {
+    param(
+        [string]$StaticToken = $null,
+        [string]$SubscriptionId = $null,
+        [string]$TenantId = $null,
+        [string]$AuthorityHost = 'https://login.microsoftonline.com'
+    )
+    @{
+        StaticToken   = $StaticToken
+        SubscriptionId = $SubscriptionId
+        TenantId      = $TenantId
+        AuthorityHost = $AuthorityHost.TrimEnd('/')
+        Cache         = @{}
+    }
+}
+
+function Get-DroverAccessToken {
+    param(
+        [hashtable]$TokenCache,
+        [string]$Scope = 'https://management.azure.com/.default',
+        [switch]$ForceRefresh
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($TokenCache.StaticToken)) {
+        return $TokenCache.StaticToken
+    }
+
+    if (-not $ForceRefresh -and $TokenCache.Cache.ContainsKey($Scope)) {
+        $entry = $TokenCache.Cache[$Scope]
+        if ($entry.ExpiresOn -gt [DateTimeOffset]::UtcNow.AddMinutes(5)) {
+            return $entry.Token
+        }
+    }
+
+    # 1. Explicit env token
+    if (-not [string]::IsNullOrWhiteSpace($env:AZURE_ACCESS_TOKEN) -and $Scope -like '*management*') {
+        return $env:AZURE_ACCESS_TOKEN
+    }
+
+    # 2. Azure DevOps OIDC Workload Identity Federation
+    $oidcUri = $env:SYSTEM_OIDCREQUESTURI
+    $sysTok  = $env:SYSTEM_ACCESSTOKEN
+    $svcConn = if ($env:AZURESUBSCRIPTION_SERVICE_CONNECTION_ID) { $env:AZURESUBSCRIPTION_SERVICE_CONNECTION_ID } else { $env:AZURE_SERVICE_CONNECTION_ID }
+    $tid     = if ($env:AZURESUBSCRIPTION_TENANT_ID) { $env:AZURESUBSCRIPTION_TENANT_ID } else { $env:AZURE_TENANT_ID }
+    $cid     = if ($env:AZURESUBSCRIPTION_CLIENT_ID) { $env:AZURESUBSCRIPTION_CLIENT_ID } else { $env:AZURE_CLIENT_ID }
+
+    if ($oidcUri -and $sysTok -and $svcConn -and $tid -and $cid) {
+        $sep = if ($oidcUri.Contains('?')) { '&' } else { '?' }
+        $reqUrl = "${oidcUri}${sep}api-version=7.1&serviceConnectionId=$([Uri]::EscapeDataString($svcConn))"
+        $oidcResp = Invoke-RestMethod -Method Post -Uri $reqUrl -Headers @{ Authorization = "Bearer $sysTok" } -ContentType 'application/json' -Body '{}'
+        $assertion = $oidcResp.oidcToken
+        $tokenUrl = "$($TokenCache.AuthorityHost)/$([Uri]::EscapeDataString($tid))/oauth2/v2.0/token"
+        $body = @{
+            client_id             = $cid
+            grant_type            = 'client_credentials'
+            scope                 = $Scope
+            client_assertion_type = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+            client_assertion      = $assertion
+        }
+        $tokResp = Invoke-RestMethod -Method Post -Uri $tokenUrl -ContentType 'application/x-www-form-urlencoded' -Body $body
+        $exp = [DateTimeOffset]::UtcNow.AddSeconds([int]($tokResp.expires_in ?? 3600))
+        $TokenCache.Cache[$Scope] = @{ Token = $tokResp.access_token; ExpiresOn = $exp }
+        return $tokResp.access_token
+    }
+
+    $resource = if ($Scope.EndsWith('/.default', [StringComparison]::OrdinalIgnoreCase)) { $Scope.Substring(0, $Scope.Length - 9) } else { $Scope }
+
+    # 3. Az.Accounts active session
+    if (Get-Command Get-AzAccessToken -ErrorAction SilentlyContinue) {
+        try {
+            $azTok = Get-AzAccessToken -ResourceUrl $resource -ErrorAction Stop
+            $plain = if ($azTok.Token -is [System.Security.SecureString]) {
+                [System.Net.NetworkCredential]::new('', $azTok.Token).Password
+            } else { [string]$azTok.Token }
+            if (-not [string]::IsNullOrWhiteSpace($plain)) {
+                $TokenCache.Cache[$Scope] = @{ Token = $plain; ExpiresOn = $azTok.ExpiresOn }
+                return $plain
+            }
+        } catch { }
+    }
+
+    # 4. Azure CLI fallback
+    $azCmd = Get-Command az -ErrorAction SilentlyContinue
+    if ($azCmd) {
+        $azArgs = @('account', 'get-access-token', '--resource', $resource, '--output', 'json')
+        if (-not [string]::IsNullOrWhiteSpace($TokenCache.TenantId)) { $azArgs += @('--tenant', $TokenCache.TenantId) }
+        elseif (-not [string]::IsNullOrWhiteSpace($TokenCache.SubscriptionId)) { $azArgs += @('--subscription', $TokenCache.SubscriptionId) }
+        $raw = & $azCmd.Source @azArgs 2>$null
+        if ($LASTEXITCODE -eq 0 -and $raw) {
+            $parsed = ($raw -join "`n") | ConvertFrom-Json
+            if ($parsed.accessToken) {
+                $exp = if ($parsed.expires_on) { [DateTimeOffset]::FromUnixTimeSeconds([long]$parsed.expires_on) } else { [DateTimeOffset]::UtcNow.AddMinutes(30) }
+                $TokenCache.Cache[$Scope] = @{ Token = $parsed.accessToken; ExpiresOn = $exp }
+                return $parsed.accessToken
+            }
+        }
+    }
+
+    throw "Failed to acquire Azure access token for scope '$Scope'. Run Connect-AzAccount, 'az login', or pass -AccessToken."
+}
+
+function Invoke-DroverRateLimit {
+    param([hashtable]$Limiter)
+    if ($Limiter.MaxRequests -le 0) { return }
+    $windowTicks = [long]($Limiter.WindowSeconds * [System.Diagnostics.Stopwatch]::Frequency)
+    while ($true) {
+        $now = [System.Diagnostics.Stopwatch]::GetTimestamp()
+        while ($Limiter.Timestamps.Count -gt 0 -and ($now - $Limiter.Timestamps.Peek()) -ge $windowTicks) {
+            [void]$Limiter.Timestamps.Dequeue()
+        }
+        if ($Limiter.Timestamps.Count -lt $Limiter.MaxRequests) {
+            $Limiter.Timestamps.Enqueue($now)
+            return
+        }
+        $waitSec = [Math]::Max(0.02, [double]($windowTicks - ($now - $Limiter.Timestamps.Peek())) / [System.Diagnostics.Stopwatch]::Frequency)
+        Start-Sleep -Milliseconds ([int]($waitSec * 1000))
+    }
+}
+
+function Invoke-DroverHttp {
+    param(
+        [hashtable]$Client,
+        [string]$Method,
+        [string]$Url,
+        [object]$Body = $null,
+        [string]$Scope = $null,
+        [switch]$IsWrite,
+        [switch]$IsThreatIntel,
+        [switch]$AllowNotFound
+    )
+
+    if (-not $Scope) { $Scope = "$($Client.Target.ManagementEndpoint.TrimEnd('/'))/.default" }
+    if ($Scope -like '*management*') { Test-DroverAllowedEndpoint -Url $Url -ManagementEndpoint $Client.Target.ManagementEndpoint }
+    if ($IsThreatIntel) { Invoke-DroverRateLimit $Client.TiLimiter }
+    elseif ($IsWrite) { Invoke-DroverRateLimit $Client.ArmLimiter }
+
+    $jsonBody = if ($null -ne $Body) {
+        if ($Body -is [string]) { $Body } else { $Body | ConvertTo-Json -Depth 30 -Compress }
+    } else { $null }
+
+    $maxRetries = 4
+    $attempt = 0
+    $refreshed401 = $false
+
+    while ($true) {
+        $token = Get-DroverAccessToken -TokenCache $Client.TokenCache -Scope $Scope -ForceRefresh:$refreshed401
+        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($Method.ToUpperInvariant()), $Url)
+        $req.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $token)
+        $req.Headers.Accept.Add([System.Net.Http.Headers.MediaTypeWithQualityHeaderValue]::new('application/json'))
+        $req.Headers.UserAgent.Add([System.Net.Http.Headers.ProductInfoHeaderValue]::new('Drover-PowerShell', $script:DroverVersion))
+        if ($null -ne $jsonBody) {
+            $req.Content = [System.Net.Http.StringContent]::new($jsonBody, [System.Text.Encoding]::UTF8, 'application/json')
+        }
+
+        try {
+            $resp = $Client.HttpClient.SendAsync($req).GetAwaiter().GetResult()
+            $code = [int]$resp.StatusCode
+            $respText = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+
+            if ($code -eq 401 -and -not $refreshed401) {
+                $refreshed401 = $true
+                $resp.Dispose(); $req.Dispose()
+                continue
+            }
+
+            if ($AllowNotFound -and $code -eq 404) {
+                $resp.Dispose(); $req.Dispose()
+                return $null
+            }
+
+            if (($code -eq 429 -or $code -eq 408 -or $code -ge 500) -and $attempt -lt $maxRetries) {
+                $delayMs = [int]([Math]::Min(30000, 500 * [Math]::Pow(2, $attempt) + (Get-Random -Minimum 0 -Maximum 250)))
+                if ($resp.Headers.RetryAfter) {
+                    if ($resp.Headers.RetryAfter.Delta) {
+                        $delayMs = [int][Math]::Min(30000, [Math]::Max(0, $resp.Headers.RetryAfter.Delta.Value.TotalMilliseconds))
+                    }
+                    elseif ($resp.Headers.RetryAfter.Date) {
+                        $delayMs = [int][Math]::Min(30000, [Math]::Max(0, ($resp.Headers.RetryAfter.Date.Value - [DateTimeOffset]::UtcNow).TotalMilliseconds))
+                    }
+                }
+                $resp.Dispose(); $req.Dispose()
+                Start-Sleep -Milliseconds $delayMs
+                $attempt++
+                continue
+            }
+
+            if ($code -lt 200 -or $code -ge 300) {
+                $resp.Dispose(); $req.Dispose()
+                $ex = [System.InvalidOperationException]::new("Sentinel API $Method $Url failed ($code): $respText")
+                $ex.Data['StatusCode'] = $code
+                $ex.Data['ResponseBody'] = $respText
+                throw $ex
+            }
+
+            # LRO handling for 202 / Azure-AsyncOperation
+            $asyncOp = if ($resp.Headers.Contains('Azure-AsyncOperation')) { ($resp.Headers.GetValues('Azure-AsyncOperation') | Select-Object -First 1) } else { $null }
+            $locHdr  = if ($code -eq 202 -and $resp.Headers.Location) { $resp.Headers.Location.AbsoluteUri } else { $null }
+            $resp.Dispose(); $req.Dispose()
+
+            if ($asyncOp -or $locHdr) {
+                $pollUrl = if ($asyncOp) { $asyncOp } else { $locHdr }
+                $deadline = [DateTimeOffset]::UtcNow.AddMinutes(15)
+                while ([DateTimeOffset]::UtcNow -lt $deadline) {
+                    Start-Sleep -Seconds 2
+                    $pollRes = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $pollUrl -Scope $Scope
+                    $st = [string](Get-DroverDictValue $pollRes @('status', 'provisioningState') '')
+                    if ($st -ieq 'Succeeded') { return $pollRes }
+                    if ($st -ieq 'Failed' -or $st -ieq 'Canceled') { throw "LRO operation $pollUrl ended with status '$st'." }
+                }
+                throw "Timed out waiting for LRO '$pollUrl'."
+            }
+
+            if ([string]::IsNullOrWhiteSpace($respText)) { return $null }
+            return ($respText | ConvertFrom-Json -AsHashtable -Depth 40)
+        }
+        catch [System.Net.Http.HttpRequestException] {
+            $req.Dispose()
+            if ($attempt -lt $maxRetries) {
+                Start-Sleep -Milliseconds ([int]([Math]::Min(30000, 500 * [Math]::Pow(2, $attempt))))
+                $attempt++
+                continue
+            }
+            throw
+        }
+    }
+}
+
+function Invoke-DroverArmPagedList {
+    param([hashtable]$Client, [string]$Url)
+    $all = [System.Collections.Generic.List[object]]::new()
+    $next = $Url
+    while ($next) {
+        $page = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $next
+        if ($page -and $page.ContainsKey('value') -and $page['value']) {
+            foreach ($item in $page['value']) { $all.Add($item) }
+        }
+        $next = if ($page -and $page.ContainsKey('nextLink')) { [string]$page['nextLink'] } else { $null }
+    }
+    return ,$all.ToArray()
+}
+
+function Build-DroverAnalyticRulePayload {
+    param([object]$Rule)
+    $kind = if ([string]::IsNullOrWhiteSpace($Rule.Kind)) { 'Scheduled' } else { $Rule.Kind }
+    $props = [ordered]@{
+        displayName = $Rule.DisplayName
+        description = $Rule.Description ?? ''
+        enabled     = [bool]$Rule.Enabled
+    }
+
+    if ($kind -ieq 'MicrosoftSecurityIncidentCreation') {
+        $props['productFilter'] = $Rule.ProductFilter
+        if ($Rule.SeveritiesFilter -and $Rule.SeveritiesFilter.Count -gt 0) { $props['severitiesFilter'] = @($Rule.SeveritiesFilter | ForEach-Object { Normalize-DroverSeverity $_ }) }
+        if ($Rule.DisplayNamesFilter -and $Rule.DisplayNamesFilter.Count -gt 0) { $props['displayNamesFilter'] = @($Rule.DisplayNamesFilter) }
+        if ($Rule.DisplayNamesExcludeFilter -and $Rule.DisplayNamesExcludeFilter.Count -gt 0) { $props['displayNamesExcludeFilter'] = @($Rule.DisplayNamesExcludeFilter) }
+    }
+    else {
+        $props['severity']            = Normalize-DroverSeverity $Rule.Severity
+        $props['suppressionDuration'] = ConvertTo-DroverIsoDuration $Rule.SuppressionDuration 'PT5H'
+        $props['suppressionEnabled']  = [bool]$Rule.SuppressionEnabled
+        if ($Rule.IncidentConfiguration) {
+            $ic = $Rule.IncidentConfiguration
+            $gc = Get-DroverDictValue $ic @('GroupingConfiguration')
+            $props['incidentConfiguration'] = [ordered]@{
+                createIncident        = [bool](Get-DroverDictValue $ic @('CreateIncident') $true)
+                groupingConfiguration = [ordered]@{
+                    enabled              = [bool](Get-DroverDictValue $gc @('Enabled') $false)
+                    reopenClosedIncident = [bool](Get-DroverDictValue $gc @('ReopenClosedIncident') $false)
+                    lookbackDuration     = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $gc @('LookbackDuration') 'PT5H')) 'PT5H'
+                    matchingMethod       = [string](Get-DroverDictValue $gc @('MatchingMethod') 'AllEntities')
+                    groupByEntities      = @(ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByEntities')))
+                    groupByAlertDetails  = @(ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByAlertDetails')))
+                    groupByCustomDetails = @(ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByCustomDetails')))
+                }
+            }
+        }
+    }
+
+    if ($kind -ieq 'Scheduled') {
+        $props['query']                 = $Rule.Query
+        $props['queryFrequency']        = ConvertTo-DroverIsoDuration $Rule.QueryFrequency 'PT1H'
+        $props['queryPeriod']           = ConvertTo-DroverIsoDuration $Rule.QueryPeriod 'PT1H'
+        $props['triggerOperator']       = Normalize-DroverTriggerOperator $Rule.TriggerOperator
+        $props['triggerThreshold']      = [int]$Rule.TriggerThreshold
+        $props['eventGroupingSettings'] = [ordered]@{ aggregationKind = if ($Rule.EventGroupingAggregationKind) { $Rule.EventGroupingAggregationKind } else { 'SingleAlert' } }
+    }
+    elseif ($kind -ieq 'NRT') {
+        $props['query']                 = $Rule.Query
+        $props['eventGroupingSettings'] = [ordered]@{ aggregationKind = if ($Rule.EventGroupingAggregationKind) { $Rule.EventGroupingAggregationKind } else { 'SingleAlert' } }
+    }
+
+    if ($Rule.Tactics -and $Rule.Tactics.Count -gt 0) { $props['tactics'] = @($Rule.Tactics) }
+    $techs = [System.Collections.Generic.List[string]]::new()
+    $subs  = [System.Collections.Generic.List[string]]::new()
+    foreach ($t in @($Rule.Techniques)) {
+        if ($t -match '^T\d{4}\.\d{3}$') { $subs.Add($t); $p = $t.Split('.')[0]; if (-not $techs.Contains($p)) { $techs.Add($p) } }
+        elseif (-not [string]::IsNullOrWhiteSpace($t) -and -not $techs.Contains($t)) { $techs.Add($t) }
+    }
+    foreach ($s in @($Rule.SubTechniques)) { if (-not [string]::IsNullOrWhiteSpace($s) -and -not $subs.Contains($s)) { $subs.Add($s) } }
+    if ($techs.Count -gt 0) { $props['techniques'] = $techs.ToArray() }
+    if ($subs.Count -gt 0)  { $props['subTechniques'] = $subs.ToArray() }
+    if ($Rule.EntityMappings -and $Rule.EntityMappings.Count -gt 0) { $props['entityMappings'] = @($Rule.EntityMappings) }
+    if ($Rule.CustomDetails -and $Rule.CustomDetails.Count -gt 0)   { $props['customDetails'] = $Rule.CustomDetails }
+    if ($Rule.AlertDetailsOverride) { $props['alertDetailsOverride'] = $Rule.AlertDetailsOverride }
+    if (-not [string]::IsNullOrWhiteSpace($Rule.AlertRuleTemplateName)) {
+        $props['alertRuleTemplateName'] = $Rule.AlertRuleTemplateName
+        if (-not [string]::IsNullOrWhiteSpace($Rule.TemplateVersion)) { $props['templateVersion'] = $Rule.TemplateVersion }
+    }
+
+    return [ordered]@{ kind = $kind; properties = $props }
+}
+
+function New-DroverRestClient {
+    param(
+        [PSCustomObject]$Target,
+        [string]$StaticToken = $null,
+        [string]$TenantId = $null
+    )
+    $http = [System.Net.Http.HttpClient]::new()
+    $http.Timeout = [TimeSpan]::FromSeconds(120)
+    $authHost = Resolve-DroverAuthorityHost $Target.ManagementEndpoint
+    @{
+        Kind       = 'Rest'
+        Target     = $Target
+        HttpClient = $http
+        TokenCache = New-DroverTokenCache -StaticToken $StaticToken -SubscriptionId $Target.SubscriptionId -TenantId $TenantId -AuthorityHost $authHost
+        ArmLimiter = @{ MaxRequests = 200; WindowSeconds = 60; Timestamps = [System.Collections.Generic.Queue[long]]::new() }
+        TiLimiter  = @{ MaxRequests = 95;  WindowSeconds = 60; Timestamps = [System.Collections.Generic.Queue[long]]::new() }
+    }
+}
+
+function New-DroverInMemoryClient {
+    param(
+        [string]$SubscriptionId = '00000000-0000-0000-0000-000000000001',
+        [string]$ResourceGroupName = 'rg-mock',
+        [string]$WorkspaceName = 'ws-mock',
+        [string]$Location = 'australiaeast'
+    )
+    $target = New-DroverWorkspaceTarget -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName -WorkspaceName $WorkspaceName -Location $Location
+    $target.WorkspaceId = (Get-DroverDeterministicGuid "ws:$WorkspaceName").ToString('D')
+    [PSCustomObject]@{
+        PSTypeName            = 'Drover.MockClient'
+        Kind                  = 'Mock'
+        Target                = $target
+        AnalyticRules         = [System.Collections.Generic.List[object]]::new()
+        HuntingQueries        = [System.Collections.Generic.List[object]]::new()
+        Parsers               = [System.Collections.Generic.List[object]]::new()
+        Watchlists            = [System.Collections.Generic.List[object]]::new()
+        WatchlistItems        = @{}
+        AutomationRules       = [System.Collections.Generic.List[object]]::new()
+        Workbooks             = [System.Collections.Generic.List[object]]::new()
+        ThreatIntelIndicators = [System.Collections.Generic.List[object]]::new()
+        InstalledPackages     = [System.Collections.Generic.List[object]]::new()
+        ContentHubCatalog     = [System.Collections.Generic.List[object]]::new()
+        ContentTemplates      = [System.Collections.Generic.List[object]]::new()
+        Tables                = [System.Collections.Generic.List[object]]::new()
+        WriteCalls            = [System.Collections.Generic.List[string]]::new()
+        FailOnDisplayNames    = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        QueryHandler          = $null
+        SchemaCache           = $null
+        RawResources          = @{}
+    }
+}
+
+function Get-DroverRequiredClient {
+    if (-not $script:DroverSession.Client) {
+        throw 'Not connected to a Microsoft Sentinel workspace. Run Connect-DroverSentinel first.'
+    }
+    return $script:DroverSession.Client
+}
+
+function Invoke-DroverClient {
+    [CmdletBinding()]
+    param(
+        [object]$Client,
+        [string]$Action,
+        [hashtable]$Payload = @{},
+        [switch]$CaptureError
+    )
+
+    $t = $Client.Target
+    $isMock = ($Client.Kind -eq 'Mock')
+
+    switch ($Action) {
+        'ListAnalyticRules' {
+            if ($isMock) { return @($Client.AnalyticRules) }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules?api-version=$($t.SecurityInsightsPreviewApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            $out = [System.Collections.Generic.List[object]]::new()
+            foreach ($o in $raw) {
+                $parsed = ConvertFrom-DroverArmAnalyticRule -ArmObject $o -DefaultEnabled $false
+                if ($parsed) { $out.Add($parsed) }
+            }
+            return $out.ToArray()
+        }
+        'UpsertAnalyticRule' {
+            $rule = $Payload.Rule
+            $id = Resolve-DroverRuleId $rule
+            if ($isMock) {
+                if ($Client.FailOnDisplayNames.Contains($rule.DisplayName)) {
+                    $ex = [System.InvalidOperationException]::new("Simulated Sentinel API rejection for analytic rule '$($rule.DisplayName)'.")
+                    if ($CaptureError) { return @{ Succeeded = $false; Exception = $ex } }
+                    throw $ex
+                }
+                $Client.WriteCalls.Add("AnalyticRule:$($rule.DisplayName)")
+                $rule.Id = $id
+                for ($i = 0; $i -lt $Client.AnalyticRules.Count; $i++) {
+                    if ((Resolve-DroverRuleId $Client.AnalyticRules[$i]) -ieq $id) {
+                        $Client.AnalyticRules[$i] = $rule
+                        if ($CaptureError) { return @{ Succeeded = $true; Exception = $null } }
+                        return
+                    }
+                }
+                $Client.AnalyticRules.Add($rule)
+                if ($CaptureError) { return @{ Succeeded = $true; Exception = $null } }
+                return
+            }
+            $isNrt = ($rule.Kind -ieq 'NRT')
+            $ver = if ($isNrt) { $t.SecurityInsightsPreviewApiVersion } else { $t.SecurityInsightsApiVersion }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules/$([Uri]::EscapeDataString($id))?api-version=$ver"
+            $previewUrl = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules/$([Uri]::EscapeDataString($id))?api-version=$($t.SecurityInsightsPreviewApiVersion)"
+            $existing = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $previewUrl -AllowNotFound
+            if ($existing -and $existing['kind'] -and $existing['kind'] -ine $rule.Kind) {
+                Invoke-DroverClient -Client $Client -Action 'DeleteAnalyticRule' -Payload @{ RuleId = $id }
+                $existing = $null
+            }
+            $payload = Build-DroverAnalyticRulePayload -Rule $rule
+            if ($existing) {
+                if ($existing['etag']) { $payload['etag'] = $existing['etag'] }
+                $exProps = $existing['properties']
+                if ($exProps -is [System.Collections.IDictionary]) {
+                    foreach ($preserve in @('sentinelEntitiesMappings', 'alertDynamicProperties')) {
+                        if ($exProps.Contains($preserve) -and -not $payload['properties'].Contains($preserve)) {
+                            $payload['properties'][$preserve] = $exProps[$preserve]
+                        }
+                    }
+                }
+            }
+            try {
+                [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite)
+            }
+            catch {
+                $body = [string]$_.Exception.Data['ResponseBody']
+                if ($_.Exception.Data['StatusCode'] -eq 400 -and $body -like '*Unsupported api-version*' -and -not $isNrt) {
+                    [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $previewUrl -Body $payload -IsWrite)
+                }
+                else { throw }
+            }
+            return
+        }
+        'DeleteAnalyticRule' {
+            $id = $Payload.RuleId
+            if ($isMock) {
+                $Client.WriteCalls.Add("DeleteAnalyticRule:$id")
+                for ($i = $Client.AnalyticRules.Count - 1; $i -ge 0; $i--) {
+                    if ((Resolve-DroverRuleId $Client.AnalyticRules[$i]) -ieq $id) { $Client.AnalyticRules.RemoveAt($i) }
+                }
+                return
+            }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules/$([Uri]::EscapeDataString($id))?api-version=$($t.SecurityInsightsPreviewApiVersion)"
+            [void](Invoke-DroverHttp -Client $Client -Method 'DELETE' -Url $url -IsWrite -AllowNotFound)
+            return
+        }
+        'ListHuntingQueries' {
+            if ($isMock) { return @($Client.HuntingQueries) }
+            $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches?api-version=$($t.OperationalInsightsApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            $out = [System.Collections.Generic.List[object]]::new()
+            foreach ($o in $raw) {
+                $p = $o['properties']
+                if ($p -and ([string]$p['category']) -ieq 'Hunting Queries') {
+                    $out.Add([PSCustomObject]@{
+                        PSTypeName  = 'Drover.HuntingQuery'
+                        Id          = [string]$o['name']
+                        DisplayName = [string]$p['displayName']
+                        Category    = 'Hunting Queries'
+                        Query       = [string]$p['query']
+                        Description = ''
+                        Tactics     = @()
+                        Techniques  = @()
+                        SourcePath  = $null
+                    })
+                }
+            }
+            return $out.ToArray()
+        }
+        'UpsertHuntingQuery' {
+            $h = $Payload.Hunt
+            $id = Resolve-DroverSearchId $h 'hunt'
+            if ($isMock) {
+                if ($Client.FailOnDisplayNames.Contains($h.DisplayName)) { throw "Simulated failure for hunting query '$($h.DisplayName)'." }
+                $Client.WriteCalls.Add("HuntingQuery:$($h.DisplayName)")
+                $h.Id = $id
+                for ($i = 0; $i -lt $Client.HuntingQueries.Count; $i++) {
+                    if ((Resolve-DroverSearchId $Client.HuntingQueries[$i] 'hunt') -ieq $id) { $Client.HuntingQueries[$i] = $h; return }
+                }
+                $Client.HuntingQueries.Add($h); return
+            }
+            $tags = [System.Collections.Generic.List[object]]::new()
+            if ($h.Description) { $tags.Add(@{ name = 'description'; value = $h.Description.Substring(0, [Math]::Min(256, $h.Description.Length)) }) }
+            if ($h.Tactics -and $h.Tactics.Count -gt 0) { $tags.Add(@{ name = 'tactics'; value = ($h.Tactics -join ',') }) }
+            if ($h.Techniques -and $h.Techniques.Count -gt 0) { $tags.Add(@{ name = 'techniques'; value = ($h.Techniques -join ',') }) }
+            $payload = @{
+                properties = @{
+                    category    = 'Hunting Queries'
+                    displayName = $h.DisplayName
+                    query       = $h.Query
+                    version     = 2
+                    tags        = $tags.ToArray()
+                }
+            }
+            $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/$([Uri]::EscapeDataString($id))?api-version=$($t.OperationalInsightsApiVersion)"
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite)
+            return
+        }
+        'ListParsers' {
+            if ($isMock) { return @($Client.Parsers) }
+            $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches?api-version=$($t.OperationalInsightsApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            $out = [System.Collections.Generic.List[object]]::new()
+            foreach ($o in $raw) {
+                $p = $o['properties']
+                if ($p -and -not [string]::IsNullOrWhiteSpace([string]$p['functionAlias'])) {
+                    $out.Add([PSCustomObject]@{
+                        PSTypeName         = 'Drover.KqlParser'
+                        Id                 = [string]$o['name']
+                        DisplayName        = if ($p['displayName']) { [string]$p['displayName'] } else { [string]$p['functionAlias'] }
+                        FunctionAlias      = [string]$p['functionAlias']
+                        FunctionParameters = [string]$p['functionParameters']
+                        Category           = if ($p['category']) { [string]$p['category'] } else { 'Parsers' }
+                        Description        = ''
+                        Query              = [string]$p['query']
+                        SourcePath         = $null
+                    })
+                }
+            }
+            return $out.ToArray()
+        }
+        'UpsertParser' {
+            $p = $Payload.Parser
+            $id = Resolve-DroverSearchId $p 'parser'
+            if ($isMock) {
+                $Client.WriteCalls.Add("KqlParser:$($p.FunctionAlias)")
+                $p.Id = $id
+                for ($i = 0; $i -lt $Client.Parsers.Count; $i++) {
+                    if ((Resolve-DroverSearchId $Client.Parsers[$i] 'parser') -ieq $id) { $Client.Parsers[$i] = $p; return }
+                }
+                $Client.Parsers.Add($p); return
+            }
+            $props = @{
+                category      = if ($p.Category) { $p.Category } else { 'Parsers' }
+                displayName   = if ($p.DisplayName) { $p.DisplayName } else { $p.FunctionAlias }
+                functionAlias = $p.FunctionAlias
+                query         = $p.Query
+                version       = 2
+            }
+            if ($p.FunctionParameters) { $props['functionParameters'] = $p.FunctionParameters }
+            $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/$([Uri]::EscapeDataString($id))?api-version=$($t.OperationalInsightsApiVersion)"
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body @{ properties = $props } -IsWrite)
+            return
+        }
+        'DeleteSavedSearch' {
+            $id = $Payload.SearchId
+            if ($isMock) {
+                $Client.WriteCalls.Add("DeleteSavedSearch:$id")
+                for ($i = $Client.HuntingQueries.Count - 1; $i -ge 0; $i--) { if ((Resolve-DroverSearchId $Client.HuntingQueries[$i] 'hunt') -ieq $id) { $Client.HuntingQueries.RemoveAt($i) } }
+                for ($i = $Client.Parsers.Count - 1; $i -ge 0; $i--) { if ((Resolve-DroverSearchId $Client.Parsers[$i] 'parser') -ieq $id) { $Client.Parsers.RemoveAt($i) } }
+                return
+            }
+            $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/$([Uri]::EscapeDataString($id))?api-version=$($t.OperationalInsightsApiVersion)"
+            [void](Invoke-DroverHttp -Client $Client -Method 'DELETE' -Url $url -IsWrite -AllowNotFound)
+            return
+        }
+        'ListWatchlists' {
+            if ($isMock) { return @($Client.Watchlists) }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists?api-version=$($t.SecurityInsightsApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            return (@($raw | ForEach-Object {
+                $p = $_['properties']
+                [PSCustomObject]@{
+                    PSTypeName     = 'Drover.WatchlistMetadata'
+                    Alias          = if ($p['watchlistAlias']) { [string]$p['watchlistAlias'] } else { [string]$_['name'] }
+                    DisplayName    = [string]$p['displayName']
+                    Description    = [string]($p['description'] ?? '')
+                    ItemsSearchKey = [string]$p['itemsSearchKey']
+                    Labels         = @(ConvertTo-DroverStringList $p['labels'])
+                }
+            }))
+        }
+        'ListWatchlistItems' {
+            $alias = $Payload.Alias
+            if ($isMock) {
+                if ($Client.WatchlistItems.ContainsKey($alias)) { return @($Client.WatchlistItems[$alias]) }
+                return @()
+            }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($alias))/watchlistItems?api-version=$($t.SecurityInsightsApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            return (@($raw | ForEach-Object { $_['properties']['itemsKeyValue'] }))
+        }
+        'UpsertWatchlist' {
+            $wl = $Payload.Watchlist
+            if ($isMock) {
+                $Client.WriteCalls.Add("Watchlist:$($wl.Alias)")
+                $Client.WatchlistItems[$wl.Alias] = @($wl.Items)
+                for ($i = 0; $i -lt $Client.Watchlists.Count; $i++) {
+                    if ($Client.Watchlists[$i].Alias -ieq $wl.Alias) { $Client.Watchlists[$i] = $wl; return }
+                }
+                $Client.Watchlists.Add($wl); return
+            }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($wl.Alias))?api-version=$($t.SecurityInsightsApiVersion)"
+            $payload = @{
+                properties = @{
+                    displayName        = if ($wl.DisplayName) { $wl.DisplayName } else { $wl.Alias }
+                    description        = $wl.Description ?? ''
+                    provider           = if ($wl.Provider) { $wl.Provider } else { 'Drover' }
+                    source             = if ($wl.SourcePath) { [System.IO.Path]::GetFileName($wl.SourcePath) } else { "$($wl.Alias).csv" }
+                    sourceType         = 'Local file'
+                    itemsSearchKey     = $wl.ItemsSearchKey
+                    labels             = @($wl.Labels)
+                    rawContent         = $wl.RawCsvContent
+                    contentType        = 'Text/Csv'
+                    numberOfLinesToSkip = 0
+                }
+            }
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite)
+            return
+        }
+        'DeleteWatchlist' {
+            $alias = $Payload.Alias
+            if ($isMock) {
+                $Client.WriteCalls.Add("DeleteWatchlist:$alias")
+                $Client.WatchlistItems.Remove($alias)
+                for ($i = $Client.Watchlists.Count - 1; $i -ge 0; $i--) { if ($Client.Watchlists[$i].Alias -ieq $alias) { $Client.Watchlists.RemoveAt($i) } }
+                return
+            }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($alias))?api-version=$($t.SecurityInsightsApiVersion)"
+            [void](Invoke-DroverHttp -Client $Client -Method 'DELETE' -Url $url -IsWrite -AllowNotFound)
+            return
+        }
+        'ListAutomationRules' {
+            if ($isMock) { return @($Client.AutomationRules) }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/automationRules?api-version=$($t.SecurityInsightsApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            return (@($raw | ForEach-Object {
+                $p = $_['properties']
+                [PSCustomObject]@{
+                    PSTypeName   = 'Drover.AutomationRule'
+                    Id           = [string]$_['name']
+                    DisplayName  = [string]$p['displayName']
+                    Order        = [int]($p['order'] ?? 1)
+                    Enabled      = [bool]($p['triggeringLogic']['isEnabled'] ?? $true)
+                    TriggersOn   = [string]($p['triggeringLogic']['triggersOn'] ?? 'Incidents')
+                    TriggersWhen = [string]($p['triggeringLogic']['triggersWhen'] ?? 'Created')
+                    Conditions   = @($p['triggeringLogic']['conditions'])
+                    Actions      = @($p['actions'])
+                }
+            }))
+        }
+        'UpsertAutomationRule' {
+            $a = $Payload.Rule
+            $id = Resolve-DroverRuleId $a
+            if ($isMock) {
+                $Client.WriteCalls.Add("AutomationRule:$($a.DisplayName)")
+                $a.Id = $id
+                for ($i = 0; $i -lt $Client.AutomationRules.Count; $i++) {
+                    if ((Resolve-DroverRuleId $Client.AutomationRules[$i]) -ieq $id) { $Client.AutomationRules[$i] = $a; return }
+                }
+                $Client.AutomationRules.Add($a); return
+            }
+            $payload = @{
+                properties = @{
+                    displayName     = $a.DisplayName
+                    order           = [int]$a.Order
+                    triggeringLogic = @{
+                        isEnabled    = [bool]$a.Enabled
+                        triggersOn   = $a.TriggersOn
+                        triggersWhen = $a.TriggersWhen
+                        conditions   = @($a.Conditions)
+                    }
+                    actions         = @($a.Actions)
+                }
+            }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/automationRules/$([Uri]::EscapeDataString($id))?api-version=$($t.SecurityInsightsApiVersion)"
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite)
+            return
+        }
+        'DeleteAutomationRule' {
+            $id = $Payload.RuleId
+            if ($isMock) {
+                $Client.WriteCalls.Add("DeleteAutomationRule:$id")
+                for ($i = $Client.AutomationRules.Count - 1; $i -ge 0; $i--) { if ((Resolve-DroverRuleId $Client.AutomationRules[$i]) -ieq $id) { $Client.AutomationRules.RemoveAt($i) } }
+                return
+            }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/automationRules/$([Uri]::EscapeDataString($id))?api-version=$($t.SecurityInsightsApiVersion)"
+            [void](Invoke-DroverHttp -Client $Client -Method 'DELETE' -Url $url -IsWrite -AllowNotFound)
+            return
+        }
+        'ListWorkbooks' {
+            if ($isMock) { return @($Client.Workbooks) }
+            $url = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks?api-version=$($t.WorkbooksApiVersion)&canFetchContent=true&category=sentinel"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            return (@($raw | ForEach-Object {
+                $p = $_['properties']
+                [PSCustomObject]@{
+                    PSTypeName     = 'Drover.Workbook'
+                    Id             = [string]$_['name']
+                    DisplayName    = [string]$p['displayName']
+                    Category       = [string]($p['category'] ?? 'sentinel')
+                    Version        = [string]($p['version'] ?? 'Notebook/1.0')
+                    SerializedData = [string]($p['serializedData'] ?? '{}')
+                    Tags           = if ($_['tags']) { $_['tags'] } else { @{} }
+                }
+            }))
+        }
+        'UpsertWorkbook' {
+            $wb = $Payload.Workbook
+            $id = Resolve-DroverWorkbookId $wb
+            if ($isMock) {
+                $Client.WriteCalls.Add("Workbook:$($wb.DisplayName)")
+                $wb.Id = $id
+                for ($i = 0; $i -lt $Client.Workbooks.Count; $i++) {
+                    if ((Resolve-DroverWorkbookId $Client.Workbooks[$i]) -ieq $id) { $Client.Workbooks[$i] = $wb; return }
+                }
+                $Client.Workbooks.Add($wb); return
+            }
+            $payload = @{
+                kind       = 'shared'
+                location   = if ($t.Location) { $t.Location } else { 'eastus' }
+                tags       = if ($wb.Tags) { $wb.Tags } else { @{} }
+                properties = @{
+                    displayName    = $wb.DisplayName
+                    category       = if ($wb.Category) { $wb.Category } else { 'sentinel' }
+                    version        = if ($wb.Version) { $wb.Version } else { 'Notebook/1.0' }
+                    serializedData = $wb.SerializedData
+                    sourceId       = $t.WorkspaceResourcePath
+                }
+            }
+            $url = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks/$([Uri]::EscapeDataString($id))?api-version=$($t.WorkbooksApiVersion)"
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite)
+            return
+        }
+        'DeleteWorkbook' {
+            $id = $Payload.WorkbookId
+            if ($isMock) {
+                $Client.WriteCalls.Add("DeleteWorkbook:$id")
+                for ($i = $Client.Workbooks.Count - 1; $i -ge 0; $i--) { if ((Resolve-DroverWorkbookId $Client.Workbooks[$i]) -ieq $id) { $Client.Workbooks.RemoveAt($i) } }
+                return
+            }
+            $url = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks/$([Uri]::EscapeDataString($id))?api-version=$($t.WorkbooksApiVersion)"
+            [void](Invoke-DroverHttp -Client $Client -Method 'DELETE' -Url $url -IsWrite -AllowNotFound)
+            return
+        }
+        'UploadThreatIntel' {
+            $items = @($Payload.Indicators)
+            $src = if ($Payload.SourceSystem) { $Payload.SourceSystem } else { 'Drover' }
+            if ($isMock) {
+                $Client.WriteCalls.Add("ThreatIntel:$($items.Count)")
+                foreach ($i in $items) { $Client.ThreatIntelIndicators.Add($i) }
+                return $items.Count
+            }
+            $wsId = $t.WorkspaceId
+            if (-not $wsId) {
+                $wsObj = Invoke-DroverHttp -Client $Client -Method 'GET' -Url "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)?api-version=$($t.OperationalInsightsApiVersion)"
+                $wsId = [string]$wsObj['properties']['customerId']
+                $t.WorkspaceId = $wsId
+            }
+            $url = "$($t.ManagementEndpoint)/workspaces/$wsId/providers/Microsoft.SecurityInsights/threatIntelligence/main/uploadIndicators?api-version=$($t.ThreatIntelApiVersion)"
+            $uploaded = 0
+            for ($offset = 0; $offset -lt $items.Count; $offset += 100) {
+                $end = [Math]::Min($items.Count - 1, $offset + 99)
+                $batch = @($items[$offset..$end] | ForEach-Object {
+                    @{
+                        type           = 'indicator'
+                        spec_version   = '2.1'
+                        id             = $_.StixId
+                        created        = $_.ValidFrom.ToString('o')
+                        modified       = $_.ValidFrom.ToString('o')
+                        name           = $_.Name
+                        description    = $_.Description
+                        pattern        = $_.Pattern
+                        pattern_type   = 'stix'
+                        valid_from     = $_.ValidFrom.ToString('o')
+                        valid_until    = $_.ValidUntil.ToString('o')
+                        confidence     = [int]$_.Confidence
+                        revoked        = [bool]$_.Revoked
+                        labels         = @($_.Labels)
+                    }
+                })
+                [void](Invoke-DroverHttp -Client $Client -Method 'POST' -Url $url -Body @{ sourcesystem = $src; stixobjects = $batch } -IsThreatIntel)
+                $uploaded += $batch.Count
+            }
+            return $uploaded
+        }
+        'ListContentHubCatalog' {
+            if ($isMock) {
+                $f = $Payload.Filter
+                return (@($Client.ContentHubCatalog | Where-Object { -not $f -or $_.DisplayName -like "*$f*" -or $_.ContentId -like "*$f*" }))
+            }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentProductPackages?api-version=$($t.SecurityInsightsApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            $f = $Payload.Filter
+            return (@($raw | ForEach-Object {
+                $p = $_['properties']
+                [PSCustomObject]@{
+                    PSTypeName  = 'Drover.ContentHubPackage'
+                    ContentId   = [string]($p['contentId'] ?? $_['name'])
+                    DisplayName = [string]($p['displayName'] ?? $_['name'])
+                    Version     = [string]($p['version'] ?? '')
+                    ContentKind = [string]($p['contentKind'] ?? 'Solution')
+                }
+            } | Where-Object { -not $f -or $_.DisplayName -like "*$f*" -or $_.ContentId -like "*$f*" }))
+        }
+        'ListInstalledPackages' {
+            if ($isMock) { return @($Client.InstalledPackages) }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentPackages?api-version=$($t.SecurityInsightsApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            return (@($raw | ForEach-Object {
+                $p = $_['properties']
+                [PSCustomObject]@{
+                    PSTypeName  = 'Drover.ContentHubPackage'
+                    ContentId   = [string]($p['contentId'] ?? $_['name'])
+                    DisplayName = [string]($p['displayName'] ?? $_['name'])
+                    Version     = [string]($p['version'] ?? '')
+                    ContentKind = [string]($p['contentKind'] ?? 'Solution')
+                }
+            }))
+        }
+        'ListContentTemplates' {
+            if ($isMock) { return @($Client.ContentTemplates) }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentTemplates?api-version=$($t.SecurityInsightsApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            return (@($raw | ForEach-Object {
+                $p = $_['properties']
+                [PSCustomObject]@{
+                    ContentId    = [string]($p['contentId'] ?? $_['name'])
+                    PackageId    = [string]($p['packageId'] ?? '')
+                    DisplayName  = [string]($p['displayName'] ?? '')
+                    Version      = [string]($p['version'] ?? '')
+                    ContentKind  = [string]($p['contentKind'] ?? '')
+                    MainTemplate = $p['mainTemplate']
+                }
+            }))
+        }
+        'InstallContentHubSolution' {
+            $cid = $Payload.ContentId
+            if ($isMock) {
+                $Client.WriteCalls.Add("ContentHub:$cid")
+                if (-not ($Client.InstalledPackages | Where-Object ContentId -ieq $cid)) {
+                    $Client.InstalledPackages.Add([PSCustomObject]@{ ContentId = $cid; DisplayName = $cid; Version = ($Payload.Version ?? '1.0.0'); ContentKind = 'Solution' })
+                }
+                return
+            }
+            $pkgUrl = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentProductPackages/$([Uri]::EscapeDataString($cid))?api-version=$($t.SecurityInsightsApiVersion)"
+            $pkg = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $pkgUrl
+            $packaged = $pkg['properties']['packagedContent']
+            if (-not $packaged) { throw "Content Hub package '$cid' does not contain packagedContent." }
+            $depName = "drover-hub-$(Get-DroverSha256Hex $cid | ForEach-Object { $_.Substring(0, 12) })"
+            $depUrl = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Resources/deployments/${depName}?api-version=2022-09-01"
+            $depBody = @{
+                properties = @{
+                    mode       = 'Incremental'
+                    template   = $packaged
+                    parameters = @{
+                        workspace          = @{ value = $t.WorkspaceName }
+                        'workspace-location' = @{ value = ($t.Location ?? 'eastus') }
+                    }
+                }
+            }
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $depUrl -Body $depBody -IsWrite)
+            return
+        }
+        'QueryLogs' {
+            $kql = $Payload.Kql
+            $timespan = if ($Payload.Timespan) { $Payload.Timespan } else { [TimeSpan]::FromHours(24) }
+            if ($isMock) {
+                if ($Client.QueryHandler) { return (& $Client.QueryHandler $kql $timespan) }
+                return [PSCustomObject]@{ Columns = @(); Rows = @() }
+            }
+            $wsId = $t.WorkspaceId
+            if (-not $wsId) {
+                $wsObj = Invoke-DroverHttp -Client $Client -Method 'GET' -Url "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)?api-version=$($t.OperationalInsightsApiVersion)"
+                $wsId = [string]$wsObj['properties']['customerId']
+                $t.WorkspaceId = $wsId
+            }
+            $laEndpoint = if ($t.ManagementEndpoint -like '*usgov*') { 'https://api.loganalytics.us' } elseif ($t.ManagementEndpoint -like '*china*') { 'https://api.loganalytics.azure.cn' } else { 'https://api.loganalytics.io' }
+            $url = "$laEndpoint/v1/workspaces/$wsId/query"
+            $tsStr = [System.Xml.XmlConvert]::ToString($timespan)
+            $res = Invoke-DroverHttp -Client $Client -Method 'POST' -Url $url -Body @{ query = $kql; timespan = $tsStr } -Scope "$laEndpoint/.default"
+            $tbl = if ($res -and $res['tables'] -and $res['tables'].Count -gt 0) { $res['tables'][0] } else { $null }
+            $cols = if ($tbl) { @($tbl['columns'] | ForEach-Object { $_['name'] }) } else { @() }
+            $rows = [System.Collections.Generic.List[object]]::new()
+            if ($tbl -and $tbl['rows']) {
+                foreach ($r in $tbl['rows']) {
+                    $rowMap = [ordered]@{}
+                    for ($c = 0; $c -lt $cols.Count; $c++) { $rowMap[$cols[$c]] = $r[$c] }
+                    $rows.Add([PSCustomObject]$rowMap)
+                }
+            }
+            return [PSCustomObject]@{ Columns = $cols; Rows = $rows.ToArray() }
+        }
+        'TestQuery' {
+            $kql = $Payload.Kql
+            if ($isMock) { return [PSCustomObject]@{ Succeeded = $true; Query = $kql; RowCount = 0; ErrorMessage = $null } }
+            $testKql = if ($kql -match '\|\s*(take|limit|render)\b[^|]*$') { $kql } else { "$kql`n| take 1" }
+            try {
+                $r = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $testKql; Timespan = [TimeSpan]::FromHours(1) }
+                return [PSCustomObject]@{ Succeeded = $true; Query = $kql; RowCount = $r.Rows.Count; ErrorMessage = $null }
+            }
+            catch {
+                return [PSCustomObject]@{ Succeeded = $false; Query = $kql; RowCount = 0; ErrorMessage = $_.Exception.Message }
+            }
+        }
+        'ListTables' {
+            if ($isMock) { return @($Client.Tables) }
+            $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/tables?api-version=$($t.OperationalInsightsApiVersion)"
+            $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
+            return (@($raw | ForEach-Object {
+                $p = $_['properties']
+                [PSCustomObject]@{
+                    Name    = [string]$_['name']
+                    Plan    = [string]($p['plan'] ?? 'Analytics')
+                    SubType = [string]($p['schema']['tableSubType'] ?? '')
+                    Columns = @($p['schema']['columns'] | ForEach-Object { [PSCustomObject]@{ Name = [string]$_['name']; Type = [string]$_['type'] } })
+                }
+            }))
+        }
+        'ExportSchema' {
+            if ($isMock -and $Client.SchemaCache) { return $Client.SchemaCache }
+            $tables = Invoke-DroverClient -Client $Client -Action 'ListTables'
+            $tblMap = [ordered]@{}
+            foreach ($tb in $tables) {
+                $colMap = [ordered]@{}
+                foreach ($c in @($tb.Columns)) { $colMap[$c.Name] = $c.Type }
+                $tblMap[$tb.Name] = $colMap
+            }
+            return [PSCustomObject]@{
+                WorkspaceName = $t.WorkspaceName
+                ExportedAt    = [DateTimeOffset]::UtcNow.ToString('o')
+                Tables        = $tblMap
+            }
+        }
+        'ListRawResources' {
+            $kind = $Payload.Kind
+            if ($isMock) {
+                if ($Client.RawResources.ContainsKey($kind)) { return @($Client.RawResources[$kind]) }
+                switch ($kind) {
+                    'alertRules'      { return (@($Client.AnalyticRules | ForEach-Object { $p = Build-DroverAnalyticRulePayload $_; $p['name'] = Resolve-DroverRuleId $_; $p })) }
+                    'automationRules' { return (@($Client.AutomationRules | ForEach-Object { @{ name = Resolve-DroverRuleId $_; properties = @{ displayName = $_.DisplayName; order = $_.Order } } })) }
+                    'watchlists'      { return (@($Client.Watchlists | ForEach-Object { @{ name = $_.Alias; properties = @{ watchlistAlias = $_.Alias; displayName = $_.DisplayName; itemsSearchKey = $_.ItemsSearchKey } } })) }
+                    default {
+                        if ($kind -like 'watchlistItems:*') {
+                            $al = $kind.Substring('watchlistItems:'.Length)
+                            if ($Client.WatchlistItems.ContainsKey($al)) {
+                                return (@($Client.WatchlistItems[$al] | ForEach-Object { @{ name = [guid]::NewGuid().ToString('D'); properties = @{ itemsKeyValue = $_ } } }))
+                            }
+                        }
+                        return @()
+                    }
+                }
+            }
+            $url = switch ($kind) {
+                'alertRules'      { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules?api-version=$($t.SecurityInsightsPreviewApiVersion)" }
+                'automationRules' { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/automationRules?api-version=$($t.SecurityInsightsApiVersion)" }
+                'watchlists'      { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists?api-version=$($t.SecurityInsightsApiVersion)" }
+                'savedSearches'   { "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches?api-version=$($t.OperationalInsightsApiVersion)" }
+                'workbooks'       { "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks?api-version=$($t.WorkbooksApiVersion)&canFetchContent=true&category=sentinel" }
+                'metadata'        { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/metadata?api-version=$($t.SecurityInsightsApiVersion)" }
+                'settings'        { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/settings?api-version=$($t.SecurityInsightsApiVersion)" }
+                'dataConnectors'  { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/dataConnectors?api-version=$($t.SecurityInsightsPreviewApiVersion)" }
+                'contentPackages' { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentPackages?api-version=$($t.SecurityInsightsApiVersion)" }
+                default {
+                    if ($kind -like 'watchlistItems:*') {
+                        $al = $kind.Substring('watchlistItems:'.Length)
+                        "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($al))/watchlistItems?api-version=$($t.SecurityInsightsApiVersion)"
+                    } else { throw "Unknown raw resource kind '$kind'." }
+                }
+            }
+            return (Invoke-DroverArmPagedList -Client $Client -Url $url)
+        }
+        'PutRawResource' {
+            $kind = $Payload.Kind; $name = $Payload.Name; $body = $Payload.Body
+            if ($isMock) {
+                $Client.WriteCalls.Add("Raw:${kind}:${name}")
+                if (-not $Client.RawResources.ContainsKey($kind)) { $Client.RawResources[$kind] = [System.Collections.Generic.List[object]]::new() }
+                $body['name'] = $name
+                $Client.RawResources[$kind].Add($body)
+                return
+            }
+            $url = switch ($kind) {
+                'alertRules'      { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsPreviewApiVersion)" }
+                'automationRules' { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/automationRules/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsApiVersion)" }
+                'watchlists'      { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsApiVersion)" }
+                'savedSearches'   { "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/$([Uri]::EscapeDataString($name))?api-version=$($t.OperationalInsightsApiVersion)" }
+                'workbooks'       { "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks/$([Uri]::EscapeDataString($name))?api-version=$($t.WorkbooksApiVersion)" }
+                'contentPackages' { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentPackages/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsApiVersion)" }
+                default {
+                    if ($kind -like 'watchlistItems:*') {
+                        $al = $kind.Substring('watchlistItems:'.Length)
+                        "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($al))/watchlistItems/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsApiVersion)"
+                    } else { throw "Unsupported raw PUT kind '$kind'." }
+                }
+            }
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $body -IsWrite)
+            return
+        }
+        'CheckRbac' {
+            if ($isMock) { return [PSCustomObject]@{ WorkspaceName = $t.WorkspaceName; AllAllowed = $true; Checks = @() } }
+            $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/providers/Microsoft.Authorization/permissions?api-version=2022-04-01"
+            $grants = Invoke-DroverArmPagedList -Client $Client -Url $url
+            $required = @(
+                'Microsoft.SecurityInsights/alertRules/read',
+                'Microsoft.SecurityInsights/alertRules/write',
+                'Microsoft.OperationalInsights/workspaces/savedSearches/write'
+            )
+            $checks = foreach ($reqAct in $required) {
+                $allowed = $false
+                foreach ($g in $grants) {
+                    $acts = @($g['actions'])
+                    $nots = @($g['notActions'])
+                    $matchAct = $false
+                    foreach ($a in $acts) { if ($reqAct -like $a) { $matchAct = $true; break } }
+                    if (-not $matchAct) { continue }
+                    $matchNot = $false
+                    foreach ($na in $nots) { if ($reqAct -like $na) { $matchNot = $true; break } }
+                    if (-not $matchNot) { $allowed = $true; break }
+                }
+                [PSCustomObject]@{ RequiredAction = $reqAct; Allowed = $allowed }
+            }
+            return [PSCustomObject]@{
+                WorkspaceName = $t.WorkspaceName
+                AllAllowed    = (@($checks | Where-Object { -not $_.Allowed }).Count -eq 0)
+                Checks        = @($checks)
+            }
+        }
+    }
+}

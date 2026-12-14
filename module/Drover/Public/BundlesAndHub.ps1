@@ -1,0 +1,315 @@
+# Bundle, Content Hub, Validation, Discovery, Scaffold, and Plan Display public functions
+
+function Get-DroverContentHubSolution {
+    [CmdletBinding()]
+    param([Parameter(Position = 0)][string]$Filter, [switch]$InstalledOnly)
+    $client = Get-DroverRequiredClient
+    $pkgs = if ($InstalledOnly) { Invoke-DroverClient -Client $client -Action 'ListInstalledPackages' }
+            else { Invoke-DroverClient -Client $client -Action 'ListContentHubCatalog' -Payload @{ Filter = $Filter } }
+    foreach ($p in $pkgs) {
+        if (-not $InstalledOnly -or [string]::IsNullOrWhiteSpace($Filter) -or $p.DisplayName -like "*$Filter*" -or $p.ContentId -like "*$Filter*") {
+            Write-Output $p
+        }
+    }
+}
+
+function Install-DroverContentHubSolution {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Position = 0, Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)][string[]]$ContentId,
+        [string]$Version,
+        [switch]$DeployAnalyticRules,
+        [switch]$EnableRules,
+        [string[]]$IncludeTemplate = @(),
+        [string[]]$ExcludeTemplate = @(),
+        [string]$SeverityOverride
+    )
+    process {
+        foreach ($id in $ContentId) {
+            if (-not $PSCmdlet.ShouldProcess($id, 'Install Sentinel Content Hub Solution')) {
+                Write-Output (New-DroverItemDeploymentResult 'ContentHubSolution' $id $id $true 'WhatIf' 'Skipped by -WhatIf')
+                continue
+            }
+            $client = Get-DroverRequiredClient
+            Invoke-DroverClient -Client $client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $id; Version = $Version }
+            Write-Output (New-DroverItemDeploymentResult 'ContentHubSolution' $id $id $true 'Installed')
+        }
+    }
+}
+
+function Export-DroverSchema {
+    [CmdletBinding()]
+    param([Parameter(Position = 0, Mandatory)][string]$OutputPath)
+    $schema = Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'ExportSchema'
+    $full = Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $OutputPath) -Content ($schema | ConvertTo-Json -Depth 20)
+    Write-Output $full
+}
+
+function Test-DroverContent {
+    [CmdletBinding(DefaultParameterSetName = 'Manifest')]
+    param(
+        [Parameter(Position = 0, ParameterSetName = 'Manifest', Mandatory)][string]$ManifestPath,
+        [Parameter(ParameterSetName = 'Object', Mandatory, ValueFromPipeline)][object[]]$InputObject,
+        [string]$SchemaPath,
+        [switch]$TestQuery
+    )
+
+    begin {
+        $rules = [System.Collections.Generic.List[object]]::new()
+        $hunts = [System.Collections.Generic.List[object]]::new()
+        $tis   = [System.Collections.Generic.List[object]]::new()
+        $wls   = [System.Collections.Generic.List[object]]::new()
+        $autos = [System.Collections.Generic.List[object]]::new()
+        $wbs   = [System.Collections.Generic.List[object]]::new()
+        $prss  = [System.Collections.Generic.List[object]]::new()
+    }
+
+    process {
+        if ($PSCmdlet.ParameterSetName -ne 'Object') { return }
+        foreach ($item in $InputObject) {
+            if ($null -eq $item) { continue }
+            $tn = ($item.PSObject.TypeNames | Select-Object -First 1)
+            switch ($tn) {
+                'Drover.AnalyticRule'         { $rules.Add($item) }
+                'Drover.HuntingQuery'         { $hunts.Add($item) }
+                'Drover.ThreatIntelIndicator' { $tis.Add($item) }
+                'Drover.Watchlist'            { $wls.Add($item) }
+                'Drover.AutomationRule'       { $autos.Add($item) }
+                'Drover.Workbook'             { $wbs.Add($item) }
+                'Drover.KqlParser'            { $prss.Add($item) }
+                'Drover.YaraConversionResult' {
+                    foreach ($r in $item.AnalyticRules) { $rules.Add($r) }
+                    foreach ($h in $item.HuntingQueries) { $hunts.Add($h) }
+                    foreach ($t in $item.ExtractedIndicators) { $tis.Add($t) }
+                }
+                'Drover.Bundle' {
+                    foreach ($r in $item.AnalyticRules) { $rules.Add($r) }
+                    foreach ($h in $item.HuntingQueries) { $hunts.Add($h) }
+                    foreach ($t in $item.ThreatIntelIndicators) { $tis.Add($t) }
+                    foreach ($w in $item.Watchlists) { $wls.Add($w) }
+                    foreach ($a in $item.AutomationRules) { $autos.Add($a) }
+                    foreach ($wb in $item.Workbooks) { $wbs.Add($wb) }
+                    foreach ($p in $item.Parsers) { $prss.Add($p) }
+                }
+                default {
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Unsupported input type '$tn' passed to Test-DroverContent."), 'UnsupportedContentType', [System.Management.Automation.ErrorCategory]::InvalidData, $item))
+                }
+            }
+        }
+    }
+
+    end {
+        $bundle = if ($PSCmdlet.ParameterSetName -eq 'Manifest') {
+            Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
+        } else {
+            [PSCustomObject]@{
+                PSTypeName            = 'Drover.Bundle'
+                Name                  = 'piped-content'
+                ContentHubSolutions   = @()
+                AnalyticRules         = $rules.ToArray()
+                HuntingQueries        = $hunts.ToArray()
+                ThreatIntelIndicators = $tis.ToArray()
+                Watchlists            = $wls.ToArray()
+                AutomationRules       = $autos.ToArray()
+                Workbooks             = $wbs.ToArray()
+                Parsers               = $prss.ToArray()
+                LoadWarnings          = @()
+            }
+        }
+        $schema = if (-not [string]::IsNullOrWhiteSpace($SchemaPath)) { [System.IO.File]::ReadAllText((Resolve-DroverPath $SchemaPath)) | ConvertFrom-Json -AsHashtable -Depth 20 } else { $null }
+        $client = if ($TestQuery) { Get-DroverRequiredClient } else { $null }
+        Write-Output (Invoke-DroverValidateBundle -Bundle $bundle -SchemaCache $schema -LiveClient $client -TestQuery:$TestQuery)
+    }
+}
+
+function Get-DroverPlan {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0, Mandatory)][string]$ManifestPath,
+        [switch]$Offline,
+        [string]$StatePath,
+        [switch]$Prune,
+        [switch]$SkipExistingEnabled,
+        [string]$PlanOut
+    )
+    $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
+    $client = if ($Offline) { $null } else { $script:DroverSession.Client }
+    $state  = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Load-DroverState (Resolve-DroverPath $StatePath) } else { $null }
+    $plan   = Build-DroverDeploymentPlan -Bundle $bundle -Client $client -State $state -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
+    if (-not [string]::IsNullOrWhiteSpace($PlanOut)) {
+        Save-DroverSignedPlan -Plan $plan -BundleName $bundle.Name -WorkspaceKey (Build-DroverWorkspaceKey $(if ($client) { $client.Target } else { $null })) -OutputPath (Resolve-DroverPath $PlanOut)
+    }
+    Write-Output $plan
+}
+
+function Import-DroverBundle {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Position = 0, Mandatory)][string]$ManifestPath,
+        [ValidateRange(1, 16)][int]$MaxConcurrency = 4,
+        [switch]$SkipValidation,
+        [switch]$Force,
+        [switch]$Prune,
+        [switch]$ForceTarget,
+        [string]$StatePath,
+        [string]$PlanIn,
+        [Nullable[int]]$MaxChanges = $null,
+        [switch]$SyncRevocations,
+        [switch]$SkipExistingEnabled
+    )
+
+    $resolved = Resolve-DroverPath $ManifestPath
+    $manifest = Load-DroverManifest $resolved
+    $baseDir  = [System.IO.Path]::GetDirectoryName($resolved)
+    $bundle   = Load-DroverBundle -Manifest $manifest -BaseDir $baseDir
+
+    $mw = Get-DroverDictValue $manifest @('workspace')
+    $st = $script:DroverSession.Target
+    if (-not $ForceTarget -and $st -and $mw) {
+        $mwWs  = [string](Get-DroverDictValue $mw @('workspaceName') '')
+        $mwSub = [string](Get-DroverDictValue $mw @('subscriptionId') '')
+        $mwRg  = [string](Get-DroverDictValue $mw @('resourceGroupName') '')
+        if (($mwWs -and $mwWs -ine $st.WorkspaceName) -or ($mwSub -and $mwSub -ine $st.SubscriptionId) -or ($mwRg -and $mwRg -ine $st.ResourceGroupName)) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Target mismatch: manifest '$ManifestPath' targets '$mwSub/$mwRg/$mwWs', but active session is connected to '$($st.SubscriptionId)/$($st.ResourceGroupName)/$($st.WorkspaceName)'. Pass -ForceTarget to override."), 'WorkspaceTargetMismatch', [System.Management.Automation.ErrorCategory]::InvalidOperation, $mw))
+        }
+    }
+
+    if (-not $SkipValidation) {
+        $val = Invoke-DroverValidateBundle -Bundle $bundle
+        if (-not $val.IsValid) {
+            foreach ($iss in ($val.Issues | Where-Object Severity -eq 'Error')) {
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("[$($iss.Code)] $($iss.ResourceType)/$($iss.ResourceName): $($iss.Message)"), $iss.Code, [System.Management.Automation.ErrorCategory]::InvalidData, $iss))
+            }
+            return
+        }
+    }
+
+    $sp = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Resolve-DroverPath $StatePath } else { $null }
+    if (-not $PSCmdlet.ShouldProcess($bundle.Name, 'Deploy Drover Bundle to Microsoft Sentinel')) {
+        $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $script:DroverSession.Client -State $(if ($sp) { Load-DroverState $sp } else { $null }) -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
+        $res = @($plan.Items | ForEach-Object { New-DroverItemDeploymentResult $_.ResourceType $_.ResourceId $_.DisplayName $true "Would$($_.Operation)" $_.Reason })
+        Write-Output (New-DroverDeploymentSummary -DryRun $true -Results $res)
+        return
+    }
+
+    $client = Get-DroverRequiredClient
+    $reviewed = if (-not [string]::IsNullOrWhiteSpace($PlanIn)) { (Load-DroverSignedPlan -PlanPath (Resolve-DroverPath $PlanIn) -ExpectedWorkspaceKey (Build-DroverWorkspaceKey $client.Target)).plan } else { $null }
+    Write-Output (Invoke-DroverDeployBundle -Bundle $bundle -Client $client -DryRun $false -Prune:$Prune -StatePath $sp -MaxChanges $MaxChanges -SkipExistingEnabled:$SkipExistingEnabled -ReviewedPlan $reviewed)
+}
+
+function Export-DroverBundle {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0, Mandatory)][string]$OutputDirectory,
+        [switch]$EnabledOnly,
+        [switch]$AnalyticRulesOnly
+    )
+    Write-Output (Invoke-DroverExportBundle -Client (Get-DroverRequiredClient) -OutputDirectory (Resolve-DroverPath $OutputDirectory) -EnabledOnly:$EnabledOnly -AnalyticRulesOnly:$AnalyticRulesOnly)
+}
+
+function Find-DroverAnalyticRule {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Position = 0)][string]$Path = '.',
+        [string]$ManifestPath,
+        [switch]$Add,
+        [string]$Name
+    )
+    $root = Resolve-DroverPath $Path
+    $defaultManifest = Join-Path $root 'drover.yaml'
+    $mp = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) { Resolve-DroverPath $ManifestPath }
+          elseif ($Add -or (Test-Path -LiteralPath $defaultManifest)) { $defaultManifest }
+          else { $null }
+
+    if (-not $Add) {
+        Write-Output (Invoke-DroverRuleDiscovery -RootDirectory $root -ManifestPath $mp)
+        return
+    }
+    $dry = -not $PSCmdlet.ShouldProcess($mp, 'Add discovered analytic rule folders to Drover manifest')
+    Write-Output (Invoke-DroverRuleDiscoveryAndAdd -RootDirectory $root -ManifestPath $mp -DryRun $dry -BundleName $Name)
+}
+
+function New-DroverBundleScaffold {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, Position = 0)][string]$Path,
+        [string]$Name = 'sentinel-content-bundle'
+    )
+    $root = Resolve-DroverPath $Path
+    $dirs = @('analytic-rules', 'sigma', 'yara', 'hunting-queries', 'threat-intel', 'watchlists', 'automation-rules', 'workbooks', 'parsers')
+    foreach ($d in $dirs) { New-Item -ItemType Directory -Path (Join-Path $root $d) -Force | Out-Null }
+    $manifestPath = Join-Path $root 'drover.yaml'
+    if (-not (Test-Path -LiteralPath $manifestPath)) {
+        $manifest = @"
+apiVersion: drover/v1
+name: $Name
+description: Managed Microsoft Sentinel content bundle powered by Drover.
+
+defaults:
+  sigmaProfile: SentinelNative
+  yaraTargetMode: DefenderXDR
+  enableImportedRules: true
+  queryFrequency: PT1H
+  queryPeriod: PT1H
+  threatIntelSource: Drover
+  threatIntelTlp: TLP:AMBER
+  threatIntelConfidence: 75
+  threatIntelValidDays: 90
+  maxConcurrency: 4
+
+contentHub: []
+analyticRules:
+  - ./analytic-rules
+sigma:
+  - path: ./sigma
+    profile: DefenderXDR
+yara:
+  - path: ./yara
+    targetMode: DefenderXDR
+    outputKind: AnalyticRule
+    extractThreatIntel: true
+huntingQueries:
+  - ./hunting-queries
+threatIntel:
+  - path: ./threat-intel
+    format: Auto
+watchlists: []
+automationRules:
+  - ./automation-rules
+workbooks:
+  - ./workbooks
+parsers:
+  - ./parsers
+"@
+        Write-DroverFileEnsuringDir -Path $manifestPath -Content $manifest | Out-Null
+    }
+    [PSCustomObject]@{ RootPath = $root; ManifestPath = $manifestPath; Directories = $dirs }
+}
+
+function Show-DroverPlan {
+    [CmdletBinding()]
+    param([Parameter(Mandatory, ValueFromPipeline)][object]$Plan)
+    process {
+        $mode = if ($Plan.OfflineMode) { 'OFFLINE' } else { "WORKSPACE: $($Plan.WorkspaceName)" }
+        Write-Host ''
+        Write-Host "Drover Deployment Plan ($mode)" -ForegroundColor Cyan
+        Write-Host ('=' * 60) -ForegroundColor DarkGray
+        foreach ($item in $Plan.Items) {
+            $symbol, $color = switch ($item.Operation.ToString()) {
+                'Create'    { '+', 'Green' }
+                'Update'    { '~', 'Yellow' }
+                'Replace'   { '!', 'DarkYellow' }
+                'Delete'    { '-', 'Red' }
+                'Upload'    { '^', 'Magenta' }
+                'Unchanged' { '=', 'DarkGray' }
+                default     { '.', 'Gray' }
+            }
+            Write-Host ("  {0} [{1,-18}] {2} -- {3}" -f $symbol, $item.ResourceType, $item.DisplayName, $item.Reason) -ForegroundColor $color
+        }
+        Write-Host ('-' * 60) -ForegroundColor DarkGray
+        Write-Host ("Summary: +{0} create, ~{1} update, !{2} replace, -{3} delete, ^{4} upload, ={5} unchanged | Validation: {6} error(s), {7} warning(s)" -f `
+            $Plan.CreateCount, $Plan.UpdateCount, $Plan.ReplaceCount, $Plan.DeleteCount, $Plan.UploadCount, $Plan.UnchangedCount, `
+            $Plan.Validation.ErrorCount, $Plan.Validation.WarningCount) -ForegroundColor Cyan
+        Write-Host ''
+    }
+}

@@ -1,0 +1,158 @@
+# Converter public functions: Sigma, YARA, Threat Intel
+
+function ConvertFrom-SigmaRule {
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    param(
+        [Parameter(Position = 0, ParameterSetName = 'Path', Mandatory, ValueFromPipelineByPropertyName)]
+        [Alias('FullName')]
+        [string[]]$Path,
+
+        [Parameter(ParameterSetName = 'Yaml', Mandatory, ValueFromPipeline)]
+        [string]$Yaml,
+
+        [ValidateSet('SentinelNative', 'DefenderXDR', 'ASIM')]
+        [string]$Profile = 'SentinelNative',
+
+        [string]$MappingFile,
+        [switch]$Disabled,
+        [string]$QueryFrequency = 'PT1H',
+        [string]$QueryPeriod = 'PT1H',
+        [string]$NamePrefix,
+        [string]$OutputDirectory,
+
+        [ValidateSet('Yaml', 'ArmJson')]
+        [string]$OutputFormat = 'Yaml'
+    )
+
+    begin {
+        $cmYaml = if (-not [string]::IsNullOrWhiteSpace($MappingFile)) { [System.IO.File]::ReadAllText((Resolve-DroverPath $MappingFile)) } else { $null }
+    }
+
+    process {
+        $rules = [System.Collections.Generic.List[object]]::new()
+        if ($PSCmdlet.ParameterSetName -eq 'Yaml') {
+            foreach ($r in (Convert-DroverSigmaYaml -YamlText $Yaml -Profile $Profile -CustomMappingYaml $cmYaml -Enabled (-not $Disabled) -QueryFrequency $QueryFrequency -QueryPeriod $QueryPeriod -NamePrefix $NamePrefix)) {
+                $rules.Add($r)
+            }
+        }
+        else {
+            foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml'))) {
+                foreach ($r in (Convert-DroverSigmaYaml -YamlText ([System.IO.File]::ReadAllText($f)) -Profile $Profile -CustomMappingYaml $cmYaml -Enabled (-not $Disabled) -QueryFrequency $QueryFrequency -QueryPeriod $QueryPeriod -NamePrefix $NamePrefix -SourcePath $f)) {
+                    $rules.Add($r)
+                }
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($OutputDirectory)) {
+            $outDir = Resolve-DroverPath $OutputDirectory
+            foreach ($r in $rules) {
+                $safe = ($r.DisplayName.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
+                if ([string]::IsNullOrWhiteSpace($safe)) { $safe = Resolve-DroverRuleId $r }
+                if ($OutputFormat -ieq 'ArmJson') {
+                    $content = (Build-DroverAnalyticRulePayload $r) | ConvertTo-Json -Depth 30
+                    Write-DroverFileEnsuringDir -Path (Join-Path $outDir "$safe.json") -Content $content | Out-Null
+                }
+                else {
+                    Write-DroverFileEnsuringDir -Path (Join-Path $outDir "$safe.yaml") -Content (ConvertTo-DroverYaml $r) | Out-Null
+                }
+            }
+        }
+
+        foreach ($r in $rules) { Write-Output $r }
+    }
+}
+
+function ConvertFrom-YaraRule {
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    param(
+        [Parameter(Position = 0, ParameterSetName = 'Path', Mandatory, ValueFromPipelineByPropertyName)]
+        [Alias('FullName')]
+        [string[]]$Path,
+
+        [Parameter(ParameterSetName = 'Source', Mandatory, ValueFromPipeline)]
+        [string]$Source,
+
+        [ValidateSet('DefenderXDR', 'SentinelNative')]
+        [string]$TargetMode = 'DefenderXDR',
+
+        [ValidateSet('AnalyticRule', 'HuntingQuery')]
+        [string]$OutputKind = 'AnalyticRule',
+
+        [switch]$IncludeExtractedThreatIntel,
+        [switch]$Disabled,
+        [string]$QueryFrequency = 'PT1H',
+        [string]$QueryPeriod = 'PT1H',
+        [string]$NamePrefix,
+        [string]$OutputDirectory
+    )
+
+    process {
+        $results = [System.Collections.Generic.List[object]]::new()
+        if ($PSCmdlet.ParameterSetName -eq 'Source') {
+            $results.Add((Convert-DroverYaraSource -Source $Source -TargetMode $TargetMode -OutputKind $OutputKind -ExtractThreatIntel:$IncludeExtractedThreatIntel -Enabled (-not $Disabled) -QueryFrequency $QueryFrequency -QueryPeriod $QueryPeriod -NamePrefix $NamePrefix))
+        }
+        else {
+            foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yar', '.yara'))) {
+                $results.Add((Convert-DroverYaraSource -Source ([System.IO.File]::ReadAllText($f)) -TargetMode $TargetMode -OutputKind $OutputKind -ExtractThreatIntel:$IncludeExtractedThreatIntel -Enabled (-not $Disabled) -QueryFrequency $QueryFrequency -QueryPeriod $QueryPeriod -NamePrefix $NamePrefix -SourcePath $f))
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($OutputDirectory)) {
+            $outDir = Resolve-DroverPath $OutputDirectory
+            foreach ($res in $results) {
+                foreach ($r in $res.AnalyticRules) {
+                    $safe = ($r.DisplayName.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
+                    Write-DroverFileEnsuringDir -Path (Join-Path $outDir "$safe.yaml") -Content (ConvertTo-DroverYaml $r) | Out-Null
+                }
+            }
+        }
+
+        foreach ($res in $results) {
+            if ($IncludeExtractedThreatIntel) { Write-Output $res }
+            elseif ($OutputKind -ieq 'HuntingQuery') { foreach ($h in $res.HuntingQueries) { Write-Output $h } }
+            else { foreach ($a in $res.AnalyticRules) { Write-Output $a } }
+        }
+    }
+}
+
+function ConvertTo-DroverThreatIntel {
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    param(
+        [Parameter(Position = 0, ParameterSetName = 'Path', Mandatory, ValueFromPipelineByPropertyName)]
+        [Alias('FullName')]
+        [string[]]$Path,
+
+        [Parameter(ParameterSetName = 'Indicator', Mandatory, ValueFromPipeline)]
+        [string[]]$Indicator,
+
+        [ValidateSet('Auto', 'Stix', 'Misp', 'Csv', 'Txt')]
+        [string]$Format = 'Auto',
+
+        [string]$Source = 'Drover',
+        [string]$TlpLevel = 'TLP:AMBER',
+
+        [ValidateRange(0, 100)]
+        [int]$Confidence = 75,
+
+        [ValidateRange(1, 3650)]
+        [int]$ValidDays = 90,
+
+        [string[]]$Labels = @(),
+        [switch]$AllowFilenames
+    )
+
+    process {
+        if ($PSCmdlet.ParameterSetName -eq 'Indicator') {
+            foreach ($ind in (Parse-DroverThreatIntel -Content ($Indicator -join "`n") -Format 'Txt' -Source $Source -TlpLevel $TlpLevel -Confidence $Confidence -ValidDays $ValidDays -Labels $Labels -AllowFilenames:$AllowFilenames)) {
+                Write-Output $ind
+            }
+        }
+        else {
+            foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc'))) {
+                foreach ($ind in (Parse-DroverThreatIntel -Content ([System.IO.File]::ReadAllText($f)) -Format $Format -Source $Source -TlpLevel $TlpLevel -Confidence $Confidence -ValidDays $ValidDays -Labels $Labels -SourcePath $f -AllowFilenames:$AllowFilenames)) {
+                    Write-Output $ind
+                }
+            }
+        }
+    }
+}

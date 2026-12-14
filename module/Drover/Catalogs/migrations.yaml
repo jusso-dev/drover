@@ -1,0 +1,56 @@
+# Drover table migration catalogue.
+#
+# Each entry maps a legacy table to its replacement. Every entry cites its source. Drover never rewrites a query
+# silently: 'drover migrate-tables' proposes a rewrite, compiles it, and writes it for review.
+#
+# rewrite kinds:
+#   prelude  - prepend a `let <old> = <new> | extend <legacy columns>;` shim. Exact for documented column mappings.
+#   rename   - swap the table name and listed column names (only for 1:1 schemas).
+#   manual   - report only; the schema change is not 1:1, a person must rewrite the query.
+#
+# Add your own with --catalog extra.yaml (same format; your entries win on conflict).
+apiVersion: drover-migrations/v1
+migrations:
+  - from: ThreatIntelligenceIndicator
+    to: ThreatIntelIndicators
+    retired: 2025-07-31
+    source: https://learn.microsoft.com/en-us/azure/sentinel/work-with-stix-objects-indicators
+    rewrite: prelude
+    notes: >-
+      Legacy table stopped receiving data on 2025-07-31. The shim rebuilds the legacy column names from ObservableKey /
+      ObservableValue / Data exactly as Microsoft's migration query does. ExpirationDateTime and Active map to ValidUntil
+      and IsActive. ThreatIntelIndicators keeps one row per indicator update; dedupe with summarize arg_max(TimeGenerated, *) by Id.
+    prelude: |
+      let ThreatIntelligenceIndicator = ThreatIntelIndicators
+      | extend NetworkIP = iff(ObservableKey == 'ipv4-addr:value', ObservableValue, ''),
+          NetworkSourceIP = iff(ObservableKey == 'network-traffic:src_ref.value', ObservableValue, ''),
+          NetworkDestinationIP = iff(ObservableKey == 'network-traffic:dst_ref.value', ObservableValue, ''),
+          DomainName = iff(ObservableKey == 'domain-name:value', ObservableValue, ''),
+          EmailSenderAddress = iff(ObservableKey == 'email-addr:value', ObservableValue, ''),
+          FileHashType = case(ObservableKey has 'MD5', 'MD5', ObservableKey has 'SHA-1', 'SHA-1', ObservableKey has 'SHA-256', 'SHA-256', ''),
+          FileHashValue = iff(ObservableKey has 'file:hashes', ObservableValue, ''),
+          Url = iff(ObservableKey == 'url:value', ObservableValue, ''),
+          Description = tostring(Data['description']),
+          IndicatorId = tostring(Data['id']),
+          ThreatType = tostring(Data['indicator_types'][0]),
+          ConfidenceScore = Confidence,
+          ExpirationDateTime = ValidUntil,
+          Active = IsActive,
+          Tags = tostring(Tags);
+  - from: SalesforceServiceCloud_CL
+    to: SalesforceServiceCloudV2_CL
+    retired: 2026-09-14
+    source: https://github.com/Azure/Azure-Sentinel/issues/12673
+    rewrite: manual
+    notes: >-
+      The CCF connector writes SalesforceServiceCloudV2_CL with a different schema; fields used by detections (for example
+      user_email_s) are missing or renamed (UserEmail). Rewrite against the V2 schema and confirm the fields are populated.
+  - from: QualysHostDetection_CL
+    to: QualysHostDetectionV3_CL
+    retired: 2026-09-14
+    source: https://github.com/Azure/Azure-Sentinel/issues/12753
+    rewrite: manual
+    notes: >-
+      Qualys VM moved to a CCF connector that writes QualysHostDetectionV3_CL (Solutions/QualysVM/Data Connectors/
+      QualysVMHostLogs_ccp/QualysVMHostLogs_DCR.json). The QualysHostDetection parser and v2 workbook still read
+      QualysHostDetection_CL, whose nested Detections_s layout differs from V3; rewrite against the V3 columns.

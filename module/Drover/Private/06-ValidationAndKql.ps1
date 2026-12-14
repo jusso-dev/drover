@@ -1,0 +1,404 @@
+# Native PowerShell KQL dependency/static analyzer, ContentValidator, Upstream, Defender readiness, and ASIM linter
+
+$script:DroverValidTactics = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+    'Reconnaissance', 'ResourceDevelopment', 'InitialAccess', 'Execution', 'Persistence',
+    'PrivilegeEscalation', 'DefenseEvasion', 'CredentialAccess', 'Discovery', 'LateralMovement',
+    'Collection', 'CommandAndControl', 'Exfiltration', 'Impact', 'PreAttack',
+    'ImpairProcessControl', 'InhibitResponseFunction'
+), [StringComparer]::OrdinalIgnoreCase)
+
+$script:DroverValidSeverities = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+    'Informational', 'Low', 'Medium', 'High'
+), [StringComparer]::OrdinalIgnoreCase)
+
+$script:DroverValidTriggerOps = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+    'GreaterThan', 'LessThan', 'Equal', 'NotEqual'
+), [StringComparer]::OrdinalIgnoreCase)
+
+$script:DroverKqlKeywords = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+    'let', 'where', 'project', 'extend', 'summarize', 'join', 'union', 'lookup', 'order', 'sort',
+    'top', 'take', 'limit', 'distinct', 'count', 'render', 'parse', 'mv-expand', 'mv-apply',
+    'make-series', 'evaluate', 'invoke', 'as', 'by', 'on', 'kind', 'isfuzzy', 'withsource',
+    'datatable', 'print', 'range', 'search', 'find', 'materialize', 'toscalar', 'externaldata',
+    'in', 'has', 'contains', 'startswith', 'endswith', 'and', 'or', 'not', 'true', 'false',
+    'ago', 'now', 'bin', 'iff', 'iif', 'case', 'tostring', 'toint', 'tolong', 'todatetime',
+    'isempty', 'isnotempty', 'isnull', 'isnotnull', 'strcat', 'split', 'extract', 'extract_all',
+    'set_difference', 'array_length', 'dcount', 'dcountif', 'countif', 'max', 'min', 'sum', 'avg', 'any', 'arg_max', 'arg_min',
+    'make_set', 'make_list', 'percentile', 'datetime_diff', 'ingestion_time', 'startofday', 'strlen', 'dynamic'
+), [StringComparer]::OrdinalIgnoreCase)
+
+$script:DroverDefenderTables = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+    'AlertEvidence', 'AlertInfo', 'BehaviorEntities', 'BehaviorInfo', 'CloudAppEvents',
+    'DeviceEvents', 'DeviceFileCertificateInfo', 'DeviceFileEvents', 'DeviceImageLoadEvents',
+    'DeviceInfo', 'DeviceLogonEvents', 'DeviceNetworkEvents', 'DeviceNetworkInfo',
+    'DeviceProcessEvents', 'DeviceRegistryEvents', 'DeviceTvmSoftwareInventory',
+    'DeviceTvmSoftwareVulnerabilities', 'EmailAttachmentInfo', 'EmailEvents',
+    'EmailPostDeliveryEvents', 'EmailUrlInfo', 'IdentityDirectoryEvents', 'IdentityInfo',
+    'IdentityLogonEvents', 'IdentityQueryEvents', 'UrlClickEvents'
+), [StringComparer]::OrdinalIgnoreCase)
+
+function Strip-DroverKqlCommentsAndStrings {
+    param([string]$Kql)
+    if ([string]::IsNullOrEmpty($Kql)) { return '' }
+    $sb = [System.Text.StringBuilder]::new($Kql.Length)
+    $i = 0; $n = $Kql.Length
+    while ($i -lt $n) {
+        $ch = $Kql[$i]
+        # // line comment
+        if ($ch -eq '/' -and $i + 1 -lt $n -and $Kql[$i + 1] -eq '/') {
+            while ($i -lt $n -and $Kql[$i] -ne "`n") { $i++ }
+            [void]$sb.Append(' ')
+            continue
+        }
+        # verbatim string @'...' or @"..."
+        if ($ch -eq '@' -and $i + 1 -lt $n -and ($Kql[$i + 1] -eq "'" -or $Kql[$i + 1] -eq '"')) {
+            $q = $Kql[$i + 1]; $i += 2
+            while ($i -lt $n) {
+                if ($Kql[$i] -eq $q) {
+                    if ($i + 1 -lt $n -and $Kql[$i + 1] -eq $q) { $i += 2; continue }
+                    $i++; break
+                }
+                $i++
+            }
+            [void]$sb.Append("''")
+            continue
+        }
+        # quoted string
+        if ($ch -eq "'" -or $ch -eq '"') {
+            $q = $ch; $i++
+            while ($i -lt $n) {
+                if ($Kql[$i] -eq '\') { $i += 2; continue }
+                if ($Kql[$i] -eq $q) { $i++; break }
+                $i++
+            }
+            [void]$sb.Append("''")
+            continue
+        }
+        [void]$sb.Append($ch)
+        $i++
+    }
+    return $sb.ToString()
+}
+
+function Get-DroverKqlDependencies {
+    param([string]$Kql)
+    $tables = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $funcs  = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $wls    = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $locals = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+    if ([string]::IsNullOrWhiteSpace($Kql)) {
+        return [PSCustomObject]@{ Tables = @(); Functions = @(); Watchlists = @() }
+    }
+
+    # Extract _GetWatchlist('alias') from original query
+    foreach ($m in [Regex]::Matches($Kql, "_GetWatchlist\s*\(\s*['""]([^'""]+)['""]\s*\)", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        [void]$wls.Add($m.Groups[1].Value)
+    }
+
+    $clean = Strip-DroverKqlCommentsAndStrings $Kql
+    # Track let bindings & | as aliases
+    foreach ($m in [Regex]::Matches($clean, '\blet\s+([A-Za-z_][A-Za-z0-9_]*)\s*=')) { [void]$locals.Add($m.Groups[1].Value) }
+    foreach ($m in [Regex]::Matches($clean, '\|\s*as\s+(?:hint\.\w+=\w+\s+)*([A-Za-z_][A-Za-z0-9_]*)')) { [void]$locals.Add($m.Groups[1].Value) }
+
+    # Detect non-builtin function calls like _Im_ProcessCreate(...) or DroverProcessNormalized()
+    foreach ($m in [Regex]::Matches($clean, '(?<![A-Za-z0-9_\.])([A-Za-z_][A-Za-z0-9_]*)\s*\(')) {
+        $fn = $m.Groups[1].Value
+        if (-not $script:DroverKqlKeywords.Contains($fn) -and -not $locals.Contains($fn) -and $fn -ine '_GetWatchlist') {
+            [void]$funcs.Add($fn)
+        }
+    }
+
+    # Detect tabular heads: start of statement, after ';', after 'let X =', inside union/join/lookup
+    foreach ($stmt in $clean.Split(';')) {
+        $st = $stmt.Trim()
+        if ([string]::IsNullOrWhiteSpace($st)) { continue }
+        if ($st -match '^let\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.+)$') { $st = $Matches[1].Trim() }
+        if ($st -match '^([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()') {
+            $head = $Matches[1]
+            if (-not $script:DroverKqlKeywords.Contains($head) -and -not $locals.Contains($head)) {
+                [void]$tables.Add($head)
+            }
+        }
+    }
+    foreach ($m in [Regex]::Matches($clean, '\b(?:join|lookup)\s+(?:kind\s*=\s*\w+\s+)?(?:hint\.\w+=\w+\s+)*\(\s*([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()')) {
+        $tn = $m.Groups[1].Value
+        if (-not $script:DroverKqlKeywords.Contains($tn) -and -not $locals.Contains($tn)) { [void]$tables.Add($tn) }
+    }
+    foreach ($m in [Regex]::Matches($clean, '\bunion\s+(?:isfuzzy\s*=\s*\w+\s+)?(?:withsource\s*=\s*\w+\s+)?([A-Za-z_][A-Za-z0-9_,\s\(\)]+)')) {
+        foreach ($tok in [Regex]::Matches($m.Groups[1].Value, '(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)(?!\s*\()')) {
+            $tn = $tok.Groups[1].Value
+            if ($tn -eq 'where' -or $tn -eq 'project') { break }
+            if (-not $script:DroverKqlKeywords.Contains($tn) -and -not $locals.Contains($tn)) { [void]$tables.Add($tn) }
+        }
+    }
+
+    [PSCustomObject]@{
+        Tables     = @($tables | Sort-Object)
+        Functions  = @($funcs | Sort-Object)
+        Watchlists = @($wls | Sort-Object)
+    }
+}
+
+function New-DroverValidationReport {
+    $issues = [System.Collections.Generic.List[object]]::new()
+    $rep = [PSCustomObject]@{
+        PSTypeName = 'Drover.ValidationReport'
+        Issues     = $issues
+    }
+    $rep | Add-Member -MemberType ScriptProperty -Name ErrorCount -Value { (@($this.Issues | Where-Object { $_.Severity -eq 'Error' })).Count }
+    $rep | Add-Member -MemberType ScriptProperty -Name WarningCount -Value { (@($this.Issues | Where-Object { $_.Severity -eq 'Warning' })).Count }
+    $rep | Add-Member -MemberType ScriptProperty -Name IsValid -Value { $this.ErrorCount -eq 0 }
+    return $rep
+}
+
+function Add-DroverValidationIssue {
+    param(
+        [PSCustomObject]$Report,
+        [ValidateSet('Info', 'Warning', 'Error')][string]$Severity,
+        [string]$Code,
+        [string]$ResourceType,
+        [string]$ResourceName,
+        [string]$Message,
+        [string]$SourcePath = $null
+    )
+    $Report.Issues.Add([PSCustomObject]@{
+        PSTypeName   = 'Drover.ValidationIssue'
+        Severity     = $Severity
+        Code         = $Code
+        ResourceType = $ResourceType
+        ResourceName = $ResourceName
+        Message      = $Message
+        SourcePath   = $SourcePath
+    })
+}
+
+function Test-DroverKqlStatic {
+    param(
+        [string]$Query,
+        [string]$ResourceType,
+        [string]$ResourceName,
+        [string]$SourcePath,
+        [PSCustomObject]$Report,
+        [object]$SchemaCache = $null,
+        [object[]]$EntityMappings = @()
+    )
+
+    $clean = Strip-DroverKqlCommentsAndStrings $Query
+    # Balanced parens/brackets
+    $pDepth = 0; $bDepth = 0
+    for ($i = 0; $i -lt $clean.Length; $i++) {
+        switch ($clean[$i]) {
+            '(' { $pDepth++ }
+            ')' { $pDepth--; if ($pDepth -lt 0) { Add-DroverValidationIssue $Report 'Error' 'DR-KQL-001' $ResourceType $ResourceName "Unbalanced ')' in KQL query." $SourcePath; return } }
+            '[' { $bDepth++ }
+            ']' { $bDepth--; if ($bDepth -lt 0) { Add-DroverValidationIssue $Report 'Error' 'DR-KQL-001' $ResourceType $ResourceName "Unbalanced ']' in KQL query." $SourcePath; return } }
+        }
+    }
+    if ($pDepth -ne 0 -or $bDepth -ne 0) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-KQL-001' $ResourceType $ResourceName 'Unbalanced parentheses or brackets in KQL query.' $SourcePath
+    }
+    if ($clean -match '(?i)\bsearch\s+\*') {
+        Add-DroverValidationIssue $Report 'Warning' 'DR-KQL-005' $ResourceType $ResourceName "Query uses 'search *', which scans all workspace tables and hurts performance." $SourcePath
+    }
+    # RE2 incompatibility check (lookaround / backreferences inside matches regex)
+    foreach ($rm in [Regex]::Matches($Query, "matches\s+regex\s+@?['""]([^'""]+)['""]", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        $rxPat = $rm.Groups[1].Value
+        if ($rxPat -match '\(\?[=!<]|\\[1-9]') {
+            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "Regex '$rxPat' uses lookaround or backreferences unsupported by KQL RE2." $SourcePath
+        }
+    }
+
+    if ($SchemaCache -and $SchemaCache.Tables) {
+        $deps = Get-DroverKqlDependencies $Query
+        $tblKeys = @($SchemaCache.Tables.Keys)
+        foreach ($tbl in $deps.Tables) {
+            if (-not ($tblKeys -contains $tbl)) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-KQL-003' $ResourceType $ResourceName "Table '$tbl' not found in workspace schema cache." $SourcePath
+            }
+        }
+    }
+}
+
+function Invoke-DroverValidateAnalyticRule {
+    param([object]$Rule, [PSCustomObject]$Report, [object]$SchemaCache = $null)
+    $name = if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { '(unnamed)' } else { $Rule.DisplayName }
+    $p = $Rule.SourcePath
+    if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-001' 'AnalyticRule' $name 'Analytic rule displayName is required.' $p }
+    elseif ($Rule.DisplayName.Length -gt 256) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-002' 'AnalyticRule' $name "DisplayName exceeds Sentinel's 256-character limit." $p }
+
+    $isMsic = ($Rule.Kind -ieq 'MicrosoftSecurityIncidentCreation')
+    if (-not $isMsic -and -not $script:DroverValidSeverities.Contains($Rule.Severity)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-AR-003' 'AnalyticRule' $name "Invalid severity '$($Rule.Severity)'." $p
+    }
+    if ($isMsic -and [string]::IsNullOrWhiteSpace($Rule.ProductFilter)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-AR-020' 'AnalyticRule' $name 'productFilter is required for MicrosoftSecurityIncidentCreation analytic rules.' $p
+    }
+
+    $isSched = ($Rule.Kind -ieq 'Scheduled')
+    if ($isSched -or $Rule.Kind -ieq 'NRT') {
+        if ([string]::IsNullOrWhiteSpace($Rule.Query)) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-004' 'AnalyticRule' $name 'KQL query is required for Scheduled/NRT analytic rules.' $p
+        }
+        else {
+            if ($Rule.Query.Length -gt 10000) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AR-005' 'AnalyticRule' $name "KQL query length ($($Rule.Query.Length)) exceeds Sentinel's 10,000-character limit." $p
+            }
+            Test-DroverKqlStatic -Query $Rule.Query -ResourceType 'AnalyticRule' -ResourceName $name -SourcePath $p -Report $Report -SchemaCache $SchemaCache -EntityMappings @($Rule.EntityMappings)
+        }
+    }
+
+    if ($isSched) {
+        if (-not $script:DroverValidTriggerOps.Contains($Rule.TriggerOperator)) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-006' 'AnalyticRule' $name "Invalid triggerOperator '$($Rule.TriggerOperator)'." $p
+        }
+        $freq = [TimeSpan]::Zero; $period = [TimeSpan]::Zero
+        $fOk = TryParse-DroverIsoDuration $Rule.QueryFrequency ([ref]$freq)
+        $pOk = TryParse-DroverIsoDuration $Rule.QueryPeriod ([ref]$period)
+        if (-not $fOk) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-007' 'AnalyticRule' $name "Invalid ISO-8601 queryFrequency '$($Rule.QueryFrequency)'." $p }
+        if (-not $pOk) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-008' 'AnalyticRule' $name "Invalid ISO-8601 queryPeriod '$($Rule.QueryPeriod)'." $p }
+        if ($fOk -and $pOk) {
+            if ($freq -lt [TimeSpan]::FromMinutes(5) -or $freq -gt [TimeSpan]::FromDays(14)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-011' 'AnalyticRule' $name 'queryFrequency must be between PT5M and P14D.' $p }
+            if ($period -lt [TimeSpan]::FromMinutes(5) -or $period -gt [TimeSpan]::FromDays(14)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-012' 'AnalyticRule' $name 'queryPeriod must be between PT5M and P14D.' $p }
+            if ($freq -gt $period) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-013' 'AnalyticRule' $name 'queryFrequency cannot exceed queryPeriod.' $p }
+        }
+    }
+
+    foreach ($t in @($Rule.Tactics)) {
+        if (-not $script:DroverValidTactics.Contains($t)) {
+            Add-DroverValidationIssue $Report 'Warning' 'DR-AR-014' 'AnalyticRule' $name "Unrecognized MITRE tactic '$t'." $p
+        }
+    }
+    foreach ($tech in @($Rule.Techniques) + @($Rule.SubTechniques)) {
+        if ($tech -and -not ($tech -match '^T\d{4}(\.\d{3})?$')) {
+            Add-DroverValidationIssue $Report 'Warning' 'DR-AR-015' 'AnalyticRule' $name "Invalid MITRE technique ID '$tech'." $p
+        }
+    }
+}
+
+function Invoke-DroverValidateBundle {
+    param(
+        [PSCustomObject]$Bundle,
+        [object]$SchemaCache = $null,
+        [object]$LiveClient = $null,
+        [switch]$TestQuery
+    )
+
+    $report = New-DroverValidationReport
+    $seenIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $seenNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($r in @($Bundle.AnalyticRules)) {
+        Invoke-DroverValidateAnalyticRule -Rule $r -Report $report -SchemaCache $SchemaCache
+        $rid = Resolve-DroverRuleId $r
+        if (-not $seenIds.Add($rid)) { Add-DroverValidationIssue $report 'Error' 'DR-AR-009' 'AnalyticRule' $r.DisplayName "Duplicate resolved rule ID '$rid'." $r.SourcePath }
+        if ($r.DisplayName -and -not $seenNames.Add($r.DisplayName)) { Add-DroverValidationIssue $report 'Warning' 'DR-AR-010' 'AnalyticRule' $r.DisplayName "Duplicate analytic rule displayName '$($r.DisplayName)'." $r.SourcePath }
+    }
+
+    foreach ($h in @($Bundle.HuntingQueries)) {
+        if ([string]::IsNullOrWhiteSpace($h.DisplayName)) { Add-DroverValidationIssue $report 'Error' 'DR-HQ-001' 'HuntingQuery' '(unnamed)' 'Hunting query displayName is required.' $h.SourcePath }
+        if ([string]::IsNullOrWhiteSpace($h.Query)) { Add-DroverValidationIssue $report 'Error' 'DR-HQ-002' 'HuntingQuery' $h.DisplayName 'Hunting query KQL is required.' $h.SourcePath }
+        else { Test-DroverKqlStatic -Query $h.Query -ResourceType 'HuntingQuery' -ResourceName $h.DisplayName -SourcePath $h.SourcePath -Report $report -SchemaCache $SchemaCache }
+    }
+
+    foreach ($ind in @($Bundle.ThreatIntelIndicators)) {
+        if ([string]::IsNullOrWhiteSpace($ind.Pattern)) { Add-DroverValidationIssue $report 'Error' 'DR-TI-001' 'ThreatIntel' $ind.Name 'STIX pattern is required.' $ind.SourcePath }
+        if ($ind.Confidence -lt 0 -or $ind.Confidence -gt 100) { Add-DroverValidationIssue $report 'Error' 'DR-TI-002' 'ThreatIntel' $ind.Name 'Confidence must be between 0 and 100.' $ind.SourcePath }
+    }
+
+    foreach ($wl in @($Bundle.Watchlists)) {
+        if (-not ($wl.Alias -cmatch '^[A-Za-z][A-Za-z0-9_]{0,63}\z')) {
+            Add-DroverValidationIssue $report 'Error' 'DR-WL-001' 'Watchlist' $wl.Alias "Invalid watchlist alias '$($wl.Alias)'." $wl.SourcePath
+        }
+        if ([string]::IsNullOrWhiteSpace($wl.ItemsSearchKey)) {
+            Add-DroverValidationIssue $report 'Error' 'DR-WL-002' 'Watchlist' $wl.Alias 'itemsSearchKey is required.' $wl.SourcePath
+        }
+    }
+
+    foreach ($a in @($Bundle.AutomationRules)) {
+        if ([string]::IsNullOrWhiteSpace($a.DisplayName)) { Add-DroverValidationIssue $report 'Error' 'DR-AU-001' 'AutomationRule' '(unnamed)' 'Automation rule displayName is required.' $a.SourcePath }
+        if ($a.Order -lt 1 -or $a.Order -gt 1000) { Add-DroverValidationIssue $report 'Error' 'DR-AU-002' 'AutomationRule' $a.DisplayName 'Order must be between 1 and 1000.' $a.SourcePath }
+    }
+
+    foreach ($p in @($Bundle.Parsers)) {
+        if ([string]::IsNullOrWhiteSpace($p.FunctionAlias)) { Add-DroverValidationIssue $report 'Error' 'DR-PR-001' 'KqlParser' $p.DisplayName 'FunctionAlias is required.' $p.SourcePath }
+        if ([string]::IsNullOrWhiteSpace($p.Query)) { Add-DroverValidationIssue $report 'Error' 'DR-PR-002' 'KqlParser' $p.FunctionAlias 'Parser query is required.' $p.SourcePath }
+    }
+
+    foreach ($w in @($Bundle.LoadWarnings)) {
+        Add-DroverValidationIssue $report 'Warning' 'DR-LD-001' 'Bundle' $Bundle.Name $w
+    }
+
+    if ($TestQuery -and $LiveClient) {
+        foreach ($r in @($Bundle.AnalyticRules)) {
+            if ($r.Query -and ($r.Kind -ieq 'Scheduled' -or $r.Kind -ieq 'NRT')) {
+                $res = Invoke-DroverClient -Client $LiveClient -Action 'TestQuery' -Payload @{ Kql = $r.Query }
+                if (-not $res.Succeeded) { Add-DroverValidationIssue $report 'Error' 'DR-KQL-009' 'AnalyticRule' $r.DisplayName "Live Log Analytics -TestQuery failed: $($res.ErrorMessage)" $r.SourcePath }
+            }
+        }
+    }
+
+    return $report
+}
+
+function Invoke-DroverDefenderReadinessCheck {
+    param([object[]]$Rules, [object[]]$AutomationRules = @())
+    $r = New-DroverValidationReport
+    foreach ($rule in $Rules) {
+        $kind = $rule.Kind ?? ''
+        if ($kind -ieq 'Fusion') {
+            Add-DroverValidationIssue $r 'Warning' 'DR-DEF-001' 'AnalyticRule' $rule.DisplayName 'The Fusion rule is disabled on Defender portal onboarding; remove it from source control so deploys do not re-enable it.' $rule.SourcePath
+        }
+        elseif ($kind -ieq 'MicrosoftSecurityIncidentCreation') {
+            Add-DroverValidationIssue $r 'Error' 'DR-DEF-002' 'AnalyticRule' $rule.DisplayName 'MicrosoftSecurityIncidentCreation rules are not supported in the unified Defender portal.' $rule.SourcePath
+        }
+        elseif ($rule.Enabled -and $rule.IncidentConfiguration -and -not $rule.IncidentConfiguration.CreateIncident) {
+            Add-DroverValidationIssue $r 'Warning' 'DR-DEF-003' 'AnalyticRule' $rule.DisplayName 'Alert-only rule (createIncident=false) is hidden in the Defender portal incident queue.' $rule.SourcePath
+        }
+    }
+    foreach ($auto in $AutomationRules) {
+        foreach ($cond in @($auto.Conditions)) {
+            $prop = [string](Get-DroverDictValue $cond @('propertyName') '')
+            if ($prop -in 'IncidentProviderName', 'IncidentDescription') {
+                Add-DroverValidationIssue $r 'Warning' 'DR-DEF-004' 'AutomationRule' $auto.DisplayName "Automation condition on '$prop' behaves differently after moving to the Defender portal." $auto.SourcePath
+            }
+        }
+    }
+    return $r
+}
+
+function Invoke-DroverUpstreamCheck {
+    param(
+        [object[]]$Rules,
+        [object]$SchemaCache,
+        [switch]$Gcc,
+        [string[]]$Functions = @()
+    )
+    $tblSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if ($SchemaCache -and $SchemaCache.Tables) { foreach ($k in $SchemaCache.Tables.Keys) { [void]$tblSet.Add([string]$k) } }
+    $fnSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$Functions, [StringComparer]::OrdinalIgnoreCase)
+
+    $verdicts = [System.Collections.Generic.List[object]]::new()
+    foreach ($rule in $Rules) {
+        $rep = New-DroverValidationReport
+        $deps = Get-DroverKqlDependencies $rule.Query
+        $hasDefender = $false; $hasSentinel = $false
+        foreach ($t in $deps.Tables) {
+            if ($script:DroverDefenderTables.Contains($t)) { $hasDefender = $true } else { $hasSentinel = $true }
+            if ($tblSet.Count -gt 0 -and -not $tblSet.Contains($t) -and -not $fnSet.Contains($t)) {
+                Add-DroverValidationIssue $rep 'Error' 'DR-UP-001' 'AnalyticRule' $rule.DisplayName "Table '$t' is not present in the target workspace schema." $rule.SourcePath
+            }
+        }
+        if ($Gcc -and $hasDefender -and $hasSentinel) {
+            Add-DroverValidationIssue $rep 'Error' 'DR-UP-002' 'AnalyticRule' $rule.DisplayName 'Cross-product join between Sentinel and Defender XDR tables is not supported in GCC workspaces.' $rule.SourcePath
+        }
+        $verdicts.Add([PSCustomObject]@{
+            PSTypeName  = 'Drover.UpstreamRuleVerdict'
+            RuleId      = Resolve-DroverRuleId $rule
+            DisplayName = $rule.DisplayName
+            Blocking    = ($rep.ErrorCount -gt 0)
+            Issues      = $rep.Issues.ToArray()
+        })
+    }
+    return ,$verdicts.ToArray()
+}

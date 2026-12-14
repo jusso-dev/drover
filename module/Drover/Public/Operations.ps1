@@ -1,0 +1,288 @@
+# Operational, health, governance, and quality public functions
+
+function Get-DroverDrift {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0, Mandatory)][string]$ManifestPath,
+        [switch]$IncludeUnmanaged,
+        [switch]$Absorb,
+        [switch]$Attribute
+    )
+    $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
+    Write-Output (Invoke-DroverDriftDetect -Bundle $bundle -Client (Get-DroverRequiredClient) -IncludeUnmanaged:$IncludeUnmanaged -Absorb:$Absorb -Attribute:$Attribute)
+}
+
+function Backup-DroverWorkspace {
+    [CmdletBinding(DefaultParameterSetName = 'File')]
+    param(
+        [Parameter(ParameterSetName = 'File', Mandatory)][string]$OutputPath,
+        [Parameter(ParameterSetName = 'Blob', Mandatory)][string]$StorageAccount,
+        [Parameter(ParameterSetName = 'Blob', Mandatory)][string]$Container,
+        [Parameter(ParameterSetName = 'Blob')][string]$Prefix,
+        [Parameter(ParameterSetName = 'Blob')][ValidateRange(1, 10000)][Nullable[int]]$Keep = $null
+    )
+    $client = Get-DroverRequiredClient
+    $res = Invoke-DroverBackupCreate -Client $client
+    foreach ($w in $res.Manifest.Warnings) { Write-Warning $w }
+    if ($PSCmdlet.ParameterSetName -eq 'File') {
+        $p = Resolve-DroverPath $OutputPath
+        $dir = [System.IO.Path]::GetDirectoryName($p)
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [System.IO.File]::WriteAllBytes($p, $res.ZipBytes)
+    }
+    else {
+        $pfx = if ($Prefix) { "$($Prefix.TrimEnd('/'))/" } else { '' }
+        $blobName = "${pfx}$($client.Target.WorkspaceName)-$($res.Manifest.CreatedAt.ToString('yyyyMMdd-HHmmss'))Z.zip"
+        [void](Invoke-DroverBlobRequest -Client $client -Method 'PUT' -StorageAccount $StorageAccount -Container $Container -BlobName $blobName -Content $res.ZipBytes)
+    }
+    Write-Output $res.Manifest
+}
+
+function Restore-DroverWorkspace {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Position = 0, Mandatory)][string]$Path,
+        [string[]]$Kind = @(),
+        [switch]$Overwrite,
+        [switch]$DisableRules,
+        [hashtable]$Rewrite = @{}
+    )
+    $client = Get-DroverRequiredClient
+    $zipBytes = [System.IO.File]::ReadAllBytes((Resolve-DroverPath $Path))
+    $dry = -not $PSCmdlet.ShouldProcess($client.Target.WorkspaceName, 'Restore Sentinel content from backup')
+    foreach ($r in (Invoke-DroverBackupRestore -ZipBytes $zipBytes -Client $client -DryRun $dry -Overwrite:$Overwrite -DisableRules:$DisableRules -Kinds $Kind -Rewrites $Rewrite)) {
+        Write-Output $r
+    }
+}
+
+function Get-DroverRuleHealth {
+    [CmdletBinding()]
+    param(
+        [ValidateRange(1, 365)][int]$Days = 30,
+        [switch]$SkipDependencies,
+        [switch]$FlaggedOnly
+    )
+    $rep = Invoke-DroverRuleHealth -Client (Get-DroverRequiredClient) -Days $Days -CheckDependencies (-not $SkipDependencies)
+    foreach ($w in $rep.Warnings) { Write-Warning $w }
+    foreach ($r in $rep.Rules) { if (-not $FlaggedOnly -or $r.Flags.Count -gt 0) { Write-Output $r } }
+}
+
+function Set-DroverAnalyticRule {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Position = 0)][string[]]$Name = @(),
+        [string]$WhereSeverity,
+        [string]$WhereTactic,
+        [string]$WhereTechnique,
+        [ValidateSet('contenthub', 'custom')][string]$WhereSource,
+        [string]$WhereKind,
+        [switch]$EnabledOnly,
+        [ValidateSet('High', 'Medium', 'Low', 'Informational')][string]$Severity,
+        [string]$QueryFrequency,
+        [string]$QueryPeriod,
+        [Nullable[bool]]$SuppressionEnabled = $null,
+        [string]$SuppressionDuration,
+        [Nullable[bool]]$CreateIncident = $null,
+        [string[]]$AddTactic = @(),
+        [string[]]$RemoveTactic = @(),
+        [string]$AppendQuery,
+        [switch]$AllMatches
+    )
+
+    $hasFilter = $WhereSeverity -or $WhereTactic -or $WhereTechnique -or $WhereSource -or $WhereKind -or $EnabledOnly
+    if ($Name.Count -eq 0 -and -not $hasFilter) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Pass -Name and/or a -Where* filter; refusing to edit every rule.'), 'Unscoped', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
+    }
+
+    $client = Get-DroverRequiredClient
+    $live = @(Invoke-DroverClient -Client $client -Action 'ListAnalyticRules')
+    $targets = if ($Name.Count -gt 0) {
+        $sel = Select-DroverAnalyticRules -LiveRules $live -Selectors $Name -AllowMultiple:$AllMatches
+        if (-not $sel.IsComplete) { throw "Selectors not found: $($sel.NotFound -join ', '); ambiguous: $($sel.Ambiguous.Keys -join ', ')." }
+        $sel.Rules
+    } else { $live }
+
+    $targets = @($targets | Where-Object {
+        (-not $WhereSeverity -or $_.Severity -ieq (Normalize-DroverSeverity $WhereSeverity)) -and
+        (-not $WhereKind -or $_.Kind -ieq $WhereKind) -and
+        (-not $WhereTactic -or ($_.Tactics -contains $WhereTactic)) -and
+        (-not $WhereTechnique -or ($_.Techniques -contains $WhereTechnique)) -and
+        (-not $EnabledOnly -or $_.Enabled) -and
+        (-not $WhereSource -or ($WhereSource -eq 'contenthub' -and -not [string]::IsNullOrWhiteSpace($_.AlertRuleTemplateName)) -or ($WhereSource -eq 'custom' -and [string]::IsNullOrWhiteSpace($_.AlertRuleTemplateName)))
+    })
+
+    $dry = -not $PSCmdlet.ShouldProcess("$($targets.Count) analytic rule(s)", 'Update analytic rule properties')
+    foreach ($r in $targets) {
+        if ($Severity) { $r.Severity = Normalize-DroverSeverity $Severity }
+        if ($QueryFrequency) { $r.QueryFrequency = ConvertTo-DroverIsoDuration $QueryFrequency }
+        if ($QueryPeriod) { $r.QueryPeriod = ConvertTo-DroverIsoDuration $QueryPeriod }
+        if ($null -ne $SuppressionEnabled) { $r.SuppressionEnabled = $SuppressionEnabled.Value }
+        if ($SuppressionDuration) { $r.SuppressionDuration = ConvertTo-DroverIsoDuration $SuppressionDuration }
+        if ($null -ne $CreateIncident -and $r.IncidentConfiguration) { $r.IncidentConfiguration.CreateIncident = $CreateIncident.Value }
+        if ($AddTactic.Count -gt 0) { $r.Tactics = @(@($r.Tactics) + $AddTactic | Select-Object -Unique) }
+        if ($RemoveTactic.Count -gt 0) { $r.Tactics = @($r.Tactics | Where-Object { $RemoveTactic -notcontains $_ }) }
+        if (-not [string]::IsNullOrWhiteSpace($AppendQuery)) { $r.Query = (Merge-DroverOverlayQuery -VendorQuery $r.Query -Overlay @{ queryAppend = $AppendQuery }).Query }
+
+        if (-not $dry) { Invoke-DroverClient -Client $client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $r } }
+        Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' (Resolve-DroverRuleId $r) $r.DisplayName $true $(if ($dry) { 'WouldUpdate' } else { 'Updated' }))
+    }
+}
+
+function Update-DroverRuleTemplate {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string]$OverlayPath, [switch]$AcceptTemplateQuery)
+    $client = Get-DroverRequiredClient
+    $overlays = if (-not [string]::IsNullOrWhiteSpace($OverlayPath)) { Load-DroverOverlayFiles -Paths @((Resolve-DroverPath $OverlayPath)) } else { $null }
+    $live = @(Invoke-DroverClient -Client $client -Action 'ListAnalyticRules')
+    $templates = @(Invoke-DroverClient -Client $client -Action 'ListContentTemplates' | Where-Object ContentKind -ieq 'AnalyticsRule')
+    $tplById = @{}
+    foreach ($t in $templates) { if ($t.ContentId) { $tplById[$t.ContentId.ToLowerInvariant()] = $t } }
+
+    foreach ($r in $live) {
+        if ([string]::IsNullOrWhiteSpace($r.AlertRuleTemplateName)) { continue }
+        $k = $r.AlertRuleTemplateName.ToLowerInvariant()
+        if (-not $tplById.ContainsKey($k)) { continue }
+        $tpl = $tplById[$k]
+        if (-not $tpl.Version -or $tpl.Version -eq $r.TemplateVersion) { continue }
+        if ($PSCmdlet.ShouldProcess($r.DisplayName, "Upgrade template v$($r.TemplateVersion) -> v$($tpl.Version)")) {
+            $r.TemplateVersion = $tpl.Version
+            if ($overlays) { [void](Invoke-DroverApplyOverlays -Rules @($r) -OverlayMap $overlays) }
+            Invoke-DroverClient -Client $client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $r }
+        }
+        Write-Output ([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; FromVersion = $r.TemplateVersion; ToVersion = $tpl.Version; QueryConflict = $false })
+    }
+}
+
+function Test-DroverDefenderReadiness {
+    [CmdletBinding()]
+    param([Parameter(Position = 0)][string]$ManifestPath)
+    if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
+        $b = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
+        Write-Output (Invoke-DroverDefenderReadinessCheck -Rules $b.AnalyticRules -AutomationRules $b.AutomationRules)
+        return
+    }
+    $c = Get-DroverRequiredClient
+    Write-Output (Invoke-DroverDefenderReadinessCheck -Rules (Invoke-DroverClient -Client $c -Action 'ListAnalyticRules') -AutomationRules (Invoke-DroverClient -Client $c -Action 'ListAutomationRules'))
+}
+
+function Export-DroverCoverage {
+    [CmdletBinding()]
+    param([Parameter(Position = 0)][string]$ManifestPath, [string]$NavigatorLayerPath, [switch]$EnabledOnly)
+    $rules = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) { (Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)).AnalyticRules }
+             else { Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'ListAnalyticRules' }
+    if ($EnabledOnly) { $rules = @($rules | Where-Object Enabled) }
+    if (-not [string]::IsNullOrWhiteSpace($NavigatorLayerPath)) {
+        Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $NavigatorLayerPath) -Content (Build-DroverNavigatorLayer -Rules $rules) | Out-Null
+    }
+    foreach ($c in (Build-DroverCoverageByTechnique -Rules $rules)) { Write-Output $c }
+}
+
+function Get-DroverSourceHealth {
+    [CmdletBinding()]
+    param(
+        [string[]]$Table = @(),
+        [ValidateRange(1, 90)][int]$NewSinceDays = 7,
+        [ValidateRange(2, 90)][int]$Days = 30,
+        [switch]$DeepAll,
+        [switch]$IncludeConnectors
+    )
+    $rep = Invoke-DroverSourceHealth -Client (Get-DroverRequiredClient) -Tables $Table -NewSinceDays $NewSinceDays -Days $Days
+    foreach ($w in $rep.Warnings) { Write-Warning $w }
+    foreach ($s in $rep.Sources) { Write-Output $s }
+    if ($IncludeConnectors) { foreach ($c in $rep.Connectors) { Write-Output $c } }
+}
+
+function Test-DroverUpstreamContent {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0, Mandatory)][string[]]$Path,
+        [string]$SchemaPath,
+        [switch]$Gcc,
+        [string]$SkipListPath
+    )
+    $schema = if (-not [string]::IsNullOrWhiteSpace($SchemaPath)) { [System.IO.File]::ReadAllText((Resolve-DroverPath $SchemaPath)) | ConvertFrom-Json -AsHashtable -Depth 20 }
+              else { Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'ExportSchema' }
+    $rules = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {
+        foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) Write-Warning $w })) { $rules.Add($r) }
+    }
+    $verdicts = Invoke-DroverUpstreamCheck -Rules $rules.ToArray() -SchemaCache $schema -Gcc:$Gcc
+    if (-not [string]::IsNullOrWhiteSpace($SkipListPath)) {
+        $lines = @($verdicts | Where-Object Blocking | ForEach-Object { "$($_.RuleId)  # $($_.DisplayName)" })
+        Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $SkipListPath) -Content ($lines -join "`n") | Out-Null
+    }
+    foreach ($v in $verdicts) { Write-Output $v }
+}
+
+function Test-DroverRuleBacktest {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0, Mandatory, ValueFromPipeline)][object[]]$InputObject,
+        [ValidateRange(1, 30)][int]$Days = 7,
+        [double]$MaxAlertsPerDay = 20,
+        [switch]$AllowNoData
+    )
+    begin { $rules = [System.Collections.Generic.List[object]]::new() }
+    process {
+        foreach ($o in $InputObject) {
+            if ($o -is [string]) {
+                foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns @($o) -Extensions @('.yaml', '.yml', '.json'))) {
+                    foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f)) { $rules.Add($r) }
+                }
+            }
+            else { $rules.Add($o) }
+        }
+    }
+    end {
+        foreach ($res in (Invoke-DroverBacktest -Client (Get-DroverRequiredClient) -Rules $rules.ToArray() -Days $Days -MaxAlertsPerDay $MaxAlertsPerDay -RequireData (-not $AllowNoData))) {
+            Write-Output $res
+        }
+    }
+}
+
+function Get-DroverTableUsage {
+    [CmdletBinding()]
+    param([Parameter(Position = 0)][string]$Table, [ValidateRange(1, 90)][int]$Days = 30)
+    foreach ($u in (Invoke-DroverTableUsage -Client (Get-DroverRequiredClient) -FilterTable $Table)) { Write-Output $u }
+}
+
+function Find-DroverTableMigration {
+    [CmdletBinding()]
+    param([string[]]$CatalogPath = @(), [string[]]$PlaybookResourceGroup = @())
+    $extra = @($CatalogPath | ForEach-Object { Resolve-DroverPath $_ })
+    foreach ($f in (Invoke-DroverTableMigrationScan -Client (Get-DroverRequiredClient) -ExtraCatalogPaths $extra)) { Write-Output $f }
+}
+
+function Test-DroverWorkspaceDoctor {
+    [CmdletBinding(DefaultParameterSetName = 'Unified')]
+    param(
+        [Parameter(ParameterSetName = 'Unified', Mandatory)][switch]$Unified,
+        [Parameter(ParameterSetName = 'Install', Mandatory)][string]$InstallContentId
+    )
+    $client = Get-DroverRequiredClient
+    if ($Unified) {
+        $rep = Invoke-DroverDefenderReadinessCheck -Rules (Invoke-DroverClient -Client $client -Action 'ListAnalyticRules') -AutomationRules (Invoke-DroverClient -Client $client -Action 'ListAutomationRules')
+        foreach ($iss in $rep.Issues) {
+            Write-Output ([PSCustomObject]@{ PSTypeName = 'Drover.DoctorFinding'; Severity = $iss.Severity; Code = $iss.Code; Area = 'DefenderPortal'; Subject = $iss.ResourceName; Message = $iss.Message; Fix = 'Review rule/automation compatibility for unified Defender portal.' })
+        }
+    }
+    else {
+        $rbac = Invoke-DroverClient -Client $client -Action 'CheckRbac'
+        if (-not $rbac.AllAllowed) {
+            Write-Output ([PSCustomObject]@{ PSTypeName = 'Drover.DoctorFinding'; Severity = 'Error'; Code = 'DR-DOC-001'; Area = 'Install'; Subject = $InstallContentId; Message = 'Missing Sentinel Contributor permissions for Content Hub install.'; Fix = 'Assign Microsoft Sentinel Contributor on the resource group.' })
+        }
+    }
+}
+
+function Get-DroverFalsePositiveFix {
+    [CmdletBinding()]
+    param([Parameter(Position = 0)][string[]]$Id = @(), [string]$ExportPath)
+    $entries = @(Load-DroverFpCatalog | Where-Object { $Id.Count -eq 0 -or ($Id -contains $_.Id) })
+    if (-not [string]::IsNullOrWhiteSpace($ExportPath)) {
+        $rulesMap = [ordered]@{}
+        foreach ($e in $entries) { $rulesMap[$e.TemplateId] = $e.Overlay }
+        $yaml = "# Exported from Drover false-positive catalogue`n" + (ConvertTo-DroverYaml @{ rules = $rulesMap })
+        Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $ExportPath) -Content $yaml | Out-Null
+    }
+    foreach ($e in $entries) { Write-Output $e }
+}

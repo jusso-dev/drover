@@ -91,24 +91,25 @@ Move entire detection packs (like `Azure/Azure-Sentinel` or `ThreatDefence/agent
 
 ### 1. Prerequisites
 
-- **[.NET 10 SDK](https://dotnet.microsoft.com/download)** (`dotnet --version` → `10.0.x`)
-- **[PowerShell 7.6+ (`pwsh`)](https://github.com/PowerShell/PowerShell)** (`$PSVersionTable.PSVersion` → `7.6+`, **not** Windows PowerShell 5.1)
-  - Windows: `winget install Microsoft.PowerShell` and `winget install Microsoft.DotNet.SDK.10`
-  - macOS: `brew install powershell/tap/powershell` and `brew install --cask dotnet-sdk`
+- **Pure Native PowerShell (Zero `.NET` build needed):** **[PowerShell 7.4+ (`pwsh`)](https://github.com/PowerShell/PowerShell)** (`$PSVersionTable.PSVersion` → `7.4+`, **not** Windows PowerShell 5.1). No Visual Studio, no `.NET SDK`, and no compilation required.
+- **Optional C# Engine / Native CLI Build:** **[.NET 10 SDK](https://dotnet.microsoft.com/download)** (`dotnet --version` → `10.0.x`) if you also want to build the standalone C# CLI (`src/Drover.Cli`).
 
-### 2. Build & Install the PowerShell Module
+### 2. Import or Install the Native PowerShell Module (No Build Needed)
 
 ```pwsh
-# Run inside pwsh (PowerShell 7.6+)
+# Run inside pwsh (PowerShell 7.4+)
 git clone https://github.com/jusso-dev/drover.git
 cd drover
 
-# Builds Release binaries and installs Drover into your user PSModulePath
-./build.ps1 -Install -SkipTests
-
-# Now load Drover from ANY directory
-Import-Module Drover
+# Import directly — no dotnet build or Visual Studio required
+Import-Module ./module/Drover/Drover.psd1 -Force
 Get-Command -Module Drover
+
+# Or install into your user PSModulePath without .NET:
+./build.ps1 -Install -PowerShellOnly -SkipTests
+
+# Or run the pure PowerShell CLI entrypoint directly:
+./drover.ps1 plan ./examples/drover.yaml --offline
 ```
 
 > **Windows:** run both commands in **PowerShell 7** (`pwsh`), not the default *Windows PowerShell* 5.1 console. `build.ps1` stops with an error under 5.1. A module installed by `pwsh` lives in `Documents\PowerShell\Modules`, so 5.1 reports *"no valid module file was found in any module directory"*.

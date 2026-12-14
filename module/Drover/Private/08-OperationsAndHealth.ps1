@@ -1,0 +1,448 @@
+# Operational and health services: Drift, Backup/Restore, Rule/Source Health, Bulk Edit, Templates, Backtest, Doctor, Table Usage, Coverage
+
+function Invoke-DroverDriftDetect {
+    param(
+        [PSCustomObject]$Bundle,
+        [object]$Client,
+        [bool]$IncludeUnmanaged = $false,
+        [bool]$Absorb = $false,
+        [bool]$Attribute = $false
+    )
+
+    $plan = Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client
+    $items = [System.Collections.Generic.List[object]]::new()
+    $inSync = 0
+
+    foreach ($i in $plan.Items) {
+        switch ($i.Operation) {
+            'Unchanged' { $inSync++ }
+            'Update'    { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Modified'; Detail = $i.Reason; SourcePath = $i.SourcePath; ChangedBy = $null }) }
+            'Replace'   { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Replaced'; Detail = $i.Reason; SourcePath = $i.SourcePath; ChangedBy = $null }) }
+            'Create'    { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Missing'; Detail = 'In bundle but missing in workspace'; SourcePath = $i.SourcePath; ChangedBy = $null }) }
+        }
+    }
+
+    $liveRules = $null
+    if ($IncludeUnmanaged -or $Absorb) { $liveRules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules') }
+
+    if ($IncludeUnmanaged) {
+        $managed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($r in @($Bundle.AnalyticRules)) { [void]$managed.Add("AnalyticRule:$(Resolve-DroverRuleId $r)") }
+        foreach ($r in $liveRules) {
+            $rid = Resolve-DroverRuleId $r
+            if (-not $managed.Contains("AnalyticRule:$rid")) {
+                $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = 'AnalyticRule'; ResourceId = $rid; DisplayName = $r.DisplayName; Kind = 'Unmanaged'; Detail = "Live $($r.Kind) rule not in bundle"; SourcePath = $null; ChangedBy = $null })
+            }
+        }
+    }
+
+    if ($Absorb) {
+        $liveById = @{}
+        foreach ($lr in $liveRules) { $liveById[(Resolve-DroverRuleId $lr).ToLowerInvariant()] = $lr }
+        foreach ($it in ($items | Where-Object { $_.ResourceType -eq 'AnalyticRule' -and $_.Kind -eq 'Modified' -and $_.SourcePath })) {
+            $lr = $liveById[$it.ResourceId.ToLowerInvariant()]
+            if (-not $lr) { continue }
+            $toWrite = $lr.PSObject.Copy()
+            if ($Bundle.Overlays -and $lr.Query) {
+                $ovKey = $null
+                foreach ($cand in @($lr.AlertRuleTemplateName, $lr.Id, (Resolve-DroverRuleId $lr), $lr.DisplayName)) {
+                    if ($cand -and $Bundle.Overlays.Contains($cand)) { $ovKey = $cand; break }
+                }
+                if ($ovKey) {
+                    $stripped = Remove-DroverOverlayFromQuery -LiveQuery $lr.Query -Overlay $Bundle.Overlays[$ovKey]
+                    if ($null -ne $stripped) { $toWrite.Query = $stripped }
+                }
+            }
+            Write-DroverFileEnsuringDir -Path $it.SourcePath -Content (ConvertTo-DroverYaml $toWrite) | Out-Null
+        }
+    }
+
+    [PSCustomObject]@{
+        PSTypeName    = 'Drover.DriftReport'
+        WorkspaceName = $Client.Target.WorkspaceName
+        GeneratedAt   = [DateTimeOffset]::UtcNow
+        InSyncCount   = $inSync
+        HasDrift      = ($items.Count -gt 0)
+        Items         = $items.ToArray()
+        Warnings      = @($Bundle.LoadWarnings)
+    }
+}
+
+function Invoke-DroverBackupCreate {
+    param([object]$Client)
+    $files = [ordered]@{}
+    $counts = [ordered]@{}
+    $warnings = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($kind in $script:DroverRawResourceKinds) {
+        try {
+            $rawItems = @(Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = $kind })
+            $counts[$kind] = $rawItems.Count
+            foreach ($o in $rawItems) {
+                $n = [string](Get-DroverDictValue $o @('name') '')
+                if ([string]::IsNullOrWhiteSpace($n)) { continue }
+                $safe = ($n -replace '[^A-Za-z0-9._-]', '_').Trim('.')
+                if ([string]::IsNullOrEmpty($safe)) { $safe = 'item' }
+                $json = $o | ConvertTo-Json -Depth 40
+                $files["raw/$kind/$safe.json"] = [System.Text.Encoding]::UTF8.GetBytes($json)
+            }
+            if ($kind -eq 'watchlists') {
+                $wlTotal = 0
+                foreach ($wl in $rawItems) {
+                    $alias = [string](Get-DroverDictValue ($wl['properties']) @('watchlistAlias') (Get-DroverDictValue $wl @('name') ''))
+                    if (-not $alias) { continue }
+                    $rows = @(Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = "watchlistItems:$alias" })
+                    $safe = ($alias -replace '[^A-Za-z0-9._-]', '_')
+                    $files["raw/watchlistItems/$safe.json"] = [System.Text.Encoding]::UTF8.GetBytes((@{ alias = $alias; items = $rows } | ConvertTo-Json -Depth 40))
+                    $wlTotal += $rows.Count
+                }
+                $counts['watchlistItems'] = $wlTotal
+            }
+        }
+        catch {
+            $warnings.Add("${kind}: not backed up ($($_.Exception.Message))")
+        }
+    }
+
+    $manifestFiles = [ordered]@{}
+    foreach ($k in $files.Keys) { $manifestFiles[$k] = Get-DroverBytesSha256Hex $files[$k] }
+    $manifest = [PSCustomObject]@{
+        PSTypeName        = 'Drover.BackupManifest'
+        DroverVersion     = $script:DroverVersion
+        CreatedAt         = [DateTimeOffset]::UtcNow
+        SubscriptionId    = $Client.Target.SubscriptionId
+        ResourceGroupName = $Client.Target.ResourceGroupName
+        WorkspaceName     = $Client.Target.WorkspaceName
+        Location          = $Client.Target.Location
+        Counts            = $counts
+        Files             = $manifestFiles
+        Warnings          = $warnings.ToArray()
+    }
+
+    $ms = [System.IO.MemoryStream]::new()
+    $zip = [System.IO.Compression.ZipArchive]::new($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+    try {
+        $ts = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+        foreach ($k in $files.Keys) {
+            $entry = $zip.CreateEntry($k, [System.IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime = $ts
+            $es = $entry.Open(); $es.Write($files[$k], 0, $files[$k].Length); $es.Dispose()
+        }
+        $mBytes = [System.Text.Encoding]::UTF8.GetBytes(($manifest | ConvertTo-Json -Depth 20))
+        $me = $zip.CreateEntry('backup.json', [System.IO.Compression.CompressionLevel]::Optimal)
+        $me.LastWriteTime = $ts
+        $mes = $me.Open(); $mes.Write($mBytes, 0, $mBytes.Length); $mes.Dispose()
+    }
+    finally { $zip.Dispose() }
+
+    return @{ ZipBytes = $ms.ToArray(); Manifest = $manifest }
+}
+
+function Invoke-DroverBackupRestore {
+    param(
+        [byte[]]$ZipBytes,
+        [object]$Client,
+        [bool]$DryRun = $false,
+        [bool]$Overwrite = $false,
+        [bool]$DisableRules = $false,
+        [string[]]$Kinds = @(),
+        [hashtable]$Rewrites = @{}
+    )
+
+    $ms = [System.IO.MemoryStream]::new($ZipBytes)
+    $zip = [System.IO.Compression.ZipArchive]::new($ms, [System.IO.Compression.ZipArchiveMode]::Read)
+    $entries = @{}
+    try {
+        foreach ($e in $zip.Entries) {
+            $es = $e.Open()
+            $buf = [System.IO.MemoryStream]::new()
+            $es.CopyTo($buf); $es.Dispose()
+            $entries[$e.FullName] = $buf.ToArray()
+        }
+    }
+    finally { $zip.Dispose(); $ms.Dispose() }
+
+    if (-not $entries.ContainsKey('backup.json')) { throw 'Invalid backup archive: missing backup.json manifest.' }
+    $manifest = [System.Text.Encoding]::UTF8.GetString($entries['backup.json']) | ConvertFrom-Json -AsHashtable -Depth 20
+    foreach ($fp in $manifest['Files'].Keys) {
+        if (-not $entries.ContainsKey($fp)) { throw "Backup integrity failure: missing file '$fp'." }
+        $actual = Get-DroverBytesSha256Hex $entries[$fp]
+        if ($actual -ine [string]$manifest['Files'][$fp]) { throw "Backup integrity failure: SHA-256 mismatch for '$fp'." }
+    }
+
+    $restoreOrder = if ($Kinds.Count -gt 0) { $Kinds } else { @('contentPackages', 'savedSearches', 'watchlists', 'alertRules', 'automationRules', 'workbooks') }
+    $readOnlyTop = @('id', 'etag', 'systemData', 'type')
+    $readOnlyProps = @('lastModifiedUtc', 'lastModifiedTimeUtc', 'createdTimeUtc', 'createdBy', 'lastModifiedBy', 'provisioningState', 'created', 'updated', 'timeModified', 'userId', 'revision', 'watchlistId', 'uploadStatus', 'watchlistItemId', 'tenantId', 'isDeleted')
+    $results = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($kind in $restoreOrder) {
+        $existingNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        if (-not $Overwrite) {
+            try { foreach ($ex in (Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = $kind })) { if ($ex['name']) { [void]$existingNames.Add([string]$ex['name']) } } } catch { }
+        }
+        $prefix = "raw/$kind/"
+        foreach ($fp in ($entries.Keys | Where-Object { $_.StartsWith($prefix) } | Sort-Object)) {
+            $text = [System.Text.Encoding]::UTF8.GetString($entries[$fp])
+            foreach ($rk in $Rewrites.Keys) { $text = $text.Replace([string]$rk, [string]$Rewrites[$rk]) }
+            $obj = $text | ConvertFrom-Json -AsHashtable -Depth 40
+            $name = [string](Get-DroverDictValue $obj @('name') ([System.IO.Path]::GetFileNameWithoutExtension($fp)))
+            if (-not $Overwrite -and $existingNames.Contains($name)) {
+                $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' 'Already exists (pass -Overwrite to replace)'))
+                continue
+            }
+            foreach ($ro in $readOnlyTop) { $obj.Remove($ro) }
+            if ($obj['properties'] -is [System.Collections.IDictionary]) {
+                foreach ($rop in $readOnlyProps) { $obj['properties'].Remove($rop) }
+                if ($DisableRules -and $kind -eq 'alertRules') { $obj['properties']['enabled'] = $false }
+            }
+            if (-not $DryRun) {
+                Invoke-DroverClient -Client $Client -Action 'PutRawResource' -Payload @{ Kind = $kind; Name = $name; Body = $obj }
+            }
+            $results.Add((New-DroverItemDeploymentResult $kind $name $name $true $(if ($DryRun) { 'WouldRestore' } else { 'Restored' })))
+        }
+    }
+    return ,$results.ToArray()
+}
+
+function Invoke-DroverBlobRequest {
+    param(
+        [object]$Client,
+        [string]$Method,
+        [string]$StorageAccount,
+        [string]$Container,
+        [string]$BlobName,
+        [byte[]]$Content = $null,
+        [string]$ContentType = 'application/zip'
+    )
+    $suffix = if ($Client.Target.ManagementEndpoint -like '*usgov*') { 'blob.core.usgovcloudapi.net' } elseif ($Client.Target.ManagementEndpoint -like '*china*') { 'blob.core.chinacloudapi.cn' } else { 'blob.core.windows.net' }
+    $url = "https://$StorageAccount.$suffix/$Container/$BlobName"
+    $token = Get-DroverAccessToken -TokenCache $Client.TokenCache -Scope 'https://storage.azure.com/.default'
+    $headers = @{
+        Authorization = "Bearer $token"
+        'x-ms-version' = '2023-11-03'
+        'x-ms-date'    = [DateTimeOffset]::UtcNow.ToString('R')
+    }
+    if ($Method -eq 'PUT') { $headers['x-ms-blob-type'] = 'BlockBlob' }
+    if ($null -ne $Content) {
+        return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers -Body $Content -ContentType $ContentType
+    }
+    return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers
+}
+
+function Select-DroverAnalyticRules {
+    param([object[]]$LiveRules, [string[]]$Selectors, [bool]$AllowMultiple = $false)
+    $selected = [System.Collections.Generic.List[object]]::new()
+    $notFound = [System.Collections.Generic.List[string]]::new()
+    $ambiguous = @{}
+    $seenIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($raw in $Selectors) {
+        $sel = $raw.Trim()
+        $matches = @($LiveRules | Where-Object { (Resolve-DroverRuleId $_) -ieq $sel -or $_.Id -ieq $sel })
+        if ($matches.Count -eq 0) { $matches = @($LiveRules | Where-Object { $_.DisplayName.Trim() -ieq $sel }) }
+        if ($matches.Count -eq 0 -and $sel.IndexOfAny([char[]]@('*', '?')) -ge 0) {
+            $wc = [System.Management.Automation.WildcardPattern]::new($sel, [System.Management.Automation.WildcardOptions]::IgnoreCase)
+            $matches = @($LiveRules | Where-Object { $wc.IsMatch($_.DisplayName) })
+        }
+        if ($matches.Count -eq 0) { $notFound.Add($sel) }
+        elseif ($matches.Count -gt 1 -and -not $AllowMultiple) { $ambiguous[$sel] = @($matches | ForEach-Object { $_.DisplayName }) }
+        else { foreach ($m in $matches) { if ($seenIds.Add((Resolve-DroverRuleId $m))) { $selected.Add($m) } } }
+    }
+    [PSCustomObject]@{ Rules = $selected.ToArray(); NotFound = $notFound.ToArray(); Ambiguous = $ambiguous; IsComplete = ($notFound.Count -eq 0 -and $ambiguous.Count -eq 0) }
+}
+
+function Build-DroverCoverageByTechnique {
+    param([object[]]$Rules)
+    $map = @{}
+    foreach ($r in $Rules) {
+        foreach ($tech in (@($r.Techniques) + @($r.SubTechniques) | Select-Object -Unique)) {
+            if ([string]::IsNullOrWhiteSpace($tech)) { continue }
+            $k = $tech.ToUpperInvariant()
+            if (-not $map.ContainsKey($k)) { $map[$k] = [System.Collections.Generic.List[object]]::new() }
+            $map[$k].Add($r)
+        }
+    }
+    return ,(@($map.Keys | Sort-Object | ForEach-Object {
+        $list = $map[$_]
+        [PSCustomObject]@{
+            PSTypeName   = 'Drover.TechniqueCoverage'
+            TechniqueId  = $_
+            RuleCount    = $list.Count
+            EnabledCount = (@($list | Where-Object Enabled)).Count
+            Rules        = @($list | ForEach-Object { $_.DisplayName })
+        }
+    }))
+}
+
+function Build-DroverNavigatorLayer {
+    param([object[]]$Rules, [string]$Name = 'Sentinel coverage')
+    $cov = Build-DroverCoverageByTechnique $Rules
+    $layer = [ordered]@{
+        name       = $Name
+        versions   = @{ attack = '16'; navigator = '5.1.0'; layer = '4.5' }
+        domain     = 'enterprise-attack'
+        techniques = @($cov | ForEach-Object {
+            [ordered]@{
+                techniqueID = $_.TechniqueId
+                score       = $_.EnabledCount
+                comment     = ($_.Rules -join ', ')
+                enabled     = $true
+            }
+        })
+    }
+    return ($layer | ConvertTo-Json -Depth 10)
+}
+
+function Invoke-DroverRuleHealth {
+    param([object]$Client, [int]$Days = 30, [bool]$CheckDependencies = $true)
+    $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    $tables = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $parsers = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $watchlists = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+    if ($CheckDependencies) {
+        foreach ($t in (Invoke-DroverClient -Client $Client -Action 'ListTables')) { [void]$tables.Add($t.Name) }
+        foreach ($p in (Invoke-DroverClient -Client $Client -Action 'ListParsers')) { [void]$parsers.Add($p.FunctionAlias) }
+        foreach ($w in (Invoke-DroverClient -Client $Client -Action 'ListWatchlists')) { [void]$watchlists.Add($w.Alias) }
+    }
+
+    $entries = foreach ($r in $rules) {
+        $flags = [System.Collections.Generic.List[string]]::new()
+        if ($CheckDependencies -and $r.Query) {
+            $deps = Get-DroverKqlDependencies $r.Query
+            if ($tables.Count -gt 0) {
+                foreach ($tbl in $deps.Tables) { if (-not $tables.Contains($tbl) -and -not $parsers.Contains($tbl)) { if (-not $flags.Contains('missing-table')) { $flags.Add('missing-table') } } }
+            }
+            foreach ($wl in $deps.Watchlists) { if (-not $watchlists.Contains($wl)) { if (-not $flags.Contains('missing-dependency')) { $flags.Add('missing-dependency') } } }
+        }
+        [PSCustomObject]@{
+            PSTypeName  = 'Drover.RuleHealthEntry'
+            RuleId      = Resolve-DroverRuleId $r
+            DisplayName = $r.DisplayName
+            Enabled     = $r.Enabled
+            Severity    = $r.Severity
+            Flags       = $flags.ToArray()
+        }
+    }
+    return [PSCustomObject]@{ Rules = @($entries); Warnings = $warnings.ToArray() }
+}
+
+function Invoke-DroverSourceHealth {
+    param([object]$Client, [string[]]$Tables = @(), [int]$NewSinceDays = 7, [int]$Days = 30)
+    $wsTables = @(Invoke-DroverClient -Client $Client -Action 'ListTables')
+    $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules' | Where-Object Enabled)
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    $usageMap = @{}
+    try {
+        $uRes = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = "Usage | where TimeGenerated > ago(${Days}d) | summarize FirstSeen=min(TimeGenerated), LastSeen=max(TimeGenerated), Mb=sum(Quantity) by DataType"; Timespan = [TimeSpan]::FromDays($Days) }
+        foreach ($row in $uRes.Rows) { if ($row.DataType) { $usageMap[[string]$row.DataType] = $row } }
+    }
+    catch { $warnings.Add("Usage table query unavailable: $($_.Exception.Message)") }
+
+    $targetTables = if ($Tables.Count -gt 0) { $Tables } else { @($wsTables | ForEach-Object { $_.Name }) }
+    $entries = foreach ($tn in $targetTables) {
+        $tInfo = $wsTables | Where-Object Name -ieq $tn | Select-Object -First 1
+        $u = $usageMap[$tn]
+        $flags = [System.Collections.Generic.List[string]]::new()
+        $enabledCovering = @($rules | Where-Object { $_.Query -and ((Get-DroverKqlDependencies $_.Query).Tables -contains $tn) } | ForEach-Object { $_.DisplayName })
+        if ($tInfo -and $tInfo.Plan -and $tInfo.Plan -ine 'Analytics' -and $enabledCovering.Count -gt 0) { $flags.Add('rules-on-non-analytics-plan') }
+        if ($enabledCovering.Count -eq 0) { $flags.Add('no-detections') }
+        [PSCustomObject]@{
+            PSTypeName   = 'Drover.SourceHealthEntry'
+            Table        = $tn
+            Plan         = if ($tInfo) { $tInfo.Plan } else { $null }
+            MbPerDay     = if ($u -and $u.Mb) { [Math]::Round([double]$u.Mb / [Math]::Max(1, $Days), 2) } else { 0.0 }
+            EnabledRules = $enabledCovering
+            Flags        = $flags.ToArray()
+        }
+    }
+    return [PSCustomObject]@{ WorkspaceName = $Client.Target.WorkspaceName; Sources = @($entries); Connectors = @(); Warnings = $warnings.ToArray() }
+}
+
+function Invoke-DroverTableUsage {
+    param([object]$Client, [string]$FilterTable = $null)
+    $wsTables = @(Invoke-DroverClient -Client $Client -Action 'ListTables')
+    $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
+    $hunts = @(Invoke-DroverClient -Client $Client -Action 'ListHuntingQueries')
+    $parsers = @(Invoke-DroverClient -Client $Client -Action 'ListParsers')
+
+    $byTable = @{}
+    foreach ($t in $wsTables) {
+        $byTable[$t.Name.ToLowerInvariant()] = [PSCustomObject]@{
+            PSTypeName = 'Drover.TableUsage'; Table = $t.Name; Plan = $t.Plan; SubType = $t.SubType; Exists = $true; References = [System.Collections.Generic.List[object]]::new()
+        }
+    }
+    function Add-Ref([string]$Tbl, [string]$Type, [string]$Id, [string]$Name, [bool]$Enabled) {
+        $k = $Tbl.ToLowerInvariant()
+        if (-not $byTable.ContainsKey($k)) {
+            $byTable[$k] = [PSCustomObject]@{ PSTypeName = 'Drover.TableUsage'; Table = $Tbl; Plan = $null; SubType = $null; Exists = $false; References = [System.Collections.Generic.List[object]]::new() }
+        }
+        $byTable[$k].References.Add([PSCustomObject]@{ ContentType = $Type; Id = $Id; DisplayName = $Name; Enabled = $Enabled })
+    }
+    foreach ($r in $rules) { foreach ($tb in (Get-DroverKqlDependencies $r.Query).Tables) { Add-Ref $tb 'AnalyticRule' (Resolve-DroverRuleId $r) $r.DisplayName $r.Enabled } }
+    foreach ($h in $hunts) { foreach ($tb in (Get-DroverKqlDependencies $h.Query).Tables) { Add-Ref $tb 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName $true } }
+    foreach ($p in $parsers) { foreach ($tb in (Get-DroverKqlDependencies $p.Query).Tables) { Add-Ref $tb 'KqlParser' (Resolve-DroverSearchId $p 'parser') $p.FunctionAlias $true } }
+
+    return ,(@($byTable.Values | Where-Object { -not $FilterTable -or $_.Table -ieq $FilterTable } | Sort-Object Table | ForEach-Object {
+        [PSCustomObject]@{ PSTypeName = 'Drover.TableUsage'; Table = $_.Table; Plan = $_.Plan; SubType = $_.SubType; Exists = $_.Exists; References = $_.References.ToArray(); EnabledRuleCount = (@($_.References | Where-Object { $_.ContentType -eq 'AnalyticRule' -and $_.Enabled })).Count }
+    }))
+}
+
+function Invoke-DroverTableMigrationScan {
+    param([object]$Client, [string[]]$ExtraCatalogPaths = @())
+    $catPath = Join-Path $script:DroverModuleRoot 'Catalogs/migrations.yaml'
+    $migs = @{}
+    foreach ($p in (@($catPath) + $ExtraCatalogPaths)) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p))
+        foreach ($m in @(Get-DroverDictValue $doc @('migrations') @())) {
+            $from = [string](Get-DroverDictValue $m @('from') '')
+            if ($from) { $migs[$from.ToLowerInvariant()] = $m }
+        }
+    }
+    $findings = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in (Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')) {
+        foreach ($tbl in (Get-DroverKqlDependencies $r.Query).Tables) {
+            $k = $tbl.ToLowerInvariant()
+            if ($migs.ContainsKey($k)) {
+                $m = $migs[$k]
+                $proposed = if (([string](Get-DroverDictValue $m @('rewrite') '')) -ieq 'prelude' -and $m['prelude']) { "$($m['prelude'])`n$($r.Query)" } else { $null }
+                $findings.Add([PSCustomObject]@{
+                    PSTypeName    = 'Drover.MigrationFinding'
+                    ContentType   = 'AnalyticRule'
+                    Id            = Resolve-DroverRuleId $r
+                    DisplayName   = $r.DisplayName
+                    LegacyTable   = $tbl
+                    NewTable      = [string](Get-DroverDictValue $m @('to') '')
+                    Kind          = [string](Get-DroverDictValue $m @('rewrite') 'manual')
+                    Detail        = [string](Get-DroverDictValue $m @('notes') '')
+                    ProposedQuery = $proposed
+                })
+            }
+        }
+    }
+    return ,$findings.ToArray()
+}
+
+function Invoke-DroverBacktest {
+    param([object]$Client, [object[]]$Rules, [int]$Days = 7, [double]$MaxAlertsPerDay = 20, [bool]$RequireData = $true)
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in $Rules) {
+        if ([string]::IsNullOrWhiteSpace($r.Query)) {
+            $out.Add([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; Windows = 0; Alerts = 0; AlertsPerDay = 0.0; Verdict = 'skipped'; Note = 'No query' })
+            continue
+        }
+        try {
+            $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = "$($r.Query)`n| count"; Timespan = [TimeSpan]::FromDays($Days) }
+            $cnt = if ($res.Rows.Count -gt 0 -and $res.Rows[0].Count) { [int]$res.Rows[0].Count } else { 0 }
+            $perDay = [Math]::Round($cnt / [Math]::Max(1, $Days), 2)
+            $verdict = if ($cnt -eq 0 -and $RequireData) { 'no-data' } elseif ($perDay -gt $MaxAlertsPerDay) { 'noisy' } else { 'ok' }
+            $out.Add([PSCustomObject]@{ PSTypeName = 'Drover.BacktestResult'; RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; Windows = $Days; Alerts = $cnt; AlertsPerDay = $perDay; HasData = ($cnt -gt 0); Verdict = $verdict; Note = $null })
+        }
+        catch {
+            $out.Add([PSCustomObject]@{ PSTypeName = 'Drover.BacktestResult'; RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; Windows = 0; Alerts = 0; AlertsPerDay = 0.0; HasData = $false; Verdict = 'error'; Note = $_.Exception.Message })
+        }
+    }
+    return ,$out.ToArray()
+}

@@ -4,7 +4,7 @@
     <View>
       <Name>AnalyticRuleTable</Name>
       <ViewSelectedBy>
-        <TypeName>Drover.Core.Models.AnalyticRuleDefinition</TypeName>
+        <TypeName>Drover.AnalyticRule</TypeName>
       </ViewSelectedBy>
       <TableControl>
         <TableHeaders>
@@ -33,7 +33,7 @@
     <View>
       <Name>ThreatIntelTable</Name>
       <ViewSelectedBy>
-        <TypeName>Drover.Core.Models.ThreatIntelIndicator</TypeName>
+        <TypeName>Drover.ThreatIntelIndicator</TypeName>
       </ViewSelectedBy>
       <TableControl>
         <TableHeaders>
@@ -60,7 +60,7 @@
     <View>
       <Name>ItemDeploymentResultTable</Name>
       <ViewSelectedBy>
-        <TypeName>Drover.Core.Models.ItemDeploymentResult</TypeName>
+        <TypeName>Drover.ItemDeploymentResult</TypeName>
       </ViewSelectedBy>
       <TableControl>
         <TableHeaders>

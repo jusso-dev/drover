@@ -154,13 +154,10 @@ Describe 'Drover Mock Sentinel Client Harness' {
     }
 
     It 'Performs zero writes under -WhatIf when connected to a mock client' {
-        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-1', 'rg-1', 'ws-1')
-        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+        $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
+        Set-DroverTestClient -Client $fake
 
-        $rule = [Drover.Core.Models.AnalyticRuleDefinition]@{
-            DisplayName = 'WhatIf Rule'
-            Query = 'SecurityEvent | take 1'
-        }
+        $rule = New-DroverAnalyticRule -DisplayName 'WhatIf Rule' -Query 'SecurityEvent | take 1'
 
         $res = $rule | Import-DroverAnalyticRule -WhatIf
         $res.Action | Should -Be 'WhatIf'
@@ -168,13 +165,13 @@ Describe 'Drover Mock Sentinel Client Harness' {
     }
 
     It 'Streams mixed success/failure ErrorRecords and stops on -ErrorAction Stop' {
-        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-1', 'rg-1', 'ws-1')
+        $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
         $fake.FailOnDisplayNames.Add('Bad Rule') | Out-Null
-        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+        Set-DroverTestClient -Client $fake
 
-        $r1 = [Drover.Core.Models.AnalyticRuleDefinition]@{ DisplayName = 'Good Rule 1'; Query = 'SecurityEvent | take 1' }
-        $r2 = [Drover.Core.Models.AnalyticRuleDefinition]@{ DisplayName = 'Bad Rule'; Query = 'SecurityEvent | take 1' }
-        $r3 = [Drover.Core.Models.AnalyticRuleDefinition]@{ DisplayName = 'Good Rule 2'; Query = 'SecurityEvent | take 1' }
+        $r1 = New-DroverAnalyticRule -DisplayName 'Good Rule 1' -Query 'SecurityEvent | take 1'
+        $r2 = New-DroverAnalyticRule -DisplayName 'Bad Rule' -Query 'SecurityEvent | take 1'
+        $r3 = New-DroverAnalyticRule -DisplayName 'Good Rule 2' -Query 'SecurityEvent | take 1'
 
         # Mixed success/failure with ErrorAction Continue streams ErrorRecord AND continues to r3
         $errs = $null
@@ -193,7 +190,7 @@ Describe 'Drover Mock Sentinel Client Harness' {
 
     It 'Emits structured ErrorRecords for malformed pipeline items' {
         $errs = $null
-        $malformed = [Drover.Core.Models.AnalyticRuleDefinition]@{ DisplayName = ''; Query = 'SecurityEvent | take 1' }
+        $malformed = New-DroverAnalyticRule -DisplayName '' -Query 'SecurityEvent | take 1'
         $malformed | Import-DroverAnalyticRule -WhatIf -ErrorVariable errs -ErrorAction SilentlyContinue
         $errs.Count | Should -Be 1
         $errs[0].FullyQualifiedErrorId | Should -Match 'MalformedAnalyticRule'
@@ -205,8 +202,8 @@ Describe 'Drover Mock Sentinel Client Harness' {
     }
 
     It 'Refuses mismatched manifest workspace unless -ForceTarget is specified' {
-        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-connected', 'rg-connected', 'ws-connected')
-        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+        $fake = New-DroverMockClient -SubscriptionId 'sub-connected' -ResourceGroupName 'rg-connected' -WorkspaceName 'ws-connected'
+        Set-DroverTestClient -Client $fake
 
         $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-mismatch-" + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
@@ -248,8 +245,8 @@ workspace:
     }
 
     It 'Imports ARM template analytic rules, recursive globs, -Enable override, and multi-example KQL hunting queries' {
-        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-1', 'rg-1', 'ws-1')
-        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+        $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
+        Set-DroverTestClient -Client $fake
 
         $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-aad-ps-" + [guid]::NewGuid().ToString('N'))
         $fwDir = Join-Path $tempDir 'frameworks/artex/sentinel/analytics'
@@ -369,22 +366,10 @@ AuditLogs | take 1
     }
 
     It 'Pulls existing enabled analytic rules and skips over them with -SkipExistingEnabled' {
-        $fake = [Drover.Core.Client.InMemorySentinelClient]::new('sub-1', 'rg-1', 'ws-1')
-        $fake.AnalyticRules.Add([Drover.Core.Models.AnalyticRuleDefinition]@{
-            Id = '11111111-1111-1111-1111-111111111111'
-            DisplayName = 'Prod Enabled Rule'
-            Severity = 'High'
-            Enabled = $true
-            Query = 'SecurityEvent | take 1'
-        })
-        $fake.AnalyticRules.Add([Drover.Core.Models.AnalyticRuleDefinition]@{
-            Id = '22222222-2222-2222-2222-222222222222'
-            DisplayName = 'Prod Disabled Rule'
-            Severity = 'Low'
-            Enabled = $false
-            Query = 'SecurityEvent | take 2'
-        })
-        [Drover.PowerShell.DroverSession]::SetTestClient($fake)
+        $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
+        $fake.AnalyticRules.Add((New-DroverAnalyticRule -Id '11111111-1111-1111-1111-111111111111' -DisplayName 'Prod Enabled Rule' -Severity 'High' -Enabled $true -Query 'SecurityEvent | take 1'))
+        $fake.AnalyticRules.Add((New-DroverAnalyticRule -Id '22222222-2222-2222-2222-222222222222' -DisplayName 'Prod Disabled Rule' -Severity 'Low' -Enabled $false -Query 'SecurityEvent | take 2'))
+        Set-DroverTestClient -Client $fake
 
         # 1. Get-DroverAnalyticRule -EnabledOnly pulls only enabled rules
         $enabledRules = Get-DroverAnalyticRule -EnabledOnly
@@ -404,9 +389,9 @@ AuditLogs | take 1
 
         # 3. Import-DroverAnalyticRule -SkipExistingEnabled skips enabled rules, updates disabled, creates new
         $incoming = @(
-            [Drover.Core.Models.AnalyticRuleDefinition]@{ Id = '11111111-1111-1111-1111-111111111111'; DisplayName = 'Prod Enabled Rule'; Severity = 'Low'; Enabled = $false; Query = 'SigninLogs | take 1' }
-            [Drover.Core.Models.AnalyticRuleDefinition]@{ Id = '22222222-2222-2222-2222-222222222222'; DisplayName = 'Prod Disabled Rule'; Severity = 'Medium'; Enabled = $true; Query = 'SecurityEvent | take 2' }
-            [Drover.Core.Models.AnalyticRuleDefinition]@{ Id = '33333333-3333-3333-3333-333333333333'; DisplayName = 'New Rule'; Severity = 'High'; Enabled = $true; Query = 'SigninLogs | take 3' }
+            New-DroverAnalyticRule -Id '11111111-1111-1111-1111-111111111111' -DisplayName 'Prod Enabled Rule' -Severity 'Low' -Enabled $false -Query 'SigninLogs | take 1'
+            New-DroverAnalyticRule -Id '22222222-2222-2222-2222-222222222222' -DisplayName 'Prod Disabled Rule' -Severity 'Medium' -Enabled $true -Query 'SecurityEvent | take 2'
+            New-DroverAnalyticRule -Id '33333333-3333-3333-3333-333333333333' -DisplayName 'New Rule' -Severity 'High' -Enabled $true -Query 'SigninLogs | take 3'
         )
         $res = $incoming | Import-DroverAnalyticRule -SkipExistingEnabled
         ($res | Where-Object ResourceId -eq '11111111-1111-1111-1111-111111111111').Action | Should -Be 'Skipped'
@@ -414,5 +399,35 @@ AuditLogs | take 1
         ($res | Where-Object ResourceId -eq '33333333-3333-3333-3333-333333333333').Action | Should -Be 'Upserted'
         ($fake.AnalyticRules | Where-Object Id -eq '11111111-1111-1111-1111-111111111111').Enabled | Should -BeTrue
         ($fake.AnalyticRules | Where-Object Id -eq '11111111-1111-1111-1111-111111111111').Severity | Should -Be 'High'
+    }
+
+    It 'Supports backup/restore, drift detection, coverage, FP catalog, and pure PowerShell CLI without .NET build' {
+        $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
+        $fake.AnalyticRules.Add((New-DroverAnalyticRule -Id '44444444-4444-4444-4444-444444444444' -DisplayName 'Backup Test Rule' -Severity 'High' -Enabled $true -Query 'SigninLogs | take 1' -Techniques @('T1078')))
+        Set-DroverTestClient -Client $fake
+
+        $zipPath = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-bk-" + [guid]::NewGuid().ToString('N') + '.zip')
+        try {
+            $bm = Backup-DroverWorkspace -OutputPath $zipPath
+            Test-Path $zipPath | Should -BeTrue
+            $bm.Counts['alertRules'] | Should -Be 1
+
+            $restoreDry = Restore-DroverWorkspace -Path $zipPath -Overwrite -WhatIf
+            $restoreDry.Count | Should -BeGreaterThan 0
+            $restoreDry[0].Action | Should -Be 'WouldRestore'
+
+            $cov = Export-DroverCoverage
+            ($cov | Where-Object TechniqueId -eq 'T1078').RuleCount | Should -Be 1
+
+            $fp = Get-DroverFalsePositiveFix
+            $fp.Count | Should -BeGreaterThan 0
+
+            $cliOut = & (Join-Path $script:RepoRoot 'drover.ps1') validate (Join-Path $script:ExamplesDir 'drover.yaml') --json
+            $LASTEXITCODE | Should -Be 0
+            (($cliOut -join "`n") | ConvertFrom-Json).IsValid | Should -BeTrue
+        }
+        finally {
+            if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+        }
     }
 }
