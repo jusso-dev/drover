@@ -151,7 +151,7 @@ function Load-DroverAnalyticRulesFromFile {
     $out = [System.Collections.Generic.List[object]]::new()
 
     if ($ext -eq '.json') {
-        $doc = $text | ConvertFrom-Json -AsHashtable -Depth 40
+        $doc = ConvertFrom-DroverJson $text
         $params = @{}
         if ($doc['parameters'] -is [System.Collections.IDictionary]) {
             foreach ($pk in $doc['parameters'].Keys) {
@@ -249,7 +249,7 @@ function Load-DroverHuntingQueriesFromFile {
     $out = [System.Collections.Generic.List[object]]::new()
 
     if ($ext -eq '.json') {
-        $doc = $text | ConvertFrom-Json -AsHashtable -Depth 40
+        $doc = ConvertFrom-DroverJson $text
         $params = @{}
         if ($doc['parameters'] -is [System.Collections.IDictionary]) {
             foreach ($pk in $doc['parameters'].Keys) {
@@ -392,7 +392,7 @@ function Load-DroverAutomationRuleFromFile {
     param([string]$FilePath)
     $full = [System.IO.Path]::GetFullPath($FilePath)
     $text = [System.IO.File]::ReadAllText($full)
-    $doc = if ($full.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) { $text | ConvertFrom-Json -AsHashtable -Depth 30 } else { ConvertFrom-DroverYaml $text }
+    $doc = if ($full.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) { ConvertFrom-DroverJson $text } else { ConvertFrom-DroverYaml $text }
     [PSCustomObject]@{
         PSTypeName   = 'Drover.AutomationRule'
         Id           = [string](Get-DroverDictValue $doc @('id') '')
@@ -411,7 +411,7 @@ function Load-DroverWorkbookFromFile {
     param([string]$FilePath)
     $full = [System.IO.Path]::GetFullPath($FilePath)
     $text = [System.IO.File]::ReadAllText($full)
-    $doc = $text | ConvertFrom-Json -AsHashtable -Depth 40
+    $doc = ConvertFrom-DroverJson $text
     $props = Get-DroverDictValue $doc @('properties')
     if ($props -is [System.Collections.IDictionary] -and $props.Contains('serializedData')) {
         $sd = if ($props['serializedData'] -is [string]) { $props['serializedData'] } else { $props['serializedData'] | ConvertTo-Json -Depth 40 -Compress }
@@ -523,7 +523,7 @@ function Invoke-DroverRuleDiscovery {
     foreach ($file in (Get-ChildItem -LiteralPath $fullRoot -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName)) {
         $ext = $file.Extension.ToLowerInvariant()
         if ($ext -notin '.yaml', '.yml') { continue }
-        $relPath = [System.IO.Path]::GetRelativePath($fullRoot, $file.FullName).Replace('\', '/')
+        $relPath = (Get-DroverRelativePath $fullRoot $file.FullName).Replace('\', '/')
         $segs = $relPath.Split('/')
         if ($segs | Where-Object { $ignoredDirs -contains $_ }) { continue }
 
@@ -545,7 +545,7 @@ function Invoke-DroverRuleDiscovery {
 
         $r = $rules[0]
         $folder = [System.IO.Path]::GetDirectoryName($file.FullName)
-        $relFolder = [System.IO.Path]::GetRelativePath($relBase, $folder).Replace('\', '/')
+        $relFolder = (Get-DroverRelativePath $relBase $folder).Replace('\', '/')
         if ($relFolder -eq '.') { $relFolder = '.' } elseif (-not $relFolder.StartsWith('.')) { $relFolder = "./$relFolder" }
 
         if (-not $byFolder.Contains($folder)) {
@@ -588,7 +588,7 @@ function Invoke-DroverRuleDiscovery {
         AddedEntries    = @()
         SkippedFiles    = $skipped.ToArray()
         ManifestWritten = $false
-        TotalRules      = [int]($total ?? 0)
+        TotalRules      = [int](Get-DroverCoalesce $total 0)
     }
 }
 

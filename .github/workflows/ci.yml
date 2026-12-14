@@ -113,3 +113,118 @@ jobs:
       - name: Run Docs Accessibility & Responsive Suite
         working-directory: tests/docs-a11y
         run: npm test
+
+  windows-powershell-e2e:
+    name: Windows Native PowerShell E2E (PS 5.1 + PS 7, Zero .NET Build)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Package Pure PowerShell Module ZIP (No dotnet build)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Compress-Archive -Path ./module/Drover/* -DestinationPath ./dist/Drover-PowerShell-Module.zip -Force
+          if (Test-Path ./module/Drover/bin) { throw 'Unexpected binary folder in pure PowerShell module.' }
+
+      - name: Test ZIP Install & Connect-DroverFromAzContext in Windows PowerShell 5.1 (Desktop)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "PowerShell Edition: $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"
+          $dest = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules\Drover'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Expand-Archive -Path .\dist\Drover-PowerShell-Module.zip -DestinationPath $dest -Force
+          Get-ChildItem -Path $dest -Recurse -File | Unblock-File
+
+          # 1. Import by module name from PSModulePath
+          Import-Module Drover -Force
+          $exported = Get-Command -Module Drover
+          Write-Host "PS 5.1 exported commands: $($exported.Count)"
+          if ($exported.Count -lt 47) { throw "Expected >= 47 exported commands in PS 5.1, got $($exported.Count)." }
+          $cmd = Get-Command Connect-DroverFromAzContext -ErrorAction Stop
+          if ($cmd.Source -ne 'Drover') { throw "Connect-DroverFromAzContext not exported by Drover (got $($cmd.Source))." }
+
+          # 2. Exercise Connect-DroverFromAzContext (plain token + SecureString token)
+          function global:Get-AzContext { [PSCustomObject]@{ Subscription = [PSCustomObject]@{ Id = '11111111-2222-3333-4444-555555555555' } } }
+          function global:Get-AzAccessToken { param([string]$ResourceUrl) [PSCustomObject]@{ Token = 'eyJ-test-plain-token'; ExpiresOn = [DateTimeOffset]::UtcNow.AddHours(1) } }
+          $ctx = Connect-DroverFromAzContext -ResourceGroupName 'rg-win51' -WorkspaceName 'law-win51'
+          if (-not $ctx.Connected -or $ctx.WorkspaceName -ne 'law-win51') { throw 'Connect-DroverFromAzContext failed with plain token in PS 5.1.' }
+          Disconnect-DroverSentinel
+
+          function global:Get-AzAccessToken {
+            param([string]$ResourceUrl)
+            $sec = ConvertTo-SecureString 'eyJ-test-secure-token' -AsPlainText -Force
+            [PSCustomObject]@{ Token = $sec; ExpiresOn = [DateTimeOffset]::UtcNow.AddHours(1) }
+          }
+          $ctx2 = Connect-DroverFromAzContext -ResourceGroupName 'rg-win51-sec' -WorkspaceName 'law-win51-sec'
+          if (-not $ctx2.Connected -or $ctx2.WorkspaceName -ne 'law-win51-sec') { throw 'Connect-DroverFromAzContext failed with SecureString token in PS 5.1.' }
+          Disconnect-DroverSentinel
+
+          # 3. Exercise core offline & mock workflows in Windows PowerShell 5.1
+          $val = Test-DroverContent -ManifestPath .\examples\drover.yaml
+          if (-not $val.IsValid) { throw "Validation failed in PS 5.1: $($val.ErrorCount) error(s)." }
+          $plan = Get-DroverPlan -ManifestPath .\examples\drover.yaml -Offline
+          if ($plan.CreateCount -lt 6 -or $plan.UploadCount -ne 1) { throw "Unexpected offline plan counts in PS 5.1." }
+
+          $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
+          $fake.AnalyticRules.Add((New-DroverAnalyticRule -Id '44444444-4444-4444-4444-555555555555' -DisplayName 'Win51 Rule' -Severity 'High' -Enabled $true -Query 'SigninLogs | take 1'))
+          Set-DroverTestClient -Client $fake
+          $bkZip = Join-Path $env:TEMP 'drover-win51-bk.zip'
+          $bm = Backup-DroverWorkspace -OutputPath $bkZip
+          if ($bm.Counts['alertRules'] -ne 1) { throw 'Backup failed in PS 5.1.' }
+          $res = Restore-DroverWorkspace -Path $bkZip -Overwrite -WhatIf
+          if ($res.Count -lt 1) { throw 'Restore -WhatIf failed in PS 5.1.' }
+          Remove-Item $bkZip -Force
+
+          # 4. Also verify direct .psm1 import exports Connect-DroverFromAzContext
+          Remove-Module Drover -Force
+          Import-Module (Join-Path $dest 'Drover.psm1') -Force
+          $null = Get-Command Connect-DroverFromAzContext -ErrorAction Stop
+          Write-Host 'Windows PowerShell 5.1 E2E PASSED!'
+
+      - name: Test ZIP Install, Connect-DroverFromAzContext & Pester in Windows PowerShell 7 (Core)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "PowerShell Edition: $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"
+          $dest = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell\Modules\Drover'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Expand-Archive -Path .\dist\Drover-PowerShell-Module.zip -DestinationPath $dest -Force
+          Get-ChildItem -Path $dest -Recurse -File | Unblock-File
+
+          Import-Module Drover -Force
+          $exported = Get-Command -Module Drover
+          Write-Host "PS 7 exported commands: $($exported.Count)"
+          if ($exported.Count -lt 47) { throw "Expected >= 47 exported commands in PS 7, got $($exported.Count)." }
+          $cmd = Get-Command Connect-DroverFromAzContext -ErrorAction Stop
+          if ($cmd.Source -ne 'Drover') { throw "Connect-DroverFromAzContext not exported by Drover." }
+
+          function global:Get-AzContext { [PSCustomObject]@{ Subscription = [PSCustomObject]@{ Id = '11111111-2222-3333-4444-555555555555' } } }
+          function global:Get-AzAccessToken {
+            param([string]$ResourceUrl)
+            $sec = ConvertTo-SecureString 'eyJ-test-ps7-token' -AsPlainText -Force
+            [PSCustomObject]@{ Token = $sec; ExpiresOn = [DateTimeOffset]::UtcNow.AddHours(1) }
+          }
+          $ctx = Connect-DroverFromAzContext -ResourceGroupName 'rg-win7' -WorkspaceName 'law-win7'
+          if (-not $ctx.Connected -or $ctx.WorkspaceName -ne 'law-win7') { throw 'Connect-DroverFromAzContext failed in PS 7.' }
+          Disconnect-DroverSentinel
+
+          # Verify build.ps1 -Install -PowerShellOnly works without dotnet
+          ./build.ps1 -Install -PowerShellOnly -SkipTests
+          ./drover.ps1 plan ./examples/drover.yaml --offline
+          if ($LASTEXITCODE -ne 0) { throw "drover.ps1 failed with exit code $LASTEXITCODE." }
+
+          # Run full Pester suite with zero .NET build
+          if (-not (Get-Module -ListAvailable Pester | Where-Object { $_.Version.Major -ge 5 })) {
+            Install-Module -Name Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser
+          }
+          Import-Module Pester -MinimumVersion 5.5.0 -Force
+          $cfg = New-PesterConfiguration
+          $cfg.Run.Path = './tests/Drover.PowerShell.Tests'
+          $cfg.Run.Exit = $true
+          $cfg.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $cfg

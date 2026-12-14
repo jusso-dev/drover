@@ -185,8 +185,8 @@ function Compare-DroverAnalyticRule {
     if ($ck -ine $dk) { return @{ Operation = 'Replace'; Reason = "Kind changed ($ck -> $dk); requires delete + create" } }
 
     $changed = [System.Collections.Generic.List[string]]::new()
-    if (($Current.DisplayName ?? '').Trim() -cne ($Desired.DisplayName ?? '').Trim()) { $changed.Add('displayName') }
-    if (($Current.Description ?? '').Trim() -cne ($Desired.Description ?? '').Trim()) { $changed.Add('description') }
+    if ((Get-DroverCoalesce $Current.DisplayName '').Trim() -cne (Get-DroverCoalesce $Desired.DisplayName '').Trim()) { $changed.Add('displayName') }
+    if ((Get-DroverCoalesce $Current.Description '').Trim() -cne (Get-DroverCoalesce $Desired.Description '').Trim()) { $changed.Add('description') }
     if ([bool]$Current.Enabled -ne [bool]$Desired.Enabled) { $changed.Add('enabled') }
     if ($ck -ine 'MicrosoftSecurityIncidentCreation') {
         if ((Normalize-DroverSeverity $Current.Severity) -cne (Normalize-DroverSeverity $Desired.Severity)) { $changed.Add('severity') }
@@ -226,7 +226,7 @@ function Save-DroverSignedPlan {
 
 function Load-DroverSignedPlan {
     param([string]$PlanPath, [string]$ExpectedWorkspaceKey)
-    $raw = [System.IO.File]::ReadAllText($PlanPath) | ConvertFrom-Json -Depth 20
+    $raw = ConvertFrom-DroverJsonObject ([System.IO.File]::ReadAllText($PlanPath))
     if (-not [string]::IsNullOrWhiteSpace($ExpectedWorkspaceKey)) {
         if ([string]::IsNullOrWhiteSpace([string]$raw.workspaceKey) -or ([string]$raw.workspaceKey) -ine $ExpectedWorkspaceKey) {
             throw "Signed plan workspace mismatch (plan targets '$($raw.workspaceKey)', expected '$ExpectedWorkspaceKey')."
@@ -245,7 +245,7 @@ function Load-DroverState {
     if ([string]::IsNullOrWhiteSpace($StatePath) -or -not (Test-Path -LiteralPath $StatePath)) {
         return [PSCustomObject]@{ WorkspaceKey = ''; Resources = @(); ThreatIntelFeeds = @{} }
     }
-    return ([System.IO.File]::ReadAllText($StatePath) | ConvertFrom-Json -Depth 20)
+    return (ConvertFrom-DroverJsonObject ([System.IO.File]::ReadAllText($StatePath)))
 }
 
 function Save-DroverState {
@@ -623,7 +623,7 @@ function Invoke-DroverDeployBundle {
     }
 
     foreach ($sol in @($Bundle.ContentHubSolutions)) {
-        Exec-Step 'ContentHubSolution' $sol.ContentId ($sol.DisplayName ?? $sol.ContentId) {
+        Exec-Step 'ContentHubSolution' $sol.ContentId (Get-DroverCoalesce $sol.DisplayName $sol.ContentId) {
             param($op) Invoke-DroverClient -Client $Client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $sol.ContentId; Version = $sol.Version }
         }
     }

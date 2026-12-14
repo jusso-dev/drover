@@ -41,6 +41,33 @@ Describe 'Drover PowerShell Module' {
         (Get-DroverContext).Connected | Should -BeFalse
     }
 
+    It 'Exports and executes Connect-DroverFromAzContext with both plain and SecureString tokens' {
+        (Get-Command Connect-DroverFromAzContext).Source | Should -Be 'Drover'
+
+        function global:Get-AzContext { [PSCustomObject]@{ Subscription = [PSCustomObject]@{ Id = '11111111-2222-3333-4444-555555555555' } } }
+        function global:Get-AzAccessToken { param([string]$ResourceUrl) [PSCustomObject]@{ Token = 'plain-az-token'; ExpiresOn = [DateTimeOffset]::UtcNow.AddHours(1) } }
+        try {
+            $c1 = Connect-DroverFromAzContext -ResourceGroupName 'rg-az' -WorkspaceName 'law-az'
+            $c1.Connected | Should -BeTrue
+            $c1.SubscriptionId | Should -Be '11111111-2222-3333-4444-555555555555'
+            $c1.WorkspaceName | Should -Be 'law-az'
+            Disconnect-DroverSentinel
+
+            function global:Get-AzAccessToken {
+                param([string]$ResourceUrl)
+                $sec = ConvertTo-SecureString 'secure-az-token' -AsPlainText -Force
+                [PSCustomObject]@{ Token = $sec; ExpiresOn = [DateTimeOffset]::UtcNow.AddHours(1) }
+            }
+            $c2 = Connect-DroverFromAzContext -ResourceGroupName 'rg-az2' -WorkspaceName 'law-az2'
+            $c2.Connected | Should -BeTrue
+            $c2.WorkspaceName | Should -Be 'law-az2'
+        }
+        finally {
+            Remove-Item Function:\global:Get-AzContext -ErrorAction SilentlyContinue
+            Remove-Item Function:\global:Get-AzAccessToken -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'Pipes Sigma rules into Test-DroverContent for validation' {
         $sigmaFile = Join-Path $script:ExamplesDir 'sigma/encoded-powershell.yaml'
         $rules = ConvertFrom-SigmaRule -Path $sigmaFile -Profile DefenderXDR -NamePrefix '[Sigma] '

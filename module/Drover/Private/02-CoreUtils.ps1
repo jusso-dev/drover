@@ -2,32 +2,82 @@
 
 $script:DroverVersion = '0.3.0'
 
+function Get-DroverCoalesce {
+    param([object]$Value, [object]$Fallback)
+    if ($null -ne $Value) { return $Value }
+    return $Fallback
+}
+
+function Get-DroverSha256Bytes {
+    param([byte[]]$Bytes)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return $sha.ComputeHash($Bytes) }
+    finally { $sha.Dispose() }
+}
+
 function Get-DroverDeterministicGuid {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$InputString)
 
     $normalized = "drover:sentinel:$($InputString.Trim().ToLowerInvariant())"
     $utf8 = [System.Text.Encoding]::UTF8.GetBytes($normalized)
-    $hash = [System.Security.Cryptography.SHA256]::HashData($utf8)
+    $hash = Get-DroverSha256Bytes $utf8
     $bytes = [byte[]]::new(16)
     [Array]::Copy($hash, 0, $bytes, 0, 16)
     $bytes[6] = [byte](($bytes[6] -band 0x0F) -bor 0x50)
     $bytes[8] = [byte](($bytes[8] -band 0x3F) -bor 0x80)
-    return [Guid]::new($bytes, $true)
+    # Convert big-endian RFC 4122 fields into .NET Guid constructor byte order (works on PS 5.1 + PS 7+)
+    if ([BitConverter]::IsLittleEndian) {
+        $t = $bytes[0]; $bytes[0] = $bytes[3]; $bytes[3] = $t
+        $t = $bytes[1]; $bytes[1] = $bytes[2]; $bytes[2] = $t
+        $t = $bytes[4]; $bytes[4] = $bytes[5]; $bytes[5] = $t
+        $t = $bytes[6]; $bytes[6] = $bytes[7]; $bytes[7] = $t
+    }
+    return [Guid]::new($bytes)
 }
 
 function Get-DroverSha256Hex {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
-    $hash = [System.Security.Cryptography.SHA256]::HashData($bytes)
-    return [Convert]::ToHexString($hash).ToLowerInvariant()
+    $hash = Get-DroverSha256Bytes $bytes
+    return [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
 }
 
 function Get-DroverBytesSha256Hex {
     param([byte[]]$Bytes)
-    $hash = [System.Security.Cryptography.SHA256]::HashData($Bytes)
-    return [Convert]::ToHexString($hash).ToLowerInvariant()
+    $hash = Get-DroverSha256Bytes $Bytes
+    return [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
+}
+
+function ConvertFrom-DroverJson {
+    param([Parameter(Mandatory)][string]$Json)
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        return ($Json | ConvertFrom-Json -AsHashtable -Depth 64)
+    }
+    Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
+    $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $ser.MaxJsonLength = [int]::MaxValue
+    $ser.RecursionLimit = 100
+    return $ser.DeserializeObject($Json)
+}
+
+function ConvertFrom-DroverJsonObject {
+    param([Parameter(Mandatory)][string]$Json)
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        return ($Json | ConvertFrom-Json -Depth 64)
+    }
+    return ($Json | ConvertFrom-Json)
+}
+
+function Get-DroverRelativePath {
+    param([string]$BasePath, [string]$TargetPath)
+    $baseFull = [System.IO.Path]::GetFullPath($BasePath).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $targetFull = [System.IO.Path]::GetFullPath($TargetPath)
+    if ($targetFull.TrimEnd('\', '/') -ieq $baseFull.TrimEnd('\', '/')) { return '.' }
+    $baseUri = [Uri]::new($baseFull)
+    $targetUri = [Uri]::new($targetFull)
+    return [Uri]::UnescapeDataString($baseUri.MakeRelativeUri($targetUri).ToString())
 }
 
 function Get-DroverDictValue {

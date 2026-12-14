@@ -124,7 +124,7 @@ function Get-DroverAccessToken {
             client_assertion      = $assertion
         }
         $tokResp = Invoke-RestMethod -Method Post -Uri $tokenUrl -ContentType 'application/x-www-form-urlencoded' -Body $body
-        $exp = [DateTimeOffset]::UtcNow.AddSeconds([int]($tokResp.expires_in ?? 3600))
+        $exp = [DateTimeOffset]::UtcNow.AddSeconds([int](Get-DroverCoalesce $tokResp.expires_in 3600))
         $TokenCache.Cache[$Scope] = @{ Token = $tokResp.access_token; ExpiresOn = $exp }
         return $tokResp.access_token
     }
@@ -277,7 +277,7 @@ function Invoke-DroverHttp {
             }
 
             if ([string]::IsNullOrWhiteSpace($respText)) { return $null }
-            return ($respText | ConvertFrom-Json -AsHashtable -Depth 40)
+            return (ConvertFrom-DroverJson $respText)
         }
         catch [System.Net.Http.HttpRequestException] {
             $req.Dispose()
@@ -310,7 +310,7 @@ function Build-DroverAnalyticRulePayload {
     $kind = if ([string]::IsNullOrWhiteSpace($Rule.Kind)) { 'Scheduled' } else { $Rule.Kind }
     $props = [ordered]@{
         displayName = $Rule.DisplayName
-        description = $Rule.Description ?? ''
+        description = Get-DroverCoalesce $Rule.Description ''
         enabled     = [bool]$Rule.Enabled
     }
 
@@ -647,7 +647,7 @@ function Invoke-DroverClient {
                     PSTypeName     = 'Drover.WatchlistMetadata'
                     Alias          = if ($p['watchlistAlias']) { [string]$p['watchlistAlias'] } else { [string]$_['name'] }
                     DisplayName    = [string]$p['displayName']
-                    Description    = [string]($p['description'] ?? '')
+                    Description    = [string](Get-DroverCoalesce $p['description'] '')
                     ItemsSearchKey = [string]$p['itemsSearchKey']
                     Labels         = @(ConvertTo-DroverStringList $p['labels'])
                 }
@@ -677,7 +677,7 @@ function Invoke-DroverClient {
             $payload = @{
                 properties = @{
                     displayName        = if ($wl.DisplayName) { $wl.DisplayName } else { $wl.Alias }
-                    description        = $wl.Description ?? ''
+                    description        = Get-DroverCoalesce $wl.Description ''
                     provider           = if ($wl.Provider) { $wl.Provider } else { 'Drover' }
                     source             = if ($wl.SourcePath) { [System.IO.Path]::GetFileName($wl.SourcePath) } else { "$($wl.Alias).csv" }
                     sourceType         = 'Local file'
@@ -713,10 +713,10 @@ function Invoke-DroverClient {
                     PSTypeName   = 'Drover.AutomationRule'
                     Id           = [string]$_['name']
                     DisplayName  = [string]$p['displayName']
-                    Order        = [int]($p['order'] ?? 1)
-                    Enabled      = [bool]($p['triggeringLogic']['isEnabled'] ?? $true)
-                    TriggersOn   = [string]($p['triggeringLogic']['triggersOn'] ?? 'Incidents')
-                    TriggersWhen = [string]($p['triggeringLogic']['triggersWhen'] ?? 'Created')
+                    Order        = [int](Get-DroverCoalesce $p['order'] 1)
+                    Enabled      = [bool](Get-DroverCoalesce $p['triggeringLogic']['isEnabled'] $true)
+                    TriggersOn   = [string](Get-DroverCoalesce $p['triggeringLogic']['triggersOn'] 'Incidents')
+                    TriggersWhen = [string](Get-DroverCoalesce $p['triggeringLogic']['triggersWhen'] 'Created')
                     Conditions   = @($p['triggeringLogic']['conditions'])
                     Actions      = @($p['actions'])
                 }
@@ -771,9 +771,9 @@ function Invoke-DroverClient {
                     PSTypeName     = 'Drover.Workbook'
                     Id             = [string]$_['name']
                     DisplayName    = [string]$p['displayName']
-                    Category       = [string]($p['category'] ?? 'sentinel')
-                    Version        = [string]($p['version'] ?? 'Notebook/1.0')
-                    SerializedData = [string]($p['serializedData'] ?? '{}')
+                    Category       = [string](Get-DroverCoalesce $p['category'] 'sentinel')
+                    Version        = [string](Get-DroverCoalesce $p['version'] 'Notebook/1.0')
+                    SerializedData = [string](Get-DroverCoalesce $p['serializedData'] '{}')
                     Tags           = if ($_['tags']) { $_['tags'] } else { @{} }
                 }
             }))
@@ -869,10 +869,10 @@ function Invoke-DroverClient {
                 $p = $_['properties']
                 [PSCustomObject]@{
                     PSTypeName  = 'Drover.ContentHubPackage'
-                    ContentId   = [string]($p['contentId'] ?? $_['name'])
-                    DisplayName = [string]($p['displayName'] ?? $_['name'])
-                    Version     = [string]($p['version'] ?? '')
-                    ContentKind = [string]($p['contentKind'] ?? 'Solution')
+                    ContentId   = [string](Get-DroverCoalesce $p['contentId'] $_['name'])
+                    DisplayName = [string](Get-DroverCoalesce $p['displayName'] $_['name'])
+                    Version     = [string](Get-DroverCoalesce $p['version'] '')
+                    ContentKind = [string](Get-DroverCoalesce $p['contentKind'] 'Solution')
                 }
             } | Where-Object { -not $f -or $_.DisplayName -like "*$f*" -or $_.ContentId -like "*$f*" }))
         }
@@ -884,10 +884,10 @@ function Invoke-DroverClient {
                 $p = $_['properties']
                 [PSCustomObject]@{
                     PSTypeName  = 'Drover.ContentHubPackage'
-                    ContentId   = [string]($p['contentId'] ?? $_['name'])
-                    DisplayName = [string]($p['displayName'] ?? $_['name'])
-                    Version     = [string]($p['version'] ?? '')
-                    ContentKind = [string]($p['contentKind'] ?? 'Solution')
+                    ContentId   = [string](Get-DroverCoalesce $p['contentId'] $_['name'])
+                    DisplayName = [string](Get-DroverCoalesce $p['displayName'] $_['name'])
+                    Version     = [string](Get-DroverCoalesce $p['version'] '')
+                    ContentKind = [string](Get-DroverCoalesce $p['contentKind'] 'Solution')
                 }
             }))
         }
@@ -898,11 +898,11 @@ function Invoke-DroverClient {
             return (@($raw | ForEach-Object {
                 $p = $_['properties']
                 [PSCustomObject]@{
-                    ContentId    = [string]($p['contentId'] ?? $_['name'])
-                    PackageId    = [string]($p['packageId'] ?? '')
-                    DisplayName  = [string]($p['displayName'] ?? '')
-                    Version      = [string]($p['version'] ?? '')
-                    ContentKind  = [string]($p['contentKind'] ?? '')
+                    ContentId    = [string](Get-DroverCoalesce $p['contentId'] $_['name'])
+                    PackageId    = [string](Get-DroverCoalesce $p['packageId'] '')
+                    DisplayName  = [string](Get-DroverCoalesce $p['displayName'] '')
+                    Version      = [string](Get-DroverCoalesce $p['version'] '')
+                    ContentKind  = [string](Get-DroverCoalesce $p['contentKind'] '')
                     MainTemplate = $p['mainTemplate']
                 }
             }))
@@ -912,7 +912,7 @@ function Invoke-DroverClient {
             if ($isMock) {
                 $Client.WriteCalls.Add("ContentHub:$cid")
                 if (-not ($Client.InstalledPackages | Where-Object ContentId -ieq $cid)) {
-                    $Client.InstalledPackages.Add([PSCustomObject]@{ ContentId = $cid; DisplayName = $cid; Version = ($Payload.Version ?? '1.0.0'); ContentKind = 'Solution' })
+                    $Client.InstalledPackages.Add([PSCustomObject]@{ ContentId = $cid; DisplayName = $cid; Version = (Get-DroverCoalesce $Payload.Version '1.0.0'); ContentKind = 'Solution' })
                 }
                 return
             }
@@ -928,7 +928,7 @@ function Invoke-DroverClient {
                     template   = $packaged
                     parameters = @{
                         workspace          = @{ value = $t.WorkspaceName }
-                        'workspace-location' = @{ value = ($t.Location ?? 'eastus') }
+                        'workspace-location' = @{ value = (Get-DroverCoalesce $t.Location 'eastus') }
                     }
                 }
             }
@@ -984,8 +984,8 @@ function Invoke-DroverClient {
                 $p = $_['properties']
                 [PSCustomObject]@{
                     Name    = [string]$_['name']
-                    Plan    = [string]($p['plan'] ?? 'Analytics')
-                    SubType = [string]($p['schema']['tableSubType'] ?? '')
+                    Plan    = [string](Get-DroverCoalesce $p['plan'] 'Analytics')
+                    SubType = [string](Get-DroverCoalesce $p['schema']['tableSubType'] '')
                     Columns = @($p['schema']['columns'] | ForEach-Object { [PSCustomObject]@{ Name = [string]$_['name']; Type = [string]$_['type'] } })
                 }
             }))

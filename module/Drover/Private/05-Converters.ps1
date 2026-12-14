@@ -392,7 +392,7 @@ function Convert-DroverYaraSource {
                 Id          = ''
                 DisplayName = $disp
                 Category    = 'Hunting Queries'
-                Description = ($meta['description'] ?? "YARA hunt $ruleName")
+                Description = (Get-DroverCoalesce $meta['description'] "YARA hunt $ruleName")
                 Query       = $kql
                 Tactics     = $tactics
                 Techniques  = $techs
@@ -402,8 +402,8 @@ function Convert-DroverYaraSource {
         else {
             $analyticRules.Add((New-DroverAnalyticRuleObject `
                 -DisplayName $disp `
-                -Description ($meta['description'] ?? "YARA detection $ruleName") `
-                -Severity ($meta['severity'] ?? 'High') `
+                -Description (Get-DroverCoalesce $meta['description'] "YARA detection $ruleName") `
+                -Severity (Get-DroverCoalesce $meta['severity'] 'High') `
                 -Enabled $Enabled `
                 -Query $kql `
                 -QueryFrequency $QueryFrequency `
@@ -428,7 +428,7 @@ function Convert-DroverYaraSource {
                         RawValue      = $hVal
                         Pattern       = $pat
                         Name          = "$ruleName ($hashKind)"
-                        Description   = ($meta['description'] ?? "Extracted from YARA rule $ruleName")
+                        Description   = (Get-DroverCoalesce $meta['description'] "Extracted from YARA rule $ruleName")
                         Source        = 'Drover-YARA'
                         TlpLevel      = 'TLP:AMBER'
                         Confidence    = 85
@@ -559,7 +559,7 @@ function Parse-DroverThreatIntel {
                 Name          = $resolved.Value
                 Description   = $desc
                 Source        = $Source
-                FeedName      = ($FeedName ?? $Source)
+                FeedName      = (Get-DroverCoalesce $FeedName $Source)
                 TlpLevel      = $tlp.ToUpperInvariant()
                 Confidence    = $conf
                 ValidFrom     = $vf
@@ -571,7 +571,7 @@ function Parse-DroverThreatIntel {
         }
     }
     elseif ($effFmt -ieq 'Stix' -or $effFmt -ieq 'Misp') {
-        $doc = $Content | ConvertFrom-Json -AsHashtable -Depth 30
+        $doc = ConvertFrom-DroverJson $Content
         $objs = if ($doc['objects']) { @($doc['objects']) } elseif ($doc['Event'] -and $doc['Event']['Attribute']) { @($doc['Event']['Attribute']) } else { @($doc) }
         foreach ($o in $objs) {
             if ($o['pattern']) {
@@ -583,17 +583,17 @@ function Parse-DroverThreatIntel {
                     PSTypeName    = 'Drover.ThreatIntelIndicator'
                     StixId        = $stixId
                     IndicatorKind = 'stix'
-                    RawValue      = [string]($o['name'] ?? $pat)
+                    RawValue      = [string](Get-DroverCoalesce $o['name'] $pat)
                     Pattern       = $pat
-                    Name          = [string]($o['name'] ?? $pat)
-                    Description   = [string]($o['description'] ?? '')
+                    Name          = [string](Get-DroverCoalesce $o['name'] $pat)
+                    Description   = [string](Get-DroverCoalesce $o['description'] '')
                     Source        = $Source
-                    FeedName      = ($FeedName ?? $Source)
+                    FeedName      = (Get-DroverCoalesce $FeedName $Source)
                     TlpLevel      = $TlpLevel.ToUpperInvariant()
-                    Confidence    = [int]($o['confidence'] ?? $Confidence)
+                    Confidence    = [int](Get-DroverCoalesce $o['confidence'] $Confidence)
                     ValidFrom     = $vf
                     ValidUntil    = $vu
-                    Revoked       = [bool]($o['revoked'] ?? $false)
+                    Revoked       = [bool](Get-DroverCoalesce $o['revoked'] $false)
                     Labels        = @(ConvertTo-DroverStringList $o['labels'])
                     SourcePath    = $SourcePath
                 })
@@ -608,9 +608,9 @@ function Parse-DroverThreatIntel {
                         RawValue      = $resolved.Value
                         Pattern       = $resolved.Pattern
                         Name          = $resolved.Value
-                        Description   = [string]($o['comment'] ?? '')
+                        Description   = [string](Get-DroverCoalesce $o['comment'] '')
                         Source        = $Source
-                        FeedName      = ($FeedName ?? $Source)
+                        FeedName      = (Get-DroverCoalesce $FeedName $Source)
                         TlpLevel      = $TlpLevel.ToUpperInvariant()
                         Confidence    = $Confidence
                         ValidFrom     = $now
@@ -638,7 +638,7 @@ function Parse-DroverThreatIntel {
                 Name          = $resolved.Value
                 Description   = ''
                 Source        = $Source
-                FeedName      = ($FeedName ?? $Source)
+                FeedName      = (Get-DroverCoalesce $FeedName $Source)
                 TlpLevel      = $TlpLevel.ToUpperInvariant()
                 Confidence    = $Confidence
                 ValidFrom     = $now

@@ -6,8 +6,8 @@
     CompanyName          = 'jusso-dev'
     Copyright            = '(c) jusso-dev. MIT License.'
     Description          = 'Pure native PowerShell bulk Microsoft Sentinel content management (zero .NET build required): Content Hub solutions, Analytic Rules, Sigma & YARA to KQL compilation, Threat Hunting queries, STIX 2.1 Threat Intelligence, Watchlists, Automation Rules, Workbooks, KQL Parsers, and GitOps drift planning.'
-    PowerShellVersion    = '7.4'
-    CompatiblePSEditions = @('Core')
+    PowerShellVersion    = '5.1'
+    CompatiblePSEditions = @('Desktop', 'Core')
     FormatsToProcess     = @('Drover.Format.ps1xml')
     CmdletsToExport      = @()
     FunctionsToExport    = @(

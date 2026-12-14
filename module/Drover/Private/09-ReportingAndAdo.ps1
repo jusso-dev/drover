@@ -44,7 +44,7 @@ function Render-DroverHtmlReport {
     elseif ($Deployment) {
         foreach ($r in $Deployment.Results) {
             $status = if ($r.Succeeded) { 'Succeeded' } else { 'Failed' }
-            [void]$rowsSb.AppendLine("<tr><td>$(Escape-DroverHtml $r.ResourceType)</td><td>$(Escape-DroverHtml $r.DisplayName)</td><td>$(Escape-DroverHtml $r.Action) ($status)</td><td>$(Escape-DroverHtml ($r.Message ?? ''))</td></tr>")
+            [void]$rowsSb.AppendLine("<tr><td>$(Escape-DroverHtml $r.ResourceType)</td><td>$(Escape-DroverHtml $r.DisplayName)</td><td>$(Escape-DroverHtml $r.Action) ($status)</td><td>$(Escape-DroverHtml (Get-DroverCoalesce $r.Message ''))</td></tr>")
         }
     }
     elseif ($Bundle) {
@@ -55,7 +55,7 @@ function Render-DroverHtmlReport {
             $disp = if ($isSensitive) { "[REDACTED $($ti.TlpLevel)]" } else { $ti.RawValue }
             [void]$rowsSb.AppendLine("<tr><td>ThreatIntel</td><td>$(Escape-DroverHtml $disp)</td><td>$(Escape-DroverHtml $ti.TlpLevel)</td><td>$(Escape-DroverHtml $ti.IndicatorKind)</td></tr>")
         }
-        foreach ($sol in @($Bundle.ContentHubSolutions)) { [void]$rowsSb.AppendLine("<tr><td>ContentHub</td><td>$(Escape-DroverHtml ($sol.DisplayName ?? $sol.ContentId))</td><td>Solution</td><td>$(Escape-DroverHtml $sol.ContentId)</td></tr>") }
+        foreach ($sol in @($Bundle.ContentHubSolutions)) { [void]$rowsSb.AppendLine("<tr><td>ContentHub</td><td>$(Escape-DroverHtml (Get-DroverCoalesce $sol.DisplayName $sol.ContentId))</td><td>Solution</td><td>$(Escape-DroverHtml $sol.ContentId)</td></tr>") }
     }
 
     $issuesSb = [System.Text.StringBuilder]::new()

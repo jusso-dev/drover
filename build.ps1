@@ -26,8 +26,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 
-if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.4') {
-    throw ("build.ps1 requires PowerShell 7.4+ (pwsh), but this is $($PSVersionTable.PSEdition) PowerShell $($PSVersionTable.PSVersion).")
+$isWin = ($env:OS -eq 'Windows_NT') -or ($PSVersionTable.PSVersion.Major -ge 6 -and $IsWindows)
+$isMac = ($PSVersionTable.PSVersion.Major -ge 6 -and $IsMacOS)
+
+if (-not $PowerShellOnly -and ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.4')) {
+    throw ("Building the C# solution requires PowerShell 7.4+ (pwsh), or pass -PowerShellOnly to install the pure native PowerShell module on Windows PowerShell 5.1.")
 }
 
 # Clean up any legacy staged binary folder inside the pure PowerShell module
@@ -76,7 +79,7 @@ if ($Publish) {
 
     if (-not $PowerShellOnly) {
         if ($Runtime.Count -eq 0) {
-            $Runtime = if ($IsWindows) { @('win-x64') } elseif ($IsMacOS) { @('osx-arm64') } else { @('linux-x64') }
+            $Runtime = if ($isWin) { @('win-x64') } elseif ($isMac) { @('osx-arm64') } else { @('linux-x64') }
         }
 
         foreach ($rid in $Runtime) {
@@ -94,17 +97,26 @@ if ($Publish) {
 }
 
 if ($Install) {
-    $userModulesRoot = if ($IsWindows) {
-        Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell/Modules'
+    $installTargets = if ($isWin) {
+        $docs = [Environment]::GetFolderPath('MyDocuments')
+        @(
+            (Join-Path $docs 'PowerShell\Modules\Drover'),
+            (Join-Path $docs 'WindowsPowerShell\Modules\Drover')
+        )
     } else {
-        Join-Path $HOME '.local/share/powershell/Modules'
+        @((Join-Path $HOME '.local/share/powershell/Modules/Drover'))
     }
-    $installDir = Join-Path $userModulesRoot 'Drover'
-    Write-Host "==> Installing pure native PowerShell Drover module -> $installDir..." -ForegroundColor Cyan
-    if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
-    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-    Copy-Item -Path (Join-Path $root 'module/Drover/*') -Destination $installDir -Recurse -Force
-    Write-Host "==> Installed! Run 'Import-Module Drover' from any PowerShell 7.4+ session (no .NET build required)." -ForegroundColor Green
+
+    foreach ($installDir in $installTargets) {
+        Write-Host "==> Installing pure native PowerShell Drover module -> $installDir..." -ForegroundColor Cyan
+        if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+        New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+        Copy-Item -Path (Join-Path $root 'module/Drover/*') -Destination $installDir -Recurse -Force
+        if ($isWin) {
+            Get-ChildItem -Path $installDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Host "==> Installed! Run 'Import-Module Drover' from PowerShell 7+ or Windows PowerShell 5.1 (no .NET build required)." -ForegroundColor Green
 }
 
 Write-Host "==> Done! Import the pure PowerShell module directly (no .NET build needed):" -ForegroundColor Green

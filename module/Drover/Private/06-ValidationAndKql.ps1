@@ -345,7 +345,7 @@ function Invoke-DroverDefenderReadinessCheck {
     param([object[]]$Rules, [object[]]$AutomationRules = @())
     $r = New-DroverValidationReport
     foreach ($rule in $Rules) {
-        $kind = $rule.Kind ?? ''
+        $kind = Get-DroverCoalesce $rule.Kind ''
         if ($kind -ieq 'Fusion') {
             Add-DroverValidationIssue $r 'Warning' 'DR-DEF-001' 'AnalyticRule' $rule.DisplayName 'The Fusion rule is disabled on Defender portal onboarding; remove it from source control so deploys do not re-enable it.' $rule.SourcePath
         }

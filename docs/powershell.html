@@ -143,8 +143,8 @@
 
     <article class="doc-article">
       <section class="doc-block" id="pwsh-version">
-        <h2>Make sure you are running PowerShell 7.6+ (<code>pwsh</code>)</h2>
-        <p>Drover is a compiled <strong>.NET 10</strong> binary module (<code>PowerShellVersion = '7.6'</code>). It does <strong>not</strong> run in legacy Windows PowerShell 5.1 (<code>powershell.exe</code>) or PowerShell 7.4/7.5.</p>
+        <h2>PowerShell Compatibility (Windows PowerShell 5.1 &amp; PowerShell 7+)</h2>
+        <p>Drover ships as a <strong>pure native PowerShell script module</strong> (zero <code>.NET</code> build, zero Visual Studio required). It runs on <strong>Windows PowerShell 5.1</strong> (<code>powershell.exe</code>) and <strong>PowerShell 7+</strong> (<code>pwsh</code>) across Windows, macOS, and Linux.</p>
 
         <div class="code-panel">
           <div class="code-panel__bar">
@@ -176,20 +176,21 @@
             </div>
             <button type="button" class="copy-btn" data-copy-group="ps-inst">Copy</button>
           </div>
-<pre class="code-panel__body" data-panel-group="ps-inst" data-panel="source"><code><span class="tok-c"># Clone, build Release binaries, and copy straight into your user PSModulePath</span>
+<pre class="code-panel__body" data-panel-group="ps-inst" data-panel="source"><code><span class="tok-c"># Clone and install the pure PowerShell module (no .NET build required)</span>
 git clone https://github.com/jusso-dev/drover.git
 cd drover
-./build.ps1 -Install -SkipTests
+./build.ps1 -Install -PowerShellOnly -SkipTests
 
-<span class="tok-c"># Now load from ANY folder in PowerShell 7.6+</span>
+<span class="tok-c"># Now load from ANY folder in PowerShell 7+ or Windows PowerShell 5.1</span>
 <span class="tok-k">Import-Module</span> Drover
 <span class="tok-k">Get-Command</span> -Module Drover</code></pre>
 <pre class="code-panel__body is-hidden" data-panel-group="ps-inst" data-panel="zip-win"><code><span class="tok-c"># Download Drover-PowerShell-Module.zip from GitHub Releases, then extract into your user Modules folder</span>
-$dest = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell\Modules\Drover'
+$modFolder = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'WindowsPowerShell\Modules\Drover' } else { 'PowerShell\Modules\Drover' }
+$dest = Join-Path ([Environment]::GetFolderPath('MyDocuments')) $modFolder
 Expand-Archive -Path .\Drover-PowerShell-Module.zip -DestinationPath $dest -Force
 
-<span class="tok-c"># Unblock downloaded DLLs so Windows does not reject them</span>
-<span class="tok-k">Get-ChildItem</span> -Path $dest -Recurse | <span class="tok-k">Unblock-File</span>
+<span class="tok-c"># Unblock downloaded scripts so Windows execution policy allows importing them</span>
+<span class="tok-k">Get-ChildItem</span> -Path $dest -Recurse -File | <span class="tok-k">Unblock-File</span>
 
 <span class="tok-k">Import-Module</span> Drover
 <span class="tok-k">Get-Command</span> -Module Drover</code></pre>
@@ -206,7 +207,7 @@ Expand-Archive -Path ./Drover-PowerShell-Module.zip -DestinationPath $dest -Forc
         </div>
 
         <div class="callout-ok">
-          <strong>Sanity check:</strong> <code>(Get-Command -Module Drover).Count</code> should return <strong>43</strong> (40 compiled cmdlets + 3 helper functions: <code>Connect-DroverFromAzContext</code>, <code>New-DroverBundleScaffold</code>, and <code>Show-DroverPlan</code>).
+          <strong>Sanity check:</strong> <code>(Get-Command -Module Drover).Count</code> should return <strong>47</strong> pure PowerShell functions (including <code>Connect-DroverFromAzContext</code>, <code>New-DroverBundleScaffold</code>, and <code>Show-DroverPlan</code>).
         </div>
       </section>
 

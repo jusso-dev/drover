@@ -163,7 +163,7 @@ function Invoke-DroverBackupRestore {
     finally { $zip.Dispose(); $ms.Dispose() }
 
     if (-not $entries.ContainsKey('backup.json')) { throw 'Invalid backup archive: missing backup.json manifest.' }
-    $manifest = [System.Text.Encoding]::UTF8.GetString($entries['backup.json']) | ConvertFrom-Json -AsHashtable -Depth 20
+    $manifest = ConvertFrom-DroverJson ([System.Text.Encoding]::UTF8.GetString($entries['backup.json']))
     foreach ($fp in $manifest['Files'].Keys) {
         if (-not $entries.ContainsKey($fp)) { throw "Backup integrity failure: missing file '$fp'." }
         $actual = Get-DroverBytesSha256Hex $entries[$fp]
@@ -184,7 +184,7 @@ function Invoke-DroverBackupRestore {
         foreach ($fp in ($entries.Keys | Where-Object { $_.StartsWith($prefix) } | Sort-Object)) {
             $text = [System.Text.Encoding]::UTF8.GetString($entries[$fp])
             foreach ($rk in $Rewrites.Keys) { $text = $text.Replace([string]$rk, [string]$Rewrites[$rk]) }
-            $obj = $text | ConvertFrom-Json -AsHashtable -Depth 40
+            $obj = ConvertFrom-DroverJson $text
             $name = [string](Get-DroverDictValue $obj @('name') ([System.IO.Path]::GetFileNameWithoutExtension($fp)))
             if (-not $Overwrite -and $existingNames.Contains($name)) {
                 $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' 'Already exists (pass -Overwrite to replace)'))

@@ -116,7 +116,7 @@ function Test-DroverContent {
                 LoadWarnings          = @()
             }
         }
-        $schema = if (-not [string]::IsNullOrWhiteSpace($SchemaPath)) { [System.IO.File]::ReadAllText((Resolve-DroverPath $SchemaPath)) | ConvertFrom-Json -AsHashtable -Depth 20 } else { $null }
+        $schema = if (-not [string]::IsNullOrWhiteSpace($SchemaPath)) { ConvertFrom-DroverJson ([System.IO.File]::ReadAllText((Resolve-DroverPath $SchemaPath))) } else { $null }
         $client = if ($TestQuery) { Get-DroverRequiredClient } else { $null }
         Write-Output (Invoke-DroverValidateBundle -Bundle $bundle -SchemaCache $schema -LiveClient $client -TestQuery:$TestQuery)
     }
