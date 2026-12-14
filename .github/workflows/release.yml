@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.3.0)'
+        required: true
+        default: 'v0.3.0'
 
 permissions:
   contents: write
@@ -45,9 +51,15 @@ jobs:
           Copy-Item 'dist/drover-osx-arm64/drover'       (Join-Path $relDir 'drover-osx-arm64')
           Copy-Item 'dist/drover-linux-x64/drover'       (Join-Path $relDir 'drover-linux-x64')
           Copy-Item 'dist/Drover-PowerShell-Module.zip'  (Join-Path $relDir 'Drover-PowerShell-Module.zip')
+          Copy-Item 'drover.ps1'                         (Join-Path $relDir 'drover.ps1')
 
-          # Generate CycloneDX SBOM
+          # Generate CycloneDX SBOM (fallback to Drover.Cli.csproj if CycloneDX cannot parse .slnx)
+          $env:PATH = "$HOME/.dotnet/tools:$env:PATH"
           dotnet CycloneDX Drover.slnx -j -o $relDir -fn drover.cdx.json
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $relDir 'drover.cdx.json'))) {
+            dotnet CycloneDX src/Drover.Cli/Drover.Cli.csproj -j -o $relDir -fn drover.cdx.json
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'CycloneDX SBOM generation failed.' }
 
           # Generate SHA256SUMS.txt
           Push-Location $relDir
@@ -70,10 +82,12 @@ jobs:
             release-assets/drover-osx-arm64
             release-assets/drover-linux-x64
             release-assets/Drover-PowerShell-Module.zip
+            release-assets/drover.ps1
             release-assets/drover.cdx.json
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           generate_release_notes: true
           files: release-assets/*
