@@ -1,25 +1,26 @@
-# Drover — Software Architecture & Design Document
+# Drover — Native PowerShell Architecture & Design Document
 
 | Field | Value |
 |---|---|
 | **Project** | Drover (`jusso-dev/drover`) |
-| **Version** | `0.3.0` |
-| **Runtime** | .NET 10 (`net10.0`, C# latest) · PowerShell 7.6+ (`Core`) · Node 20 (`DroverSentinel@1`) |
-| **Related Docs** | [Invariants & Formal Proofs](invariants-and-proofs.md) · [Azure DevOps Setup](azure-devops-setup.md) · [Agent Guide](../AGENTS.md) |
+| **Architecture** | Pure Native PowerShell Script Module (Zero C#, Zero .NET SDK, Zero Visual Studio) |
+| **Runtime** | PowerShell 7.4+ (`pwsh`, cross-platform Windows · macOS · Linux) |
+| **Dependencies** | `Az.Accounts` (auth) · `powershell-yaml` (YAML) · `Pester` v5+ & `PSScriptAnalyzer` (dev/test) |
+| **Related Docs** | [Azure DevOps Setup](azure-devops-setup.md) · [Agent Guide](../AGENTS.md) |
 
 ---
 
 ## 1. Context & Problem Statement
 
-Operating Microsoft Sentinel at scale—especially across multi-workspace enterprises and MSSP fleets—exposes recurring engineering pain points that neither the Azure Portal nor raw ARM/Bicep templates solve cleanly:
+Operating Microsoft Sentinel at scale—especially across multi-workspace enterprises and MSSP fleets—exposes recurring operational and engineering pain points that neither the Azure Portal nor raw ARM/Bicep templates solve cleanly:
 
 1. **Fragmented content formats & APIs.** Sentinel detection estates span native Sentinel YAML, ARM templates with `[parameters(...)]`/`[variables(...)]`, Content Hub `mainTemplate.json` packages, Sigma rules, YARA rules, `.kql` hunting files, CSV watchlists, STIX/TAXII/MISP threat intelligence feeds, workbooks, and automation rules—each targeting different Azure resource providers and API versions (`Microsoft.SecurityInsights` GA & preview, `Microsoft.OperationalInsights`, `Microsoft.Insights`, Log Analytics Query API).
 2. **Destructive upgrades & tuning loss.** Upgrading Content Hub analytic rule templates in the portal either overwrites local allowlists and tuning or forces analysts to maintain forked queries that never receive upstream vendor fixes.
-3. **Late failure detection.** KQL syntax errors, wrong-case column names, missing workspace tables, unsupported MITRE technique mappings, invalid RE2 regexes, and Defender Unified Portal incompatibilities often fail only at deploy time—or worse, silently auto-disable rules weeks later.
+3. **Late failure detection.** KQL errors, wrong-case column names, missing workspace tables, unsupported MITRE technique mappings, invalid RE2 regexes, and Defender Unified Portal incompatibilities often fail only at deploy time—or worse, silently auto-disable rules weeks later.
 4. **Silent operational decay.** Portal click-ops introduces unreviewed drift; newly onboarded log sources arrive late, unparsed, or with empty columns; retired tables and legacy Data Collector API `_CL` connectors break detections; Content Hub installs fail with opaque permissions or dependency errors.
-5. **Unsafe automation.** Ad-hoc pipeline scripts frequently extract bearer tokens into shell variables, lack blast-radius limits or dry-run diffs, overwrite already-enabled production rules, and provide no rollback safety net.
+5. **Toolchain friction for SecOps teams.** Requiring C# projects, Visual Studio, `.NET SDK` installations, and per-OS binary compilation creates unnecessary adoption and maintenance overhead for security engineering teams who already live in PowerShell (`pwsh`), Azure Cloud Shell, and CI runners.
 
-**Drover** addresses these problems by providing a single compiled .NET 10 engine exposed as a cross-platform CLI (`drover`), a native PowerShell binary module (`Drover`), Azure Pipelines templates, a `DroverSentinel@1` Azure DevOps extension task, and safety-guarded AI agent skills.
+**Drover** solves these problems as a **100% native PowerShell 7 script module** (`.psd1` / `.psm1` / `.ps1`)—human-readable, immediately auditable, installable with zero compilation step, and portable across local terminals, Azure Cloud Shell, Azure Pipelines, GitHub Actions, and AI agent workflows.
 
 ---
 
@@ -27,80 +28,83 @@ Operating Microsoft Sentinel at scale—especially across multi-workspace enterp
 
 ### Goals
 
-- **Declarative, idempotent GitOps for all Sentinel content.** Manage Content Hub solutions, Scheduled/NRT/MSIC/Fusion analytic rules, hunting queries, KQL/ASIM parsers, watchlists (including key-based row sync), automation rules, workbooks, and STIX 2.1 threat intelligence from a single `drover.yaml` manifest—or directly via manifest-free commands.
-- **Shift-left static & live verification.** Compile every KQL query against cached or live workspace schemas (`Microsoft.Azure.Kusto.Language`), validate entity mappings, MITRE ATT&CK metadata, RE2 regexes, ASIM conventions, and Defender portal readiness before touching Azure.
+- **Zero-compile native PowerShell.** Pure `.ps1`/`.psm1`/`.psd1` implementation using PowerShell 7.4+ and the .NET base class library already built into `pwsh`—no C# source files, no Visual Studio, no `.NET SDK`, and no binary build or per-OS release matrix.
+- **Declarative, idempotent GitOps for all Sentinel content.** Manage Content Hub solutions, Scheduled/NRT/MSIC/Fusion analytic rules, hunting queries, KQL/ASIM parsers, watchlists (including key-based row sync), automation rules, workbooks, and STIX 2.1 threat intelligence from a single `drover.yaml` manifest—or via direct pipeline cmdlets.
+- **Shift-left static & live verification.** Validate rule schemas, KQL structure/dependencies, cached workspace schemas, entity mappings, MITRE ATT&CK metadata, RE2 regexes, ASIM conventions, and Defender portal readiness before touching Azure, with live Log Analytics `-TestQuery` verification on demand.
 - **Upgrade-safe tuning.** Keep vendor rules pristine in Git and apply local exclusions/overrides declaratively via idempotent overlay files that survive deployments, template upgrades, and drift absorption.
-- **Full operational lifecycle.** Provide drift detection with attribution and PR absorption, lossless raw-ARM backup/restore/migration, log source and rule health diagnostics, backtesting, table dependency analysis, retired-table migration rewrites, and targeted rapid-response commands.
-- **Safe-by-default execution.** Non-destructive defaults everywhere: dry-run previews, signed plan artifacts, opt-in pruning (`--prune`), blast-radius limits (`--max-changes`), RBAC preflight (`--check-rbac`), automatic YAML backup before rule deletion, and zero token printing in CI/CD.
-- **High performance & formal reliability.** Sub-second local validation/diffing on large detection packs, backed by property-based shrinking tests, differential oracles, and wire-level Sentinel API contract tests.
+- **Full operational lifecycle.** Provide drift detection with attribution and PR absorption, lossless raw-ARM backup/restore/migration, log source and rule health diagnostics, backtesting, table dependency analysis, retired-table migration rewrites, and targeted rapid-response cmdlets.
+- **Safe-by-default execution.** First-class `-WhatIf` / `-Confirm` (`SupportsShouldProcess`), signed plan artifacts, opt-in `-Prune`, blast-radius limits (`-MaxChanges`), RBAC preflight (`-CheckRbac`), automatic YAML backup before rule deletion, and zero token printing in CI/CD.
 
 ### Non-Goals
 
-- **Incident triage / SOAR runtime.** Drover manages detection-as-code and response primitives (enable/disable rules, push/revoke IOCs); it is not an incident queue or case-management UI.
-- **Mid-query AST patching of vendor KQL.** Overlays intentionally restrict query modifications to append-only KQL suffixes (`excludeWatchlists`, `queryAppend`) or SHA-256 fingerprint-guarded replacements (`replaceQuery` + `whenQuerySha256`), because patching arbitrary interior lines breaks unpredictably on vendor updates.
-- **Windows PowerShell 5.1 support.** The PowerShell module targets PowerShell 7.6+ (`Core`) on .NET 10 to share a single modern compiled runtime without dual-targeting compromises.
-- **Implicit destructive sync.** Drover never deletes unmanaged portal content unless `--prune` is explicitly requested against tracked state, and never overwrites existing resources during `restore` unless `--overwrite` is passed.
+- **No C#, MSBuild, .NET SDK, or Visual Studio dependency.** All logic is authored, tested, reviewed, and shipped as native PowerShell scripts.
+- **No Windows PowerShell 5.1 support.** Targets PowerShell 7.4+ (`Core`) for cross-platform parity, native `ForEach-Object -Parallel`, modern `System.Text.Json`, and consistent UTF-8 handling.
+- **Not an incident triage / SOAR runtime.** Drover manages detection-as-code and response primitives (enable/disable rules, push/revoke IOCs); it is not an incident queue or case-management UI.
+- **No mid-query AST patching of vendor KQL.** Overlays intentionally restrict query modifications to append-only KQL suffixes (`excludeWatchlists`, `queryAppend`) or SHA-256 fingerprint-guarded replacements (`replaceQuery` + `whenQuerySha256`), because patching arbitrary interior lines breaks unpredictably on vendor updates.
+- **No implicit destructive sync.** Drover never deletes unmanaged portal content unless `-Prune` is explicitly requested against tracked state, and never overwrites existing resources during restore unless `-Overwrite` is passed.
 
 ---
 
 ## 3. System Architecture
 
-Drover uses a strict **single-core, multi-surface** architecture. All domain models, compilers, validators, planners, REST transport, and operational services live in `Drover.Core`; the CLI, PowerShell module, and Azure DevOps extension are thin presentation and authentication adapters.
+Drover is packaged as a single self-contained PowerShell script module (`module/Drover/`) backed by modular internal script libraries (`Private/`), exported Verb-Noun advanced functions (`Public/`), embedded YAML/JSON catalogs (`Catalogs/`), and an optional thin CLI entrypoint script (`drover.ps1`) for non-PowerShell callers and CI/CD pipelines.
 
 ```text
 +--------------------------------------------------------------------------------+
 |                         USER, CI/CD & AGENT SURFACES                           |
 |                                                                                |
 |  +-----------------------+    +---------------------+    +------------------+  |
-|  | DroverSentinel@1      |    | Drover.Cli (drover) |    | AI Agent Skills  |  |
-|  | Node20_1 + Pipelines  +--->| 28 cmds · --json    |<---+ drover-sentinel  |  |
-|  +-----------------------+    | --dry-run           |    | threat-response  |  |
-|                               +----------+----------+    | rule-authoring   |  |
-|                                          |               +------------------+  |
-|  +---------------------------------------+----------------------------------+  |
-|  | Drover.PowerShell (Drover module) · 41 cmdlets + 3 functions · Runspaces |  |
+|  | Interactive pwsh      |    | drover.ps1 (CLI)    |    | AI Agent Skills  |  |
+|  | Native PS Pipeline    |    | Subcommands · -Json |<---+ drover-sentinel  |  |
+|  | -WhatIf · -Confirm    |    | Exit codes 0..5/130 |    | threat-response  |  |
+|  +-----------+-----------+    +----------+----------+    | rule-authoring   |  |
+|              |                           |               +------------------+  |
+|  +-----------+---------------------------+----------------------------------+  |
+|  | CI/CD: Azure Pipelines Templates (pwsh / AzureCLI@2) · GitHub Actions    |  |
 |  +---------------------------------------+----------------------------------+  |
 +------------------------------------------|-------------------------------------+
                                            v
 +--------------------------------------------------------------------------------+
-|                           DROVER.CORE (.NET 10 ENGINE)                         |
+|                     DROVER SCRIPT MODULE (module/Drover/)                      |
+|           Pure PowerShell 7.4+ (.psd1 / .psm1 / .ps1) — Zero C# Build          |
 |                                                                                |
 |  +------------------------------------+  +----------------------------------+  |
-|  | Orchestration & Reconciliation     |  | Operational & Lifecycle Services |  |
-|  | - BundleOrchestrator               |  | - DriftService / BackupService   |  |
-|  | - ReconciliationEngine             |  | - TemplateUpgradeService         |  |
-|  | - MultiWorkspaceOrchestrator       |  | - SourceHealth / RuleHealth      |  |
-|  | - OverlayService / FpCatalog       |  | - Backtest / Doctor / BulkEditor |  |
+|  | Public/ (40+ Exported Functions)   |  | Private/ — Operational Services  |  |
+|  | - Connect / Disconnect / Context   |  | - Drift.ps1 / Backup.ps1         |  |
+|  | - Test / Get-Plan / Import-Bundle  |  | - TemplateUpgrade.ps1            |  |
+|  | - Import / Export / Find / Convert |  | - SourceHealth.ps1 / RuleHealth  |  |
+|  | - Drift / Backup / Health / Doctor |  | - Backtest.ps1 / Doctor.ps1      |  |
 |  +-----------------+------------------+  | - DependencyIndex / Migrations   |  |
 |                    |                     +-----------------+----------------+  |
 |                    v                                       v                   |
 |  +------------------------------------+  +----------------------------------+  |
-|  | Ingestion & Compilers              |  | Validation & Static Analysis     |  |
-|  | - ContentLoaders (YAML/ARM/KQL)    |  | - ContentValidator               |  |
-|  | - RuleDiscoveryService             |  | - KustoSchemaValidator (2-tier)  |  |
-|  | - SigmaToSentinelConverter         |  | - KqlDependencyExtractor         |  |
-|  | - YaraToSentinelConverter          |  | - MitreAttackMatrix              |  |
-|  | - ThreatIntelParser / TaxiiClient  |  | - Upstream / Defender / AsimLint |  |
+|  | Private/ — Core Engine & Compilers |  | Private/ — Validation & Linters  |  |
+|  | - Orchestrator.ps1 / MultiWs.ps1   |  | - Validator.ps1                  |  |
+|  | - Reconciliation.ps1 / Overlays    |  | - KqlAnalyzer.ps1 (Lex + Live)   |  |
+|  | - Loaders.ps1 / RuleDiscovery.ps1  |  | - MitreAttack.ps1                |  |
+|  | - SigmaCompiler.ps1 / YaraMapper   |  | - UpstreamCheck.ps1              |  |
+|  | - ThreatIntel.ps1 / TaxiiClient    |  | - DefenderReadiness / AsimLint   |  |
 |  +-----------------+------------------+  +----------------------------------+  |
 |                    |                                                           |
 |  +-----------------+--------------------------------------------------------+  |
-|  | Reporting & DevOps: HtmlReportRenderer · CoverageReporter · ADO · JUnit  |  |
+|  | Private/ — Reporting: HtmlReport.ps1 · Coverage.ps1 · JUnit · AdoPr.ps1  |  |
 |  +--------------------------------------------------------------------------+  |
 +------------------------------------------|-------------------------------------+
                                            v
 +--------------------------------------------------------------------------------+
-|                       TRANSPORT & STORAGE ABSTRACTION                          |
+|                      NATIVE POWERSHELL TRANSPORT & AUTH                        |
 |                                                                                |
 |  +---------------------------------+  +-------------------------------------+  |
-|  | ISentinelClient                 |  | IBlobStore                          |  |
-|  | - SentinelRestClient            |  | - AzureBlobStore (Entra ID REST)    |  |
-|  |   (Polly v8 · RateLimit · LRO)  |  | - Local Directory Store             |  |
-|  | - InMemorySentinelClient (Test) |  +------------------+------------------+  |
-|  +-----------------+---------------+                     |                     |
-|                    |          +--------------------------+                     |
-|                    v          v                                                |
+|  | Transport.ps1 (Sentinel REST)   |  | BlobStorage.ps1 (Backup Store)      |  |
+|  | - Pooled HttpClient / IRM       |  | - Azure Blob REST (Entra ID bearer) |  |
+|  | - Exp Backoff + Retry-After     |  | - Local Directory Store             |  |
+|  | - Sliding-Window Rate Limiters  |  +------------------+------------------+  |
+|  | - LRO Poller + SSRF Guard       |                     |                     |
+|  | - Mockable Transport for Pester |          +----------+                     |
+|  +-----------------+---------------+          |                                |
+|                    v                          v                                |
 |  +--------------------------------------------------------------------------+  |
-|  | IAccessTokenProvider: Static · AzureDevOps OIDC (WIF) · AzureIdentity/az |  |
+|  | Auth.ps1: Static Token · ADO OIDC (WIF) · Az.Accounts · az CLI Fallback  |  |
 |  +--------------------------------------------------------------------------+  |
 +------------------------------------------|-------------------------------------+
                                            v
@@ -110,129 +114,131 @@ Drover uses a strict **single-core, multi-surface** architecture. All domain mod
 +--------------------------------------------------------------------------------+
 ```
 
-### Repository & Assembly Layout
+### Repository & Module Layout
 
-| Component | Path | Responsibility |
-|---|---|---|
-| **Core Library** | `src/Drover.Core` | Models, loaders, Sigma/YARA compilers, KQL/MITRE/ASIM/Defender validators, reconciliation, overlays, operational services, ARM/LA/Blob clients, HTML/JUnit/ADO reporting, embedded YAML catalogs (`fp-catalog.yaml`, `migrations.yaml`). |
-| **CLI** | `src/Drover.Cli` | Cross-platform self-contained executable (`drover`) dispatching 28 command groups across `Program.cs`, `OpsCommands.cs`, and `InsightCommands.cs`. |
-| **PowerShell Module** | `src/Drover.PowerShell` + `module/Drover` | Compiled cmdlets (`PowerShellStandard.Library` 5.1.1 API surface running on `net10.0` / PowerShell 7.6+), runspace-isolated session management (`DroverSession`), custom format views (`Drover.Format.ps1xml`), helper script functions (`Drover.psm1`). |
-| **Azure DevOps Extension** | `azure-devops-extension/` | Cross-platform `Node20_1` task (`DroverSentinel@1`) resolving platform-specific binaries (`win-x64`, `linux-x64`, `osx-arm64`) and exchanging WIF OIDC / Service Principal tokens. |
-| **Pipeline Templates** | `azure-pipelines/` | Reusable YAML job templates (`drover-install`, `drover-validate-plan`, `drover-deploy`, `drover-backup`, `drover-drift`, `drover-source-health`, `drover-script`) and end-to-end examples. |
-| **Agent Skills** | `skills/` | Guardrailed instructions for coding/ops agents (`drover-sentinel`, `drover-threat-response`, `drover-rule-authoring`). |
-| **Docs & Reports** | `docs/` | Static GitHub Pages documentation site (Hallmark design system, WCAG 2.1 AA), formal invariants, ADO RBAC setup, and this design doc. |
-| **Test Suites** | `tests/` | `Drover.Core.Tests` (xUnit + property tests + differential oracles + API contract tests), `Drover.PowerShell.Tests` (Pester v5+), `tests/docs-a11y` (Playwright + axe-core). |
+| Path | Responsibility |
+|---|---|
+| `module/Drover/Drover.psd1` | Module manifest declaring PowerShell 7.4+ requirement, `RequiredModules` (`powershell-yaml`), exported functions, format views, and PSGallery metadata. |
+| `module/Drover/Drover.psm1` | Root module script: initializes runspace-local session state (`$script:DroverSession`), dot-sources `Private/*.ps1` and `Public/*.ps1`, and registers cleanup on module removal (`$MyInvocation.MyCommand.ScriptBlock.Module.OnRemove`). |
+| `module/Drover/Public/` | Exported Verb-Noun advanced functions supporting pipeline input, `[CmdletBinding(SupportsShouldProcess)]`, and `-AsJson` / typed `[PSCustomObject]` output. |
+| `module/Drover/Private/` | Internal engine scripts: loaders, compilers, validators, reconciliation, overlays, operational services, HTTP transport, auth, blob store, and report renderers. |
+| `module/Drover/Catalogs/` | Shipped reference data: `fp-catalog.yaml` (curated false-positive fixes), `migrations.yaml` (retired Sentinel tables), and `mitre-attack.json` (offline ATT&CK matrix). |
+| `module/Drover/Formats/` | `Drover.Format.ps1xml` defining concise table/list views for plans, drift reports, health findings, and rules. |
+| `bin/drover.ps1` | Optional thin CLI wrapper mapping subcommands (`plan`, `apply`, `drift`, `rules`, `ti`, etc.) to module functions with standard exit codes (`0`–`5`, `130`) for shell scripts and AI agents. |
+| `azure-pipelines/` | Reusable Azure Pipelines YAML templates invoking `pwsh` directly via `AzureCLI@2` or `AzurePowerShell@5` (no build/compile stage needed). |
+| `skills/` | Guardrailed AI agent playbooks (`drover-sentinel`, `drover-threat-response`, `drover-rule-authoring`). |
+| `tests/` | `Pester` v5+ unit, property, and wire-contract suites (`tests/Drover.Tests/`), `PSScriptAnalyzer` config, and Playwright + axe-core docs accessibility tests. |
 
-### Core NuGet Dependencies
+### Dependencies & Built-In Runtime Primitives
 
-`Drover.Core` keeps its dependency footprint intentionally lean:
+Drover deliberately minimizes third-party modules and leverages standard .NET types already built into PowerShell 7 (requiring zero C# compilation):
 
-- `Azure.Core` (`1.45.0`) & `Azure.Identity` (`1.13.2`) — Entra ID authentication and multi-cloud authority hosts.
-- `Microsoft.Azure.Kusto.Language` (`12.4.1`) — official KQL parser, lexer, and semantic analyzer.
-- `Polly.Core` (`8.9.1`) — transient HTTP retry pipeline with exponential backoff, jitter, and `Retry-After` handling.
-- `YamlDotNet` (`16.3.0`) — YAML parsing and serialization for manifests, rules, Sigma, overlays, and embedded catalogs.
+- **`powershell-yaml`** — YAML parsing and serialization for `drover.yaml`, analytic rules, Sigma rules, overlays, and catalogs.
+- **`Az.Accounts`** *(optional when using `az` CLI or ADO OIDC)* — Seamless token acquisition from `Connect-AzAccount`, Managed Identity, and `AzurePowerShell@5` pipeline tasks.
+- **Built-in `pwsh` runtime primitives (no install required):**
+  - `[System.Net.Http.HttpClient]` / `Invoke-RestMethod` — Pooled HTTP transport and REST calls.
+  - `[System.Security.Cryptography.SHA256]` & `HMACSHA256` — Deterministic UUIDv5 IDs, signed plans, backup digests, query fingerprints.
+  - `[System.IO.Compression.ZipArchive]` — Deterministic lossless ZIP backup archives.
+  - `[System.Text.Json.JsonNode]` / `ConvertFrom-Json -AsHashtable` — Lossless ARM JSON manipulation and canonical diffing.
+  - `ForEach-Object -Parallel` — Built-in bounded multi-runspace concurrency for bulk deploys and fleet rollouts.
 
 ---
 
 ## 4. Core Data Model & Deterministic Identity
 
-### Manifest & Bundle Model (`ManifestAndResults.cs`)
+### Manifest & Bundle Model (`drover.yaml`)
 
-A `DroverManifest` (`drover.yaml`, `apiVersion: drover/v1`) declares:
+A `drover.yaml` manifest (`apiVersion: drover/v1`) declares:
 
-- **Workspace & Fleet targets:** single `workspace` block or multi-workspace `targets` list (with `canary`, `cloud`, `tenantId`, `tags`, and per-workspace `overlays`).
+- **Workspace & Fleet targets:** Single `workspace` block or multi-workspace `targets` list (with `canary`, `cloud`, `tenantId`, `tags`, and per-workspace `overlays`).
 - **Defaults:** `sigmaProfile`, `yaraTargetMode`, `enableImportedRules`, `queryFrequency`, `queryPeriod`, Threat Intel defaults (`source`, `tlp`, `confidence`, `validDays`), and `maxConcurrency` (default `4`).
 - **Content declarations:** `contentHub`, `analyticRules` (paths/globs), `sigma`, `yara`, `huntingQueries`, `threatIntel` (files or `type: Taxii`), `watchlists`, `automationRules`, `workbooks`, `parsers`.
-- **Governance:** `overlays` (tuning YAML files applied at load time) and `skipLists` (rule-ID exclusion files, e.g., generated by `drover lint --upstream --skip-list`).
+- **Governance:** `overlays` (tuning YAML files applied at load time) and `skipLists` (rule-ID exclusion files, e.g., generated by `Test-DroverUpstreamContent -SkipListPath`).
 
-Loading a manifest produces an in-memory `DroverBundle` containing normalized definitions for all eight asset classes, `LoadWarnings`, applied `OverlayResults`, and the merged `RuleOverlayFile` (retained so `drift --absorb` and `adopt` can cleanly invert overlay suffixes).
+Loading a manifest produces a `[PSCustomObject]` bundle tagged with `PSTypeName = 'Drover.Bundle'` containing normalized collections for all eight asset classes, `LoadWarnings`, `OverlayResults`, and the merged `Overlays` dictionary (retained so `Get-DroverDrift -Absorb` and `Import-DroverAdoptedRule` can cleanly invert overlay suffixes).
 
-### Deterministic Resource Identity (`DeterministicGuid`)
+### Deterministic Resource Identity (`Get-DroverDeterministicGuid`)
 
-Sentinel ARM resources require stable GUIDs for idempotent `PUT` upserts. When a source file omits an explicit GUID (e.g., Sigma/YARA outputs, `.kql` hunting queries, or newly authored YAML), `DeterministicGuid.FromString(input)` derives a repeatable RFC 4122 UUIDv5-formatted GUID:
+Sentinel ARM resources require stable GUIDs for idempotent `PUT` upserts. When a source file omits an explicit GUID (e.g., Sigma/YARA outputs, `.kql` hunting queries, or newly authored YAML), `Get-DroverDeterministicGuid` derives a repeatable RFC 4122 UUIDv5-formatted GUID in pure PowerShell:
 
-1. Normalizes input to `"drover:sentinel:" + input.Trim().ToLowerInvariant()`.
-2. Computes `SHA256` into a stack-allocated 32-byte buffer (zero heap allocation for inputs $\le 200$ chars).
-3. Stamps RFC 4122 version (`0x50` on byte 6) and variant (`0x80` on byte 8).
-4. Constructs `new Guid(hash[..16], bigEndian: true)` to guarantee identical big-endian bit layout across CPU architectures.
+1. Normalizes input to `"drover:sentinel:" + $InputString.Trim().ToLowerInvariant()`.
+2. Computes SHA-256 bytes via `[System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($normalized))`.
+3. Stamps RFC 4122 version (`$bytes[6] = ($bytes[6] -band 0x0F) -bor 0x50`) and variant (`$bytes[8] = ($bytes[8] -band 0x3F) -bor 0x80`).
+4. Constructs `[Guid]::new([byte[]]$bytes[0..15], $true)` (big-endian network byte order) for identical output across architectures.
 
-STIX 2.1 Threat Intelligence indicators similarly resolve canonical `indicator--<UUID>` identifiers (`ThreatIntelIndicator.ResolveStixId()`), trimming and strictly validating UUID syntax so `drover ti revoke` deterministically targets the exact STIX object created by `drover ti add`.
+STIX 2.1 Threat Intelligence indicators resolve canonical `indicator--<UUID>` IDs (strictly trimmed and validated with `[Guid]::TryParse`), ensuring `Revoke-DroverThreatIntel` deterministically targets the exact STIX object created by `Add-DroverThreatIntel`.
 
 ### Plans, Signed Plans & State
 
-- **`DeploymentPlan`** captures `PlanItem` entries with operations `Create`, `Update`, `Replace`, `Delete`, `Upload`, `Skip`, and `Unchanged`, bundled with the `ValidationReport` (mutably serializable so warnings round-trip intact).
-- **`SignedPlanArtifact`** serializes a reviewed plan to JSON with a SHA-256 (or keyed HMAC-SHA256) digest computed over `"{BundleName}|{WorkspaceKey}|{Plan}"`. Loading a signed plan enforces strict workspace binding—an offline plan (`WorkspaceKey = null`) is rejected if applied to a live workspace target.
-- **`DroverStateManifest`** tracks previously deployed resources (`ResourceType:ResourceId`), per-feed Threat Intel pattern sets (enabling automatic revocation when indicators disappear from a feed), and resumable TI batch upload checkpoints (`UploadCheckpoints`) bound to a SHA-256 `ContentHash` of the indicator batch.
+- **`Drover.DeploymentPlan`** captures `PlanItem` entries with operations `Create`, `Update`, `Replace`, `Delete`, `Upload`, `Skip`, and `Unchanged`, paired with the `ValidationReport` (preserving all issues on JSON round-trip).
+- **`SignedPlanArtifact`** serializes a reviewed plan to JSON alongside a SHA-256 (or keyed HMAC-SHA256) digest computed over `"$BundleName|$WorkspaceKey|$CanonicalPlanJson"`. Loading a signed plan enforces strict workspace binding—an offline plan (`WorkspaceKey = $null`) is rejected when applied to a live workspace.
+- **`DroverStateManifest` (`drover.state.json`)** tracks managed resources (`ResourceType:ResourceId`), per-feed Threat Intel pattern sets (enabling automatic feed-diff revocation), and resumable TI batch upload checkpoints bound to a SHA-256 `ContentHash` of the indicator batch.
 
 ---
 
 ## 5. Ingestion, Discovery & Compilation Pipeline
 
-### Multi-Format Content Loaders (`ContentLoaders.cs`)
+### Multi-Format Content Loaders (`Private/Loaders.ps1`)
 
-`ContentLoaders` normalizes heterogeneous Sentinel sources into strongly typed core models:
+- **Analytic rules:** Parses native Sentinel YAML (`Azure/Azure-Sentinel` schema), ARM JSON templates, Azure Portal ARM exports, and Content Hub `mainTemplate.json` (`contentTemplates`) across `Scheduled`, `NRT`, `MicrosoftSecurityIncidentCreation` (`productFilter`, `severitiesFilter`, `displayNamesFilter`), and `Fusion` rule kinds.
+  - **ARM expression evaluation:** Resolves `[parameters('...')]`, `[variables('...').prop]`, `concat`, `toLower`, `toUpper`, and leading `[[` escapes with balanced-parenthesis parsing and a strict recursion depth cap (`$depth -lt 16`) to prevent stack overflow on cyclic variables.
+  - **Retired stubs:** Placeholder YAML files lacking a `query` (or marked retired) are skipped with a `DR-LD-001` warning rather than failing bulk imports.
+  - **Portal editability:** Orphan `templateVersion` fields without matching template metadata are omitted from outbound ARM payloads so saved rules remain editable in the Sentinel portal.
+- **Hunting queries:** Loads YAML, JSON, ARM `savedSearches`, and raw `.kql` files—including splitting multi-`// Example:` `.kql` files, parsing `// ATT&CK:` metadata headers, and enforcing Log Analytics' 256-character tag limit.
+- **Watchlists, Automation Rules, Workbooks & Parsers:** Loads CSV watchlists via `Import-Csv` into case-insensitive ordered dictionaries, declarative automation rules, gallery/ARM workbooks (preserving non-hidden tags), and `.kql`/YAML parsers.
 
-- **Analytic rules:** Native Sentinel YAML (`Azure/Azure-Sentinel` schema), ARM JSON templates, Azure Portal ARM exports, and Content Hub `mainTemplate.json` (`contentTemplates`). Supports `Scheduled`, `NRT`, `MicrosoftSecurityIncidentCreation` (`productFilter`, `severitiesFilter`, `displayNamesFilter`), and `Fusion` rules.
-  - **ARM expression evaluation:** Resolves `[parameters('...')]`, `[variables('...').prop]`, `concat`, `toLower`, `toUpper`, and leading `[[` escapes with strict single-quote parsing, balanced outer parentheses, and a recursion depth bound (`depth < 16`) to prevent stack overflow on cyclic variables.
-  - **Retired stubs:** Placeholder YAML files lacking a `query` (or marked retired) are skipped cleanly with a `DR-LD-001` warning rather than aborting bulk imports.
-  - **Portal editability:** Orphan `templateVersion` fields without a matching template context are omitted on payload construction so saved rules remain editable in the Sentinel portal.
-- **Hunting queries:** YAML, JSON, ARM `savedSearches`, and raw `.kql` files—including splitting multi-`// Example:` `.kql` files, parsing `// ATT&CK:` metadata comments, and truncating Log Analytics tags to the 256-character API ceiling.
-- **Watchlists, Automation Rules, Workbooks & Parsers:** CSV watchlists with case-insensitive row dictionaries, declarative automation rules, gallery/ARM workbooks (preserving non-hidden tags), and `.kql`/YAML parsers.
+### Multi-Subfolder Rule Discovery (`Private/RuleDiscovery.ps1`)
 
-### Multi-Subfolder Rule Discovery (`RuleDiscoveryService.cs`)
+`Find-DroverAnalyticRule` recursively scans repositories organized by framework, tactic, or customer (e.g., `frameworks/*/sentinel/analytics/*.yaml`), skipping `.git`, `node_modules`, and hidden folders. Candidate YAML files are classified via structural marker keys (`severity`, `queryFrequency`, `triggerOperator`, `kind`, `productFilter`) while excluding `drover.yaml`, overlays, Sigma rules, CI pipelines, automation rules, parsers, hunting queries, and retired stubs. With `-Add`, it appends only uncovered relative subfolder globs to `drover.yaml` idempotently.
 
-Repositories organized by framework, tactic, or customer (e.g., `detections/entra/*.yaml`, `frameworks/mitre/*/analytics/*.yaml`) are indexed via `drover discover` / `drover init --discover` / `Find-DroverAnalyticRule`. `RuleDiscoveryService` walks subdirectories while skipping VCS/build folders (`.git`, `bin`, `obj`, `node_modules`) and classifies candidate YAML files using structural marker keys (`severity`, `queryFrequency`, `triggerOperator`, `kind`, etc.) while filtering out `drover.yaml` manifests, overlays, Sigma rules, CI pipelines, automation rules, parsers, hunting queries, and retired stubs. With `--add`, it computes minimal relative subfolder globs and appends only uncovered entries to `drover.yaml` idempotently.
+### Sigma → Sentinel Compiler (`Private/SigmaCompiler.ps1`)
 
-### Sigma → Sentinel Compiler (`Converters/Sigma/`)
-
-`SigmaToSentinelConverter` compiles Sigma YAML rules directly to Sentinel KQL analytic rules in C# with zero external runtime dependencies:
+`ConvertFrom-SigmaRule` compiles Sigma YAML directly to Sentinel KQL analytic rules in pure PowerShell:
 
 - **Profiles:** `SentinelNative`, `DefenderXDR`, `ASIM`, plus custom YAML field/table mapping overrides.
-- **Condition AST (`SigmaConditionParser`):** Parses boolean expressions (`and`, `or`, `not`), quantifiers (`0 of them`, `1 of selection*`, `all of ...`, `N of ...`), YAML list conditions (`condition: [a, b]` → `(a) or (b)`), and aggregation pipes (`| count(...)`).
-- **Modifiers:** `contains`, `startswith`, `endswith`, `re`, `cidr` (IPv4/IPv6), `windash` (per-flag disjunction across dash/slash variants even under `|all`), `base64` / `base64offset` (3-alignment offset substring containment grouped per source value under `|all`), parity-aware backslash wildcard escaping (`\\*` vs `\*`), and overflow-safe `timeframe` → `queryPeriod` clamping (`PT5M`–`P14D`).
-- **Safety:** Strips line breaks from rule titles/IDs before emitting `//` KQL comments (preventing KQL comment-breakout injection) and fails closed on unsupported Sigma constructs.
+- **Condition parser:** Recursive-descent parser handling boolean operators (`and`, `or`, `not`), quantifiers (`0 of them`, `1 of selection*`, `all of ...`, `N of ...`), YAML list conditions (`condition: [a, b]` → `(a) or (b)`), and aggregation pipes (`| count(...)`).
+- **Modifiers:** `contains`, `startswith`, `endswith`, `re`, `cidr` (IPv4/IPv6), `windash` (per-flag disjunction across dash/slash variants even under `|all`), `base64` / `base64offset` (3-alignment offset substring containment grouped per source value under `|all`), backslash-parity wildcard handling (`\\*` vs `\*`), and overflow-safe `timeframe` → `queryPeriod` clamping (`PT5M`–`P14D`).
+- **Safety:** Strips line breaks from rule titles/IDs before emitting `//` KQL comments and fails closed on unsupported Sigma constructs.
 
-### YARA → Sentinel Mapper (`Converters/Yara/`)
+### YARA → Sentinel Mapper (`Private/YaraMapper.ps1`)
 
-`YaraParser` and `YaraToSentinelConverter` parse YARA rules with a character-class-aware lexer (handling `/` inside `[/]` regex classes, `\xNN` escapes, single-line and multi-line sections) and translate string/regex conditions into KQL for `DefenderXDR` or `SentinelNative` targets:
+`ConvertFrom-YaraRule` tokenizes and translates YARA rules into `DefenderXDR` or `SentinelNative` KQL detections:
 
-- **Fail-closed AST checks:** Rejects binary-only predicates (`filesize`, `pe.*`, omitted binary hex strings under `all of them`) rather than silently generating over-broad detections.
-- **Identifier-based quantifiers:** Deduplicates `N of them` by YARA string identifier (not predicate text).
-- **TI extraction:** Optionally extracts `md5`/`sha1`/`sha256` hashes from `meta:` into STIX 2.1 `ThreatIntelIndicator` records alongside `FileHash` entity mappings.
+- **Regex-aware lexer:** Handles `/` inside regex character classes (`[/]`), `\xNN` byte escapes, and both single-line and multi-line YARA sections.
+- **Fail-closed checks:** Rejects binary-only predicates (`filesize`, `pe.*`, omitted binary hex strings under `all of them`) and deduplicates `N of them` by string identifier rather than predicate text.
+- **TI extraction:** Optionally extracts `md5`/`sha1`/`sha256` hashes from `meta:` into STIX 2.1 `ThreatIntelIndicator` objects alongside `FileHash` entity mappings.
 
-### Threat Intelligence Ingestion (`ThreatIntelParser.cs`, `TaxiiClient.cs`)
+### Threat Intelligence Ingestion (`Private/ThreatIntel.ps1`)
 
-- **Auto-detected formats:** TAXII 2.1 collections (cursor-paginated up to 100 pages / `MaxObjects`), STIX 2.1 JSON bundles, MISP JSON, CSV (supporting `\r`, `\n`, `\r\n` line endings and `ValidFrom + DefaultValidDays` defaults), and plain-text IOC lists.
-- **Normalization & strictness:** Refangs defanged indicators (`hxxp`, `[.]`), validates strict IPv4/IPv6 (rejecting octal leading zeros and `%scope` zone indices) and strict CIDR bounds (`[0, 32]` / `[0, 128]`), escapes `\` and `'` per STIX 2.1 grammar, and rejects bare filenames unless explicitly allowed.
-- **TLP & deduplication:** Resolves both TLP 1.0 and TLP 2.0 marking definitions using a lattice supremum (most restrictive wins regardless of order). Deduplication preserves `Revoked = true` regardless of input ordering.
+- **Auto-detected formats:** TAXII 2.1 collections (cursor-paginated up to 100 pages / `MaxObjects`), STIX 2.1 JSON bundles, MISP JSON, CSV (`\r`, `\n`, `\r\n` endings; `ValidFrom + DefaultValidDays` defaults), and plain-text IOC lists.
+- **Strict validation:** Refangs defanged IOCs (`hxxp`, `[.]`), validates strict IPv4/IPv6 (rejecting octal leading zeros and `%scope` zone indices) and strict CIDR bounds (`[0, 32]` / `[0, 128]`), escapes `\` and `'` per STIX 2.1 grammar, and rejects bare filenames unless `-AllowFilenames` is set.
+- **TLP & deduplication:** Resolves TLP 1.0 and TLP 2.0 markings using a lattice supremum (most restrictive wins regardless of order). Deduplication preserves `Revoked = $true` regardless of input ordering.
 
 ---
 
 ## 6. Validation & Static Analysis Engine
 
-Validation runs offline before planning/applying and can be augmented with cached workspace schemas (`drover schema export`) or live Log Analytics execution (`--test-query`).
+Without a C# compiler or bundled Kusto SDK binary, Drover uses a **two-tier PowerShell validation architecture** that combines fast offline static analysis with optional live Log Analytics server-side compilation:
 
-### Two-Tier KQL Verification (`KustoSchemaValidator.cs`)
+### Two-Tier KQL Validation (`Private/KqlAnalyzer.ps1`)
 
-Full semantic analysis via `Microsoft.Azure.Kusto.Language` (`KustoCode.ParseAndAnalyze`) is accurate but allocates heavily across thousands of rules. Drover uses a **sound two-tier design**:
-
-1. **Fast Linear Verifier (`TryVerifySimpleLinearKql`):** A zero-overhead verifier for linear pipelines (`Table | where ... | project ... | take/limit N`) that checks table existence, column visibility, type compatibility (`==`/`!=` numeric-vs-string mismatch rejection, string operator type checks), `search *` bans, and `entityMappings` output columns. By formal proof (Theorem 2 in [invariants-and-proofs.md](invariants-and-proofs.md)), it is strictly fail-closed: any construct outside its grammar delegates unconditionally to `KustoCode.ParseAndAnalyze`.
-2. **Full Kusto Semantic Analysis (`KustoCode.ParseAndAnalyze`):** Builds a cached `GlobalState` from `WorkspaceSchemaCache`, checks syntax and semantic diagnostics, validates RE2 regex syntax in `matches regex` / `extract`, flags `search *`, and verifies every `entityMappings` `columnName` exists in the query's resulting `TableSymbol`.
-
-### Syntax-Only KQL Dependency Extraction (`KqlDependencyExtractor.cs`)
-
-Operational features (`tables usage`, `rules health`, `sources health`, `migrate-tables`, `backtest`) need to know which tables, workspace functions (parsers), and watchlists a query reads *without requiring a workspace schema*. `KqlDependencyExtractor` walks the Kusto syntax tree while tracking lexical scopes (`let` bindings, function parameters, `| as` aliases, `in`/`find`/`search`, `union`/`join`/`lookup`, `materialize`/`toscalar`), distinguishing local tables, cross-workspace `RemoteOnlyTables`, non-builtin workspace functions, and `_GetWatchlist('alias')` calls.
+1. **Tier 1 — Native PowerShell KQL Lexer & Static Analyzer (Offline, Fast):**
+   - Tokenizes KQL queries cleanly (skipping `//` comments, verbatim `@'...'` / `@"..."`, multi-line `` ```...``` ``, and single/double-quoted string literals) so text inside strings or comments never triggers false matches.
+   - Checks balanced delimiters, flags `search *` anti-patterns, validates Sentinel's 10,000-character query limit, checks RE2-incompatible regex constructs (backreferences, lookarounds) inside `matches regex` / `extract`, and checks `entityMappings` column names against projected columns or cached `WorkspaceSchemaCache` (`Export-DroverSchema`).
+   - Extracts **table references, workspace function calls (parsers), remote-qualified tables, and `_GetWatchlist('alias')` dependencies** while tracking lexical scopes (`let`, function parameters, `| as`, `union`/`join`/`lookup`, `in`/`find`/`search`, `materialize`/`toscalar`). This feeds `Get-DroverTableUsage`, `Get-DroverRuleHealth`, `Get-DroverSourceHealth`, `Find-DroverTableMigration`, and `Test-DroverRuleBacktest`.
+2. **Tier 2 — Authoritative Live Verification (`-TestQuery`):**
+   - Submits queries to the Log Analytics Query API over a minimal window (`PT1H`) with `| take 1` (omitted when the query already ends with `| take`, `| limit`, or `| render`), providing 100% authoritative Kusto parser and workspace schema compilation without shipping any SDK binary.
 
 ### Specialized Linters & Diagnostic Codes
 
-| Validator | Purpose | Code Prefix |
+| Validator Script | Purpose | Code Prefix |
 |---|---|---|
-| `ContentValidator` | Rule length/schedule/severity/duplicate ID checks, hunting tags, TI STIX/TLP/confidence, watchlist alias regex (`^[A-Za-z][A-Za-z0-9_]{0,63}$`), automation rule structure, workbook JSON, load warnings. | `DR-AR-*`, `DR-HQ-*`, `DR-TI-*`, `DR-WL-*`, `DR-AU-*`, `DR-WB-*`, `DR-LD-*` |
-| `KustoSchemaValidator` | KQL syntax/semantics, schema mismatches, RE2 regex errors, entity mapping column checks, live `--test-query` failures. | `DR-KQL-*` |
-| `MitreAttackMatrix` | Offline ATT&CK tactic/technique/sub-technique validation and Sentinel-supported technique filtering. | `DR-AR-014..016` |
-| `UpstreamContentChecker` | Pre-deploy QA gate for Content Hub or `Azure/Azure-Sentinel` rules against target workspace schema: missing tables (`DR-UP-001`), wrong-case column names with "did you mean" suggestions, GCC Sentinel+Defender cross-join errors; writes `--skip-list` files. | `DR-UP-*` |
-| `DefenderReadinessChecker` | Flags breaking changes when migrating to the unified Defender portal: Fusion (`DR-DEF-001`), MSIC (`DR-DEF-002`), alert-only Scheduled/NRT rules invisible in Defender, and automation conditions on incident provider/title/description. | `DR-DEF-*` |
-| `AsimLinter` | Parses `functionParameters` of `Im_<Schema>Custom` stubs to generate exact custom-parser registration lines, flags stubs that fail to forward `disabled`/`pack`, and warns on unifying parser calls missing `starttime`/`endtime`. | `DR-ASIM-*` |
+| `Validator.ps1` | Rule length/schedule/severity/duplicate ID checks, hunting tags, TI STIX/TLP/confidence, watchlist alias regex (`^[A-Za-z][A-Za-z0-9_]{0,63}$`), automation rule structure, workbook JSON, load warnings. | `DR-AR-*`, `DR-HQ-*`, `DR-TI-*`, `DR-WL-*`, `DR-AU-*`, `DR-WB-*`, `DR-LD-*` |
+| `KqlAnalyzer.ps1` | KQL syntax/delimiter checks, schema table/column validation, RE2 regex checks, entity mapping column checks, live `-TestQuery` failures. | `DR-KQL-*` |
+| `MitreAttack.ps1` | Offline ATT&CK tactic/technique/sub-technique validation against `Catalogs/mitre-attack.json` and Sentinel-supported technique filtering. | `DR-AR-014..016` |
+| `UpstreamCheck.ps1` | Pre-deploy QA gate for Content Hub or `Azure/Azure-Sentinel` rules against cached/live workspace schema: missing tables (`DR-UP-001`), wrong-case column names with "did you mean" suggestions, GCC Sentinel+Defender cross-join errors; writes `-SkipListPath` files. | `DR-UP-*` |
+| `DefenderReadiness.ps1` | Flags breaking changes when moving to the unified Defender portal: Fusion (`DR-DEF-001`), MSIC (`DR-DEF-002`), alert-only Scheduled/NRT rules invisible in Defender, and automation conditions on incident provider/title/description. | `DR-DEF-*` |
+| `AsimLint.ps1` | Parses `functionParameters` of `Im_<Schema>Custom` stubs to generate exact custom-parser registration lines, flags stubs dropping `disabled`/`pack`, and warns on unifying parser calls missing `starttime`/`endtime`. | `DR-ASIM-*` |
 
 ---
 
@@ -243,15 +249,15 @@ Operational features (`tables usage`, `rules health`, `sources health`, `migrate
 ```text
 +-----------------------------------+      +------------------------------------+
 | 1. Source Content                 |      | 2. Load & Normalize                |
-|    drover.yaml + Rules / Sigma /  +----->|    BundleOrchestrator.LoadBundle   |
+|    drover.yaml + Rules / Sigma /  +----->|    Load-DroverBundle               |
 |    YARA / Hunts / TI / Watchlists |      |    + Overlays + SkipLists          |
 +-----------------------------------+      +-----------------+------------------+
                                                              |
                                                              v
 +-----------------------------------+      +------------------------------------+
 | 4. Diff & Plan                    |      | 3. Validate                        |
-|    BuildPlanAsync                 |<-----+    ContentValidator                |
-|    Parallel live workspace fetch  |      |    + KustoSchemaValidator (2-tier) |
+|    Get-DroverPlan                 |<-----+    Test-DroverContent              |
+|    Parallel live workspace fetch  |      |    + KqlAnalyzer / -TestQuery      |
 |    + ReconciliationEngine diff    |      +------------------------------------+
 +-----------------+-----------------+
                   |
@@ -263,7 +269,7 @@ Operational features (`tables usage`, `rules health`, `sources health`, `migrate
                           | Fail                             | Pass
                           v                                  v
             +---------------------------+      +--------------------------------+
-            | Abort without writes      |      | 6. DeployBundleAsync           |
+            | Abort without writes      |      | 6. Import-DroverBundle         |
             | Exit 2 (Validation/Gate)  |      |    Dependency-ordered waves:   |
             | Exit 3 (RBAC Preflight)   |      |    Hub -> Parsers -> Watchlist |
             +---------------------------+      |    -> Rules -> Hunts/Auto/WB   |
@@ -272,117 +278,115 @@ Operational features (`tables usage`, `rules health`, `sources health`, `migrate
                                                                |
                                                                v
                                                +--------------------------------+
-                                               | 7. SaveState                   |
+                                               | 7. Save-DroverState            |
                                                |    Partial-failure safe state  |
                                                |    + TI upload checkpoints     |
                                                +--------------------------------+
 ```
 
-### Canonical Field-Level Diffing (`ReconciliationEngine.cs`)
+### Canonical Field-Level Diffing (`Private/Reconciliation.ps1`)
 
-Rather than brittle string comparisons on serialized ARM blobs, `ReconciliationEngine` performs resource-aware canonical diffing:
+Rather than comparing raw serialized JSON strings, Drover performs resource-aware canonical field diffing:
 
-- **Analytic rules:** Detects immutable `kind` changes as `Replace` (delete + create). Normalizes line endings, severity casing, default schedule/grouping values (`PT1H`, `PT5H`, `GreaterThan`, `SingleAlert`), unordered tactic/technique/sub-technique sets (ignoring techniques unsupported by Sentinel), entity mappings, custom details, and alert details overrides.
+- **Analytic rules:** Detects immutable `kind` changes as `Replace` (delete + create). Normalizes CRLF/LF line endings, severity casing, default schedule/grouping values (`PT1H`, `PT5H`, `GreaterThan`, `SingleAlert`), unordered tactic/technique/sub-technique sets (ignoring techniques unsupported by Sentinel), entity mappings, custom details, and alert details overrides.
 - **Watchlists:** Detects immutable `itemsSearchKey` changes as `Replace`. Returns `Unchanged` when metadata matches and desired item count is 0; otherwise schedules key-based delta sync (`Update`).
 - **Workbooks:** Normalizes `serializedData` JSON formatting and compares non-hidden tags (ignoring Azure-managed `hidden-*` tags).
-- **Hunting queries, Parsers & Automation rules:** Diffs canonical ARM property maps.
+- **Hunting queries, Parsers & Automation rules:** Diffs canonical ARM property hashtables.
 
-### Upgrade-Safe Tuning Overlays (`OverlayService.cs`)
+### Upgrade-Safe Tuning Overlays (`Private/Overlays.ps1`)
 
-Overlays separate **vendor detection logic** (pristine in Git) from **environment-specific tuning** (allowlists, thresholds, severity, schedule). Keys resolve in priority order: `alertRuleTemplateName` → `id` → `ResolveRuleId()` → `displayName`.
+Overlays keep **vendor detection logic** pristine in Git and apply **environment-specific tuning** (allowlists, thresholds, severity, schedule) at load time. Keys resolve in priority order: `alertRuleTemplateName` → `id` → deterministic ID → `displayName`.
 
-To guarantee idempotency across repeated deploys, template upgrades, and `drift --absorb`:
+1. **Validated suffix construction:** Validates watchlist aliases against `DR-WL-001`, rejects quotes/backslashes/newlines in column names, checks that `queryAppend` starts with `|` and lexes cleanly, and builds `_GetWatchlist(...)` filters followed by `queryAppend`.
+2. **Token-aware idempotent merging:** Compares trailing executable KQL tokens (ignoring whitespace, comments, and trailing `;`) so repeated deploys or absorbed queries never duplicate appended filters.
+3. **Fingerprint-guarded replacement:** Applies `replaceQuery` **only** when `whenQuerySha256` matches the normalized SHA-256 fingerprint of the vendor query. If the vendor edits the rule, replacement is held with a warning while append-only allowlists continue to apply.
+4. **Safe inversion on absorb:** When `Get-DroverDrift -Absorb` writes portal edits back to Git YAML, it strips the overlay's trailing tokens so Git retains the clean vendor query—and refuses to strip if the overlay has errors or if an operator edited KQL after the overlay suffix or inside a replacement.
+5. **False-positive catalog (`Catalogs/fp-catalog.yaml`):** Ships opt-in, issue-cited overlays exportable via `Get-DroverFalsePositiveFix`.
 
-1. **Validated suffix construction (`BuildSuffixChecked`):** Validates watchlist aliases against `DR-WL-001`, rejects quotes/backslashes/newlines in column names, parses `queryAppend` with `KustoCode.Parse` to verify it begins with `|` and has zero syntax diagnostics, and emits `_GetWatchlist(...)` filters followed by `queryAppend`.
-2. **Token-aware idempotent merging (`MergeQuery` / `SuffixStart`):** Compares trailing executable KQL tokens via `KustoCode.Parse` (ignoring whitespace, comments, and trailing `;`), ensuring a second merge is a strict no-op even when the vendor query ends in a comment or semicolon.
-3. **Fingerprint-guarded replacement:** `replaceQuery` is applied **only** if `whenQuerySha256` matches the normalized SHA-256 fingerprint of the vendor query. If the vendor updates the query, the replacement is held with a warning while append-only allowlists continue to apply so coverage/exclusions are not lost during review.
-4. **Safe inversion on absorb (`StripOverlay`):** When `drover drift --absorb` pulls live portal edits back into Git YAML, `StripOverlay` removes the overlay's trailing tokens so Git retains the clean vendor query. If the overlay itself has validation problems or an operator edited KQL *after* the overlay suffix or inside a replacement, `StripOverlay` refuses to strip (returns `null`) so tuned live text never pollutes the vendor YAML.
-5. **False-positive catalog (`FpCatalogService`):** Embeds `Catalogs/fp-catalog.yaml` with curated, issue-cited opt-in overlays exportable via `drover tuning catalog export`.
+### Dependency-Ordered Execution & State Safety (`Private/Orchestrator.ps1`)
 
-### Dependency-Ordered Execution & State Safety (`BundleOrchestrator.cs`)
-
-`DeployBundleAsync` executes resources in strict dependency waves (bounded by `MaxConcurrency`, default `4`):
+`Import-DroverBundle` deploys resources in strict dependency waves using `ForEach-Object -Parallel -ThrottleLimit $MaxConcurrency` (default `4`):
 
 1. **Content Hub Solutions** (sequential LRO ARM deployments, optionally deploying bundled analytic rule templates).
-2. **KQL / ASIM Parsers** (parallel — must exist before analytic rules that call them).
-3. **Watchlists** (parallel — must exist before rules calling `_GetWatchlist`; delete + create on `Replace`).
-4. **Analytic Rules** (parallel — delete + create on `Replace`; honors `--skip-existing-enabled` by ID or display name; uses `GET → merge → PUT` preserving ETag and portal-only fields `sentinelEntitiesMappings` and `alertDynamicProperties`).
+2. **KQL / ASIM Parsers** (parallel — deployed before rules that invoke them).
+3. **Watchlists** (parallel — deployed before rules calling `_GetWatchlist`; delete + create on `Replace`).
+4. **Analytic Rules** (parallel — delete + create on `Replace`; honors `-SkipExistingEnabled` by ID or display name; uses `GET → merge → PUT` preserving ETag and portal-only fields `sentinelEntitiesMappings` and `alertDynamicProperties`).
 5. **Hunting Queries**, **Automation Rules** (after analytic rules they reference), and **Workbooks** (parallel).
-6. **Threat Intelligence Indicators** (100-indicator batches; feed-diff revocations computed against prior state; hash-bound resumable batch checkpoints written to state after each batch).
-7. **Prune Deletions** (only when `--prune` is explicitly set, deleting managed orphans tracked in prior state).
-8. **Partial-Failure-Safe State Persistence (`BuildUpdatedState`):** Brand-new resources whose upsert failed are *never* added to state, and resources whose prune deletion failed are *retained* in state so the next run retries cleanly.
+6. **Threat Intelligence Indicators** (100-indicator batches; feed-diff revocations computed against prior state; hash-bound resumable checkpoints saved after each batch).
+7. **Prune Deletions** (only when `-Prune` is explicitly specified, deleting managed orphans recorded in prior state).
+8. **Partial-Failure-Safe State Persistence:** Brand-new resources whose upsert failed are never written to `drover.state.json`, and resources whose prune deletion failed remain tracked so the next run retries cleanly.
 
-### Multi-Workspace Fleet Rollout (`MultiWorkspaceOrchestrator.cs`)
+### Multi-Workspace Fleet Rollout (`Private/MultiWs.ps1`)
 
-For MSSPs and multi-environment organizations (`--targets-file` or `targets:` in `drover.yaml`):
+For MSSPs and multi-environment deployments (`-TargetsFile` or `targets:` in `drover.yaml`):
 
-- **Canary-first execution:** Targets flagged `canary: true` (or matched by `--canary <name>`) run sequentially first. If any canary fails validation, RBAC preflight, or deployment, all remaining workspaces are immediately aborted with an explicit reason.
-- **Parallel fleet fan-out:** Remaining workspaces execute concurrently (bounded by `MaxConcurrency`), each loading its own `WorkspaceOverlayConfig` (sigma profile, severity/enable overrides, rule exclusions, watchlist path overrides, workspace-specific overlay files) and writing to an isolated per-workspace state file.
-- **Sovereign clouds:** Routes endpoints and Entra authority hosts automatically across Azure Public (`management.azure.com`), Azure US Government (`management.usgovcloudapi.net`), and Azure China (`management.chinacloudapi.cn`).
+- **Canary-first execution:** Targets marked `canary: true` (or matching `-Canary <name>`) run sequentially first. Any validation, RBAC, or deploy failure immediately aborts the remaining fleet.
+- **Parallel fan-out:** Remaining workspaces execute concurrently via `ForEach-Object -Parallel` (bounded by `-MaxConcurrency`), each applying its own `WorkspaceOverlayConfig` and writing an isolated per-workspace state file.
+- **Sovereign clouds:** Automatically selects ARM endpoints and Entra authority hosts for `AzurePublic` (`management.azure.com`), `AzureUSGovernment` (`management.usgovcloudapi.net`), and `AzureChina` (`management.chinacloudapi.cn`).
 
 ---
 
 ## 8. Transport, Authentication & Resilience Layer
 
-### `ISentinelClient` & In-Memory Test Twin
-
-All orchestration and operational services program exclusively against `ISentinelClient`, which provides both high-level typed operations and low-level raw ARM/Log Analytics primitives (`QueryLogsAsync`, `QueryLogsRangeAsync`, `ListRawResourcesAsync`, `PutRawResourceAsync`, `GetArmResourceAsync`, `ListArmCollectionAsync`, `ListTablesAsync`). `InMemorySentinelClient` implements this full surface in memory, enabling deterministic, zero-network unit, property, and CLI/PowerShell tests.
-
-### API Version Routing (`SentinelWorkspaceTarget` & `SentinelRestClient`)
+### API Version Routing (`Private/Transport.ps1`)
 
 | Resource Surface | Default API Version | Routing Notes |
 |---|---|---|
-| Analytic Rules (Scheduled / MSIC / Fusion) | `2024-09-01` (GA) | Auto-falls back to preview on `"Unsupported api-version"`; strips server-rejected MITRE techniques and retries once. |
-| Analytic Rules (NRT, List, Delete, Raw Patch) | `2024-10-01-preview` | `UpdateAnalyticRuleRawAsync` preserves ETag and unmodelled ARM properties, stripping read-only `lastModifiedUtc`. |
-| Saved Searches (Hunts & Parsers), Tables | `2023-09-01` (`OperationalInsights`) | `ListSavedSearchesSplitAsync` fetches hunts and parsers in a single paged call. |
+| Analytic Rules (Scheduled / MSIC / Fusion) | `2024-09-01` (GA) | Falls back to preview on `"Unsupported api-version"`; strips server-rejected MITRE techniques and retries once. |
+| Analytic Rules (NRT, List, Delete, Raw Patch) | `2024-10-01-preview` | Raw patch preserves ETag and unmodelled ARM properties, stripping read-only `lastModifiedUtc`. |
+| Saved Searches (Hunts & Parsers), Tables | `2023-09-01` (`OperationalInsights`) | Single paged call splits hunting queries and parsers. |
 | Threat Intelligence (STIX 2.1 Upload) | `2024-03-01` | 100-indicator batching with dedicated rate limiter. |
 | Workbooks | `2023-06-01` (`Microsoft.Insights`) | Preserves non-hidden tags. |
 | Watchlists, Automation, Content Hub, Metadata | `2024-09-01` / `2024-10-01-preview` | Single-call `rawContent` CSV creation + key-based delta item sync. |
 | Azure Blob Storage (Backups) | `2023-11-03` | Direct REST with Entra ID token (`https://storage.azure.com/.default`). |
 
-### Authentication Chain (`AccessTokenProviders.cs`)
+### Authentication Chain (`Private/Auth.ps1`)
 
-`AzureIdentityTokenProvider` acquires and caches bearer tokens per scope with a 5-minute pre-expiry refresh window and single-flight `SemaphoreSlim` refresh locking (plus `InvalidateToken(scope)` on HTTP 401):
+Tokens are cached in module-scoped memory per resource scope with a 5-minute pre-expiry refresh buffer and automatic invalidation on HTTP `401`:
 
-1. **Explicit token** (`StaticAccessTokenProvider` via `--token` / `AZURE_ACCESS_TOKEN` or PowerShell `DelegateAccessTokenProvider` from `Az` context).
-2. **Azure DevOps OIDC Workload Identity Federation (`AzureDevOpsOidcTokenProvider`)** when `SYSTEM_OIDCREQUESTURI`, `SYSTEM_ACCESSTOKEN`, `AZURESUBSCRIPTION_SERVICE_CONNECTION_ID`, `AZURESUBSCRIPTION_TENANT_ID`, and `AZURESUBSCRIPTION_CLIENT_ID` are present—zero client secrets.
-3. **Azure CLI (`az account get-access-token`)** when no `AZURE_CLIENT_ID` service principal is configured and a subscription ID is specified (ensuring deterministic tenant/subscription context).
-4. **`DefaultAzureCredential`** (non-interactive; picks up Service Principal env vars, Managed Identity, Workload Identity, VS/CLI credentials) with final `az` CLI fallback.
+1. **Explicit token** (`-AccessToken` parameter or `AZURE_ACCESS_TOKEN` env var — never logged or echoed).
+2. **Azure DevOps OIDC Workload Identity Federation** when `SYSTEM_OIDCREQUESTURI`, `SYSTEM_ACCESSTOKEN`, `AZURESUBSCRIPTION_SERVICE_CONNECTION_ID`, `AZURESUBSCRIPTION_TENANT_ID`, and `AZURESUBSCRIPTION_CLIENT_ID` are set (exchanges OIDC assertion for Entra access token via `Invoke-RestMethod` — zero client secrets).
+3. **`Az.Accounts` active session** (`Get-AzAccessToken -ResourceUrl ...` via `Connect-DroverFromAzContext` or active `Connect-AzAccount`).
+4. **Azure CLI fallback** (`az account get-access-token --resource ... --output json`, honoring configured subscription/tenant).
 
 ### Resilience, Rate Limiting, LRO & Preflight
 
-- **Polly v8 retry pipeline:** Up to `MaxRetries = 4` attempts with exponential backoff (`500ms` base, `30s` cap) and jitter on `HttpRequestException`, non-user-cancelled `TaskCanceledException`, `429 TooManyRequests`, `408 RequestTimeout`, and `5xx` responses, honoring `Retry-After` (delta or HTTP-date) headers clamped to `MaxRetryDelay`.
-- **Dual `SlidingWindowRateLimiter`:** Monotonic `Stopwatch`-based sliding windows throttle ARM writes (`200 req/min` default) and Threat Intel uploads (`95 req/min` default) before hitting Sentinel service limits.
-- **LRO Polling:** Polls `Azure-AsyncOperation` / `Location` headers every `2s` (up to `15m` timeout), handling `401` token refresh mid-poll and validating every redirect/poll URI through `EnsureAllowedEndpoint` (strict scheme + host + port SSRF guard).
-- **RBAC Preflight (`CheckRbacPermissionsAsync`):** Evaluates effective ARM permissions accurately by computing `actions \ notActions` *per role grant* first and then taking the union across all assigned roles (preventing false denials when one role restricts an action granted by another).
+- **Retry loop:** Native PowerShell exponential backoff (`500ms` base, `30s` cap, random jitter, up to 4 retries) on `429 TooManyRequests`, `408 RequestTimeout`, `5xx`, and transient `HttpRequestException`, honoring `Retry-After` (delta seconds or HTTP-date) clamped to `MaxRetryDelay`.
+- **Sliding-window rate limiters:** Monotonic `[System.Diagnostics.Stopwatch]` queues enforce `200 req/min` on ARM writes and `95 req/min` on Threat Intel uploads.
+- **LRO polling & SSRF guard:** Polls `Azure-AsyncOperation` / `Location` headers every `2s` (up to `15m` timeout), refreshes bearer tokens on `401`, and validates every poll URL and `nextLink` through `Test-DroverAllowedEndpoint` (strict `https` scheme + host + port match against the configured `ManagementEndpoint`).
+- **RBAC preflight:** Computes `actions \ notActions` *per role assignment* before unioning across roles, preventing false denials when one role restricts an action granted by another.
+- **Testability:** `Transport.ps1` accepts an injected mock handler (`Set-DroverMockClient`) backed by an in-memory Sentinel workspace store so every cmdlet and service is 100% testable in Pester without network access.
 
 ---
 
 ## 9. Operational, Health & Lifecycle Services
 
-Beyond deploy-time GitOps, `Drover.Core/Services/` provides nine operational subsystems (all read-only unless explicitly mutating with `--dry-run` support):
+All operational services are read-only by default and support `-WhatIf` whenever they write:
 
-| Service | CLI / PS Entry | Design Highlights |
-|---|---|---|
-| **`DriftService`** | `drover drift` / `Get-DroverDrift` | Built atop `BuildPlanAsync`, classifying differences as `Modified`, `Missing`, `Replaced`, `Unmanaged`, or `TemplateUpdate`. Performs canonical row-level watchlist diffs (ignoring internal `_` keys), attributes edits via `AzureActivity` queries (`--attribute`), absorbs portal edits back to Git YAML while stripping overlay suffixes (`--absorb`), and exits `5` when drift is present. |
-| **`BackupService` + `AzureBlobStore`** | `drover backup`, `restore`, `migrate` | Captures all 9 `RawResourceKinds` plus per-watchlist items into a deterministic-timestamp ZIP archive with a SHA-256 `backup.json` manifest. Stores locally or in Azure Blob Storage using Entra ID (zero keys/SAS) with `--keep N` retention pruning. `Restore` verifies every SHA-256 digest first, strips server-owned read-only fields, restores in dependency order (`ContentPackages → SavedSearches → Watchlists → AlertRules → AutomationRules → Workbooks`), skips existing items unless `--overwrite`, and supports cross-workspace string/ID rewrites and `--disable-rules` for safe `migrate`. |
-| **`TemplateUpgradeService`** | `drover templates outdated/upgrade/lock` | Separates vendor-owned fields (query, description, MITRE, entity/custom/alert details) from operator-owned fields (displayName, enabled, severity, schedule, threshold, suppression, incident config). Re-applies overlays, compiles the merged rule against live workspace schema (`Gate = true`) to block regressions (e.g., `AccountUPN` casing bugs), enforces `solutions.lock` version pins, and holds hand-edited queries for review unless `--accept-template-query`. |
-| **`SourceHealthService`** | `drover sources health` / `Get-DroverSourceHealth` | Uses cheap `Usage` table queries for 30-day baselines (staleness, hourly gaps, volume drops/spikes) and runs targeted deep checks on newly onboarded (`--new-since 7d`) or requested tables: P50/P95 ingestion latency (`ingestion_time() - TimeGenerated`), future-timestamp counts, always-empty columns, raw-only `_CL` parse failures, enabled rules reading empty columns, uncovered Content Hub templates, non-Analytics table plans, and connectors `SentinelHealth` marks healthy despite empty destination tables. |
-| **`RuleHealthService`** | `drover rules health` / `Get-DroverRuleHealth` | Gracefully joins `SentinelHealth`, `SecurityAlert`, `SecurityIncident`, and KQL dependency checks per rule, flagging `auto-disabled`, `failing`, `never-fired`, `noisy`, `high-false-positive`, `no-data`, `missing-table`, and `missing-dependency`. Missing telemetry tables degrade to warnings rather than aborting. |
-| **`BacktestService`** | `drover backtest` / `Test-DroverRuleBacktest` | Replays Scheduled/NRT queries over historical `[end - queryPeriod, end]` windows (capped at `MaxWindowsPerRule = 48`) with `now()`/`ago()` pinned to each window end, classifying rules as `ok`, `noisy`, `no-data`, or `error`. Powers `rules enable --from-solution <id> --profile baseline`. |
-| **`DoctorService`** | `drover doctor unified/install` | Live checks static lint cannot perform: Logic App playbook triggers (`Microsoft_Sentinel_incident` / `Microsoft_Sentinel_alert` localization issues), disabled Logic Apps, missing `Microsoft Sentinel Automation Contributor` (`f4c81013-99ee-4d62-a7ee-b3f1f648599a`) on playbook resource groups, deprecated alert-rule-attached playbooks, and Content Hub install preflight diagnostics. |
-| **`DependencyIndex` & `TableMigrationService`** | `drover tables usage`, `drover migrate-tables` | Maps every rule, hunt, parser (transitively resolved), and workbook reading each table alongside table plan (`Analytics`/`Basic`/`Auxiliary`) and MB/day. Detects retired tables (from embedded `Catalogs/migrations.yaml` plus legacy `Classic` `_CL` tables) and Logic Apps posting to the retired HTTP Data Collector API, generating schema-checked rewrite proposals. |
-| **`AnalyticRuleOperations` & `BulkRuleEditor`** | `drover rules list/show/enable/disable/delete/set` | Selector priority: GUID → exact display name (CI) → wildcard (`*`/`?`), refusing ambiguous matches (exit `4`) unless `--all-matches`. `delete` requires `--yes` and backs up re-importable YAML first. `rules set` patches only requested properties via raw ETag read-modify-write. |
+| Function / Service | Design Highlights |
+|---|---|
+| **`Get-DroverDrift`** (`Drift.ps1`) | Classifies bundle vs. workspace differences as `Modified`, `Missing`, `Replaced`, `Unmanaged`, or `TemplateUpdate`. Performs canonical row-level watchlist diffs (ignoring `_` keys), attributes edits via `AzureActivity` (`-Attribute`), writes portal edits back to YAML while stripping overlay suffixes (`-Absorb`), and signals exit code `5` on drift. |
+| **`Backup-DroverWorkspace` / `Restore-DroverWorkspace` / `Copy-DroverWorkspace`** (`Backup.ps1`, `BlobStorage.ps1`) | Captures all 9 raw ARM collections plus watchlist items into a deterministic-timestamp ZIP (`[System.IO.Compression.ZipArchive]`) with a SHA-256 `backup.json` manifest. Uploads to local disk or Azure Blob Storage via Entra ID (zero keys/SAS) with `-Keep N` retention. Restore verifies every SHA-256 hash first, strips server-owned read-only fields, restores in dependency order, skips existing items unless `-Overwrite`, and supports ID rewrites and `-DisableRules` for cross-workspace migration. |
+| **`Update-DroverRuleTemplate`** (`TemplateUpgrade.ps1`) | Preserves operator-owned fields (name, enabled, severity, schedule, threshold, suppression, incident config) while adopting vendor-owned updates (query, description, MITRE, entity/custom/alert details). Re-applies overlays, runs schema/query gate checks, enforces `solutions.lock` version pins, and holds hand-edited queries unless `-AcceptTemplateQuery`. |
+| **`Get-DroverSourceHealth`** (`SourceHealth.ps1`) | Queries `Usage` for 30-day baselines (staleness, hourly gaps, volume drops/spikes) and deep-checks newly onboarded (`-NewSinceDays 7`) or named tables for P50/P95 ingestion latency, future timestamps, always-empty columns, raw-only `_CL` parse failures, enabled rules reading empty columns, uncovered Content Hub templates, non-Analytics plans, and silent connectors in `SentinelHealth`. |
+| **`Get-DroverRuleHealth`** (`RuleHealth.ps1`) | Joins `SentinelHealth`, `SecurityAlert`, `SecurityIncident`, and KQL table/parser/watchlist dependency checks per rule (`auto-disabled`, `failing`, `never-fired`, `noisy`, `high-false-positive`, `no-data`, `missing-table`, `missing-dependency`), degrading gracefully when optional telemetry tables are absent. |
+| **`Test-DroverRuleBacktest`** (`Backtest.ps1`) | Replays Scheduled/NRT queries over historical `[end - queryPeriod, end]` windows (capped at 48 windows/rule) with `now()`/`ago()` pinned to each window end (`ok`, `noisy`, `no-data`, `error`), powering baseline solution enablement (`Enable-DroverAnalyticRule -FromSolution -Profile Baseline`). |
+| **`Test-DroverWorkspaceDoctor`** (`Doctor.ps1`) | Live checks for Logic App playbook triggers (`Microsoft_Sentinel_incident` / `Microsoft_Sentinel_alert` localization), disabled Logic Apps, missing `Microsoft Sentinel Automation Contributor` (`f4c81013-99ee-4d62-a7ee-b3f1f648599a`), deprecated alert-rule-attached playbooks, and Content Hub install preflight diagnostics. |
+| **`Get-DroverTableUsage` / `Find-DroverTableMigration`** (`DependencyIndex.ps1`, `TableMigration.ps1`) | Maps every rule, hunt, parser (transitively), and workbook reading each table alongside table plan (`Analytics`/`Basic`/`Auxiliary`) and MB/day. Detects retired tables (`Catalogs/migrations.yaml` + legacy `Classic` `_CL` tables) and Logic Apps posting to the retired HTTP Data Collector API, outputting proposed query rewrites. |
+| **`Set-`/`Enable-`/`Disable-`/`Remove-DroverAnalyticRule` & `Add-`/`Revoke-DroverThreatIntel`** | Targeted rapid-response operations. Selectors match GUID → exact display name → wildcard (`*`/`?`), refusing ambiguous matches (exit `4`) unless `-AllMatches`. `Remove-DroverAnalyticRule` requires confirmation and writes a re-importable YAML backup first. `Set-DroverAnalyticRule` patches only requested fields via raw ETag read-modify-write. |
 
 ---
 
-## 10. User, Automation & Agent Interfaces
+## 10. User, CI/CD & Agent Interfaces
 
-### Standalone CLI (`Drover.Cli`)
+### Native PowerShell Pipeline & Runspace Isolation
 
-- **28 top-level command families:** `init`, `discover`, `convert`, `validate`, `plan`, `apply`, `import`, `export`, `hub`, `schema`, `pr-comment`, `rules`, `ti`, `backup`, `restore`, `migrate`, `drift`, `templates`, `coverage`, `lint`, `doctor`, `sources`, `tables`, `migrate-tables`, `backtest`, `tuning`, `adopt`, `promote`.
-- **Automation-first ergonomics:** `--json` emits clean structured output on stdout while warnings/diagnostics go to stderr; `--dry-run` previews every mutating command.
-- **Deterministic exit codes:**
+- Every exported function uses `[CmdletBinding(SupportsShouldProcess)]` for standard `-WhatIf`, `-Confirm`, `-Verbose`, and `-ErrorAction` semantics and emits rich `[PSCustomObject]` records formatted by `Drover.Format.ps1xml`.
+- **Runspace isolation:** Because `$script:DroverSession` is automatically scoped per PowerShell runspace, parallel workers (`ForEach-Object -Parallel`) and background jobs cannot leak workspace credentials or connection targets across sessions.
+
+### Thin CLI Entrypoint (`bin/drover.ps1`) & Exit Codes
+
+For shell scripts, CI pipelines, and AI agents that prefer subcommand syntax (`pwsh ./bin/drover.ps1 plan drover.yaml --json`), a lightweight dispatcher maps CLI arguments directly to module functions and enforces deterministic exit codes:
 
 | Code | Meaning |
 |---:|---|
@@ -391,20 +395,15 @@ Beyond deploy-time GitOps, `Drover.Core/Services/` provides nine operational sub
 | `2` | Static validation, lint, template upgrade gate, or health threshold check failed |
 | `3` | Azure RBAC preflight check failed |
 | `4` | Rule selector matched nothing or was ambiguous (nothing modified) |
-| `5` | Drift detected (`drover drift`) |
+| `5` | Drift detected (`Get-DroverDrift`) |
 | `130` | Cancelled by user (`SIGINT` / Ctrl+C) |
 
-### PowerShell Binary Module (`Drover.PowerShell`)
+### Reporting, CI/CD & Agent Skills
 
-- Exports **41 compiled cmdlets** and **3 helper functions** (`Connect-DroverFromAzContext`, `New-DroverBundleScaffold`, `Show-DroverPlan`) with pipeline composition (`ConvertFrom-SigmaRule | Import-DroverAnalyticRule -WhatIf`).
-- **Runspace-scoped session isolation (`DroverSession`):** Stores active `ISentinelClient` and `SentinelWorkspaceTarget` inside a `ConditionalWeakTable<Runspace, SessionSlot>` protected by per-slot `Lock`, preventing cross-runspace connection bleed in parallel PowerShell jobs (`ForEach-Object -Parallel`) while allowing automatic GC cleanup when runspaces close.
-
-### Reporting & CI/CD Integration
-
-- **`HtmlReportRenderer`:** Generates self-contained, zero-external-dependency HTML reports using the Hallmark design system (light/dark mode, print-ready, WCAG 2.1 AA verified via Playwright + axe-core). Supports `--redact-ti` (redacting `TLP:RED` and `TLP:AMBER` indicator names/values across both asset tables *and* validation issue lists) and POSIX/PowerShell-escaped copy-paste footer commands.
-- **`CoverageReporter`:** Computes MITRE ATT&CK tactic/technique coverage for a bundle or live workspace and exports ATT&CK Navigator JSON layers.
-- **`AzureDevOpsReporter` & `DroverSentinel@1`:** Renders Markdown PR plan comments identified by `<!-- drover-sentinel-plan -->` for idempotent thread updates, emits JUnit XML, escapes `##vso[` logging commands (`EscapeVsoValue` / `EscapeVsoData` blocking `%`, `\r`, `\n`, `[`, `]`, `;`), and runs cross-platform via a `Node20_1` wrapper task that invokes the bundled native `drover` binary.
-- **AI Agent Skills (`skills/`):** Provide operational playbooks enforcing workspace confirmation, mandatory dry-runs before live writes, preference for `rules disable` over `delete`, and explicit user approval before `--yes`, `--all-matches`, `--prune`, `--overwrite`, or `--skip-validation`.
+- **Standalone HTML reports (`Export-DroverHtmlReport`):** Generates zero-dependency, WCAG 2.1 AA light/dark Hallmark reports with `-RedactThreatIntel` (redacting `TLP:RED` and `TLP:AMBER` indicators in both asset tables and validation issue lists) and properly escaped copy-paste commands.
+- **MITRE coverage (`Export-DroverCoverage`):** Outputs tactic/technique matrices and ATT&CK Navigator JSON layers.
+- **Zero-build CI/CD:** Azure Pipelines (`azure-pipelines/templates/`) and GitHub Actions run directly on stock `pwsh` runners with `AzureCLI@2` / `AzurePowerShell@5` / `azure/login@v2`—no `.NET SDK` install, no `dotnet build`, and no custom compiled extension packaging. PR plan comments are upserted idempotently via `Publish-DroverAdoPrComment` (`<!-- drover-sentinel-plan -->`), with JUnit XML via `Export-DroverJUnitReport` and safe `##vso[` escaping.
+- **AI Agent Skills (`skills/`):** Enforce workspace confirmation, mandatory `-WhatIf` previews before writes, preference for disabling over deleting rules, and explicit user approval before `-Prune`, `-Overwrite`, `-AllMatches`, or `-Force`.
 
 ---
 
@@ -412,29 +411,26 @@ Beyond deploy-time GitOps, `Drover.Core/Services/` provides nine operational sub
 
 | Threat / Risk | Mitigation in Drover |
 |---|---|
-| **Access token leakage in CI logs** | Pipelines and `AzureCLI@2` templates never fetch, echo, or `##vso[task.setvariable issecret=...]` tokens; `Drover` authenticates directly via OIDC WIF or `DefaultAzureCredential`/`az` CLI inside the process. |
-| **SSRF via malicious ARM redirects / LRO URLs** | `SentinelRestClient.EnsureAllowedEndpoint` validates scheme (`https`), host, and port on every LRO poll and pagination `nextLink` against the configured `ManagementEndpoint`. |
-| **Azure DevOps `##vso[` log injection** | `AzureDevOpsReporter.EscapeVsoValue` and `EscapeVsoData` escape `%`, `\r`, `\n`, `[`, `]`, and `;` on all untrusted file paths and messages. |
-| **KQL / Overlay / Shell command injection** | Sigma comments strip line breaks; Overlay watchlist aliases/columns are strictly validated and `queryAppend` is Kusto-parsed before merging; HTML report footer commands apply `QuotePosix` / `QuotePowerShell`. |
-| **TLP:RED / AMBER intel exposure in CI artifacts** | `--redact-ti` computes TLP supremum across TLP 1.0 & 2.0 markings and redacts indicator values in both report tables and validation issue lists. |
-| **Tampered plans or backup archives** | Signed plans hash `BundleName\|WorkspaceKey\|Plan` and reject offline-to-live replay; `BackupService.Open` verifies every file's SHA-256 digest against `backup.json` before restore begins. |
-| **Accidental production blast** | Non-destructive defaults (`--prune` opt-in, `restore` skips existing, `rules delete` requires `--yes` + writes YAML backup first, `--skip-existing-enabled`, `--max-changes`, canary-first fleet rollout, RBAC preflight). |
-| **Supply chain integrity** | GitHub Release workflow publishes self-contained binaries (`win-x64`, `osx-arm64`, `linux-x64`), CycloneDX SBOM (`drover.cdx.json`), `SHA256SUMS.txt`, and Sigstore build provenance attestations (`actions/attest-build-provenance@v2`). |
+| **Access token leakage in CI logs** | Pipelines never fetch, print, or `##vso[task.setvariable issecret=...]` tokens; `Auth.ps1` acquires tokens in-memory via OIDC WIF, `Az.Accounts`, or `az` CLI. |
+| **SSRF via malicious ARM redirects / LRO URLs** | `Test-DroverAllowedEndpoint` validates `https` scheme, host, and port on every LRO poll URL and pagination `nextLink` against `ManagementEndpoint`. |
+| **Azure DevOps `##vso[` log injection** | `ConvertTo-VsoEscapedValue` escapes `%`, `\r`, `\n`, `[`, `]`, and `;` across all file paths and diagnostic messages. |
+| **KQL / Overlay / Script injection** | Never uses `Invoke-Expression` (`iex`); Sigma comments strip line breaks; overlay watchlist aliases/columns are strictly regex-validated; HTML report copy-paste commands are POSIX/PowerShell quoted. |
+| **TLP:RED / AMBER intel exposure** | `-RedactThreatIntel` computes the TLP 1.0/2.0 supremum and redacts indicator values in both report tables and validation issue lists. |
+| **Tampered plans or backup archives** | Signed plans hash `BundleName\|WorkspaceKey\|Plan` and reject offline-to-live replay; restore verifies every file's SHA-256 digest against `backup.json` before writing anything. |
+| **Accidental production blast** | Non-destructive defaults (`-WhatIf`, `-Prune` opt-in, restore skips existing, delete writes YAML backup first, `-SkipExistingEnabled`, `-MaxChanges`, canary-first rollout, RBAC preflight). |
+| **Supply chain integrity** | Plain-text auditable `.ps1` source, optional Authenticode script signing (`Set-AuthenticodeSignature`), PSGallery release hashes (`SHA256SUMS.txt`), and zero opaque native binaries. |
 
 ---
 
-## 12. Verification, Formal Invariants & Testing Strategy
+## 12. Verification & Testing Strategy
 
-Drover employs a five-layer verification strategy enforced across `ubuntu-latest` and `windows-latest` in GitHub Actions (`.github/workflows/ci.yml`):
+Because there is no compilation step, CI runs fast across `ubuntu-latest`, `windows-latest`, and `macos-latest` using pure PowerShell tooling:
 
-1. **Unit & Conformance Tests (`tests/Drover.Core.Tests`):** Cover loaders, Sigma/YARA converters, STIX/TAXII parsing, Kusto schema validation, reconciliation, Content Hub lifecycle, operations, health checks, discovery, and multi-workspace rollouts against `InMemorySentinelClient`.
-2. **Shrinking Property-Based Tests & Formal Proofs (`PropertyTesting.cs`, `ImplicitInvariantPropertyTests.cs`, `HistoricalBugPropertyTests.cs`):** Documented in [docs/invariants-and-proofs.md](invariants-and-proofs.md), verifying **38 implicit invariants** and **11 formal proofs** (UUIDv5 layout, fast-verifier soundness, Base64 3-alignment containment, AST/ARM termination, signed-plan binding, partial-failure state conservation, TLP lattice order-independence, etc.).
-3. **Differential Oracles (`KqlTablesOracle.cs`, `OverlayMergeOracle.cs`):** Cross-check `KqlDependencyExtractor` and `OverlayService` (merge idempotency, strip round-trip safety, comment/semicolon edge cases) against independent reference oracles across randomized inputs.
-4. **Wire-Level API Contract Tests (`SentinelApiContractTests.cs`):** Exercise `SentinelRestClient` over real HTTP message handlers verifying exact ARM URLs, API versions, ETag read-merge-write payloads, retry/rate-limit headers, LRO polling, 401 refresh, and SSRF guards.
-5. **Surface & Accessibility Suites:**
-   - `tests/Drover.PowerShell.Tests/Drover.Tests.ps1` (Pester v5+ testing module import, cmdlet pipelines, `-WhatIf`, and session isolation).
-   - CLI & `DroverSentinel@1` Node20 smoke tests in CI.
-   - `tests/docs-a11y/docs-a11y.spec.mjs` (Playwright + axe-core WCAG 2.1 AA and responsive layout checks on the docs site).
+1. **Static Lint (`PSScriptAnalyzer`):** Enforces PowerShell security and style rules (`PSAvoidUsingInvokeExpression`, `PSAvoidUsingPlainTextForPassword`, `PSUseShouldProcessForStateChangingFunctions`, `PSAvoidGlobalVars`).
+2. **Unit & Conformance Suites (`Pester` v5+):** Tests loaders, ARM expression resolution, Sigma/YARA compilers, STIX/TAXII parsing, KQL lexer/dependency extraction, reconciliation, overlays, discovery, operational services, and multi-workspace rollouts against the in-memory mock transport.
+3. **Randomized Invariant / Property Tests (`Pester`):** Verifies core system invariants across generated inputs (RFC 4122 UUIDv5 bit layout, Base64 3-offset containment, overlay merge idempotency and absorb strip round-trips, TLP lattice order-independence, partial-failure state conservation, VSO escaping, SSRF allowlist).
+4. **HTTP Wire-Contract Tests (`Pester`):** Intercepts outbound HTTP requests to assert exact ARM URLs, API versions, ETag read-merge-write payloads, retry/backoff `Retry-After` handling, LRO polling, and 401 refresh behavior.
+5. **Docs Accessibility (`Playwright` + `axe-core`):** Validates WCAG 2.1 AA compliance and responsive layouts for generated HTML reports and documentation pages.
 
 ---
 
@@ -442,9 +438,9 @@ Drover employs a five-layer verification strategy enforced across `ubuntu-latest
 
 | Decision | Rationale | Trade-off Accepted |
 |---|---|---|
-| **Single .NET 10 core shared by CLI & PowerShell** | Eliminates logic drift between PowerShell operators and CI/CD pipelines; gives compiled performance and native Kusto SDK access. | Requires .NET 10 SDK to build and PowerShell 7.6+ (`Core`), dropping Windows PowerShell 5.1. |
-| **Append-only + SHA-256 fingerprint-guarded overlays** | Guarantees deterministic idempotency across deploys, upgrades, and `drift --absorb`; never silently corrupts updated vendor KQL. | Cannot inline-patch the middle of a vendor query without using `replaceQuery` + `whenQuerySha256`. |
-| **Two-tier KQL verification (linear fast path + Kusto SDK)** | Achieves 60×+ throughput on simple detection packs while maintaining 100% soundness via fail-closed delegation to `KustoCode.ParseAndAnalyze`. | Adds an internal verifier grammar that must be differentially tested against Kusto SDK upgrades. |
-| **Read-merge-write (`GET → merge → PUT`) with ETag** | Preserves Sentinel portal-only properties (`sentinelEntitiesMappings`, `alertDynamicProperties`) and prevents silent concurrent overwrites. | Adds one `GET` per rule upsert, mitigated by concurrent batching and sliding-window rate limiting. |
-| **Lossless raw-ARM backups (ZIP + SHA-256 manifest)** | Ensures unmodelled Azure/Sentinel resource properties survive backup, restore, and cross-workspace migration intact. | Backup archives are raw JSON snapshots rather than human-edited YAML bundles (handled separately by `drover export`). |
-| **Entra ID-only Blob storage & WIF OIDC pipelines** | Eliminates static storage keys, SAS tokens, and long-lived client secrets across backup and CI/CD flows. | Requires explicit Azure RBAC assignments (`Storage Blob Data Contributor/Reader`, Sentinel roles) up front—mitigated by `drover doctor` and `--check-rbac`. |
+| **Pure native PowerShell 7 module (no C# / Visual Studio)** | Eliminates .NET SDK / Visual Studio build prerequisites and per-OS binary distribution; every line is directly readable and auditable by SecOps teams on Windows, macOS, Linux, and Azure Cloud Shell. | Lower raw CPU throughput than compiled C# on tens of thousands of rules—mitigated by `ForEach-Object -Parallel` and fast streaming hash/lexer passes. |
+| **Two-tier KQL verification (PS lexer + live `-TestQuery`)** | Avoids bundling compiled `Microsoft.Azure.Kusto.Language` binaries while still catching table/column/delimiter/RE2/entity-mapping issues offline and giving 100% authoritative server-side verification via `-TestQuery`. | Complex KQL type-inference edge cases offline require `-TestQuery` against a workspace for full semantic verification. |
+| **Append-only + SHA-256 fingerprint-guarded overlays** | Guarantees deterministic idempotency across deploys, upgrades, and `Get-DroverDrift -Absorb`; never silently corrupts updated vendor KQL. | Cannot inline-patch the middle of a vendor query without using `replaceQuery` + `whenQuerySha256`. |
+| **Read-merge-write (`GET → merge → PUT`) with ETag** | Preserves Sentinel portal-only properties (`sentinelEntitiesMappings`, `alertDynamicProperties`) and prevents silent concurrent overwrites. | Adds one `GET` per rule upsert, mitigated by parallel waves and sliding-window rate limiting. |
+| **Lossless raw-ARM ZIP backups (`ZipArchive` + SHA-256)** | Built into `pwsh` with zero external libraries; ensures unmodelled Azure/Sentinel resource properties survive backup, restore, and cross-workspace migration intact. | Backup archives are raw JSON snapshots rather than human-edited YAML bundles (handled separately by `Export-DroverBundle`). |
+| **Entra ID-only Blob storage & WIF OIDC pipelines** | Eliminates static storage keys, SAS tokens, and long-lived client secrets across backup and CI/CD flows. | Requires explicit Azure RBAC assignments (`Storage Blob Data Contributor/Reader`, Sentinel roles) up front—verified by `Test-DroverWorkspaceDoctor` and `-CheckRbac`. |
