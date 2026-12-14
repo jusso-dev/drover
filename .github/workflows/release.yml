@@ -55,11 +55,11 @@ jobs:
 
           # Generate CycloneDX SBOM (fallback to Drover.Cli.csproj if CycloneDX cannot parse .slnx)
           $env:PATH = "$HOME/.dotnet/tools:$env:PATH"
-          dotnet CycloneDX Drover.slnx -j -o $relDir -fn drover.cdx.json
+          dotnet CycloneDX Drover.slnx --output-format Json -o $relDir --filename drover.cdx.json
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $relDir 'drover.cdx.json'))) {
-            dotnet CycloneDX src/Drover.Cli/Drover.Cli.csproj -j -o $relDir -fn drover.cdx.json
+            dotnet CycloneDX src/Drover.Cli/Drover.Cli.csproj --output-format Json -o $relDir --filename drover.cdx.json
           }
-          if ($LASTEXITCODE -ne 0) { throw 'CycloneDX SBOM generation failed.' }
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $relDir 'drover.cdx.json'))) { throw 'CycloneDX SBOM generation failed.' }
 
           # Generate SHA256SUMS.txt
           Push-Location $relDir
