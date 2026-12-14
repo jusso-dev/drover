@@ -47,56 +47,67 @@ Operating Microsoft Sentinel at scale—especially across multi-workspace enterp
 
 Drover uses a strict **single-core, multi-surface** architecture. All domain models, compilers, validators, planners, REST transport, and operational services live in `Drover.Core`; the CLI, PowerShell module, and Azure DevOps extension are thin presentation and authentication adapters.
 
-```mermaid
-flowchart TD
-    subgraph Surfaces["User, CI/CD & Agent Surfaces"]
-        CLI["Drover.Cli (drover)<br/>28 command families · --json · --dry-run"]
-        PS["Drover.PowerShell (Drover module)<br/>41 cmdlets + 3 functions · Runspace sessions"]
-        ADO["DroverSentinel@1 (Node20_1 task)<br/>+ Azure Pipelines Templates"]
-        Skills["AI Agent Skills<br/>drover-sentinel · threat-response · rule-authoring"]
-    end
-
-    subgraph Core["Drover.Core (.NET 10 Engine)"]
-        Orch["Orchestration & Reconciliation<br/>BundleOrchestrator · ReconciliationEngine<br/>MultiWorkspaceOrchestrator · OverlayService"]
-        Ops["Operational & Lifecycle Services<br/>DriftService · BackupService · TemplateUpgradeService<br/>SourceHealth · RuleHealth · Backtest · Doctor<br/>DependencyIndex · TableMigration · BulkRuleEditor"]
-        Ingest["Ingestion & Compilers<br/>ContentLoaders · RuleDiscoveryService<br/>SigmaToSentinelConverter · YaraToSentinelConverter<br/>ThreatIntelParser · TaxiiClient"]
-        Valid["Validation & Static Analysis<br/>ContentValidator · KustoSchemaValidator<br/>KqlDependencyExtractor · MitreAttackMatrix<br/>UpstreamContentChecker · DefenderReadiness · AsimLinter"]
-        Report["Reporting & DevOps<br/>HtmlReportRenderer · CoverageReporter<br/>AzureDevOpsReporter · JUnit"]
-    end
-
-    subgraph Transport["Transport & Storage Abstraction"]
-        Client["ISentinelClient<br/>SentinelRestClient (Polly v8 + RateLimit + LRO)<br/>InMemorySentinelClient (Test Twin)"]
-        Auth["IAccessTokenProvider<br/>Static · AzureDevOpsOidc · AzureIdentity + az CLI"]
-        Blob["IBlobStore<br/>AzureBlobStore (Entra ID) · Local Directory"]
-    end
-
-    subgraph External["External APIs"]
-        ARM["Azure ARM / Sentinel<br/>SecurityInsights · OperationalInsights · Insights"]
-        LA["Log Analytics Query API"]
-        Storage["Azure Blob Storage"]
-        TAXII["TAXII 2.1 Feeds"]
-        AdoApi["Azure DevOps PR Threads"]
-    end
-
-    CLI --> Core
-    PS --> Core
-    ADO --> CLI
-    Skills --> CLI
-
-    Orch --> Ingest
-    Orch --> Valid
-    Orch --> Client
-    Ops --> Valid
-    Ops --> Client
-    Ops --> Blob
-    Report --> AdoApi
-    Ingest --> TAXII
-
-    Client --> Auth
-    Blob --> Auth
-    Client --> ARM
-    Client --> LA
-    Blob --> Storage
+```text
++--------------------------------------------------------------------------------+
+|                         USER, CI/CD & AGENT SURFACES                           |
+|                                                                                |
+|  +-----------------------+    +---------------------+    +------------------+  |
+|  | DroverSentinel@1      |    | Drover.Cli (drover) |    | AI Agent Skills  |  |
+|  | Node20_1 + Pipelines  +--->| 28 cmds · --json    |<---+ drover-sentinel  |  |
+|  +-----------------------+    | --dry-run           |    | threat-response  |  |
+|                               +----------+----------+    | rule-authoring   |  |
+|                                          |               +------------------+  |
+|  +---------------------------------------+----------------------------------+  |
+|  | Drover.PowerShell (Drover module) · 41 cmdlets + 3 functions · Runspaces |  |
+|  +---------------------------------------+----------------------------------+  |
++------------------------------------------|-------------------------------------+
+                                           v
++--------------------------------------------------------------------------------+
+|                           DROVER.CORE (.NET 10 ENGINE)                         |
+|                                                                                |
+|  +------------------------------------+  +----------------------------------+  |
+|  | Orchestration & Reconciliation     |  | Operational & Lifecycle Services |  |
+|  | - BundleOrchestrator               |  | - DriftService / BackupService   |  |
+|  | - ReconciliationEngine             |  | - TemplateUpgradeService         |  |
+|  | - MultiWorkspaceOrchestrator       |  | - SourceHealth / RuleHealth      |  |
+|  | - OverlayService / FpCatalog       |  | - Backtest / Doctor / BulkEditor |  |
+|  +-----------------+------------------+  | - DependencyIndex / Migrations   |  |
+|                    |                     +-----------------+----------------+  |
+|                    v                                       v                   |
+|  +------------------------------------+  +----------------------------------+  |
+|  | Ingestion & Compilers              |  | Validation & Static Analysis     |  |
+|  | - ContentLoaders (YAML/ARM/KQL)    |  | - ContentValidator               |  |
+|  | - RuleDiscoveryService             |  | - KustoSchemaValidator (2-tier)  |  |
+|  | - SigmaToSentinelConverter         |  | - KqlDependencyExtractor         |  |
+|  | - YaraToSentinelConverter          |  | - MitreAttackMatrix              |  |
+|  | - ThreatIntelParser / TaxiiClient  |  | - Upstream / Defender / AsimLint |  |
+|  +-----------------+------------------+  +----------------------------------+  |
+|                    |                                                           |
+|  +-----------------+--------------------------------------------------------+  |
+|  | Reporting & DevOps: HtmlReportRenderer · CoverageReporter · ADO · JUnit  |  |
+|  +--------------------------------------------------------------------------+  |
++------------------------------------------|-------------------------------------+
+                                           v
++--------------------------------------------------------------------------------+
+|                       TRANSPORT & STORAGE ABSTRACTION                          |
+|                                                                                |
+|  +---------------------------------+  +-------------------------------------+  |
+|  | ISentinelClient                 |  | IBlobStore                          |  |
+|  | - SentinelRestClient            |  | - AzureBlobStore (Entra ID REST)    |  |
+|  |   (Polly v8 · RateLimit · LRO)  |  | - Local Directory Store             |  |
+|  | - InMemorySentinelClient (Test) |  +------------------+------------------+  |
+|  +-----------------+---------------+                     |                     |
+|                    |          +--------------------------+                     |
+|                    v          v                                                |
+|  +--------------------------------------------------------------------------+  |
+|  | IAccessTokenProvider: Static · AzureDevOps OIDC (WIF) · AzureIdentity/az |  |
+|  +--------------------------------------------------------------------------+  |
++------------------------------------------|-------------------------------------+
+                                           v
++--------------------------------------------------------------------------------+
+|                                EXTERNAL APIS                                   |
+|  Azure ARM / Sentinel · Log Analytics Query · Blob Storage · TAXII 2.1 · ADO   |
++--------------------------------------------------------------------------------+
 ```
 
 ### Repository & Assembly Layout
@@ -229,15 +240,42 @@ Operational features (`tables usage`, `rules health`, `sources health`, `migrate
 
 ### End-to-End Plan / Apply Flow
 
-```mermaid
-flowchart LR
-    M["drover.yaml<br/>+ Rules / Sigma / YARA / Feeds"] --> L["LoadBundle<br/>+ Overlays<br/>+ SkipLists"]
-    L --> V["ContentValidator<br/>+ KustoSchemaValidator"]
-    V --> P["BuildPlanAsync<br/>Parallel Workspace Fetch<br/>+ ReconciliationEngine Diff"]
-    P --> R{"Safety Gates<br/>Validation OK?<br/>RBAC Preflight?<br/>MaxChanges?<br/>Signed Plan?"}
-    R -->|Fail| X["Abort (Exit 2/3)"]
-    R -->|Pass| A["DeployBundleAsync<br/>Dependency-Ordered Waves"]
-    A --> S["SaveState<br/>(Partial-Failure Safe)"]
+```text
++-----------------------------------+      +------------------------------------+
+| 1. Source Content                 |      | 2. Load & Normalize                |
+|    drover.yaml + Rules / Sigma /  +----->|    BundleOrchestrator.LoadBundle   |
+|    YARA / Hunts / TI / Watchlists |      |    + Overlays + SkipLists          |
++-----------------------------------+      +-----------------+------------------+
+                                                             |
+                                                             v
++-----------------------------------+      +------------------------------------+
+| 4. Diff & Plan                    |      | 3. Validate                        |
+|    BuildPlanAsync                 |<-----+    ContentValidator                |
+|    Parallel live workspace fetch  |      |    + KustoSchemaValidator (2-tier) |
+|    + ReconciliationEngine diff    |      +------------------------------------+
++-----------------+-----------------+
+                  |
+                  v
++--------------------------------------------------------------------------------+
+| 5. Safety Gates                                                                |
+|    [Validation OK?]  [RBAC Preflight?]  [<= MaxChanges?]  [Signed Plan Valid?] |
++-------------------------+----------------------------------+-------------------+
+                          | Fail                             | Pass
+                          v                                  v
+            +---------------------------+      +--------------------------------+
+            | Abort without writes      |      | 6. DeployBundleAsync           |
+            | Exit 2 (Validation/Gate)  |      |    Dependency-ordered waves:   |
+            | Exit 3 (RBAC Preflight)   |      |    Hub -> Parsers -> Watchlist |
+            +---------------------------+      |    -> Rules -> Hunts/Auto/WB   |
+                                               |    -> TI Batches -> Prune      |
+                                               +---------------+----------------+
+                                                               |
+                                                               v
+                                               +--------------------------------+
+                                               | 7. SaveState                   |
+                                               |    Partial-failure safe state  |
+                                               |    + TI upload checkpoints     |
+                                               +--------------------------------+
 ```
 
 ### Canonical Field-Level Diffing (`ReconciliationEngine.cs`)
