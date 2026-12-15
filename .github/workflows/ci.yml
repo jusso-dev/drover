@@ -194,7 +194,11 @@ jobs:
           if (($winRes | Where-Object { -not $_.Succeeded }).Message -notmatch 'DR-YAML-001.*line 4') { throw "Expected DR-YAML-001 line 4 tab diagnostic in PS 5.1." }
           $winDirErrs = $null
           $winDirRes = Get-Item -LiteralPath $recDir | Import-DroverAnalyticRule -ErrorVariable winDirErrs -ErrorAction SilentlyContinue
-          if ((@($winDirRes | Where-Object { -not $_.Succeeded })).Count -ne 2 -or $winDirErrs.Count -ne 2) { throw "Expected 2 failed files & 2 ErrorRecords from piped DirectoryInfo in PS 5.1 (got $($winDirErrs.Count) errs)." }
+          $winFailedCount = (@($winDirRes | Where-Object { -not $_.Succeeded })).Count
+          if ($winFailedCount -ne 2 -or $winDirErrs.Count -ne 2) {
+            $errDump = ($winDirErrs | ForEach-Object { "$($_.FullyQualifiedErrorId): $($_.Exception.Message)" }) -join ' | '
+            throw "Expected 2 failed files & 2 ErrorRecords from piped DirectoryInfo in PS 5.1 (got $winFailedCount failed, $($winDirErrs.Count) errs: $errDump)."
+          }
           Remove-Item $recDir -Recurse -Force
 
           # 4. Also verify direct .psm1 import exports Connect-DroverFromAzContext
