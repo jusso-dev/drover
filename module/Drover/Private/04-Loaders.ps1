@@ -394,7 +394,7 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
     # Merge techniques and relevantTechniques without duplicates
     $mergedTechs = [System.Collections.Generic.List[string]]::new()
     $techSeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($t in (@(ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('relevantTechniques'))) + @(ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('techniques'))))) {
+    foreach ($t in ((ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('relevantTechniques'))) + (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('techniques'))))) {
         if ($techSeen.Add($t)) { $mergedTechs.Add($t) }
     }
 

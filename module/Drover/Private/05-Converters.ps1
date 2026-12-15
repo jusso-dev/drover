@@ -594,7 +594,7 @@ function Parse-DroverThreatIntel {
                     ValidFrom     = $vf
                     ValidUntil    = $vu
                     Revoked       = [bool](Get-DroverCoalesce $o['revoked'] $false)
-                    Labels        = @(ConvertTo-DroverStringList $o['labels'])
+                    Labels        = (ConvertTo-DroverStringList $o['labels'])
                     SourcePath    = $SourcePath
                 })
             }

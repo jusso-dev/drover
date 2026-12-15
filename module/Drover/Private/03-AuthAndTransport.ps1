@@ -361,9 +361,9 @@ function Build-DroverAnalyticRulePayload {
                     reopenClosedIncident = [bool](Get-DroverDictValue $gc @('ReopenClosedIncident') $false)
                     lookbackDuration     = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $gc @('LookbackDuration') 'PT5H')) 'PT5H'
                     matchingMethod       = [string](Get-DroverDictValue $gc @('MatchingMethod') 'AllEntities')
-                    groupByEntities      = @(ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByEntities')))
-                    groupByAlertDetails  = @(ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByAlertDetails')))
-                    groupByCustomDetails = @(ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByCustomDetails')))
+                    groupByEntities      = (ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByEntities')))
+                    groupByAlertDetails  = (ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByAlertDetails')))
+                    groupByCustomDetails = (ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByCustomDetails')))
                 }
             }
         }
@@ -676,7 +676,7 @@ function Invoke-DroverClient {
                     DisplayName    = [string]$p['displayName']
                     Description    = [string](Get-DroverCoalesce $p['description'] '')
                     ItemsSearchKey = [string]$p['itemsSearchKey']
-                    Labels         = @(ConvertTo-DroverStringList $p['labels'])
+                    Labels         = (ConvertTo-DroverStringList $p['labels'])
                 }
             }))
         }

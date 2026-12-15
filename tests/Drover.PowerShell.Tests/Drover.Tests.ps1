@@ -589,4 +589,23 @@ entityMappings:
             if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
         }
     }
+
+    It 'Builds flat groupBy* string arrays in the analytic rule payload (no nested arrays)' {
+        InModuleScope Drover {
+            $gc = [PSCustomObject]@{
+                Enabled = $true; ReopenClosedIncident = $false; LookbackDuration = 'PT5H'; MatchingMethod = 'Selected'
+                GroupByEntities = @('Host', 'Account'); GroupByAlertDetails = @(); GroupByCustomDetails = @('Src')
+            }
+            $rule = New-DroverAnalyticRuleObject -Id 'r1' -DisplayName 'r1' -Query 'T' `
+                -IncidentConfiguration ([PSCustomObject]@{ CreateIncident = $true; GroupingConfiguration = $gc })
+            $json = (Build-DroverAnalyticRulePayload $rule) | ConvertTo-Json -Depth 20 -Compress
+            $json | Should -Match '"groupByEntities":\["Host","Account"\]'
+            $json | Should -Match '"groupByAlertDetails":\[\]'
+            $json | Should -Match '"groupByCustomDetails":\["Src"\]'
+
+            $default = (Build-DroverAnalyticRulePayload (New-DroverAnalyticRuleObject -Id 'r2' -DisplayName 'r2' -Query 'T')) | ConvertTo-Json -Depth 20 -Compress
+            $default | Should -Match '"groupByEntities":\[\]'
+            $default | Should -Not -Match '\[\['
+        }
+    }
 }
