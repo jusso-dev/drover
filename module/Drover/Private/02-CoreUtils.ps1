@@ -103,8 +103,8 @@ function Get-DroverDictValue {
         return $Default
     }
     foreach ($want in $Keys) {
-        $prop = $Dict.PSObject.Properties | Where-Object { $_.Name -ieq $want } | Select-Object -First 1
-        if ($prop) { return $prop.Value }
+        $prop = $Dict.PSObject.Properties[$want]
+        if ($null -ne $prop) { return $prop.Value }
     }
     return $Default
 }
