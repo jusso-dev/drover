@@ -224,12 +224,17 @@ function Invoke-DroverValidateAnalyticRule {
     param([object]$Rule, [PSCustomObject]$Report, [object]$SchemaCache = $null)
     $name = if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { '(unnamed)' } else { $Rule.DisplayName }
     $p = $Rule.SourcePath
-    if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-001' 'AnalyticRule' $name 'Analytic rule displayName is required.' $p }
-    elseif ($Rule.DisplayName.Length -gt 256) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-002' 'AnalyticRule' $name "DisplayName exceeds Sentinel's 256-character limit." $p }
+    if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-001' 'AnalyticRule' $name 'Analytic rule displayName (or name) is required.' $p }
+    elseif ($Rule.DisplayName.Length -gt 256) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-002' 'AnalyticRule' $name "DisplayName length ($($Rule.DisplayName.Length)) exceeds Sentinel's 256-character limit." $p }
+
+    $validKinds = @('Scheduled', 'NRT', 'Fusion', 'ThreatIntelligence', 'MicrosoftSecurityIncidentCreation')
+    if (-not [string]::IsNullOrWhiteSpace($Rule.Kind) -and -not ($validKinds -contains $Rule.Kind)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-AR-021' 'AnalyticRule' $name "Unsupported analytic rule kind '$($Rule.Kind)' (allowed: $($validKinds -join ', '))." $p
+    }
 
     $isMsic = ($Rule.Kind -ieq 'MicrosoftSecurityIncidentCreation')
     if (-not $isMsic -and -not $script:DroverValidSeverities.Contains($Rule.Severity)) {
-        Add-DroverValidationIssue $Report 'Error' 'DR-AR-003' 'AnalyticRule' $name "Invalid severity '$($Rule.Severity)'." $p
+        Add-DroverValidationIssue $Report 'Error' 'DR-AR-003' 'AnalyticRule' $name "Invalid severity '$($Rule.Severity)' (allowed: Informational, Low, Medium, High)." $p
     }
     if ($isMsic -and [string]::IsNullOrWhiteSpace($Rule.ProductFilter)) {
         Add-DroverValidationIssue $Report 'Error' 'DR-AR-020' 'AnalyticRule' $name 'productFilter is required for MicrosoftSecurityIncidentCreation analytic rules.' $p
@@ -250,17 +255,58 @@ function Invoke-DroverValidateAnalyticRule {
 
     if ($isSched) {
         if (-not $script:DroverValidTriggerOps.Contains($Rule.TriggerOperator)) {
-            Add-DroverValidationIssue $Report 'Error' 'DR-AR-006' 'AnalyticRule' $name "Invalid triggerOperator '$($Rule.TriggerOperator)'." $p
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-006' 'AnalyticRule' $name "Invalid triggerOperator '$($Rule.TriggerOperator)' (allowed: GreaterThan, LessThan, Equal, NotEqual)." $p
+        }
+        if ($Rule.TriggerThreshold -lt 0) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-023' 'AnalyticRule' $name "triggerThreshold ($($Rule.TriggerThreshold)) cannot be negative." $p
         }
         $freq = [TimeSpan]::Zero; $period = [TimeSpan]::Zero
         $fOk = TryParse-DroverIsoDuration $Rule.QueryFrequency ([ref]$freq)
         $pOk = TryParse-DroverIsoDuration $Rule.QueryPeriod ([ref]$period)
-        if (-not $fOk) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-007' 'AnalyticRule' $name "Invalid ISO-8601 queryFrequency '$($Rule.QueryFrequency)'." $p }
-        if (-not $pOk) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-008' 'AnalyticRule' $name "Invalid ISO-8601 queryPeriod '$($Rule.QueryPeriod)'." $p }
+        if (-not $fOk) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-007' 'AnalyticRule' $name "Invalid ISO-8601 queryFrequency '$($Rule.QueryFrequency)' (examples: PT5M, PT1H, P1D, or shorthand 5m, 1h, 1d)." $p }
+        if (-not $pOk) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-008' 'AnalyticRule' $name "Invalid ISO-8601 queryPeriod '$($Rule.QueryPeriod)' (examples: PT5M, PT1H, P1D, or shorthand 5m, 1h, 1d)." $p }
         if ($fOk -and $pOk) {
-            if ($freq -lt [TimeSpan]::FromMinutes(5) -or $freq -gt [TimeSpan]::FromDays(14)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-011' 'AnalyticRule' $name 'queryFrequency must be between PT5M and P14D.' $p }
-            if ($period -lt [TimeSpan]::FromMinutes(5) -or $period -gt [TimeSpan]::FromDays(14)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-012' 'AnalyticRule' $name 'queryPeriod must be between PT5M and P14D.' $p }
-            if ($freq -gt $period) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-013' 'AnalyticRule' $name 'queryFrequency cannot exceed queryPeriod.' $p }
+            if ($freq -lt [TimeSpan]::FromMinutes(5) -or $freq -gt [TimeSpan]::FromDays(14)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-011' 'AnalyticRule' $name "queryFrequency '$($Rule.QueryFrequency)' is out of Sentinel's allowed range (PT5M to P14D)." $p }
+            if ($period -lt [TimeSpan]::FromMinutes(5) -or $period -gt [TimeSpan]::FromDays(14)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-012' 'AnalyticRule' $name "queryPeriod '$($Rule.QueryPeriod)' is out of Sentinel's allowed range (PT5M to P14D)." $p }
+            if ($freq -gt $period) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-013' 'AnalyticRule' $name "queryFrequency ('$($Rule.QueryFrequency)') cannot exceed queryPeriod ('$($Rule.QueryPeriod)')." $p }
+        }
+    }
+
+    if (-not $isMsic -and -not [string]::IsNullOrWhiteSpace($Rule.SuppressionDuration)) {
+        $suppTs = [TimeSpan]::Zero
+        if (-not (TryParse-DroverIsoDuration $Rule.SuppressionDuration ([ref]$suppTs))) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-026' 'AnalyticRule' $name "Invalid ISO-8601 suppressionDuration '$($Rule.SuppressionDuration)' (examples: PT5M, PT5H, P1D)." $p
+        }
+    }
+
+    $emList = @($Rule.EntityMappings | Where-Object { $null -ne $_ })
+    if ($emList.Count -gt 10) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings has $($emList.Count) entries, exceeding Sentinel's limit of 10 entity mappings per rule." $p
+    }
+    for ($emIdx = 0; $emIdx -lt $emList.Count; $emIdx++) {
+        $em = $emList[$emIdx]
+        if (-not ($em -is [System.Collections.IDictionary]) -and -not ($em -is [PSCustomObject])) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx] must be an object with 'entityType' and 'fieldMappings'." $p
+            continue
+        }
+        $et = [string](Get-DroverDictValue $em @('entityType') '')
+        if ([string]::IsNullOrWhiteSpace($et)) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx] is missing required 'entityType'." $p
+        }
+        $fms = @(Get-DroverDictValue $em @('fieldMappings') @() | Where-Object { $null -ne $_ })
+        if ($fms.Count -eq 0) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx] ('$et') must define at least one fieldMappings entry." $p
+        }
+        elseif ($fms.Count -gt 3) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx] ('$et') has $($fms.Count) fieldMappings, exceeding Sentinel's limit of 3 per entity." $p
+        }
+        for ($fmIdx = 0; $fmIdx -lt $fms.Count; $fmIdx++) {
+            $fm = $fms[$fmIdx]
+            $fmId = [string](Get-DroverDictValue $fm @('identifier') '')
+            $fmCol = [string](Get-DroverDictValue $fm @('columnName') '')
+            if ([string]::IsNullOrWhiteSpace($fmId) -or [string]::IsNullOrWhiteSpace($fmCol)) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx].fieldMappings[$fmIdx] ('$et') requires both 'identifier' and 'columnName'." $p
+            }
         }
     }
 

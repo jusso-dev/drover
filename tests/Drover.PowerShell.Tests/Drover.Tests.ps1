@@ -457,4 +457,136 @@ AuditLogs | take 1
             if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
         }
     }
+
+    It 'Recursively searches all child directories for YAML via directory path, *.yaml wildcard, and piped DirectoryInfo' {
+        $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
+        Set-DroverTestClient -Client $fake
+
+        $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-recurse-ps-" + [guid]::NewGuid().ToString('N'))
+        $deepDir = Join-Path $tempDir 'solutions/entra/tier1/tier2'
+        $sibDir  = Join-Path $tempDir 'solutions/endpoint'
+        $gitDir  = Join-Path $tempDir '.git/hooks'
+        New-Item -ItemType Directory -Path $deepDir, $sibDir, $gitDir -Force | Out-Null
+
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        [System.IO.File]::WriteAllText((Join-Path $tempDir 'top-rule.yaml'), "id: 10000000-0000-0000-0000-000000000001`nname: Top Level Rule`nkind: Scheduled`nseverity: Low`nquery: SigninLogs | take 1`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $deepDir 'deep-rule.yaml'), @"
+id: 10000000-0000-0000-0000-000000000002
+name: Deep Child Rule
+description: Multi-line plain description
+  spanning a second line
+kind: Scheduled
+severity: High
+query: |2
+  SecurityEvent
+  | where EventID == 4625
+entityMappings:
+"@, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $sibDir 'sibling-rule.yml'), "id: 10000000-0000-0000-0000-000000000003`nname: Sibling YML Rule`ndescription: 'Single quoted`n  multi-line description'`nkind: Scheduled`nseverity: Medium`nquery: |`n  DeviceProcessEvents`n  `t| take 5`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $gitDir 'ignored.yaml'), "id: 10000000-0000-0000-0000-000000000099`nname: Git Ignored Rule`nkind: Scheduled`nseverity: High`nquery: SigninLogs | take 1`n", $utf8NoBom)
+
+        try {
+            # 1. Directory path searches all nested child directories recursively (.yaml and .yml) and ignores .git
+            $dirRes = Import-DroverAnalyticRule -Path $tempDir
+            $dirRes.Count | Should -Be 3
+            ($dirRes | Where-Object Succeeded).Count | Should -Be 3
+            ($fake.AnalyticRules | ForEach-Object { $_.DisplayName }) | Should -Contain 'Top Level Rule'
+            ($fake.AnalyticRules | ForEach-Object { $_.DisplayName }) | Should -Contain 'Deep Child Rule'
+            ($fake.AnalyticRules | ForEach-Object { $_.DisplayName }) | Should -Contain 'Sibling YML Rule'
+            ($fake.AnalyticRules | ForEach-Object { $_.DisplayName }) | Should -Not -Contain 'Git Ignored Rule'
+            # Null entityMappings must not produce a [null] entry
+            ($fake.AnalyticRules | Where-Object Id -eq '10000000-0000-0000-0000-000000000002').EntityMappings.Count | Should -Be 0
+
+            # 2. Filename wildcard (*.yaml) also searches all child directories recursively
+            $fake.AnalyticRules.Clear()
+            $wcRes = Import-DroverAnalyticRule -Path (Join-Path $tempDir '*.yaml')
+            $wcRes.Count | Should -Be 2
+            ($fake.AnalyticRules | ForEach-Object { $_.DisplayName }) | Should -Contain 'Top Level Rule'
+            ($fake.AnalyticRules | ForEach-Object { $_.DisplayName }) | Should -Contain 'Deep Child Rule'
+
+            # 3. Opt-out -Recurse:$false restricts to top-level directory only
+            $fake.AnalyticRules.Clear()
+            $topRes = Import-DroverAnalyticRule -Path $tempDir -Recurse:$false
+            $topRes.Count | Should -Be 1
+            $fake.AnalyticRules[0].DisplayName | Should -Be 'Top Level Rule'
+
+            # 4. Piping DirectoryInfo and mixed Get-ChildItem output searches child directories recursively
+            $fake.AnalyticRules.Clear()
+            $pipeDirRes = Get-Item -LiteralPath $tempDir | Import-DroverAnalyticRule
+            $pipeDirRes.Count | Should -Be 3
+            ($pipeDirRes | Where-Object Succeeded).Count | Should -Be 3
+
+            $fake.AnalyticRules.Clear()
+            $pipeMixedRes = Get-ChildItem -LiteralPath $tempDir | Import-DroverAnalyticRule
+            $pipeMixedRes.Count | Should -Be 3
+            ($pipeMixedRes | Where-Object Succeeded).Count | Should -Be 3
+        }
+        finally {
+            if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+        }
+    }
+
+    It 'Reports clear technical error messages for unimportable YAML files while continuing to import valid rules' {
+        $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
+        Set-DroverTestClient -Client $fake
+
+        $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-yaml-errors-" + [guid]::NewGuid().ToString('N'))
+        $goodDir = Join-Path $tempDir 'good/nested'
+        $badDir  = Join-Path $tempDir 'bad/nested'
+        New-Item -ItemType Directory -Path $goodDir, $badDir -Force | Out-Null
+
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        [System.IO.File]::WriteAllText((Join-Path $goodDir 'valid-multi.yaml'), "---`nid: 20000000-0000-0000-0000-000000000001`nname: Valid Rule One`nkind: Scheduled`nseverity: High`nquery: SigninLogs | take 1`n---`nid: 20000000-0000-0000-0000-000000000002`nname: Valid Rule Two`nkind: NRT`nseverity: Medium`nquery: SecurityEvent | where EventID == 4688`n", $utf8NoBom)
+
+        [System.IO.File]::WriteAllText((Join-Path $badDir '01-empty.yaml'), "# comment only`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $badDir '02-list.yaml'), "- one`n- two`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $badDir '03-tab.yaml'), "name: Tab Error`nseverity: High`ntactics:`n`t- Execution`nquery: SigninLogs | take 1`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $badDir '04-quote.yaml'), "name: Unclosed Quote`ndescription: 'missing end quote`nseverity: High`nquery: SigninLogs | take 1`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $badDir '05-sigma.yaml'), "title: Sigma Rule`nlogsource:`n  product: windows`ndetection:`n  selection:`n    EventID: 4688`n  condition: selection`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $badDir '06-manifest.yaml'), "apiVersion: drover/v1`nname: bundle`nanalyticRules:`n  - ./rules`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $badDir '07-pipeline.yml'), "trigger:`n  - main`nstages:`n  - stage: Build`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $badDir '08-retired.yaml'), "id: 20000000-0000-0000-0000-000000000008`nname: Retired Stub`nstatus: Retired`nkind: Scheduled`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $badDir '09-schema.yaml'), "name: Schema Broken`nkind: Scheduled`nseverity: BogusSev`nqueryFrequency: 4h`nqueryPeriod: 1h`ntriggerThreshold: nope`nquery: SecurityEvent | where (EventID == 1`n", $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $badDir '10-template.yaml'), "name: Template Kind`nkind: AlertRuleTemplate`nseverity: High`nquery: SecurityEvent | take 1`n", $utf8NoBom)
+
+        try {
+            $errs = $null
+            $results = Import-DroverAnalyticRule -Path $tempDir -ErrorVariable errs -ErrorAction SilentlyContinue
+            $succeeded = @($results | Where-Object Succeeded)
+            $failed    = @($results | Where-Object { -not $_.Succeeded })
+
+            # Both rules from the multi-document valid YAML imported cleanly
+            $succeeded.Count | Should -Be 2
+            $fake.AnalyticRules.Count | Should -Be 2
+
+            # Exactly 10 failed files and 10 clean 1-to-1 ErrorRecords
+            $failed.Count | Should -Be 10
+            $errs.Count | Should -Be 10
+
+            ($failed | Where-Object { $_.SourcePath -like '*01-empty.yaml' }).Message | Should -Match 'DR-YAML-002'
+            ($failed | Where-Object { $_.SourcePath -like '*02-list.yaml' }).Message | Should -Match 'DR-YAML-003'
+            ($failed | Where-Object { $_.SourcePath -like '*03-tab.yaml' }).Message | Should -Match 'DR-YAML-001.*line 4.*tab'
+            ($failed | Where-Object { $_.SourcePath -like '*04-quote.yaml' }).Message | Should -Match 'DR-YAML-001.*line 2.*unterminated single-quoted'
+            ($failed | Where-Object { $_.SourcePath -like '*05-sigma.yaml' }).Message | Should -Match 'DR-YAML-011.*ConvertFrom-SigmaRule'
+            ($failed | Where-Object { $_.SourcePath -like '*06-manifest.yaml' }).Message | Should -Match 'DR-YAML-010.*Import-DroverBundle'
+            ($failed | Where-Object { $_.SourcePath -like '*07-pipeline.yml' }).Message | Should -Match 'DR-YAML-015'
+            ($failed | Where-Object { $_.SourcePath -like '*08-retired.yaml' }).Message | Should -Match 'DR-AR-004.*Retired'
+            $schemaMsg = ($failed | Where-Object { $_.SourcePath -like '*09-schema.yaml' }).Message
+            $schemaMsg | Should -Match 'DR-AR-023'
+            $schemaMsg | Should -Match 'DR-AR-003'
+            $schemaMsg | Should -Match 'DR-AR-013'
+            $schemaMsg | Should -Match 'DR-KQL-001'
+            ($failed | Where-Object { $_.SourcePath -like '*10-template.yaml' }).Message | Should -Match 'DR-AR-021.*AlertRuleTemplate'
+
+            # Missing path emits explicit PathNotFound error
+            $missErrs = $null
+            $missRes = Import-DroverAnalyticRule -Path (Join-Path $tempDir 'does-not-exist') -WhatIf -ErrorVariable missErrs -ErrorAction SilentlyContinue
+            $missRes.Succeeded | Should -BeFalse
+            $missErrs.Count | Should -Be 1
+            $missErrs[0].FullyQualifiedErrorId | Should -Match 'PathNotFound'
+        }
+        finally {
+            if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+        }
+    }
 }

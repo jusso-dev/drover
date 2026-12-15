@@ -72,9 +72,14 @@ function ConvertFrom-DroverJsonObject {
 
 function Get-DroverRelativePath {
     param([string]$BasePath, [string]$TargetPath)
-    $baseFull = [System.IO.Path]::GetFullPath($BasePath).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $baseClean = [System.IO.Path]::GetFullPath($BasePath).TrimEnd('\', '/')
+    $baseFull = $baseClean + $sep
     $targetFull = [System.IO.Path]::GetFullPath($TargetPath)
-    if ($targetFull.TrimEnd('\', '/') -ieq $baseFull.TrimEnd('\', '/')) { return '.' }
+    if ($targetFull.TrimEnd('\', '/') -ieq $baseClean) { return '.' }
+    if ($targetFull.StartsWith($baseFull, [StringComparison]::OrdinalIgnoreCase)) {
+        return $targetFull.Substring($baseFull.Length).Replace('\', '/')
+    }
     $baseUri = [Uri]::new($baseFull)
     $targetUri = [Uri]::new($targetFull)
     return [Uri]::UnescapeDataString($baseUri.MakeRelativeUri($targetUri).ToString())
@@ -184,11 +189,46 @@ function TryParse-DroverIsoDuration {
     }
 }
 
+function Expand-DroverUserPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    $p = $Path.Trim()
+    if ($p.StartsWith('Microsoft.PowerShell.Core\FileSystem::', [StringComparison]::OrdinalIgnoreCase)) {
+        $p = $p.Substring('Microsoft.PowerShell.Core\FileSystem::'.Length)
+    }
+    if ($p -eq '~' -or $p.StartsWith('~/') -or $p.StartsWith('~\')) {
+        $homeDir = if (-not [string]::IsNullOrWhiteSpace($HOME)) { $HOME } else { [Environment]::GetFolderPath('UserProfile') }
+        if (-not [string]::IsNullOrWhiteSpace($homeDir)) {
+            if ($p.Length -eq 1) { return $homeDir }
+            return (Join-Path $homeDir $p.Substring(2))
+        }
+    }
+    return $p
+}
+
+function Test-DroverInsideIgnoredDir {
+    param(
+        [string]$RootPath,
+        [string]$FilePath,
+        [string[]]$IgnoredDirs = @('.git')
+    )
+    $rel = (Get-DroverRelativePath $RootPath $FilePath).Replace('\', '/')
+    $segs = $rel.Split('/')
+    if ($segs.Length -le 1) { return $false }
+    for ($i = 0; $i -lt $segs.Length - 1; $i++) {
+        foreach ($ig in $IgnoredDirs) {
+            if ([string]::Equals($segs[$i], $ig, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+    }
+    return $false
+}
+
 function Resolve-DroverPath {
     param([string]$Path, [string]$BaseDir = (Get-Location).ProviderPath)
     if ([string]::IsNullOrWhiteSpace($Path)) { return $BaseDir }
-    if ([System.IO.Path]::IsPathRooted($Path)) { return [System.IO.Path]::GetFullPath($Path) }
-    return [System.IO.Path]::GetFullPath((Join-Path $BaseDir $Path))
+    $p = Expand-DroverUserPath $Path
+    if ([System.IO.Path]::IsPathRooted($p)) { return [System.IO.Path]::GetFullPath($p) }
+    return [System.IO.Path]::GetFullPath((Join-Path $BaseDir $p))
 }
 
 function Resolve-DroverFiles {
@@ -196,7 +236,10 @@ function Resolve-DroverFiles {
     param(
         [string]$BaseDir,
         [string[]]$Patterns,
-        [string[]]$Extensions = @()
+        [string[]]$Extensions = @(),
+        [switch]$Recurse = $true,
+        [switch]$RecurseFilenameWildcards,
+        [scriptblock]$OnMissingPath = $null
     )
 
     $results = [System.Collections.Generic.List[string]]::new()
@@ -204,12 +247,20 @@ function Resolve-DroverFiles {
 
     foreach ($rawPattern in $Patterns) {
         if ([string]::IsNullOrWhiteSpace($rawPattern)) { continue }
-        $pat = $rawPattern.Trim()
+        $pat = Expand-DroverUserPath $rawPattern
         $fullPat = if ([System.IO.Path]::IsPathRooted($pat)) { $pat } else { Join-Path $BaseDir $pat }
 
-        if ($pat.IndexOfAny([char[]]@('*', '?')) -ge 0) {
+        # Skip the '?' in Win32 device prefixes (\\?\C:\..., \\.\..., //?/) so it is not treated as a wildcard.
+        $devPrefix = 0
+        if ($pat.StartsWith('\\?\', [StringComparison]::Ordinal) -or $pat.StartsWith('\\.\', [StringComparison]::Ordinal) -or $pat.StartsWith('//?/', [StringComparison]::Ordinal)) {
+            $devPrefix = 4
+        }
+
+        if ($pat.IndexOfAny([char[]]@('*', '?'), $devPrefix) -ge 0) {
             # Glob resolution supporting *, ?, and ** across segments
-            $normPat = $fullPat.Replace('\', '/')
+            $prefixStr = if ($devPrefix -gt 0) { $fullPat.Substring(0, $devPrefix) } else { '' }
+            $bodyStr = if ($devPrefix -gt 0) { $fullPat.Substring($devPrefix) } else { $fullPat }
+            $normPat = $bodyStr.Replace('\', '/')
             $segments = $normPat.Split('/')
             $rootEnd = 0
             for ($i = 0; $i -lt $segments.Length; $i++) {
@@ -218,19 +269,44 @@ function Resolve-DroverFiles {
             }
             $searchRoot = if ($rootEnd -gt 0) {
                 $joined = ($segments[0..($rootEnd - 1)] -join [System.IO.Path]::DirectorySeparatorChar)
-                if ([string]::IsNullOrEmpty($joined)) { [System.IO.Path]::DirectorySeparatorChar.ToString() } else { $joined }
+                if ([string]::IsNullOrEmpty($joined)) {
+                    [System.IO.Path]::DirectorySeparatorChar.ToString()
+                }
+                elseif ($joined -match '^[A-Za-z]:$') {
+                    $joined + [System.IO.Path]::DirectorySeparatorChar
+                }
+                else {
+                    $joined
+                }
             } else { $BaseDir }
+            if ($devPrefix -gt 0) { $searchRoot = $prefixStr + $searchRoot }
 
-            if (-not (Test-Path -LiteralPath $searchRoot)) { continue }
+            if (-not (Test-Path -LiteralPath $searchRoot)) {
+                if ($OnMissingPath) { & $OnMissingPath $rawPattern $searchRoot }
+                continue
+            }
 
             $relGlob = ($segments[$rootEnd..($segments.Length - 1)] -join '/')
-            $regexPat = '^' + [Regex]::Escape($relGlob)
+            $isFilenameOnlyWildcard = (-not $relGlob.Contains('/')) -and (-not $relGlob.Contains('**'))
+            $shouldRecurseGlob = (-not $isFilenameOnlyWildcard) -or ($RecurseFilenameWildcards -and $Recurse)
+
+            $effectiveGlob = if ($isFilenameOnlyWildcard -and $RecurseFilenameWildcards -and $Recurse) {
+                "**/$relGlob"
+            } else {
+                $relGlob
+            }
+
+            $regexPat = '^' + [Regex]::Escape($effectiveGlob)
             $regexPat = $regexPat.Replace('\*\*/', '(?:.+/)?').Replace('\*\*', '.*').Replace('\*', '[^/]*').Replace('\?', '[^/]') + '$'
             $rx = [Regex]::new($regexPat, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
 
             $rootFull = [System.IO.Path]::GetFullPath($searchRoot).TrimEnd([System.IO.Path]::DirectorySeparatorChar, '/')
-            foreach ($f in (Get-ChildItem -LiteralPath $rootFull -Recurse -File -ErrorAction SilentlyContinue)) {
-                $rel = $f.FullName.Substring($rootFull.Length).TrimStart([System.IO.Path]::DirectorySeparatorChar, '/').Replace('\', '/')
+            $rootForGci = if ($rootFull -match '^[A-Za-z]:$') { $rootFull + [System.IO.Path]::DirectorySeparatorChar } elseif ([string]::IsNullOrEmpty($rootFull)) { [System.IO.Path]::DirectorySeparatorChar.ToString() } else { $rootFull }
+            $gciParams = @{ LiteralPath = $rootForGci; File = $true; ErrorAction = 'SilentlyContinue' }
+            if ($shouldRecurseGlob) { $gciParams['Recurse'] = $true }
+            foreach ($f in (Get-ChildItem @gciParams | Sort-Object FullName)) {
+                if (Test-DroverInsideIgnoredDir -RootPath $rootForGci -FilePath $f.FullName) { continue }
+                $rel = (Get-DroverRelativePath $rootForGci $f.FullName).Replace('\', '/')
                 if ($rx.IsMatch($rel)) {
                     if ($Extensions.Count -eq 0 -or ($Extensions -contains $f.Extension.ToLowerInvariant())) {
                         if ($seen.Add($f.FullName)) { $results.Add($f.FullName) }
@@ -243,11 +319,18 @@ function Resolve-DroverFiles {
             if ($seen.Add($fp)) { $results.Add($fp) }
         }
         elseif (Test-Path -LiteralPath $fullPat -PathType Container) {
-            foreach ($f in (Get-ChildItem -LiteralPath $fullPat -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName)) {
+            $dirFull = [System.IO.Path]::GetFullPath($fullPat)
+            $gciParams = @{ LiteralPath = $dirFull; File = $true; ErrorAction = 'SilentlyContinue' }
+            if ($Recurse) { $gciParams['Recurse'] = $true }
+            foreach ($f in (Get-ChildItem @gciParams | Sort-Object FullName)) {
+                if (Test-DroverInsideIgnoredDir -RootPath $dirFull -FilePath $f.FullName) { continue }
                 if ($Extensions.Count -eq 0 -or ($Extensions -contains $f.Extension.ToLowerInvariant())) {
                     if ($seen.Add($f.FullName)) { $results.Add($f.FullName) }
                 }
             }
+        }
+        else {
+            if ($OnMissingPath) { & $OnMissingPath $rawPattern ([System.IO.Path]::GetFullPath($fullPat)) }
         }
     }
 
@@ -371,7 +454,8 @@ function New-DroverItemDeploymentResult {
         [bool]$Succeeded,
         [string]$Action,
         [string]$Message = $null,
-        [timespan]$Duration = [timespan]::Zero
+        [timespan]$Duration = [timespan]::Zero,
+        [string]$SourcePath = $null
     )
     [PSCustomObject]@{
         PSTypeName   = 'Drover.ItemDeploymentResult'
@@ -382,6 +466,7 @@ function New-DroverItemDeploymentResult {
         Action       = $Action
         Message      = $Message
         Duration     = $Duration
+        SourcePath   = $SourcePath
     }
 }
 

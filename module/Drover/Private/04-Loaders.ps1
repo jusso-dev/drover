@@ -125,7 +125,7 @@ function ConvertFrom-DroverArmAnalyticRule {
         -Tactics (ConvertTo-DroverStringList (Get-DroverDictValue $props @('tactics'))) `
         -Techniques (ConvertTo-DroverStringList (Get-DroverDictValue $props @('techniques', 'relevantTechniques'))) `
         -SubTechniques (ConvertTo-DroverStringList (Get-DroverDictValue $props @('subTechniques'))) `
-        -EntityMappings (@(Get-DroverDictValue $props @('entityMappings') @())) `
+        -EntityMappings (@(Get-DroverDictValue $props @('entityMappings') @() | Where-Object { $null -ne $_ })) `
         -CustomDetails $(if ($props['customDetails'] -is [System.Collections.IDictionary]) { $props['customDetails'] } else { @{} }) `
         -AlertDetailsOverride (Get-DroverDictValue $props @('alertDetailsOverride')) `
         -IncidentConfiguration $incCfg `
@@ -139,19 +139,362 @@ function ConvertFrom-DroverArmAnalyticRule {
         -SourcePath $SourcePath
 }
 
+function Get-DroverNonAnalyticYamlDiagnostic {
+    param(
+        [System.Collections.IDictionary]$Doc,
+        [string]$FilePath
+    )
+
+    $keys = [System.Collections.Generic.List[string]]::new()
+    $keySet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($k in $Doc.Keys) {
+        $ks = [string]$k
+        $keys.Add($ks)
+        [void]$keySet.Add($ks)
+    }
+    $keyPreview = if ($keys.Count -gt 8) { (($keys[0..7]) -join ', ') + ", ... ($($keys.Count) total)" } else { $keys -join ', ' }
+
+    $hasQuery    = $keySet.Contains('query')
+    $hasSeverity = $keySet.Contains('severity')
+    $hasKind     = $keySet.Contains('kind')
+
+    # 1. Drover bundle manifest
+    $apiVer = [string](Get-DroverDictValue $Doc @('apiVersion') '')
+    if ($apiVer -match '^drover/' -or ((-not $hasQuery) -and ($keySet.Contains('analyticRules') -or $keySet.Contains('contentHub') -or $keySet.Contains('watchlists')))) {
+        return [PSCustomObject]@{
+            Code    = 'DR-YAML-010'
+            ErrorId = 'YamlNotAnalyticRule'
+            Message = "File is a Drover bundle manifest (keys: $keyPreview), not a Sentinel analytic rule. Use 'Import-DroverBundle -ManifestPath `"$FilePath`"' instead."
+        }
+    }
+
+    # 2. Sigma rule
+    if ($keySet.Contains('logsource') -and $keySet.Contains('detection')) {
+        return [PSCustomObject]@{
+            Code    = 'DR-YAML-011'
+            ErrorId = 'YamlNotAnalyticRule'
+            Message = "File is a Sigma detection rule (detected 'logsource' and 'detection' keys), not a native Microsoft Sentinel analytic rule. Convert it first with 'ConvertFrom-SigmaRule -Path `"$FilePath`" | Import-DroverAnalyticRule'."
+        }
+    }
+
+    # 3. Sentinel automation rule
+    if (($keySet.Contains('triggersOn') -or $keySet.Contains('triggersWhen')) -and $keySet.Contains('actions')) {
+        return [PSCustomObject]@{
+            Code    = 'DR-YAML-012'
+            ErrorId = 'YamlNotAnalyticRule'
+            Message = "File is a Sentinel automation rule (keys: $keyPreview), not an analytic rule. Use 'Import-DroverAutomationRule -Path `"$FilePath`"' instead."
+        }
+    }
+
+    # 4. KQL parser
+    if ($keySet.Contains('functionAlias')) {
+        return [PSCustomObject]@{
+            Code    = 'DR-YAML-013'
+            ErrorId = 'YamlNotAnalyticRule'
+            Message = "File is a KQL parser definition (detected 'functionAlias'), not an analytic rule. Use 'Import-DroverParser -Path `"$FilePath`"' instead."
+        }
+    }
+
+    # 5. Drover tuning overlay
+    if ($keySet.Contains('rules') -and -not $hasQuery -and -not $hasKind -and -not $hasSeverity) {
+        return [PSCustomObject]@{
+            Code    = 'DR-YAML-014'
+            ErrorId = 'YamlNotAnalyticRule'
+            Message = "File is a Drover tuning overlay (detected 'rules' key without analytic rule fields), not an analytic rule."
+        }
+    }
+
+    # 6. CI/CD pipeline / workflow YAML
+    $pipelineKeys = @('stages', 'jobs', 'steps', 'pool', 'on', 'pr', 'trigger')
+    $matchedPipeline = @($pipelineKeys | Where-Object { $keySet.Contains($_) })
+    if ($matchedPipeline.Count -ge 2 -and -not $hasQuery -and -not $hasSeverity -and -not $hasKind) {
+        return [PSCustomObject]@{
+            Code    = 'DR-YAML-015'
+            ErrorId = 'YamlNotAnalyticRule'
+            Message = "File appears to be a CI/CD pipeline or workflow YAML (detected keys: $($matchedPipeline -join ', ')), not a Sentinel analytic rule."
+        }
+    }
+
+    # 7. Sentinel hunting query YAML
+    $cat = [string](Get-DroverDictValue $Doc @('category') '')
+    $hasRuleScheduling = $hasSeverity -or $hasKind -or $keySet.Contains('queryFrequency') -or $keySet.Contains('queryPeriod') -or $keySet.Contains('triggerOperator') -or $keySet.Contains('triggerThreshold')
+    if ($cat -ieq 'Hunting Queries' -and -not $hasRuleScheduling) {
+        return [PSCustomObject]@{
+            Code    = 'DR-YAML-016'
+            ErrorId = 'YamlNotAnalyticRule'
+            Message = "File is a Sentinel hunting query (category: 'Hunting Queries'), not an analytic rule. Use 'Import-DroverHuntingQuery -Path `"$FilePath`"' instead."
+        }
+    }
+
+    # 8. Unrecognized YAML schema (no analytic rule fields at all)
+    $analyticKeys = @(
+        'query', 'kind', 'severity', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold',
+        'productFilter', 'alertRuleTemplateName', 'entityMappings', 'incidentConfiguration',
+        'suppressionDuration', 'suppressionEnabled', 'eventGroupingSettings', 'eventGroupingAggregationKind',
+        'displayName', 'name'
+    )
+    $hasAnyAnalyticKey = $false
+    foreach ($ak in $analyticKeys) {
+        if ($keySet.Contains($ak)) { $hasAnyAnalyticKey = $true; break }
+    }
+    if (-not $hasAnyAnalyticKey) {
+        return [PSCustomObject]@{
+            Code    = 'DR-YAML-017'
+            ErrorId = 'YamlNotAnalyticRule'
+            Message = "YAML mapping does not match the Microsoft Sentinel analytic rule schema (top-level keys: $keyPreview). Expected analytic rule properties such as 'name'/'displayName', 'kind', 'severity', and 'query'."
+        }
+    }
+
+    return $null
+}
+
+function ConvertFrom-DroverYamlAnalyticRuleDoc {
+    param(
+        [System.Collections.IDictionary]$Doc,
+        [string]$FilePath,
+        [scriptblock]$OnWarning = $null,
+        [scriptblock]$OnError = $null
+    )
+
+    $nonAnalytic = Get-DroverNonAnalyticYamlDiagnostic -Doc $Doc -FilePath $FilePath
+    if ($nonAnalytic) {
+        if ($OnError) {
+            & $OnError $nonAnalytic.ErrorId ([System.IO.Path]::GetFileName($FilePath)) "[$($nonAnalytic.Code)] $($nonAnalytic.Message)" $FilePath
+        }
+        elseif ($OnWarning) {
+            & $OnWarning "Skipped non-analytic YAML '$FilePath': $($nonAnalytic.Message)"
+        }
+        return $null
+    }
+
+    $fieldErrors = [System.Collections.Generic.List[string]]::new()
+
+    $rawName = Get-DroverDictValue $Doc @('displayName', 'name')
+    $name = if ($null -ne $rawName) { ([string]$rawName).Trim() } else { '' }
+    $label = if (-not [string]::IsNullOrWhiteSpace($name)) { $name } else { [System.IO.Path]::GetFileName($FilePath) }
+
+    $rawKind = Get-DroverDictValue $Doc @('kind')
+    $kindStr = if ($null -ne $rawKind -and -not [string]::IsNullOrWhiteSpace([string]$rawKind)) { ([string]$rawKind).Trim() } else { 'Scheduled' }
+    $kind = switch ($kindStr.ToLowerInvariant()) {
+        'scheduled'                         { 'Scheduled' }
+        'nrt'                               { 'NRT' }
+        'nearrealtime'                      { 'NRT' }
+        'fusion'                            { 'Fusion' }
+        'threatintelligence'                { 'ThreatIntelligence' }
+        'microsoftsecurityincidentcreation' { 'MicrosoftSecurityIncidentCreation' }
+        'alertruletemplate' {
+            $fieldErrors.Add("[DR-AR-021] Field 'kind' is 'AlertRuleTemplate' (Sentinel alert rule templates cannot be directly upserted as active alertRules; set 'kind' to 'Scheduled' or 'NRT').")
+            $kindStr
+        }
+        default {
+            $fieldErrors.Add("[DR-AR-021] Field 'kind' has unsupported value '$kindStr' (allowed: Scheduled, NRT, Fusion, ThreatIntelligence, MicrosoftSecurityIncidentCreation).")
+            $kindStr
+        }
+    }
+
+    $queryRaw = Get-DroverDictValue $Doc @('query')
+    $query = if ($null -ne $queryRaw) { [string]$queryRaw } else { '' }
+    $statusVal = [string](Get-DroverDictValue $Doc @('status') '')
+    $descVal = [string](Get-DroverDictValue $Doc @('description') '')
+
+    if (($kind -ieq 'Scheduled' -or $kind -ieq 'NRT') -and [string]::IsNullOrWhiteSpace($query)) {
+        $isRetired = ($statusVal -ieq 'Retired') -or ($descVal -match '(?i)\b(retired|deprecated)\b')
+        if ($OnError) {
+            $qReason = if ($isRetired) {
+                "[DR-AR-004] Retired/placeholder $kind analytic rule '$label' has no KQL 'query' field (Microsoft Sentinel requires a non-empty KQL query for $kind rules)."
+            } else {
+                "[DR-AR-004] Missing required KQL 'query' field for $kind analytic rule '$label' (Microsoft Sentinel requires a non-empty KQL query)."
+            }
+            $fieldErrors.Add($qReason)
+        }
+        else {
+            if ($OnWarning) { & $OnWarning "Skipped retired/placeholder analytic rule '$name' in '$FilePath' (no KQL query)." }
+            return $null
+        }
+    }
+
+    # Parse booleans safely
+    $enabled = $true
+    $enabledRaw = Get-DroverDictValue $Doc @('enabled')
+    if ($null -ne $enabledRaw) {
+        if ($enabledRaw -is [bool]) { $enabled = $enabledRaw }
+        elseif ([string]$enabledRaw -ieq 'true') { $enabled = $true }
+        elseif ([string]$enabledRaw -ieq 'false') { $enabled = $false }
+        else { $fieldErrors.Add("[DR-AR-022] Field 'enabled' has invalid boolean value '$enabledRaw' (expected true or false).") }
+    }
+
+    $suppEnabled = $false
+    $suppRaw = Get-DroverDictValue $Doc @('suppressionEnabled')
+    if ($null -ne $suppRaw) {
+        if ($suppRaw -is [bool]) { $suppEnabled = $suppRaw }
+        elseif ([string]$suppRaw -ieq 'true') { $suppEnabled = $true }
+        elseif ([string]$suppRaw -ieq 'false') { $suppEnabled = $false }
+        else { $fieldErrors.Add("[DR-AR-022] Field 'suppressionEnabled' has invalid boolean value '$suppRaw' (expected true or false).") }
+    }
+
+    # Parse triggerThreshold safely
+    $threshold = 0
+    $threshRaw = Get-DroverDictValue $Doc @('triggerThreshold')
+    if ($null -ne $threshRaw -and -not [string]::IsNullOrWhiteSpace([string]$threshRaw)) {
+        $parsedInt = 0
+        if ([int]::TryParse(([string]$threshRaw).Trim(), [ref]$parsedInt)) {
+            if ($parsedInt -lt 0) {
+                $fieldErrors.Add("[DR-AR-023] Field 'triggerThreshold' cannot be negative (got $parsedInt).")
+            } else {
+                $threshold = $parsedInt
+            }
+        }
+        else {
+            $fieldErrors.Add("[DR-AR-023] Field 'triggerThreshold' has invalid integer value '$threshRaw' (expected a non-negative integer).")
+        }
+    }
+
+    # Parse customDetails safely
+    $customDetails = @{}
+    $cdRaw = Get-DroverDictValue $Doc @('customDetails')
+    if ($null -ne $cdRaw) {
+        if ($cdRaw -is [System.Collections.IDictionary]) {
+            $customDetails = $cdRaw
+        }
+        else {
+            $fieldErrors.Add("[DR-AR-024] Field 'customDetails' must be a key-value mapping (YAML object), got '$($cdRaw.GetType().Name)'.")
+        }
+    }
+
+    # Parse entityMappings safely (avoiding @($null) bug when entityMappings: is empty/null)
+    $entityMappings = [System.Collections.Generic.List[object]]::new()
+    $emRaw = Get-DroverDictValue $Doc @('entityMappings')
+    if ($null -ne $emRaw) {
+        if ($emRaw -is [string] -or $emRaw -is [System.Collections.IDictionary]) {
+            $fieldErrors.Add("[DR-AR-025] Field 'entityMappings' must be a YAML sequence (list) of entity mapping objects, got '$($emRaw.GetType().Name)'.")
+        }
+        elseif ($emRaw -is [System.Collections.IEnumerable]) {
+            foreach ($emItem in $emRaw) {
+                if ($null -ne $emItem) { $entityMappings.Add($emItem) }
+            }
+        }
+    }
+
+    $evGrp = Get-DroverDictValue $Doc @('eventGroupingSettings')
+    $agg = [string](Get-DroverDictValue $Doc @('eventGroupingAggregationKind') (Get-DroverDictValue $evGrp @('aggregationKind') 'SingleAlert'))
+
+    $rawId = Get-DroverDictValue $Doc @('id')
+    $idStr = if ($null -ne $rawId) { [string]$rawId } else { '' }
+    $rawSev = Get-DroverDictValue $Doc @('severity')
+    $sevStr = if ($null -ne $rawSev -and -not [string]::IsNullOrWhiteSpace([string]$rawSev)) { [string]$rawSev } else { 'Medium' }
+    $rawFreq = Get-DroverDictValue $Doc @('queryFrequency')
+    $freqStr = if ($null -ne $rawFreq -and -not [string]::IsNullOrWhiteSpace([string]$rawFreq)) { [string]$rawFreq } else { 'PT1H' }
+    $rawPeriod = Get-DroverDictValue $Doc @('queryPeriod')
+    $periodStr = if ($null -ne $rawPeriod -and -not [string]::IsNullOrWhiteSpace([string]$rawPeriod)) { [string]$rawPeriod } else { 'PT1H' }
+    $rawOp = Get-DroverDictValue $Doc @('triggerOperator')
+    $opStr = if ($null -ne $rawOp -and -not [string]::IsNullOrWhiteSpace([string]$rawOp)) { [string]$rawOp } else { 'GreaterThan' }
+    $rawSuppDur = Get-DroverDictValue $Doc @('suppressionDuration')
+    $suppDurStr = if ($null -ne $rawSuppDur -and -not [string]::IsNullOrWhiteSpace([string]$rawSuppDur)) { [string]$rawSuppDur } else { 'PT5H' }
+
+    # Merge techniques and relevantTechniques without duplicates
+    $mergedTechs = [System.Collections.Generic.List[string]]::new()
+    $techSeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($t in (@(ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('relevantTechniques'))) + @(ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('techniques'))))) {
+        if ($techSeen.Add($t)) { $mergedTechs.Add($t) }
+    }
+
+    $r = New-DroverAnalyticRuleObject `
+        -Id $idStr `
+        -DisplayName $name `
+        -Description $descVal `
+        -Kind $kind `
+        -Severity $sevStr `
+        -Enabled $enabled `
+        -Query $query.TrimEnd() `
+        -QueryFrequency $freqStr `
+        -QueryPeriod $periodStr `
+        -TriggerOperator $opStr `
+        -TriggerThreshold $threshold `
+        -SuppressionEnabled $suppEnabled `
+        -SuppressionDuration $suppDurStr `
+        -EventGroupingAggregationKind $agg `
+        -Tactics (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('tactics'))) `
+        -Techniques $mergedTechs.ToArray() `
+        -SubTechniques (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('subTechniques'))) `
+        -EntityMappings $entityMappings.ToArray() `
+        -CustomDetails $customDetails `
+        -AlertDetailsOverride (Get-DroverDictValue $Doc @('alertDetailsOverride')) `
+        -IncidentConfiguration (Get-DroverDictValue $Doc @('incidentConfiguration')) `
+        -ProductFilter ([string](Get-DroverDictValue $Doc @('productFilter') $null)) `
+        -SeveritiesFilter (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('severitiesFilter'))) `
+        -DisplayNamesFilter (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('displayNamesFilter'))) `
+        -DisplayNamesExcludeFilter (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('displayNamesExcludeFilter'))) `
+        -AlertRuleTemplateName ([string](Get-DroverDictValue $Doc @('alertRuleTemplateName') $null)) `
+        -TemplateVersion ([string](Get-DroverDictValue $Doc @('templateVersion', 'version') $null)) `
+        -SourceFormat 'Yaml' `
+        -SourcePath $FilePath
+
+    if ($OnError -and $fieldErrors.Count -gt 0) {
+        # Also include schema validation errors so the caller gets every technical reason in one message
+        $valReport = New-DroverValidationReport
+        Invoke-DroverValidateAnalyticRule -Rule $r -Report $valReport
+        foreach ($iss in @($valReport.Issues | Where-Object { $_.Severity -eq 'Error' })) {
+            $tag = "[$($iss.Code)]"
+            $alreadyHasCode = $false
+            foreach ($fe in $fieldErrors) {
+                if ($fe.StartsWith($tag, [StringComparison]::OrdinalIgnoreCase)) { $alreadyHasCode = $true; break }
+            }
+            if (-not $alreadyHasCode) {
+                $fieldErrors.Add("[$($iss.Code)] $($iss.Message)")
+            }
+        }
+        $joinedErrs = ($fieldErrors | ForEach-Object { $_.TrimEnd('.') }) -join '; '
+        & $OnError 'AnalyticRuleValidationFailed' $label ($joinedErrs + '.') $FilePath
+        return $null
+    }
+
+    return $r
+}
+
 function Load-DroverAnalyticRulesFromFile {
     param(
         [string]$FilePath,
-        [scriptblock]$OnWarning = $null
+        [scriptblock]$OnWarning = $null,
+        [scriptblock]$OnError = $null
     )
 
     $full = [System.IO.Path]::GetFullPath($FilePath)
+    $fileName = [System.IO.Path]::GetFileName($full)
     $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
-    $text = [System.IO.File]::ReadAllText($full)
     $out = [System.Collections.Generic.List[object]]::new()
 
+    $text = $null
+    try {
+        $text = [System.IO.File]::ReadAllText($full)
+    }
+    catch {
+        if ($OnError) {
+            & $OnError 'AnalyticRuleFileReadFailed' $fileName "[DR-IO-001] Failed to read file ($($_.Exception.GetType().Name): $($_.Exception.Message))." $full
+            return ,$out.ToArray()
+        }
+        throw
+    }
+
     if ($ext -eq '.json') {
-        $doc = ConvertFrom-DroverJson $text
+        $doc = $null
+        try {
+            $doc = ConvertFrom-DroverJson $text
+        }
+        catch {
+            if ($OnError) {
+                & $OnError 'AnalyticRuleJsonParseFailed' $fileName "[DR-JSON-001] Invalid JSON syntax: $($_.Exception.Message)" $full
+                return ,$out.ToArray()
+            }
+            throw
+        }
+
+        if (-not ($doc -is [System.Collections.IDictionary])) {
+            if ($OnError) {
+                & $OnError 'InvalidAnalyticRuleJsonStructure' $fileName "[DR-JSON-002] Expected a JSON object at document root, got '$(if ($null -eq $doc) { 'null' } else { $doc.GetType().Name })'." $full
+            }
+            return ,$out.ToArray()
+        }
+
         $params = @{}
         if ($doc['parameters'] -is [System.Collections.IDictionary]) {
             foreach ($pk in $doc['parameters'].Keys) {
@@ -183,59 +526,60 @@ function Load-DroverAnalyticRulesFromFile {
             }
         }
         elseif ($doc['properties'] -is [System.Collections.IDictionary]) {
+            $props = $doc['properties']
+            if ($null -ne (Get-DroverDictValue $props @('serializedData'))) {
+                if ($OnError) {
+                    & $OnError 'JsonNotAnalyticRule' $fileName "[DR-JSON-003] File is a Sentinel workbook JSON (detected 'properties.serializedData'), not an analytic rule. Use 'Import-DroverWorkbook' instead." $full
+                }
+                return ,$out.ToArray()
+            }
             $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $doc -SourcePath $full -DefaultEnabled $true
             if ($r) { $out.Add($r) }
         }
+
+        if ($out.Count -eq 0 -and $OnError) {
+            $topKeys = @($doc.Keys | ForEach-Object { [string]$_ }) -join ', '
+            & $OnError 'JsonNotAnalyticRule' $fileName "[DR-JSON-004] No Microsoft.SecurityInsights/alertRules resources found in JSON file (top-level keys: $topKeys)." $full
+        }
     }
-    else {
-        $doc = ConvertFrom-DroverYaml $text
-        if (-not ($doc -is [System.Collections.IDictionary]) -or $doc.Count -eq 0) { return ,$out.ToArray() }
+    elseif ($ext -eq '.yaml' -or $ext -eq '.yml') {
+        $docs = $null
+        if ($OnError) {
+            $parseRes = ConvertFrom-DroverYamlDocuments -Yaml $text -CaptureError
+            if (-not $parseRes.Succeeded) {
+                & $OnError 'AnalyticRuleYamlParseFailed' $fileName "[DR-YAML-001] $($parseRes.ErrorMessage)" $full
+                return ,$out.ToArray()
+            }
+            $docs = $parseRes.Documents
+        }
+        else {
+            $docs = ConvertFrom-DroverYamlDocuments -Yaml $text
+        }
 
-        $kind = [string](Get-DroverDictValue $doc @('kind') 'Scheduled')
-        $query = [string](Get-DroverDictValue $doc @('query') '')
-        $name = [string](Get-DroverDictValue $doc @('displayName', 'name') '')
-
-        if (($kind -ieq 'Scheduled' -or $kind -ieq 'NRT') -and [string]::IsNullOrWhiteSpace($query)) {
-            if ($OnWarning) { & $OnWarning "Skipped retired/placeholder analytic rule '$name' in '$full' (no KQL query)." }
+        if ($null -eq $docs -or $docs.Count -eq 0) {
+            if ($OnError) {
+                & $OnError 'EmptyAnalyticRuleYaml' $fileName '[DR-YAML-002] YAML file is empty or contains only comments (no key/value properties found).' $full
+            }
             return ,$out.ToArray()
         }
 
-        $enabledRaw = Get-DroverDictValue $doc @('enabled') $true
-        $enabled = if ($enabledRaw -is [bool]) { $enabledRaw } elseif ([string]$enabledRaw -ieq 'false') { $false } else { $true }
-        $evGrp = Get-DroverDictValue $doc @('eventGroupingSettings')
-        $agg = [string](Get-DroverDictValue $doc @('eventGroupingAggregationKind') (Get-DroverDictValue $evGrp @('aggregationKind') 'SingleAlert'))
+        foreach ($doc in $docs) {
+            if (-not ($doc -is [System.Collections.IDictionary]) -or $doc.Count -eq 0) {
+                if ($OnError) {
+                    $actualType = if ($null -eq $doc) { 'null' } else { $doc.GetType().Name }
+                    & $OnError 'InvalidAnalyticRuleYamlStructure' $fileName "[DR-YAML-003] Expected a YAML mapping (key: value object) at document root, got '$actualType'." $full
+                }
+                continue
+            }
 
-        $r = New-DroverAnalyticRuleObject `
-            -Id ([string](Get-DroverDictValue $doc @('id') '')) `
-            -DisplayName $name `
-            -Description ([string](Get-DroverDictValue $doc @('description') '')) `
-            -Kind $kind `
-            -Severity ([string](Get-DroverDictValue $doc @('severity') 'Medium')) `
-            -Enabled $enabled `
-            -Query $query.TrimEnd() `
-            -QueryFrequency ([string](Get-DroverDictValue $doc @('queryFrequency') 'PT1H')) `
-            -QueryPeriod ([string](Get-DroverDictValue $doc @('queryPeriod') 'PT1H')) `
-            -TriggerOperator ([string](Get-DroverDictValue $doc @('triggerOperator') 'GreaterThan')) `
-            -TriggerThreshold ([int](Get-DroverDictValue $doc @('triggerThreshold') 0)) `
-            -SuppressionEnabled ([bool](Get-DroverDictValue $doc @('suppressionEnabled') $false)) `
-            -SuppressionDuration ([string](Get-DroverDictValue $doc @('suppressionDuration') 'PT5H')) `
-            -EventGroupingAggregationKind $agg `
-            -Tactics (ConvertTo-DroverStringList (Get-DroverDictValue $doc @('tactics'))) `
-            -Techniques (ConvertTo-DroverStringList (Get-DroverDictValue $doc @('techniques', 'relevantTechniques'))) `
-            -SubTechniques (ConvertTo-DroverStringList (Get-DroverDictValue $doc @('subTechniques'))) `
-            -EntityMappings (@(Get-DroverDictValue $doc @('entityMappings') @())) `
-            -CustomDetails $(if ($doc['customDetails'] -is [System.Collections.IDictionary]) { $doc['customDetails'] } else { @{} }) `
-            -AlertDetailsOverride (Get-DroverDictValue $doc @('alertDetailsOverride')) `
-            -IncidentConfiguration (Get-DroverDictValue $doc @('incidentConfiguration')) `
-            -ProductFilter ([string](Get-DroverDictValue $doc @('productFilter') $null)) `
-            -SeveritiesFilter (ConvertTo-DroverStringList (Get-DroverDictValue $doc @('severitiesFilter'))) `
-            -DisplayNamesFilter (ConvertTo-DroverStringList (Get-DroverDictValue $doc @('displayNamesFilter'))) `
-            -DisplayNamesExcludeFilter (ConvertTo-DroverStringList (Get-DroverDictValue $doc @('displayNamesExcludeFilter'))) `
-            -AlertRuleTemplateName ([string](Get-DroverDictValue $doc @('alertRuleTemplateName') $null)) `
-            -TemplateVersion ([string](Get-DroverDictValue $doc @('templateVersion') $null)) `
-            -SourceFormat 'Yaml' `
-            -SourcePath $full
-        $out.Add($r)
+            $r = ConvertFrom-DroverYamlAnalyticRuleDoc -Doc $doc -FilePath $full -OnWarning $OnWarning -OnError $OnError
+            if ($null -ne $r) { $out.Add($r) }
+        }
+    }
+    else {
+        if ($OnError) {
+            & $OnError 'UnsupportedAnalyticRuleFileExtension' $fileName "[DR-IO-002] Unsupported file extension '$ext'. Analytic rule files must be .yaml, .yml, or .json." $full
+        }
     }
 
     return ,$out.ToArray()

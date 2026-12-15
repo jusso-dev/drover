@@ -252,7 +252,34 @@ function Invoke-DroverHttp {
 
             if ($code -lt 200 -or $code -ge 300) {
                 $resp.Dispose(); $req.Dispose()
-                $ex = [System.InvalidOperationException]::new("Sentinel API $Method $Url failed ($code): $respText")
+                $detailMsg = $respText
+                if (-not [string]::IsNullOrWhiteSpace($respText) -and $respText.TrimStart().StartsWith('{')) {
+                    try {
+                        $errDoc = ConvertFrom-DroverJson $respText
+                        $innerErr = Get-DroverDictValue $errDoc @('error')
+                        $errObj = if ($innerErr -is [System.Collections.IDictionary]) { $innerErr } else { $errDoc }
+                        if ($errObj -is [System.Collections.IDictionary]) {
+                            $armCode = [string](Get-DroverDictValue $errObj @('code') '')
+                            $armMsg  = [string](Get-DroverDictValue $errObj @('message') '')
+                            $subDetails = [System.Collections.Generic.List[string]]::new()
+                            $rawDetails = Get-DroverDictValue $errObj @('details')
+                            if ($rawDetails -is [System.Collections.IEnumerable] -and -not ($rawDetails -is [string])) {
+                                foreach ($d in $rawDetails) {
+                                    if ($d -is [System.Collections.IDictionary]) {
+                                        $dc = [string](Get-DroverDictValue $d @('code') '')
+                                        $dm = [string](Get-DroverDictValue $d @('message') '')
+                                        if ($dc -or $dm) { $subDetails.Add($(if ($dc -and $dm) { "[$dc] $dm" } elseif ($dm) { $dm } else { $dc })) }
+                                    }
+                                }
+                            }
+                            if ($armCode -or $armMsg) {
+                                $detailMsg = if ($armCode -and $armMsg) { "[$armCode] $armMsg" } elseif ($armMsg) { $armMsg } else { "[$armCode]" }
+                                if ($subDetails.Count -gt 0) { $detailMsg += " (details: $($subDetails -join '; '))" }
+                            }
+                        }
+                    } catch { }
+                }
+                $ex = [System.InvalidOperationException]::new("Sentinel API $Method $Url failed (HTTP $code): $detailMsg")
                 $ex.Data['StatusCode'] = $code
                 $ex.Data['ResponseBody'] = $respText
                 throw $ex

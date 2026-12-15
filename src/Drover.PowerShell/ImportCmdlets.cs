@@ -1,6 +1,7 @@
 using System.Management.Automation;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
+using Drover.Core.Validation;
 
 namespace Drover.PowerShell;
 
@@ -24,29 +25,58 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
     [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true, ValueFromPipelineByPropertyName = true), Alias("FullName")] public string[] Path { get; set; } = [];
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)] public AnalyticRuleDefinition[] InputObject { get; set; } = [];
     [Parameter] public SwitchParameter Enable { get; set; } [Parameter] public SwitchParameter Disable { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; }
+    [Parameter] public SwitchParameter Recurse { get; set; } = new SwitchParameter(true);
     private readonly List<AnalyticRuleDefinition> _rules = [];
-    private int _skipped;
+    private readonly ContentValidator _validator = new();
+    private int _failed;
 
     protected override void BeginProcessing() { if (Enable.IsPresent && Disable.IsPresent) ThrowTerminatingError(new ErrorRecord(new ArgumentException("Specify either -Enable or -Disable, not both."), "ConflictingEnableFlags", ErrorCategory.InvalidArgument, null)); }
     protected override void ProcessRecord()
     {
-        foreach (var r in ParameterSetName == "Object" ? InputObject : ResolveInputFiles(Path, ".yaml", ".yml", ".json").SelectMany(LoadFile))
+        var items = ParameterSetName == "Object"
+            ? InputObject
+            : ResolveInputFiles(Path, recurseFilenameWildcards: Recurse.IsPresent, ".yaml", ".yml", ".json").SelectMany(LoadFile);
+
+        foreach (var r in items)
         {
             if (r is null || string.IsNullOrWhiteSpace(r.DisplayName)) { WriteError(new ErrorRecord(new ArgumentException("AnalyticRuleDefinition input object is null or missing DisplayName."), "MalformedAnalyticRule", ErrorCategory.InvalidData, r)); continue; }
+            var val = _validator.ValidateAnalyticRule(r);
+            var errs = val.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+            if (errs.Count > 0)
+            {
+                _failed++;
+                var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
+                var srcNote = string.IsNullOrWhiteSpace(r.SourcePath) ? "" : $" from '{r.SourcePath}'";
+                var fullMsg = $"Cannot import analytic rule '{r.DisplayName}'{srcNote}: {reasons}";
+                WriteError(new ErrorRecord(new InvalidOperationException(fullMsg), "AnalyticRuleValidationFailed", ErrorCategory.InvalidData, r.SourcePath ?? (object)r));
+                WriteObject(new ItemDeploymentResult("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Failed", fullMsg));
+                continue;
+            }
             if (Enable.IsPresent) r.Enabled = true; else if (Disable.IsPresent) r.Enabled = false;
             _rules.Add(r);
         }
     }
     private List<AnalyticRuleDefinition> LoadFile(string f)
     {
-        var rules = ContentLoaders.LoadDeployableAnalyticRules(f, w => { _skipped++; WriteWarning(w); });
-        WriteVerbose($"Loaded {rules.Count} analytic rule(s) from '{f}'.");
-        return rules;
+        try
+        {
+            var rules = ContentLoaders.LoadAnalyticRules(f);
+            WriteVerbose($"Loaded {rules.Count} analytic rule(s) from '{f}'.");
+            return rules;
+        }
+        catch (Exception ex)
+        {
+            _failed++;
+            var fullMsg = $"Cannot import analytic rule from '{f}': {ex.GetType().Name}: {ex.Message}";
+            WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "AnalyticRuleLoadFailed", ErrorCategory.InvalidData, f));
+            WriteObject(new ItemDeploymentResult("AnalyticRule", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
+            return [];
+        }
     }
 
     protected override void EndProcessing()
     {
-        WriteHostInfo($"Importing {_rules.Count} analytic rule(s){(_skipped > 0 ? $", skipped {_skipped} with no KQL query" : "")}.");
+        WriteHostInfo($"Importing {_rules.Count} analytic rule(s){(_failed > 0 ? $", {_failed} failed validation/parsing" : "")}.");
         HashSet<string>? enabledIds = null, enabledNames = null;
         if (SkipExistingEnabled.IsPresent && DroverSession.Client is { } existingClient)
         {

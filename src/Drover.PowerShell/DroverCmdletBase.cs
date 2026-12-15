@@ -13,16 +13,47 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
 
     protected string ResolvePsPath(string path) => GetUnresolvedProviderPathFromPSPath(path);
 
-    protected IEnumerable<string> ResolveInputFiles(string[] paths, params string[] extensions)
+    protected IEnumerable<string> ResolveInputFiles(string[] paths, params string[] extensions) =>
+        ResolveInputFiles(paths, recurseFilenameWildcards: false, extensions);
+
+    protected IEnumerable<string> ResolveInputFiles(string[] paths, bool recurseFilenameWildcards, params string[] extensions)
     {
         var cwd = SessionState.Path.CurrentFileSystemLocation.Path;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in paths)
         {
+            if (string.IsNullOrWhiteSpace(p)) continue;
             var resolved = GetUnresolvedProviderPathFromPSPath(p);
-            var files = BundleOrchestrator.ResolveFiles(cwd, resolved, extensions);
+            var devPrefix = resolved.StartsWith(@"\\?\", StringComparison.Ordinal) || resolved.StartsWith(@"\\.\", StringComparison.Ordinal) || resolved.StartsWith("//?/", StringComparison.Ordinal) ? 4 : 0;
+            var hasWildcard = resolved.IndexOfAny(['*', '?'], devPrefix) >= 0;
+            if (!hasWildcard && !File.Exists(resolved) && !Directory.Exists(resolved))
+            {
+                var msg = $"Cannot import from '{p}' (resolved to '{resolved}'): path does not exist.";
+                WriteError(new ErrorRecord(new FileNotFoundException(msg, resolved), "PathNotFound", ErrorCategory.ObjectNotFound, p));
+                continue;
+            }
+
+            var effectiveSpec = resolved;
+            if (recurseFilenameWildcards && hasWildcard && !resolved.Contains("**", StringComparison.Ordinal))
+            {
+                var norm = resolved[devPrefix..].Replace('\\', '/');
+                var firstWild = norm.IndexOfAny(['*', '?']);
+                var lastSlash = norm.LastIndexOf('/');
+                if (firstWild > lastSlash)
+                {
+                    var prefix = lastSlash >= 0 ? norm[..(lastSlash + 1)] : "";
+                    var leaf = lastSlash >= 0 ? norm[(lastSlash + 1)..] : norm;
+                    effectiveSpec = resolved[..devPrefix] + prefix + "**/" + leaf;
+                }
+            }
+
+            var files = BundleOrchestrator.ResolveFiles(cwd, effectiveSpec, extensions);
             if (files.Count == 0) { WriteWarning($"No {string.Join("/", extensions)} files matched path '{p}' (resolved to '{resolved}')."); continue; }
             WriteHostInfo($"Resolved '{p}' -> {files.Count} file(s).");
-            foreach (var f in files) { WriteVerbose($"  {f}"); yield return f; }
+            foreach (var f in files)
+            {
+                if (seen.Add(f)) { WriteVerbose($"  {f}"); yield return f; }
+            }
         }
     }
 

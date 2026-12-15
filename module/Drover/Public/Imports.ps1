@@ -31,7 +31,8 @@ function Import-DroverAnalyticRule {
 
         [switch]$Enable,
         [switch]$Disable,
-        [switch]$SkipExistingEnabled
+        [switch]$SkipExistingEnabled,
+        [switch]$Recurse = $true
     )
 
     begin {
@@ -39,37 +40,117 @@ function Import-DroverAnalyticRule {
             $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Specify either -Enable or -Disable, not both.'), 'ConflictingEnableFlags', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
         }
         $collected = [System.Collections.Generic.List[object]]::new()
+        $seenFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+        $loadOneFile = {
+            param([string]$FilePath)
+            $full = [System.IO.Path]::GetFullPath($FilePath)
+            if (-not $seenFiles.Add($full)) { return }
+
+            $fileErrors = [System.Collections.Generic.List[object]]::new()
+            $loaded = Load-DroverAnalyticRulesFromFile -FilePath $full `
+                -OnWarning { param($w) Write-Warning $w } `
+                -OnError {
+                    param($errId, $disp, $msg, $src)
+                    $fileErrors.Add([PSCustomObject]@{ ErrorId = $errId; DisplayName = $disp; Message = $msg; SourcePath = $src })
+                }
+
+            foreach ($fe in $fileErrors) {
+                $fullMsg = "Cannot import analytic rule from '$($fe.SourcePath)': $($fe.Message)"
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), $fe.ErrorId, [System.Management.Automation.ErrorCategory]::InvalidData, $fe.SourcePath))
+                Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' '' $fe.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $fe.SourcePath)
+            }
+
+            foreach ($r in @($loaded)) {
+                if ($null -eq $r) { continue }
+                $valRep = New-DroverValidationReport
+                Invoke-DroverValidateAnalyticRule -Rule $r -Report $valRep
+                $errIssues = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
+                if ($errIssues.Count -gt 0) {
+                    $disp = if (-not [string]::IsNullOrWhiteSpace($r.DisplayName)) { $r.DisplayName } else { [System.IO.Path]::GetFileName($full) }
+                    $reasons = ($errIssues | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                    $fullMsg = "Cannot import analytic rule '$disp' from '$full': $reasons."
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AnalyticRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $full))
+                    Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' (Resolve-DroverRuleId $r) $disp $false 'Failed' $fullMsg ([timespan]::Zero) $full)
+                    continue
+                }
+                foreach ($warnIss in @($valRep.Issues | Where-Object { $_.Severity -eq 'Warning' })) {
+                    Write-Verbose "Validation warning for '$($r.DisplayName)' ($full): [$($warnIss.Code)] $($warnIss.Message)"
+                }
+                if ($Enable) { $r.Enabled = $true }
+                elseif ($Disable) { $r.Enabled = $false }
+                $collected.Add($r)
+            }
+        }
+
+        $resolveAndLoadPath = {
+            param([string]$RawPattern)
+            $missingList = [System.Collections.Generic.List[object]]::new()
+            $matched = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns @($RawPattern) -Extensions @('.yaml', '.yml', '.json') -Recurse:$Recurse -RecurseFilenameWildcards:$Recurse -OnMissingPath {
+                param($orig, $res)
+                $missingList.Add([PSCustomObject]@{ Original = $orig; Resolved = $res })
+            }
+            if ($missingList.Count -gt 0) {
+                foreach ($mp in $missingList) {
+                    $msg = "Cannot import analytic rules from '$($mp.Original)' (resolved to '$($mp.Resolved)'): path does not exist."
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([System.IO.FileNotFoundException]::new($msg, $mp.Resolved), 'PathNotFound', [System.Management.Automation.ErrorCategory]::ObjectNotFound, $mp.Original))
+                    Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' '' $mp.Original $false 'Failed' $msg ([timespan]::Zero) $mp.Resolved)
+                }
+                return
+            }
+            if ($matched.Count -eq 0) {
+                $scopeNote = if ($Recurse) { 'searched all child directories recursively' } else { 'top-level directory only; omit -Recurse:$false to search child directories' }
+                Write-Warning "No analytic rule files (.yaml, .yml, .json) matched '$RawPattern' ($scopeNote)."
+                return
+            }
+            Write-Verbose "Resolved '$RawPattern' -> $($matched.Count) analytic rule file(s)."
+            foreach ($f in $matched) {
+                & $loadOneFile $f
+            }
+        }
     }
 
     process {
-        $items = [System.Collections.Generic.List[object]]::new()
         if ($PSCmdlet.ParameterSetName -eq 'Object') {
             foreach ($o in $InputObject) {
-                if ($o -is [System.IO.FileInfo]) {
-                    foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $o.FullName -OnWarning { param($w) Write-Warning $w })) { $items.Add($r) }
+                if ($o -is [System.IO.DirectoryInfo]) {
+                    $matched = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns @($o.FullName) -Extensions @('.yaml', '.yml', '.json') -Recurse:$Recurse -RecurseFilenameWildcards:$Recurse
+                    Write-Verbose "Resolved directory '$($o.FullName)' -> $($matched.Count) analytic rule file(s)."
+                    foreach ($f in $matched) { & $loadOneFile $f }
+                }
+                elseif ($o -is [System.IO.FileInfo]) {
+                    & $loadOneFile $o.FullName
                 }
                 elseif ($o -is [string]) {
-                    foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns @($o) -Extensions @('.yaml', '.yml', '.json'))) {
-                        foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) Write-Warning $w })) { $items.Add($r) }
-                    }
+                    & $resolveAndLoadPath $o
                 }
-                else { $items.Add($o) }
+                else {
+                    if ($null -eq $o -or [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $o @('DisplayName') ''))) {
+                        $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Analytic rule input object is null or missing DisplayName.'), 'MalformedAnalyticRule', [System.Management.Automation.ErrorCategory]::InvalidData, $o))
+                        continue
+                    }
+                    $valRep = New-DroverValidationReport
+                    Invoke-DroverValidateAnalyticRule -Rule $o -Report $valRep
+                    $errIssues = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
+                    if ($errIssues.Count -gt 0) {
+                        $reasons = ($errIssues | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                        $srcPath = [string](Get-DroverDictValue $o @('SourcePath') '')
+                        $srcNote = if ($srcPath) { " from '$srcPath'" } else { '' }
+                        $fullMsg = "Cannot import analytic rule '$($o.DisplayName)'${srcNote}: $reasons."
+                        $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AnalyticRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $o))
+                        Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' (Resolve-DroverRuleId $o) $o.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $srcPath)
+                        continue
+                    }
+                    if ($Enable) { $o.Enabled = $true }
+                    elseif ($Disable) { $o.Enabled = $false }
+                    $collected.Add($o)
+                }
             }
         }
         else {
-            foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {
-                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) Write-Warning $w })) { $items.Add($r) }
+            foreach ($p in $Path) {
+                & $resolveAndLoadPath $p
             }
-        }
-
-        foreach ($r in $items) {
-            if ($null -eq $r -or [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $r @('DisplayName') ''))) {
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Analytic rule input object is null or missing DisplayName.'), 'MalformedAnalyticRule', [System.Management.Automation.ErrorCategory]::InvalidData, $r))
-                continue
-            }
-            if ($Enable) { $r.Enabled = $true }
-            elseif ($Disable) { $r.Enabled = $false }
-            $collected.Add($r)
         }
     }
 
@@ -87,12 +168,13 @@ function Import-DroverAnalyticRule {
 
         foreach ($rule in $collected) {
             $id = Resolve-DroverRuleId $rule
+            $srcPath = [string](Get-DroverDictValue $rule @('SourcePath') '')
             if ($SkipExistingEnabled -and ($enabledIds.Contains($id) -or ($rule.DisplayName -and $enabledNames.Contains($rule.DisplayName.Trim())))) {
-                Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'Skipped' 'Already enabled in workspace')
+                Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'Skipped' 'Already enabled in workspace' ([timespan]::Zero) $srcPath)
                 continue
             }
             if (-not $PSCmdlet.ShouldProcess("$($rule.DisplayName) ($id)", 'Upsert Sentinel Analytic Rule')) {
-                Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
+                Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'WhatIf' 'Skipped by -WhatIf' ([timespan]::Zero) $srcPath)
                 continue
             }
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -100,18 +182,22 @@ function Import-DroverAnalyticRule {
                 $client = Get-DroverRequiredClient
                 $callRes = Invoke-DroverClient -Client $client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $rule } -CaptureError
                 if ($callRes -is [hashtable] -and -not $callRes.Succeeded) {
-                    $errRec = [System.Management.Automation.ErrorRecord]::new($callRes.Exception, 'UpsertAnalyticRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $rule)
+                    $errMsg = if ($srcPath) { "Failed to upsert analytic rule '$($rule.DisplayName)' from '$srcPath': $($callRes.Exception.Message)" } else { $callRes.Exception.Message }
+                    $wrappedEx = if ($srcPath) { [InvalidOperationException]::new($errMsg, $callRes.Exception) } else { $callRes.Exception }
+                    $errRec = [System.Management.Automation.ErrorRecord]::new($wrappedEx, 'UpsertAnalyticRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $rule)
                     $PSCmdlet.WriteError($errRec)
-                    Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $false 'Failed' $callRes.Exception.Message $sw.Elapsed)
+                    Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $false 'Failed' $errMsg $sw.Elapsed $srcPath)
                 }
                 else {
-                    Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'Upserted' $null $sw.Elapsed)
+                    Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'Upserted' $null $sw.Elapsed $srcPath)
                 }
             }
             catch {
-                $errRec = [System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertAnalyticRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $rule)
+                $errMsg = if ($srcPath) { "Failed to upsert analytic rule '$($rule.DisplayName)' from '$srcPath': $($_.Exception.Message)" } else { $_.Exception.Message }
+                $wrappedEx = if ($srcPath) { [InvalidOperationException]::new($errMsg, $_.Exception) } else { $_.Exception }
+                $errRec = [System.Management.Automation.ErrorRecord]::new($wrappedEx, 'UpsertAnalyticRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $rule)
                 $PSCmdlet.WriteError($errRec)
-                Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $false 'Failed' $_.Exception.Message $sw.Elapsed)
+                Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $false 'Failed' $errMsg $sw.Elapsed $srcPath)
             }
         }
     }

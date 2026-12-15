@@ -179,6 +179,24 @@ jobs:
           if ($res.Count -lt 1) { throw 'Restore -WhatIf failed in PS 5.1.' }
           Remove-Item $bkZip -Force
 
+          # 3b. Exercise recursive child-directory YAML import + technical YAML error diagnostics in PS 5.1
+          $recDir = Join-Path $env:TEMP ('drover-win51-rec-' + [guid]::NewGuid().ToString('N'))
+          $nestedDir = Join-Path $recDir 'child1\child2'
+          New-Item -ItemType Directory -Path $nestedDir -Force | Out-Null
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Join-Path $nestedDir 'ok.yaml'), "id: 55555555-5555-5555-5555-555555555501`nname: Win51 Nested Rule`ndescription: Plain multiline`n  description line 2`nkind: Scheduled`nseverity: High`nquery: SigninLogs | take 1`n", $utf8)
+          [System.IO.File]::WriteAllText((Join-Path $nestedDir 'bad-tab.yaml'), "name: Bad Tab`nseverity: High`ntactics:`n`t- Execution`nquery: SigninLogs | take 1`n", $utf8)
+          [System.IO.File]::WriteAllText((Join-Path $nestedDir 'sigma.yml'), "title: Sigma`nlogsource:`n  product: windows`ndetection:`n  sel:`n    EventID: 4688`n  condition: sel`n", $utf8)
+          $winErrs = $null
+          $winRes = Import-DroverAnalyticRule -Path (Join-Path $recDir '*.yaml') -ErrorVariable winErrs -ErrorAction SilentlyContinue
+          if ((@($winRes | Where-Object Succeeded)).Count -ne 1) { throw "Expected 1 succeeded recursive *.yaml rule in PS 5.1." }
+          if ((@($winRes | Where-Object { -not $_.Succeeded })).Count -ne 1) { throw "Expected 1 failed recursive *.yaml rule in PS 5.1." }
+          if (($winRes | Where-Object { -not $_.Succeeded }).Message -notmatch 'DR-YAML-001.*line 4') { throw "Expected DR-YAML-001 line 4 tab diagnostic in PS 5.1." }
+          $winDirErrs = $null
+          $winDirRes = Get-Item -LiteralPath $recDir | Import-DroverAnalyticRule -ErrorVariable winDirErrs -ErrorAction SilentlyContinue
+          if ((@($winDirRes | Where-Object { -not $_.Succeeded })).Count -ne 2 -or $winDirErrs.Count -ne 2) { throw "Expected 2 failed files & 2 ErrorRecords from piped DirectoryInfo in PS 5.1 (got $($winDirErrs.Count) errs)." }
+          Remove-Item $recDir -Recurse -Force
+
           # 4. Also verify direct .psm1 import exports Connect-DroverFromAzContext
           Remove-Module Drover -Force
           Import-Module (Join-Path $dest 'Drover.psm1') -Force

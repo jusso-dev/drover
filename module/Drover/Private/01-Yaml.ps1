@@ -1,27 +1,36 @@
 # Pure PowerShell YAML 1.2 subset parser and serializer (zero external dependencies)
 
-function ConvertFrom-DroverYaml {
-    [CmdletBinding()]
+function Set-DroverYamlStateError {
+    param([PSCustomObject]$State, [string]$Message)
+    if ($null -eq $State.Error) { $State.Error = $Message }
+}
+
+function Parse-DroverYamlSingle {
     param(
-        [Parameter(Mandatory, ValueFromPipeline)]
         [AllowEmptyString()]
-        [string]$Yaml
+        [string]$Yaml,
+        [switch]$CaptureError
     )
 
     if ([string]::IsNullOrWhiteSpace($Yaml)) {
+        if ($CaptureError) { return @{ Succeeded = $true; Value = [ordered]@{}; ErrorMessage = $null } }
         return [ordered]@{}
     }
 
-    $normalized = $Yaml -replace "`r`n", "`n" -replace "`r", "`n"
+    $cleanYaml = $Yaml.TrimStart([char]0xFEFF)
+    $normalized = $cleanYaml -replace "`r`n", "`n" -replace "`r", "`n"
     $rawLines = $normalized.Split("`n")
     $lines = [System.Collections.Generic.List[object]]::new()
     for ($idx = 0; $idx -lt $rawLines.Length; $idx++) {
         $line = $rawLines[$idx]
         $trimmed = $line.TrimStart(' ')
-        if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#') -or $trimmed -eq '---' -or $trimmed -eq '...') {
+        if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) {
             continue
         }
         $indent = $line.Length - $trimmed.Length
+        if ($indent -eq 0 -and ($trimmed -match '^---(\s*#.*)?$' -or $trimmed -match '^\.\.\.(\s*#.*)?$')) {
+            continue
+        }
         $lines.Add([PSCustomObject]@{
             Index  = $idx
             Indent = $indent
@@ -31,11 +40,153 @@ function ConvertFrom-DroverYaml {
     }
 
     if ($lines.Count -eq 0) {
+        if ($CaptureError) { return @{ Succeeded = $true; Value = [ordered]@{}; ErrorMessage = $null } }
         return [ordered]@{}
     }
 
-    $state = [PSCustomObject]@{ Pos = 0; Lines = $lines; RawLines = $rawLines }
-    return (Read-DroverYamlNode -State $state -MinIndent 0)
+    $state = [PSCustomObject]@{ Pos = 0; Lines = $lines; RawLines = $rawLines; Error = $null }
+    $result = Read-DroverYamlNode -State $state -MinIndent 0
+
+    if ($null -eq $state.Error -and $state.Pos -lt $state.Lines.Count) {
+        $bad = $state.Lines[$state.Pos]
+        $lineNo = $bad.Index + 1
+        $snippet = $bad.Text
+        if ($snippet.Length -gt 80) { $snippet = $snippet.Substring(0, 77) + '...' }
+        if ($bad.Text.StartsWith("`t")) {
+            Set-DroverYamlStateError $state "YAML syntax error at line ${lineNo}: tab characters cannot be used for YAML indentation (replace leading tabs with spaces). Line: '$snippet'"
+        }
+        elseif ($bad.Indent -gt 0) {
+            Set-DroverYamlStateError $state "YAML syntax error at line ${lineNo}: unexpected indentation ($($bad.Indent) space(s)) at '$snippet'. Check alignment with the parent key or block scalar indicator ('|' or '>')."
+        }
+        else {
+            $sepCheck = Find-DroverYamlKeySeparator $bad.Text
+            if ($sepCheck -eq 0) {
+                Set-DroverYamlStateError $state "YAML syntax error at line ${lineNo}: missing mapping key before ':' at '$snippet'."
+            }
+            elseif ($sepCheck -lt 0) {
+                Set-DroverYamlStateError $state "YAML syntax error at line ${lineNo}: expected a 'key: value' mapping entry, found '$snippet'."
+            }
+            else {
+                Set-DroverYamlStateError $state "YAML syntax error at line ${lineNo}: unexpected token '$snippet' after top-level YAML node completed."
+            }
+        }
+    }
+
+    if ($null -ne $state.Error) {
+        if ($CaptureError) { return @{ Succeeded = $false; Value = $null; ErrorMessage = $state.Error } }
+        throw [System.FormatException]::new($state.Error)
+    }
+
+    if ($CaptureError) { return @{ Succeeded = $true; Value = $result; ErrorMessage = $null } }
+    return $result
+}
+
+function ConvertFrom-DroverYaml {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, ValueFromPipeline)]
+        [AllowEmptyString()]
+        [string]$Yaml
+    )
+    return (Parse-DroverYamlSingle -Yaml $Yaml)
+}
+
+function ConvertFrom-DroverYamlDocuments {
+    param(
+        [AllowEmptyString()]
+        [string]$Yaml,
+        [switch]$CaptureError
+    )
+
+    $docs = [System.Collections.Generic.List[object]]::new()
+    if ([string]::IsNullOrWhiteSpace($Yaml)) {
+        if ($CaptureError) { return @{ Succeeded = $true; Documents = $docs.ToArray(); ErrorMessage = $null } }
+        return ,$docs.ToArray()
+    }
+
+    $cleanYaml = $Yaml.TrimStart([char]0xFEFF)
+    $normalized = $cleanYaml -replace "`r`n", "`n" -replace "`r", "`n"
+    $rawLines = $normalized.Split("`n")
+
+    # Split multi-document streams on column-0 '---' markers that are NOT inside indented block scalars.
+    $chunks = [System.Collections.Generic.List[object]]::new()
+    $curLines = [System.Collections.Generic.List[string]]::new()
+    $chunkStartLine = 1
+    $inBlock = $false
+    $blockParentIndent = -1
+
+    for ($i = 0; $i -lt $rawLines.Length; $i++) {
+        $rl = $rawLines[$i]
+        $trimmed = $rl.TrimStart(' ')
+        $indent = $rl.Length - $trimmed.Length
+
+        if ($inBlock) {
+            if ($trimmed.Length -gt 0 -and $indent -le $blockParentIndent) {
+                $inBlock = $false
+            }
+        }
+
+        if (-not $inBlock -and $indent -eq 0 -and $trimmed -match '^---(\s*#.*)?$') {
+            if ($curLines.Count -gt 0 -and (($curLines -join "`n").Trim().Length -gt 0)) {
+                $chunks.Add([PSCustomObject]@{ Text = ($curLines -join "`n"); StartLine = $chunkStartLine })
+                $curLines = [System.Collections.Generic.List[string]]::new()
+            }
+            $chunkStartLine = $i + 2
+            continue
+        }
+
+        if (-not $inBlock -and $trimmed.Length -gt 0 -and -not $trimmed.StartsWith('#')) {
+            $sep = Find-DroverYamlKeySeparator $trimmed
+            if ($sep -gt 0) {
+                $vp = $trimmed.Substring($sep + 1).Trim()
+                if ($vp -match '^([|>])(?:([1-9])([+-])?|([+-])([1-9])?)?\s*(#.*)?$') {
+                    $inBlock = $true
+                    $blockParentIndent = $indent
+                }
+            }
+        }
+
+        $curLines.Add($rl)
+    }
+
+    if ($curLines.Count -gt 0 -and (($curLines -join "`n").Trim().Length -gt 0)) {
+        $chunks.Add([PSCustomObject]@{ Text = ($curLines -join "`n"); StartLine = $chunkStartLine })
+    }
+
+    if ($chunks.Count -le 1) {
+        $res = Parse-DroverYamlSingle -Yaml $cleanYaml -CaptureError
+        if (-not $res.Succeeded) {
+            if ($CaptureError) { return @{ Succeeded = $false; Documents = @(); ErrorMessage = $res.ErrorMessage } }
+            throw [System.FormatException]::new($res.ErrorMessage)
+        }
+        $single = $res.Value
+        if ($null -ne $single -and (-not ($single -is [System.Collections.IDictionary]) -or $single.Count -gt 0)) {
+            $docs.Add($single)
+        }
+        if ($CaptureError) { return @{ Succeeded = $true; Documents = $docs.ToArray(); ErrorMessage = $null } }
+        return ,$docs.ToArray()
+    }
+
+    foreach ($chunk in $chunks) {
+        $res = Parse-DroverYamlSingle -Yaml $chunk.Text -CaptureError
+        if (-not $res.Succeeded) {
+            $msg = $res.ErrorMessage
+            if ($chunk.StartLine -gt 1 -and $msg -match 'at line (\d+):') {
+                $relLine = [int]$Matches[1]
+                $absLine = $relLine + $chunk.StartLine - 1
+                $msg = [Regex]::Replace($msg, 'at line \d+:', "at line ${absLine}:", 1)
+            }
+            if ($CaptureError) { return @{ Succeeded = $false; Documents = @(); ErrorMessage = $msg } }
+            throw [System.FormatException]::new($msg)
+        }
+        $parsed = $res.Value
+        if ($null -ne $parsed -and (-not ($parsed -is [System.Collections.IDictionary]) -or $parsed.Count -gt 0)) {
+            $docs.Add($parsed)
+        }
+    }
+
+    if ($CaptureError) { return @{ Succeeded = $true; Documents = $docs.ToArray(); ErrorMessage = $null } }
+    return ,$docs.ToArray()
 }
 
 function Strip-DroverYamlComment {
@@ -236,9 +387,11 @@ function Read-DroverYamlBlockScalar {
 
     $folded = $Indicator.StartsWith('>')
     $chomp = if ($Indicator.Contains('-')) { 'strip' } elseif ($Indicator.Contains('+')) { 'keep' } else { 'clip' }
+    $explicitIndent = 0
+    if ($Indicator -match '([1-9])') { $explicitIndent = [int]$Matches[1] }
 
     $rawLines = $State.RawLines
-    $blockIndent = -1
+    $blockIndent = if ($explicitIndent -gt 0) { $ParentIndent + $explicitIndent } else { -1 }
     $collected = [System.Collections.Generic.List[string]]::new()
     $rawIdx = $HeaderRawIndex + 1
 
@@ -252,7 +405,13 @@ function Read-DroverYamlBlockScalar {
         $leading = $rl.Length - $rl.TrimStart(' ').Length
         if ($leading -le $ParentIndent) { break }
         if ($blockIndent -lt 0) { $blockIndent = $leading }
-        if ($leading -lt $blockIndent) { break }
+        if ($leading -lt $blockIndent) {
+            if ($explicitIndent -gt 0) {
+                Set-DroverYamlStateError $State "YAML syntax error at line $($rawIdx + 1): block scalar line indentation ($leading space(s)) is less than explicit block indentation ($blockIndent space(s))."
+                return $null
+            }
+            break
+        }
         $collected.Add($rl.Substring($blockIndent))
         $rawIdx++
     }
@@ -288,14 +447,189 @@ function Read-DroverYamlBlockScalar {
     return $result
 }
 
+function Find-DroverYamlClosingQuote {
+    param([string]$Text, [char]$QuoteChar)
+    if ($QuoteChar -eq "'") {
+        for ($i = 1; $i -lt $Text.Length; $i++) {
+            if ($Text[$i] -eq "'") {
+                if ($i + 1 -lt $Text.Length -and $Text[$i + 1] -eq "'") { $i++; continue }
+                return $i
+            }
+        }
+        return -1
+    }
+    $escaped = $false
+    for ($i = 1; $i -lt $Text.Length; $i++) {
+        $ch = $Text[$i]
+        if ($escaped) { $escaped = $false; continue }
+        if ($ch -eq '\') { $escaped = $true; continue }
+        if ($ch -eq '"') { return $i }
+    }
+    return -1
+}
+
+function Read-DroverYamlInlineValue {
+    param(
+        [PSCustomObject]$State,
+        [string]$ValPart,
+        [int]$BaseIndent,
+        [int]$HeaderRawIndex,
+        [string]$KeyName = ''
+    )
+
+    $keyHint = if (-not [string]::IsNullOrWhiteSpace($KeyName)) { " for key '$KeyName'" } else { '' }
+    $startLine = $HeaderRawIndex + 1
+
+    # 1. Single- or double-quoted scalar (single-line or multi-line)
+    if ($ValPart.Length -gt 0 -and ($ValPart[0] -eq "'" -or $ValPart[0] -eq '"')) {
+        $qChar = $ValPart[0]
+        $qLabel = if ($qChar -eq "'") { 'single' } else { 'double' }
+        $combined = $ValPart
+        $closeIdx = Find-DroverYamlClosingQuote -Text $combined -QuoteChar $qChar
+
+        if ($closeIdx -lt 0) {
+            $sb = [System.Text.StringBuilder]::new($ValPart)
+            $rawIdx = $HeaderRawIndex + 1
+            $blankRun = 0
+            $found = $false
+            while ($rawIdx -lt $State.RawLines.Length) {
+                $rl = $State.RawLines[$rawIdx]
+                $trimmed = $rl.Trim()
+                if ($trimmed.Length -eq 0) {
+                    $blankRun++
+                    $rawIdx++
+                    continue
+                }
+                if ($blankRun -gt 0) {
+                    for ($b = 0; $b -lt $blankRun; $b++) { [void]$sb.Append("`n") }
+                    $blankRun = 0
+                }
+                else {
+                    [void]$sb.Append(' ')
+                }
+                [void]$sb.Append($trimmed)
+                $combined = $sb.ToString()
+                $closeIdx = Find-DroverYamlClosingQuote -Text $combined -QuoteChar $qChar
+                $rawIdx++
+                if ($closeIdx -ge 0) { $found = $true; break }
+            }
+            while ($State.Pos -lt $State.Lines.Count -and $State.Lines[$State.Pos].Index -lt $rawIdx) {
+                $State.Pos++
+            }
+            if (-not $found) {
+                Set-DroverYamlStateError $State "YAML syntax error at line ${startLine}: unterminated ${qLabel}-quoted string${keyHint}."
+                return $null
+            }
+        }
+
+        $trailing = if ($closeIdx + 1 -lt $combined.Length) { $combined.Substring($closeIdx + 1).Trim() } else { '' }
+        if ($trailing.Length -gt 0 -and -not $trailing.StartsWith('#')) {
+            Set-DroverYamlStateError $State "YAML syntax error at line ${startLine}: unexpected trailing content '$trailing' after closing quote${keyHint}."
+            return $null
+        }
+        $quotedPart = $combined.Substring(0, $closeIdx + 1)
+        return (Parse-DroverYamlScalar $quotedPart)
+    }
+
+    # 2. Flow sequence [...] or flow mapping {...} (single-line or multi-line)
+    if ($ValPart.Length -gt 0 -and ($ValPart[0] -eq '[' -or $ValPart[0] -eq '{')) {
+        $openChar = $ValPart[0]
+        $sb = [System.Text.StringBuilder]::new()
+        $stack = [System.Collections.Generic.Stack[char]]::new()
+        $inS = $false; $inD = $false; $esc = $false
+        $curText = $ValPart
+        $curLineNo = $startLine
+
+        while ($true) {
+            for ($i = 0; $i -lt $curText.Length; $i++) {
+                $ch = $curText[$i]
+                if ($esc) { [void]$sb.Append($ch); $esc = $false; continue }
+                if ($inD) {
+                    if ($ch -eq '\') { $esc = $true }
+                    elseif ($ch -eq '"') { $inD = $false }
+                    [void]$sb.Append($ch); continue
+                }
+                if ($inS) {
+                    if ($ch -eq "'") {
+                        if ($i + 1 -lt $curText.Length -and $curText[$i + 1] -eq "'") { [void]$sb.Append("''"); $i++; continue }
+                        $inS = $false
+                    }
+                    [void]$sb.Append($ch); continue
+                }
+                if ($ch -eq '#' -and ($i -eq 0 -or $curText[$i - 1] -match '\s')) { break }
+                if ($ch -eq '"') { $inD = $true; [void]$sb.Append($ch); continue }
+                if ($ch -eq "'") { $inS = $true; [void]$sb.Append($ch); continue }
+                if ($ch -eq '[' -or $ch -eq '{') { $stack.Push($ch); [void]$sb.Append($ch); continue }
+                if ($ch -eq ']' -or $ch -eq '}') {
+                    if ($stack.Count -eq 0) {
+                        Set-DroverYamlStateError $State "YAML syntax error at line ${curLineNo}: unexpected closing '$ch'${keyHint}."
+                        return $null
+                    }
+                    $top = $stack.Pop()
+                    $expected = if ($top -eq '[') { ']' } else { '}' }
+                    if ($ch -ne $expected) {
+                        Set-DroverYamlStateError $State "YAML syntax error at line ${curLineNo}: mismatched closing delimiter '$ch' (expected '$expected')${keyHint}."
+                        return $null
+                    }
+                    [void]$sb.Append($ch); continue
+                }
+                [void]$sb.Append($ch)
+            }
+
+            if ($stack.Count -eq 0 -and -not $inS -and -not $inD) { break }
+            if ($State.Pos -ge $State.Lines.Count) {
+                Set-DroverYamlStateError $State "YAML syntax error at line ${startLine}: unterminated flow collection ('$openChar')${keyHint}."
+                return $null
+            }
+            $nextLine = $State.Lines[$State.Pos]
+            $State.Pos++
+            $curText = $nextLine.Text
+            $curLineNo = $nextLine.Index + 1
+            [void]$sb.Append(' ')
+        }
+
+        return (Parse-DroverYamlScalar $sb.ToString().Trim())
+    }
+
+    # 3. Plain scalar (possibly continuing onto more-indented lines without key separator)
+    $firstPlain = (Strip-DroverYamlComment $ValPart).Trim()
+    $contParts = [System.Collections.Generic.List[string]]::new()
+    $prevRawIdx = $HeaderRawIndex
+    while ($State.Pos -lt $State.Lines.Count) {
+        $next = $State.Lines[$State.Pos]
+        if ($next.Indent -le $BaseIndent) { break }
+        if ($next.Text.StartsWith("`t")) { break }
+        if ($next.Text -eq '-' -or $next.Text.StartsWith('- ')) { break }
+        if ((Find-DroverYamlKeySeparator $next.Text) -ge 0) { break }
+        $seg = (Strip-DroverYamlComment $next.Text).Trim()
+        $blankBetween = ($next.Index - $prevRawIdx - 1)
+        if ($blankBetween -gt 0) {
+            $contParts.Add(("`n" * $blankBetween) + $seg)
+        }
+        else {
+            $contParts.Add(' ' + $seg)
+        }
+        $prevRawIdx = $next.Index
+        $State.Pos++
+    }
+    if ($contParts.Count -gt 0) {
+        return ($firstPlain + ($contParts -join ''))
+    }
+    return (Parse-DroverYamlScalar $ValPart)
+}
+
 function Read-DroverYamlNode {
     param(
         [PSCustomObject]$State,
         [int]$MinIndent
     )
 
-    if ($State.Pos -ge $State.Lines.Count) { return $null }
+    if ($null -ne $State.Error -or $State.Pos -ge $State.Lines.Count) { return $null }
     $cur = $State.Lines[$State.Pos]
+    if ($cur.Text.StartsWith("`t")) {
+        Set-DroverYamlStateError $State "YAML syntax error at line $($cur.Index + 1): tab characters cannot be used for YAML indentation (replace leading tabs with spaces)."
+        return $null
+    }
     if ($cur.Indent -lt $MinIndent) { return $null }
 
     if ($cur.Text -eq '-' -or $cur.Text.StartsWith('- ')) {
@@ -303,12 +637,16 @@ function Read-DroverYamlNode {
     }
 
     $sep = Find-DroverYamlKeySeparator $cur.Text
-    if ($sep -ge 0) {
+    if ($sep -eq 0) {
+        Set-DroverYamlStateError $State "YAML syntax error at line $($cur.Index + 1): missing mapping key before ':' at '$($cur.Text)'."
+        return $null
+    }
+    if ($sep -gt 0) {
         return (Read-DroverYamlMapping -State $State -BaseIndent $cur.Indent)
     }
 
     $State.Pos++
-    return (Parse-DroverYamlScalar $cur.Text)
+    return (Read-DroverYamlInlineValue -State $State -ValPart $cur.Text -BaseIndent $cur.Indent -HeaderRawIndex $cur.Index)
 }
 
 function Read-DroverYamlSequence {
@@ -318,8 +656,12 @@ function Read-DroverYamlSequence {
     )
 
     $list = [System.Collections.Generic.List[object]]::new()
-    while ($State.Pos -lt $State.Lines.Count) {
+    while ($null -eq $State.Error -and $State.Pos -lt $State.Lines.Count) {
         $cur = $State.Lines[$State.Pos]
+        if ($cur.Text.StartsWith("`t")) {
+            Set-DroverYamlStateError $State "YAML syntax error at line $($cur.Index + 1): tab characters cannot be used for YAML indentation (replace leading tabs with spaces)."
+            return ,$list.ToArray()
+        }
         if ($cur.Indent -lt $BaseIndent) { break }
         if ($cur.Indent -gt $BaseIndent) { break }
         if (-not ($cur.Text -eq '-' -or $cur.Text.StartsWith('- '))) { break }
@@ -338,22 +680,22 @@ function Read-DroverYamlSequence {
             continue
         }
 
-        if ($afterDash -match '^([|>][+-]?)\s*(#.*)?$') {
+        if ($afterDash -match '^([|>](?:[1-9][+-]?|[+-][1-9]?|[+-])?)\s*(#.*)?$') {
             $list.Add((Read-DroverYamlBlockScalar -State $State -ParentIndent $BaseIndent -HeaderRawIndex $itemRawIdx -Indicator $Matches[1]))
             continue
         }
 
         $sep = Find-DroverYamlKeySeparator $afterDash
-        if ($sep -ge 0) {
+        if ($sep -gt 0) {
             # Inline mapping starting on the "- key: val" line
             $mapIndent = $BaseIndent + 2
             $map = [ordered]@{}
             $k = Unquote-DroverYamlKey ($afterDash.Substring(0, $sep))
             $valPart = $afterDash.Substring($sep + 1).Trim()
-            if ($valPart -match '^([|>][+-]?)\s*(#.*)?$') {
+            if ($valPart -match '^([|>](?:[1-9][+-]?|[+-][1-9]?|[+-])?)\s*(#.*)?$') {
                 $map[$k] = Read-DroverYamlBlockScalar -State $State -ParentIndent $BaseIndent -HeaderRawIndex $itemRawIdx -Indicator $Matches[1]
             }
-            elseif ($valPart.Length -eq 0) {
+            elseif ($valPart.Length -eq 0 -or $valPart.StartsWith('#')) {
                 if ($State.Pos -lt $State.Lines.Count -and $State.Lines[$State.Pos].Indent -ge $mapIndent) {
                     $nextLine = $State.Lines[$State.Pos]
                     if ($nextLine.Indent -eq $mapIndent -and -not ($nextLine.Text -eq '-' -or $nextLine.Text.StartsWith('- '))) {
@@ -366,7 +708,7 @@ function Read-DroverYamlSequence {
                 else { $map[$k] = $null }
             }
             else {
-                $map[$k] = Parse-DroverYamlScalar $valPart
+                $map[$k] = Read-DroverYamlInlineValue -State $State -ValPart $valPart -BaseIndent $mapIndent -HeaderRawIndex $itemRawIdx -KeyName $k
             }
 
             if ($State.Pos -lt $State.Lines.Count -and $State.Lines[$State.Pos].Indent -gt $BaseIndent) {
@@ -379,7 +721,7 @@ function Read-DroverYamlSequence {
             $list.Add($map)
         }
         else {
-            $list.Add((Parse-DroverYamlScalar $afterDash))
+            $list.Add((Read-DroverYamlInlineValue -State $State -ValPart $afterDash -BaseIndent ($BaseIndent + 2) -HeaderRawIndex $itemRawIdx))
         }
     }
     return ,$list.ToArray()
@@ -392,13 +734,21 @@ function Read-DroverYamlMapping {
     )
 
     $map = [ordered]@{}
-    while ($State.Pos -lt $State.Lines.Count) {
+    while ($null -eq $State.Error -and $State.Pos -lt $State.Lines.Count) {
         $cur = $State.Lines[$State.Pos]
+        if ($cur.Text.StartsWith("`t")) {
+            Set-DroverYamlStateError $State "YAML syntax error at line $($cur.Index + 1): tab characters cannot be used for YAML indentation (replace leading tabs with spaces)."
+            return $map
+        }
         if ($cur.Indent -lt $BaseIndent) { break }
         if ($cur.Indent -gt $BaseIndent) { break }
         if ($cur.Text -eq '-' -or $cur.Text.StartsWith('- ')) { break }
 
         $sep = Find-DroverYamlKeySeparator $cur.Text
+        if ($sep -eq 0) {
+            Set-DroverYamlStateError $State "YAML syntax error at line $($cur.Index + 1): missing mapping key before ':' at '$($cur.Text)'."
+            return $map
+        }
         if ($sep -lt 0) { break }
 
         $key = Unquote-DroverYamlKey ($cur.Text.Substring(0, $sep))
@@ -406,7 +756,7 @@ function Read-DroverYamlMapping {
         $headerRawIdx = $cur.Index
         $State.Pos++
 
-        if ($valPart -match '^([|>][+-]?)\s*(#.*)?$') {
+        if ($valPart -match '^([|>](?:[1-9][+-]?|[+-][1-9]?|[+-])?)\s*(#.*)?$') {
             $map[$key] = Read-DroverYamlBlockScalar -State $State -ParentIndent $BaseIndent -HeaderRawIndex $headerRawIdx -Indicator $Matches[1]
             continue
         }
@@ -414,6 +764,10 @@ function Read-DroverYamlMapping {
         if ($valPart.Length -eq 0 -or $valPart.StartsWith('#')) {
             if ($State.Pos -lt $State.Lines.Count) {
                 $next = $State.Lines[$State.Pos]
+                if ($next.Text.StartsWith("`t")) {
+                    Set-DroverYamlStateError $State "YAML syntax error at line $($next.Index + 1): tab characters cannot be used for YAML indentation (replace leading tabs with spaces)."
+                    return $map
+                }
                 if ($next.Indent -gt $BaseIndent) {
                     $map[$key] = Read-DroverYamlNode -State $State -MinIndent ($BaseIndent + 1)
                 }
@@ -430,7 +784,7 @@ function Read-DroverYamlMapping {
             continue
         }
 
-        $map[$key] = Parse-DroverYamlScalar $valPart
+        $map[$key] = Read-DroverYamlInlineValue -State $State -ValPart $valPart -BaseIndent $BaseIndent -HeaderRawIndex $headerRawIdx -KeyName $key
     }
     return $map
 }
