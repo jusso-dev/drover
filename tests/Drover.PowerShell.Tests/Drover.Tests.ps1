@@ -2,6 +2,9 @@ BeforeAll {
     $script:RepoRoot = Resolve-Path (Join-Path $PSScriptRoot '../..')
     $script:ModuleManifest = Join-Path $script:RepoRoot 'module/Drover/Drover.psd1'
     $script:ExamplesDir = Join-Path $script:RepoRoot 'examples'
+    # Unload any other Drover copy (e.g. an installed module imported earlier in the session) so
+    # only the repo module is loaded; InModuleScope fails when multiple 'Drover' modules exist.
+    Get-Module Drover | Remove-Module -Force
     Import-Module $script:ModuleManifest -Force
 }
 
