@@ -96,7 +96,7 @@ function Get-DroverDictValue {
         foreach ($want in $Keys) {
             foreach ($k in $Dict.Keys) {
                 if ([string]::Equals([string]$k, $want, [StringComparison]::OrdinalIgnoreCase)) {
-                    return $Dict[$k]
+                    return ,$Dict[$k]
                 }
             }
         }
@@ -104,7 +104,7 @@ function Get-DroverDictValue {
     }
     foreach ($want in $Keys) {
         $prop = $Dict.PSObject.Properties[$want]
-        if ($null -ne $prop) { return $prop.Value }
+        if ($null -ne $prop) { return ,$prop.Value }
     }
     return $Default
 }
