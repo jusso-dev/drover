@@ -293,7 +293,21 @@ function Invoke-DroverValidateAnalyticRule {
         if ([string]::IsNullOrWhiteSpace($et)) {
             Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx] is missing required 'entityType'." $p
         }
-        $fms = @(Get-DroverDictValue $em @('fieldMappings') @() | Where-Object { $null -ne $_ })
+        $fmRaw = Get-DroverDictValue $em @('fieldMappings') @()
+        $fms = @(
+            foreach ($item in $fmRaw) {
+                if ($null -ne $item) {
+                    $item
+                }
+            }
+        )
+        Write-Verbose "Entity mapping type: $($em.GetType().FullName)"
+        Write-Verbose "Field mappings count: $($fms.Count)"
+
+        foreach ($fm in $fms) {
+            Write-Verbose "Field mapping type: $($fm.GetType().FullName)"
+            Write-Verbose "Field mapping contents: $($fm | ConvertTo-Json -Depth 5 -Compress)"
+        }
         if ($fms.Count -eq 0) {
             Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx] ('$et') must define at least one fieldMappings entry." $p
         }
