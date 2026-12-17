@@ -33,7 +33,7 @@ function Build-DroverOverlaySuffix {
     $parts = [System.Collections.Generic.List[string]]::new()
     $problems = [System.Collections.Generic.List[string]]::new()
 
-    foreach ($w in @(Get-DroverDictValue $Overlay @('excludeWatchlists') @())) {
+    foreach ($w in (Get-DroverDictList $Overlay @('excludeWatchlists'))) {
         $alias = [string](Get-DroverDictValue $w @('alias') '')
         $col   = [string](Get-DroverDictValue $w @('column') '')
         if (-not ($alias -cmatch '^[A-Za-z][A-Za-z0-9_]{0,63}\z')) {
@@ -147,7 +147,7 @@ function Invoke-DroverApplyOverlays {
         $tt = Get-DroverDictValue $o @('triggerThreshold')
         if ($null -ne $tt) { $r.TriggerThreshold = [int]$tt; $changes.Add("triggerThreshold=$($r.TriggerThreshold)") }
 
-        $hasQChange = (Get-DroverDictValue $o @('queryAppend')) -or (Get-DroverDictValue $o @('replaceQuery')) -or (@(Get-DroverDictValue $o @('excludeWatchlists') @()).Count -gt 0)
+        $hasQChange = (Get-DroverDictValue $o @('queryAppend')) -or (Get-DroverDictValue $o @('replaceQuery')) -or ((Get-DroverDictList $o @('excludeWatchlists')).Count -gt 0)
         if ($hasQChange -and -not [string]::IsNullOrWhiteSpace($r.Query)) {
             $m = Merge-DroverOverlayQuery -VendorQuery $r.Query -Overlay $o
             $problem = $m.Problem
@@ -163,19 +163,21 @@ function Load-DroverFpCatalog {
     $catPath = Join-Path $script:DroverModuleRoot 'Catalogs/fp-catalog.yaml'
     if (-not (Test-Path -LiteralPath $catPath)) { return ,@() }
     $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($catPath))
-    return ,(@(Get-DroverDictValue $doc @('entries') @() | ForEach-Object {
-        [PSCustomObject]@{
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in (Get-DroverDictList $doc @('entries'))) {
+        $entries.Add([PSCustomObject]@{
             PSTypeName     = 'Drover.FpCatalogEntry'
-            Id             = [string](Get-DroverDictValue $_ @('id') '')
-            Rule           = [string](Get-DroverDictValue $_ @('rule') '')
-            TemplateId     = [string](Get-DroverDictValue $_ @('templateId') '')
-            CheckedVersion = [string](Get-DroverDictValue $_ @('checkedVersion') '')
-            Source         = [string](Get-DroverDictValue $_ @('source') '')
-            Summary        = [string](Get-DroverDictValue $_ @('summary') '')
-            Caution        = [string](Get-DroverDictValue $_ @('caution') '')
-            Overlay        = Get-DroverDictValue $_ @('overlay') @{}
-        }
-    }))
+            Id             = [string](Get-DroverDictValue $entry @('id') '')
+            Rule           = [string](Get-DroverDictValue $entry @('rule') '')
+            TemplateId     = [string](Get-DroverDictValue $entry @('templateId') '')
+            CheckedVersion = [string](Get-DroverDictValue $entry @('checkedVersion') '')
+            Source         = [string](Get-DroverDictValue $entry @('source') '')
+            Summary        = [string](Get-DroverDictValue $entry @('summary') '')
+            Caution        = [string](Get-DroverDictValue $entry @('caution') '')
+            Overlay        = Get-DroverDictValue $entry @('overlay') @{}
+        })
+    }
+    return ,$entries.ToArray()
 }
 
 function Compare-DroverAnalyticRule {
@@ -285,7 +287,7 @@ function Load-DroverBundle {
     $parsers  = [System.Collections.Generic.List[object]]::new()
     $hubSols  = [System.Collections.Generic.List[object]]::new()
 
-    foreach ($ch in @(Get-DroverDictValue $Manifest @('contentHub') @())) {
+    foreach ($ch in (Get-DroverDictList $Manifest @('contentHub'))) {
         if ($ch -is [System.Collections.IDictionary]) {
             $hubSols.Add([PSCustomObject]@{
                 ContentId                   = [string](Get-DroverDictValue $ch @('contentId') '')
@@ -308,7 +310,7 @@ function Load-DroverBundle {
         }
     }
 
-    foreach ($src in @(Get-DroverDictValue $Manifest @('sigma') @())) {
+    foreach ($src in (Get-DroverDictList $Manifest @('sigma'))) {
         if (-not ($src -is [System.Collections.IDictionary])) { continue }
         $sp = [string](Get-DroverDictValue $src @('path') '')
         $prof = [string](Get-DroverDictValue $src @('profile') $defSigmaProf)
@@ -326,7 +328,7 @@ function Load-DroverBundle {
         }
     }
 
-    foreach ($src in @(Get-DroverDictValue $Manifest @('yara') @())) {
+    foreach ($src in (Get-DroverDictList $Manifest @('yara'))) {
         if (-not ($src -is [System.Collections.IDictionary])) { continue }
         $yp = [string](Get-DroverDictValue $src @('path') '')
         $tm = [string](Get-DroverDictValue $src @('targetMode') $defYaraMode)
@@ -351,7 +353,7 @@ function Load-DroverBundle {
         }
     }
 
-    foreach ($src in @(Get-DroverDictValue $Manifest @('threatIntel') @())) {
+    foreach ($src in (Get-DroverDictList $Manifest @('threatIntel'))) {
         if (-not ($src -is [System.Collections.IDictionary])) { continue }
         $tp = [string](Get-DroverDictValue $src @('path') '')
         $fmt = [string](Get-DroverDictValue $src @('format') 'Auto')
@@ -367,7 +369,7 @@ function Load-DroverBundle {
         }
     }
 
-    foreach ($wl in @(Get-DroverDictValue $Manifest @('watchlists') @())) {
+    foreach ($wl in (Get-DroverDictList $Manifest @('watchlists'))) {
         if (-not ($wl -is [System.Collections.IDictionary])) { continue }
         $wp = Resolve-DroverPath ([string](Get-DroverDictValue $wl @('path') '')) $BaseDir
         if (-not (Test-Path -LiteralPath $wp)) { $warnings.Add("Watchlist file not found: $wp"); continue }

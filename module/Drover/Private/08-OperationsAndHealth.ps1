@@ -396,7 +396,7 @@ function Invoke-DroverTableMigrationScan {
     foreach ($p in (@($catPath) + $ExtraCatalogPaths)) {
         if (-not (Test-Path -LiteralPath $p)) { continue }
         $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p))
-        foreach ($m in @(Get-DroverDictValue $doc @('migrations') @())) {
+        foreach ($m in (Get-DroverDictList $doc @('migrations'))) {
             $from = [string](Get-DroverDictValue $m @('from') '')
             if ($from) { $migs[$from.ToLowerInvariant()] = $m }
         }

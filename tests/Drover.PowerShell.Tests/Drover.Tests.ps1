@@ -611,4 +611,99 @@ entityMappings:
             $default | Should -Not -Match '\[\['
         }
     }
+
+    It 'Preserves single-item entityMappings/fieldMappings, flat automation arrays, and FP catalog entries' {
+        $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-dictlist-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+        $yamlRulePath = Join-Path $tempDir 'single-entity.yaml'
+        [System.IO.File]::WriteAllText($yamlRulePath, @"
+id: 30000000-0000-0000-0000-000000000001
+name: Single Entity Mapping Rule
+kind: Scheduled
+severity: High
+queryFrequency: PT1H
+queryPeriod: PT1H
+triggerOperator: GreaterThan
+triggerThreshold: 0
+query: |
+  SigninLogs | project UserPrincipalName
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+"@, $utf8NoBom)
+
+        $armRulePath = Join-Path $tempDir 'arm-single-entity.json'
+        [System.IO.File]::WriteAllText($armRulePath, @'
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "30000000-0000-0000-0000-000000000002",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "ARM Single Entity Rule",
+        "severity": "Medium",
+        "enabled": true,
+        "query": "SigninLogs | project UserPrincipalName",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "PT1H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              { "identifier": "FullName", "columnName": "UserPrincipalName" }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
+'@, $utf8NoBom)
+
+        try {
+            $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
+            Set-DroverTestClient -Client $fake
+
+            $res = Import-DroverAnalyticRule -Path $tempDir
+            $res.Count | Should -Be 2
+            (@($res | Where-Object Succeeded)).Count | Should -Be 2
+            $fake.AnalyticRules.Count | Should -Be 2
+
+            foreach ($r in $fake.AnalyticRules) {
+                $r.EntityMappings.Count | Should -Be 1
+                $r.EntityMappings[0]['entityType'] | Should -Be 'Account'
+                $val = $r | Test-DroverContent
+                $val.IsValid | Should -BeTrue
+                $val.ErrorCount | Should -Be 0
+            }
+
+            InModuleScope Drover -Parameters @{ ExamplesDir = $script:ExamplesDir } {
+                param($ExamplesDir)
+                $autoFile = Get-ChildItem -LiteralPath (Join-Path $ExamplesDir 'automation-rules') -File | Select-Object -First 1
+                $auto = Load-DroverAutomationRuleFromFile -FilePath $autoFile.FullName
+                $auto.Conditions.Count | Should -BeGreaterThan 0
+                ($auto.Conditions[0] -is [System.Collections.IDictionary]) | Should -BeTrue
+                $auto.Actions.Count | Should -BeGreaterThan 0
+                ($auto.Actions[0] -is [System.Collections.IDictionary]) | Should -BeTrue
+
+                $fpEntries = Load-DroverFpCatalog
+                $fpEntries.Count | Should -BeGreaterThan 0
+                $fpEntries[0].Id | Should -Not -BeNullOrEmpty
+                $fpEntries[0].Rule | Should -Not -BeNullOrEmpty
+            }
+        }
+        finally {
+            if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+        }
+    }
 }

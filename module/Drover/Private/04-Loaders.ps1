@@ -125,7 +125,7 @@ function ConvertFrom-DroverArmAnalyticRule {
         -Tactics (ConvertTo-DroverStringList (Get-DroverDictValue $props @('tactics'))) `
         -Techniques (ConvertTo-DroverStringList (Get-DroverDictValue $props @('techniques', 'relevantTechniques'))) `
         -SubTechniques (ConvertTo-DroverStringList (Get-DroverDictValue $props @('subTechniques'))) `
-        -EntityMappings (@(Get-DroverDictValue $props @('entityMappings') @() | Where-Object { $null -ne $_ })) `
+        -EntityMappings (Get-DroverDictList $props @('entityMappings')) `
         -CustomDetails $(if ($props['customDetails'] -is [System.Collections.IDictionary]) { $props['customDetails'] } else { @{} }) `
         -AlertDetailsOverride (Get-DroverDictValue $props @('alertDetailsOverride')) `
         -IncidentConfiguration $incCfg `
@@ -745,8 +745,8 @@ function Load-DroverAutomationRuleFromFile {
         Enabled      = [bool](Get-DroverDictValue $doc @('enabled') $true)
         TriggersOn   = [string](Get-DroverDictValue $doc @('triggersOn') 'Incidents')
         TriggersWhen = [string](Get-DroverDictValue $doc @('triggersWhen') 'Created')
-        Conditions   = @(Get-DroverDictValue $doc @('conditions') @())
-        Actions      = @(Get-DroverDictValue $doc @('actions') @())
+        Conditions   = Get-DroverDictList $doc @('conditions')
+        Actions      = Get-DroverDictList $doc @('actions')
         SourcePath   = $full
     }
 }

@@ -91,7 +91,7 @@ function Get-DroverDictValue {
         [string[]]$Keys,
         [object]$Default = $null
     )
-    if ($null -eq $Dict) { return $Default }
+    if ($null -eq $Dict) { return ,$Default }
     if ($Dict -is [System.Collections.IDictionary]) {
         foreach ($want in $Keys) {
             foreach ($k in $Dict.Keys) {
@@ -100,13 +100,32 @@ function Get-DroverDictValue {
                 }
             }
         }
-        return $Default
+        return ,$Default
     }
     foreach ($want in $Keys) {
         $prop = $Dict.PSObject.Properties[$want]
         if ($null -ne $prop) { return ,$prop.Value }
     }
-    return $Default
+    return ,$Default
+}
+
+function Get-DroverDictList {
+    param(
+        [object]$Dict,
+        [string[]]$Keys
+    )
+    $raw = Get-DroverDictValue $Dict $Keys
+    $out = [System.Collections.Generic.List[object]]::new()
+    if ($null -eq $raw) { return ,$out.ToArray() }
+    if ($raw -is [System.Collections.IEnumerable] -and -not ($raw -is [string]) -and -not ($raw -is [System.Collections.IDictionary])) {
+        foreach ($item in $raw) {
+            if ($null -ne $item) { $out.Add($item) }
+        }
+    }
+    else {
+        $out.Add($raw)
+    }
+    return ,$out.ToArray()
 }
 
 function ConvertTo-DroverStringList {
