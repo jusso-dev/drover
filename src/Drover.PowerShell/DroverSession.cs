@@ -14,6 +14,9 @@ public static class DroverSession
         public SentinelWorkspaceTarget? Target;
         public string AuthMode = "Disconnected";
         public bool OwnsClient = true;
+        public IExchangeOnlineClient? ExchangeClient;
+        public ExchangeTenantTarget? ExchangeTarget;
+        public bool OwnsExchangeClient = true;
     }
 
     private static readonly ConditionalWeakTable<Runspace, SessionSlot> RunspaceSessions = new();
@@ -52,6 +55,28 @@ public static class DroverSession
 
     public static ISentinelClient RequireClient() =>
         Client ?? throw new InvalidOperationException("Not connected to a Microsoft Sentinel workspace. Run Connect-DroverSentinel first.");
+
+    public static IExchangeOnlineClient? ExchangeClient { get { var s = CurrentSlot; lock (s.SyncLock) return s.ExchangeClient; } }
+    public static ExchangeTenantTarget? ExchangeTarget { get { var s = CurrentSlot; lock (s.SyncLock) return s.ExchangeTarget; } }
+
+    public static void SetExchangeConnection(ExchangeTenantTarget target, IExchangeOnlineClient client, bool ownsClient = true)
+    {
+        var s = CurrentSlot;
+        lock (s.SyncLock)
+        {
+            if (s.OwnsExchangeClient && s.ExchangeClient is IDisposable d && !ReferenceEquals(s.ExchangeClient, client)) d.Dispose();
+            s.ExchangeTarget = target; s.ExchangeClient = client; s.OwnsExchangeClient = ownsClient;
+        }
+    }
+
+    public static void SetExchangeTestClient(IExchangeOnlineClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        SetExchangeConnection(client.Target, client, ownsClient: false);
+    }
+
+    public static IExchangeOnlineClient RequireExchangeClient() =>
+        ExchangeClient ?? throw new InvalidOperationException("Not connected to Exchange Online. Run Connect-DroverExchange first.");
 }
 
 public sealed record DroverContextInfo(bool Connected, string AuthMode, string? SubscriptionId, string? ResourceGroupName, string? WorkspaceName, string? Location, string? ManagementEndpoint);

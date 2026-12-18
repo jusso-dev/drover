@@ -1,0 +1,234 @@
+# Job template: validate or bulk-upload Threat Intelligence indicators into Microsoft Sentinel from repo files.
+#
+#   jobs:
+#     - template: templates/drover-threat-intel.yml
+#       parameters:
+#         mode: deploy                                     # validate | deploy
+#         environmentName: sentinel-production
+#         azureServiceConnection: sc-sentinel-deploy
+#         subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+#         resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+#         workspaceName: $(SENTINEL_WORKSPACE_NAME)
+#         threatIntelPath: 'threat-intel/**/*'
+#         source: 'Contoso-DevOps-CTI'
+#
+# Drover signs in through the service connection's Azure CLI login, so no token is fetched or printed.
+
+parameters:
+  - name: mode
+    type: string
+    default: deploy
+    values: [validate, deploy]
+  - name: environmentName
+    displayName: Azure DevOps Environment (deploy mode; add an approval check)
+    type: string
+    default: sentinel-production
+  - name: azureServiceConnection
+    type: string
+    default: ''
+  - name: subscriptionId
+    type: string
+    default: ''
+  - name: resourceGroupName
+    type: string
+    default: ''
+  - name: workspaceName
+    type: string
+    default: ''
+
+  - name: threatIntelPath
+    displayName: Threat intel file(s), folder(s), or globs (comma or newline separated)
+    type: string
+    default: 'threat-intel/**/*'
+  - name: format
+    type: string
+    default: Auto
+    values: [Auto, Stix, Misp, Csv, Txt]
+  - name: source
+    type: string
+    default: Drover-DevOps
+  - name: tlp
+    type: string
+    default: TLP:AMBER
+  - name: confidence
+    type: number
+    default: 80
+  - name: validDays
+    type: number
+    default: 90
+  - name: labels
+    displayName: Comma-separated labels to apply to imported indicators
+    type: string
+    default: ''
+  - name: statePath
+    displayName: Optional state file for resumable uploads and revocation sync
+    type: string
+    default: ''
+  - name: syncRevocations
+    type: boolean
+    default: false
+  - name: checkRbac
+    type: boolean
+    default: true
+  - name: dryRun
+    type: boolean
+    default: false
+  - name: postPrComment
+    type: boolean
+    default: true
+  - name: extraArgs
+    type: string
+    default: ''
+
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+  - name: droverVersion
+    type: string
+    default: main
+  - name: droverSourcePath
+    type: string
+    default: ''
+
+jobs:
+  - ${{ if eq(parameters.mode, 'validate') }}:
+    - job: DroverThreatIntelValidate
+      displayName: Validate Sentinel threat indicators
+      pool:
+        vmImage: ${{ parameters.vmImage }}
+      steps:
+        - checkout: self
+
+        - template: drover-install.yml
+          parameters:
+            droverVersion: ${{ parameters.droverVersion }}
+            droverSourcePath: ${{ parameters.droverSourcePath }}
+
+        - template: drover-script.yml
+          parameters:
+            displayName: Validate threat indicator files
+            env:
+              DROVER_TI_PATH: ${{ parameters.threatIntelPath }}
+              DROVER_TI_FORMAT: ${{ parameters.format }}
+              DROVER_TI_SOURCE: ${{ parameters.source }}
+              DROVER_TI_TLP: ${{ parameters.tlp }}
+              DROVER_TI_CONFIDENCE: ${{ parameters.confidence }}
+              DROVER_TI_VALID_DAYS: ${{ parameters.validDays }}
+              DROVER_TI_LABELS: ${{ parameters.labels }}
+              DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
+            script: |
+              $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-ti'
+              New-Item -ItemType Directory -Force -Path $reports | Out-Null
+              Remove-Item Env:SENTINEL_* -ErrorAction SilentlyContinue
+              $paths = $env:DROVER_TI_PATH -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+              $cli = @('import', 'threat-intel') + $paths + @(
+                '--dry-run', '--ado',
+                '--format', $env:DROVER_TI_FORMAT,
+                '--source', $env:DROVER_TI_SOURCE,
+                '--tlp', $env:DROVER_TI_TLP,
+                '--confidence', $env:DROVER_TI_CONFIDENCE,
+                '--valid-days', $env:DROVER_TI_VALID_DAYS,
+                '--junit', "$reports/ti-validation.xml",
+                '--html', "$reports/ti-validate.html",
+                '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-ti-summary.md')
+              )
+              if ($env:DROVER_TI_LABELS) { $cli += '--label', $env:DROVER_TI_LABELS }
+              if ($env:DROVER_EXTRA_ARGS) { $cli += -split $env:DROVER_EXTRA_ARGS }
+              Write-Host "drover $cli"
+              drover @cli
+              exit $LASTEXITCODE
+
+        - ${{ if eq(parameters.postPrComment, true) }}:
+          - pwsh: |
+              $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-ti-summary.md'
+              if (Test-Path $summary) { drover pr-comment $summary }
+            displayName: Post TI summary as PR comment
+            condition: and(succeededOrFailed(), eq(variables['Build.Reason'], 'PullRequest'))
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+        - task: PublishTestResults@2
+          displayName: Publish TI validation results
+          condition: succeededOrFailed()
+          inputs:
+            testResultsFormat: JUnit
+            testResultsFiles: $(Build.ArtifactStagingDirectory)/drover-ti/ti-validation.xml
+            testRunTitle: Drover threat indicator validation
+
+        - task: PublishPipelineArtifact@1
+          displayName: Publish TI validation report
+          condition: succeededOrFailed()
+          inputs:
+            targetPath: $(Build.ArtifactStagingDirectory)/drover-ti
+            artifact: drover-ti-validate-$(System.StageName)-$(System.JobAttempt)
+
+  - ${{ else }}:
+    - deployment: DroverThreatIntelDeploy
+      displayName: Upload Sentinel threat indicators
+      environment: ${{ parameters.environmentName }}
+      pool:
+        vmImage: ${{ parameters.vmImage }}
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+              - checkout: self
+
+              - template: drover-install.yml
+                parameters:
+                  droverVersion: ${{ parameters.droverVersion }}
+                  droverSourcePath: ${{ parameters.droverSourcePath }}
+
+              - template: drover-script.yml
+                parameters:
+                  displayName: Bulk upload threat indicators to Sentinel
+                  azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                  env:
+                    DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
+                    DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
+                    DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+                    DROVER_TI_PATH: ${{ parameters.threatIntelPath }}
+                    DROVER_TI_FORMAT: ${{ parameters.format }}
+                    DROVER_TI_SOURCE: ${{ parameters.source }}
+                    DROVER_TI_TLP: ${{ parameters.tlp }}
+                    DROVER_TI_CONFIDENCE: ${{ parameters.confidence }}
+                    DROVER_TI_VALID_DAYS: ${{ parameters.validDays }}
+                    DROVER_TI_LABELS: ${{ parameters.labels }}
+                    DROVER_STATE: ${{ parameters.statePath }}
+                    DROVER_SYNC_REVOCATIONS: ${{ parameters.syncRevocations }}
+                    DROVER_CHECK_RBAC: ${{ parameters.checkRbac }}
+                    DROVER_DRY_RUN: ${{ parameters.dryRun }}
+                    DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
+                  script: |
+                    $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-ti'
+                    New-Item -ItemType Directory -Force -Path $reports | Out-Null
+                    $paths = $env:DROVER_TI_PATH -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+                    $cli = @('import', 'threat-intel') + $paths + @(
+                      '--ado',
+                      '--format', $env:DROVER_TI_FORMAT,
+                      '--source', $env:DROVER_TI_SOURCE,
+                      '--tlp', $env:DROVER_TI_TLP,
+                      '--confidence', $env:DROVER_TI_CONFIDENCE,
+                      '--valid-days', $env:DROVER_TI_VALID_DAYS,
+                      '--html', "$reports/ti-deploy.html",
+                      '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-ti-summary.md'),
+                      '--subscription', $env:DROVER_SUBSCRIPTION,
+                      '--rg', $env:DROVER_RESOURCE_GROUP,
+                      '--workspace', $env:DROVER_WORKSPACE
+                    )
+                    if ($env:DROVER_TI_LABELS)              { $cli += '--label', $env:DROVER_TI_LABELS }
+                    if ($env:DROVER_STATE)                  { $cli += '--state', $env:DROVER_STATE }
+                    if ($env:DROVER_SYNC_REVOCATIONS -eq 'True') { $cli += '--sync-revocations' }
+                    if ($env:DROVER_CHECK_RBAC -eq 'True')  { $cli += '--check-rbac' }
+                    if ($env:DROVER_DRY_RUN -eq 'True')     { $cli += '--dry-run' }
+                    if ($env:DROVER_EXTRA_ARGS)             { $cli += -split $env:DROVER_EXTRA_ARGS }
+                    Write-Host "drover $cli"
+                    drover @cli
+                    exit $LASTEXITCODE
+
+              - task: PublishPipelineArtifact@1
+                displayName: Publish TI deployment report
+                condition: succeededOrFailed()
+                inputs:
+                  targetPath: $(Build.ArtifactStagingDirectory)/drover-ti
+                  artifact: drover-ti-deploy-$(System.StageName)-$(System.JobAttempt)

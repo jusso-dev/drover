@@ -9,6 +9,10 @@ public sealed class DroverManifest
     public List<string> HuntingQueries { get; set; } = []; public List<ThreatIntelSourceConfig> ThreatIntel { get; set; } = [];
     public List<WatchlistSourceConfig> Watchlists { get; set; } = []; public List<string> AutomationRules { get; set; } = [];
     public List<string> Workbooks { get; set; } = []; public List<string> Parsers { get; set; } = [];
+    /// <summary>Optional Exchange Online tenant configuration for blocking sender domains/addresses via Tenant Allow/Block List.</summary>
+    public ManifestExchangeConfig? Exchange { get; set; }
+    /// <summary>Optional Exchange Online domain/sender block list files (TXT, CSV, YAML, JSON, or STIX).</summary>
+    public List<ExchangeBlockSourceConfig> ExchangeBlockedDomains { get; set; } = [];
     /// <summary>Overlay files (tuning that survives vendor upgrades), applied to analytic rules at load time.</summary>
     public List<string> Overlays { get; set; } = [];
     /// <summary>Rule-id skip lists (e.g. written by <c>drover lint --upstream</c>); matching rules are dropped from the bundle with a warning.</summary>
@@ -75,7 +79,7 @@ public sealed class DroverBundle
     public List<AnalyticRuleDefinition> AnalyticRules { get; set; } = []; public List<HuntingQueryDefinition> HuntingQueries { get; set; } = [];
     public List<ThreatIntelIndicator> ThreatIntelIndicators { get; set; } = []; public List<WatchlistDefinition> Watchlists { get; set; } = [];
     public List<AutomationRuleDefinition> AutomationRules { get; set; } = []; public List<WorkbookDefinition> Workbooks { get; set; } = [];
-    public List<KqlParserDefinition> Parsers { get; set; } = []; public List<string> LoadWarnings { get; set; } = [];
+    public List<KqlParserDefinition> Parsers { get; set; } = []; public List<ExchangeBlockEntry> ExchangeBlockedDomains { get; set; } = []; public List<string> LoadWarnings { get; set; } = [];
     /// <summary>What overlays did to which rules (shown in plans).</summary>
     public List<Drover.Core.Services.OverlayApplication> OverlayResults { get; set; } = [];
     /// <summary>The merged overlay files the bundle was loaded with (absorb and adopt strip them from live queries).</summary>

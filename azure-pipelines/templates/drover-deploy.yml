@@ -23,16 +23,34 @@ parameters:
     type: string
   - name: subscriptionId
     type: string
+    default: ''
   - name: resourceGroupName
     type: string
+    default: ''
   - name: workspaceName
     type: string
+    default: ''
+  - name: exchangeTenantId
+    type: string
+    default: ''
 
   # What to deploy: analytic rule files/folders/globs (comma or newline separated) ...
   - name: rulesPath
     type: string
     default: ''
-  # ... or a drover.yaml bundle (used when rulesPath is empty).
+  # ... bulk threat-intel files/folders/globs (CSV, TXT, STIX JSON, MISP JSON) ...
+  - name: threatIntelPath
+    type: string
+    default: ''
+  # ... bulk watchlist files/folders/globs (CSV, JSON, or YAML descriptors) ...
+  - name: watchlistsPath
+    type: string
+    default: ''
+  # ... Exchange Online blocked-domain files/folders/globs (TXT, CSV, YAML, JSON) ...
+  - name: exchangeBlockDomainsPath
+    type: string
+    default: ''
+  # ... or a drover.yaml bundle (used when all direct paths above are empty).
   - name: manifestPath
     type: string
     default: drover.yaml
@@ -54,7 +72,11 @@ parameters:
     type: boolean
     default: false
   - name: prune
-    displayName: 'manifestPath only: delete managed content that was removed from the repo'
+    displayName: 'manifestPath / exchangeBlockDomainsPath: delete managed content that was removed from the repo'
+    type: boolean
+    default: false
+  - name: syncRevocations
+    displayName: 'threatIntelPath / manifestPath: revoke indicators removed from tracked feeds (requires --state in extraArgs)'
     type: boolean
     default: false
   - name: extraArgs
@@ -95,38 +117,62 @@ jobs:
                 azureServiceConnection: ${{ parameters.azureServiceConnection }}
                 env:
                   DROVER_RULES: ${{ parameters.rulesPath }}
+                  DROVER_TI: ${{ parameters.threatIntelPath }}
+                  DROVER_WATCHLISTS: ${{ parameters.watchlistsPath }}
+                  DROVER_EXCHANGE_DOMAINS: ${{ parameters.exchangeBlockDomainsPath }}
                   DROVER_MANIFEST: ${{ parameters.manifestPath }}
                   DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
                   DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
                   DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+                  DROVER_EXCHANGE_TENANT: ${{ parameters.exchangeTenantId }}
                   DROVER_ENABLE_RULES: ${{ parameters.enableRules }}
                   DROVER_SKIP_EXISTING_ENABLED: ${{ parameters.skipExistingEnabled }}
                   DROVER_CHECK_RBAC: ${{ parameters.checkRbac }}
                   DROVER_DRY_RUN: ${{ parameters.dryRun }}
                   DROVER_PRUNE: ${{ parameters.prune }}
+                  DROVER_SYNC_REVOCATIONS: ${{ parameters.syncRevocations }}
                   DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
                 script: |
                   $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover'
                   New-Item -ItemType Directory -Force -Path $reports | Out-Null
 
+                  $isExchangeOnly = $false
                   if ($env:DROVER_RULES) {
                     $paths = $env:DROVER_RULES -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
                     $cli = @('import', 'analytic-rules') + $paths
                     if ($env:DROVER_ENABLE_RULES -eq 'true')  { $cli += '--enable' }
                     if ($env:DROVER_ENABLE_RULES -eq 'false') { $cli += '--disable' }
+                  } elseif ($env:DROVER_TI) {
+                    $paths = $env:DROVER_TI -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+                    $cli = @('import', 'threat-intel') + $paths
+                    if ($env:DROVER_SYNC_REVOCATIONS -eq 'True') { $cli += '--sync-revocations' }
+                  } elseif ($env:DROVER_WATCHLISTS) {
+                    $paths = $env:DROVER_WATCHLISTS -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+                    $cli = @('import', 'watchlists') + $paths
+                  } elseif ($env:DROVER_EXCHANGE_DOMAINS) {
+                    $isExchangeOnly = $true
+                    $paths = $env:DROVER_EXCHANGE_DOMAINS -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+                    $cli = @('exchange', 'block-domains') + $paths
+                    if ($env:DROVER_PRUNE -eq 'True') { $cli += '--prune' }
                   } else {
                     $cli = @('apply', $env:DROVER_MANIFEST)
-                    if ($env:DROVER_PRUNE -eq 'True') { $cli += '--prune' }
+                    if ($env:DROVER_PRUNE -eq 'True')            { $cli += '--prune' }
+                    if ($env:DROVER_SYNC_REVOCATIONS -eq 'True') { $cli += '--sync-revocations' }
                   }
 
                   $cli += '--ado', '--html', "$reports/deploy.html",
-                          '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-summary.md'),
-                          '--subscription', $env:DROVER_SUBSCRIPTION,
-                          '--rg', $env:DROVER_RESOURCE_GROUP,
-                          '--workspace', $env:DROVER_WORKSPACE
-                  if ($env:DROVER_DRY_RUN -eq 'True')               { $cli += '--dry-run' }
-                  if ($env:DROVER_CHECK_RBAC -eq 'True')            { $cli += '--check-rbac' }
-                  if ($env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cli += '--skip-existing-enabled' }
+                          '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-summary.md')
+                  if ($isExchangeOnly) {
+                    if ($env:DROVER_EXCHANGE_TENANT) { $cli += '--tenant', $env:DROVER_EXCHANGE_TENANT }
+                  } else {
+                    $cli += '--subscription', $env:DROVER_SUBSCRIPTION,
+                            '--rg', $env:DROVER_RESOURCE_GROUP,
+                            '--workspace', $env:DROVER_WORKSPACE
+                    if ($env:DROVER_EXCHANGE_TENANT) { $cli += '--tenant', $env:DROVER_EXCHANGE_TENANT }
+                    if ($env:DROVER_CHECK_RBAC -eq 'True') { $cli += '--check-rbac' }
+                    if ($env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cli += '--skip-existing-enabled' }
+                  }
+                  if ($env:DROVER_DRY_RUN -eq 'True') { $cli += '--dry-run' }
                   if ($env:DROVER_EXTRA_ARGS) { $cli += -split $env:DROVER_EXTRA_ARGS }
 
                   Write-Host "drover $cli"

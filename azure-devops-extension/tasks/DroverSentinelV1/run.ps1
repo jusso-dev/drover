@@ -78,6 +78,41 @@ switch ($command.ToLowerInvariant()) {
         $failed = @($results | Where-Object { -not $_.Succeeded })
         if ($failed.Count -gt 0) { exit 1 }
     }
+    'import-ti' {
+        $specs = ($env:INPUT_THREATINTELPATH ? $env:INPUT_THREATINTELPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        $tiParams = @{ Path = $specs; WhatIf = $dryRun }
+        if ($env:INPUT_TISOURCE) { $tiParams['Source'] = $env:INPUT_TISOURCE }
+        if ($env:INPUT_TITLP) { $tiParams['TlpLevel'] = $env:INPUT_TITLP }
+        if ($env:INPUT_TICONFIDENCE) { $tiParams['Confidence'] = [int]$env:INPUT_TICONFIDENCE }
+        if ($env:INPUT_TIVALIDDAYS) { $tiParams['ValidDays'] = [int]$env:INPUT_TIVALIDDAYS }
+        if ($env:INPUT_TILABELS) { $tiParams['Labels'] = ($env:INPUT_TILABELS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+        $results = Import-DroverThreatIntel @tiParams
+        $failed = @($results | Where-Object { -not $_.Succeeded })
+        if ($failed.Count -gt 0) { exit 1 }
+    }
+    'import-watchlists' {
+        $specs = ($env:INPUT_WATCHLISTSPATH ? $env:INPUT_WATCHLISTSPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        $wlParams = @{ Path = $specs; WhatIf = $dryRun }
+        if ($env:INPUT_WATCHLISTALIAS) { $wlParams['Alias'] = $env:INPUT_WATCHLISTALIAS }
+        if ($env:INPUT_WATCHLISTSEARCHKEY) { $wlParams['ItemsSearchKey'] = $env:INPUT_WATCHLISTSEARCHKEY }
+        $results = Import-DroverWatchlist @wlParams
+        $failed = @($results | Where-Object { -not $_.Succeeded })
+        if ($failed.Count -gt 0) { exit 1 }
+    }
+    'exchange-block-domains' {
+        $specs = ($env:INPUT_EXCHANGEDOMAINSPATH ? $env:INPUT_EXCHANGEDOMAINSPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        if ($env:INPUT_EXCHANGETENANTID) {
+            $exConn = @{ TenantId = $env:INPUT_EXCHANGETENANTID }
+            if ($env:INPUT_EXCHANGEORGANIZATION) { $exConn['Organization'] = $env:INPUT_EXCHANGEORGANIZATION }
+            Connect-DroverExchange @exConn | Out-Null
+        }
+        $exParams = @{ Path = $specs; WhatIf = $dryRun }
+        if ($env:INPUT_EXCHANGENOTES) { $exParams['Notes'] = $env:INPUT_EXCHANGENOTES }
+        if ($env:INPUT_EXCHANGEEXPIRESDAYS -and [int]$env:INPUT_EXCHANGEEXPIRESDAYS -gt 0) { $exParams['ExpiresDays'] = [int]$env:INPUT_EXCHANGEEXPIRESDAYS }
+        $results = Import-DroverExchangeBlockedDomain @exParams
+        $failed = @($results | Where-Object { -not $_.Succeeded })
+        if ($failed.Count -gt 0) { exit 1 }
+    }
     'export' {
         $exported = Export-DroverBundle -OutputDirectory $outputDirectory -EnabledOnly:$enabledOnly -AnalyticRulesOnly:$analyticRulesOnly
         Write-Host "##vso[task.setvariable variable=DROVER_EXPORTED_MANIFEST;isOutput=true]$exported"

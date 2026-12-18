@@ -1,0 +1,8 @@
+alias: VipAccounts
+displayName: VIP Accounts
+description: High-value executive and admin accounts for alert prioritization.
+itemsSearchKey: UserPrincipalName
+provider: Drover
+labels:
+  - identity
+  - vip

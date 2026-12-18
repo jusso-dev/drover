@@ -21,6 +21,7 @@ public sealed class DroverStateManifest
     public List<TrackedResourceEntry> Resources { get; set; } = [];
     public Dictionary<string, List<string>> ThreatIntelFeeds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ThreatIntelUploadCheckpoint> UploadCheckpoints { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, List<string>> ExchangeBlockedEntries { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class TrackedResourceEntry { public string ResourceType { get; set; } = ""; public string ResourceId { get; set; } = ""; public string DisplayName { get; set; } = ""; public string? LogicalKey { get; set; } public string? SourcePath { get; set; } public string? ContentHash { get; set; } public DateTimeOffset LastAppliedAt { get; set; } = DateTimeOffset.UtcNow; }

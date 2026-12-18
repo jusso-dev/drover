@@ -35,6 +35,7 @@ public static partial class Program
                 "export" => await RunExportAsync(args[1..], cts.Token), "hub" => await RunHubAsync(args[1..], cts.Token),
                 "schema" => await RunSchemaAsync(args[1..], cts.Token), "pr-comment" => await RunPrCommentAsync(args[1..], cts.Token),
                 "rules" => await RunRulesAsync(args[1..], cts.Token), "ti" => await RunTiAsync(args[1..], cts.Token),
+                "exchange" => await RunExchangeAsync(args[1..], cts.Token),
                 "backup" => await RunBackupAsync(args[1..], cts.Token), "restore" => await RunRestoreAsync(args[1..], cts.Token),
                 "migrate" => await RunMigrateAsync(args[1..], cts.Token), "drift" => await RunDriftAsync(args[1..], cts.Token),
                 "templates" => await RunTemplatesAsync(args[1..], cts.Token), "coverage" => await RunCoverageAsync(args[1..], cts.Token),
@@ -217,7 +218,8 @@ public static partial class Program
         }
         else report = validator.ValidateBundle(bundle);
 
-        Console.WriteLine($"Validated bundle '{bundle.Name}': {bundle.AnalyticRules.Count} analytic rules, {bundle.HuntingQueries.Count} hunting queries, {bundle.ThreatIntelIndicators.Count} TI indicators, {bundle.Watchlists.Count} watchlists, {bundle.AutomationRules.Count} automation rules, {bundle.Workbooks.Count} workbooks, {bundle.Parsers.Count} parsers.");
+        var exPart = bundle.ExchangeBlockedDomains.Count > 0 ? $", {bundle.ExchangeBlockedDomains.Count} Exchange blocked domain(s)" : "";
+        Console.WriteLine($"Validated bundle '{bundle.Name}': {bundle.AnalyticRules.Count} analytic rules, {bundle.HuntingQueries.Count} hunting queries, {bundle.ThreatIntelIndicators.Count} TI indicators, {bundle.Watchlists.Count} watchlists, {bundle.AutomationRules.Count} automation rules, {bundle.Workbooks.Count} workbooks, {bundle.Parsers.Count} parsers{exPart}.");
         foreach (var i in report.Issues) Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{i.ResourceName}): {i.Message}");
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderValidationReport(bundle, report, args[0], HtmlOpts(opts, adoMode)), "HTML validation report");
@@ -230,7 +232,7 @@ public static partial class Program
     {
         if (args.Length == 0) return Err("Usage: drover plan <drover.yaml> [--offline] [--state <file>] [--prune] [--plan-out <file>] [--targets-file <file>] [--canary <ws>] [--check-rbac] [--redact-ti] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["offline", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled"], [.. WsOpts, "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
+        var opts = ParseOptions(args[1..], ["offline", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "cloud", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables(); var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         var fleet = ResolveFleetTargets(manifest, opts);
@@ -243,6 +245,13 @@ public static partial class Program
         using var client = target is { IsConfigured: true } ? CreateClient(target, opts) : null;
         if (client is not null && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, true, ct)) return 3;
         var plan = await orch.BuildPlanAsync(bundle, client, state, opts.ContainsKey("prune"), opts.ContainsKey("skip-existing-enabled"), ct);
+        if (bundle.ExchangeBlockedDomains.Count > 0)
+        {
+            var exTarget = opts.ContainsKey("offline") ? new ExchangeTenantTarget() : BuildExchangeTarget(manifest.Exchange, opts);
+            using var exClient = exTarget.IsConfigured ? CreateExchangeClient(exTarget, opts) : null;
+            var exPlan = await ExchangeBlockService.BuildPlanAsync(bundle.ExchangeBlockedDomains, exClient, state, new() { Prune = opts.ContainsKey("prune") }, ct);
+            plan.Items.AddRange(exPlan.Items);
+        }
 
         Console.WriteLine($"Drover Plan ({(plan.OfflineMode ? "OFFLINE" : plan.WorkspaceName)})");
         foreach (var item in plan.Items)
@@ -262,29 +271,35 @@ public static partial class Program
     {
         if (args.Length == 0) return Err("Usage: drover apply <drover.yaml> [--dry-run] [--force] [--prune] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["dry-run", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], [.. WsOpts, "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
+        var opts = ParseOptions(args[1..], ["dry-run", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "cloud", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         if (!TryParseConcurrency(opts, manifest.Defaults.MaxConcurrency, out var conc)) return 1;
         int? maxChanges = null;
         if (opts.TryGetValue("max-changes", out var rawMax)) { if (!int.TryParse(rawMax, out var mc) || mc < 0) return Err($"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."); maxChanges = mc; }
         var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled") };
         var fleet = ResolveFleetTargets(manifest, opts);
-        return fleet.Count > 0 ? await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, false, deployOpts, ct) : await ExecuteDeployPipelineAsync(orch.LoadBundle(manifest, baseDir), manifest.Workspace, manifestPath, opts, deployOpts, ct);
+        return fleet.Count > 0 ? await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, false, deployOpts, ct) : await ExecuteDeployPipelineAsync(orch.LoadBundle(manifest, baseDir), manifest.Workspace, manifestPath, opts, deployOpts, ct, manifest.Exchange);
     }
 
     private static async Task<int> RunImportAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length < 2) return Err("Usage: drover import <analytic-rules|hunting-queries> <path-or-glob> [--enable|--disable] [--dry-run] [--force] [--skip-validation] [--check-rbac] [--concurrency 4] [--junit <file.xml>] [--html <file.html>] [--summary <file.md>] [--ado] --subscription <id> --rg <rg> --workspace <ws>");
-        var kind = args[0].ToLowerInvariant(); var specs = new List<string>(); var idx = 1;
+        if (args.Length < 2) return Err("Usage: drover import <analytic-rules|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [options]");
+        var kind = args[0].ToLowerInvariant();
+        if (kind is "exchange-domains" or "exchange-block-domains" or "block-domains")
+            return await RunExchangeAsync(["block-domains", .. args[1..]], ct);
+        var specs = new List<string>(); var idx = 1;
         while (idx < args.Length && !args[idx].StartsWith("--")) specs.Add(args[idx++]);
         if (specs.Count == 0) return Err("At least one file, directory, or glob path is required.");
+        if (kind is "threat-intel" or "ti" or "indicators") return await RunImportThreatIntelAsync(specs, args[idx..], ct);
+        if (kind is "watchlists" or "watchlist" or "wl") return await RunImportWatchlistsAsync(specs, args[idx..], ct);
+
         var opts = ParseOptions(args[idx..], ["enable", "disable", "dry-run", "force", "skip-validation", "check-rbac", "ado", "skip-existing-enabled"], [.. WsOpts, "junit", "html", "summary", "concurrency", "schema"]);
         if (opts.ContainsKey("enable") && opts.ContainsKey("disable")) return Err("Specify either --enable or --disable, not both.");
         if (!TryParseConcurrency(opts, 4, out var conc)) return 1;
 
         var cwd = Directory.GetCurrentDirectory(); var bundle = new DroverBundle { Name = $"import-{kind}" };
         var isRules = kind is "analytic-rules" or "rules" or "analytics";
-        if (!isRules && kind is not ("hunting-queries" or "hunting" or "hunts")) return Err($"Unknown import type '{kind}'. Expected: analytic-rules, hunting-queries.");
+        if (!isRules && kind is not ("hunting-queries" or "hunting" or "hunts")) return Err($"Unknown import type '{kind}'. Expected: analytic-rules, hunting-queries, threat-intel, watchlists, exchange-domains.");
         string[] exts = isRules ? [".yaml", ".yml", ".json"] : [".kql", ".yaml", ".yml", ".json"];
         var fileCount = 0;
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -318,7 +333,7 @@ public static partial class Program
         return await ExecuteDeployPipelineAsync(bundle, null, string.Join(", ", specs), opts, new() { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled") }, ct);
     }
 
-    private static async Task<int> ExecuteDeployPipelineAsync(DroverBundle bundle, ManifestWorkspaceConfig? wsCfg, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct)
+    private static async Task<int> ExecuteDeployPipelineAsync(DroverBundle bundle, ManifestWorkspaceConfig? wsCfg, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, ManifestExchangeConfig? exCfg = null)
     {
         var adoMode = AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines || opts.ContainsKey("ado");
         var report = new ContentValidator { SchemaCache = opts.TryGetValue("schema", out var sp) ? KustoSchemaValidator.LoadSchemaCache(sp) : null }.ValidateBundle(bundle);
@@ -340,6 +355,19 @@ public static partial class Program
         if (!deployOpts.DryRun && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, false, ct)) return 3;
         if (deployOpts.DryRun && !target.IsConfigured) deployOpts.Force = true;
         var summary = await new BundleOrchestrator().DeployBundleAsync(bundle, client, deployOpts, ct);
+        if (bundle.ExchangeBlockedDomains.Count > 0)
+        {
+            var exTarget = BuildExchangeTarget(exCfg, opts);
+            if (!deployOpts.DryRun && !exTarget.IsConfigured)
+                summary.Results.Add(new("ExchangeBlockDomain", "exchange-sync", $"{bundle.ExchangeBlockedDomains.Count} domain(s)", false, "Failed", "Exchange tenant is not configured. Provide --tenant / EXCHANGE_TENANT_ID / AZURE_TENANT_ID or exchange.tenantId in drover.yaml."));
+            else
+            {
+                using var exClient = exTarget.IsConfigured ? CreateExchangeClient(exTarget, opts) : null;
+                var exSummary = await ExchangeBlockService.ApplyAsync(bundle.ExchangeBlockedDomains, exClient, new() { DryRun = deployOpts.DryRun, Force = deployOpts.Force, Prune = deployOpts.Prune, StatePath = deployOpts.StatePath }, ct);
+                summary.Results.AddRange(exSummary.Results);
+                summary.CompletedAt = DateTimeOffset.UtcNow;
+            }
+        }
         foreach (var r in summary.Results) Console.WriteLine($"  [{(r.Succeeded ? "OK" : "FAIL"),-4}] {r.ResourceType,-18} {r.DisplayName} -> {r.Action}{(r.Message is null ? "" : $" ({r.Message})")}");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), "HTML deployment report");
         var summaryPath = opts.GetValueOrDefault("summary");
@@ -520,7 +548,15 @@ public static partial class Program
         var pOpts = new ThreatIntelParseOptions { Source = opts.GetValueOrDefault("source") ?? "Drover-IR", TlpLevel = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER", DefaultConfidence = conf, DefaultValidDays = days, DefaultLabels = opts.TryGetValue("label", out var l) ? [.. l.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)] : [] };
         var parser = new ThreatIntelParser(); var list = new List<ThreatIntelIndicator>();
         if (values.Count > 0) list.AddRange(parser.ParseContent(string.Join('\n', values), "Txt", pOpts));
-        if (opts.TryGetValue("file", out var file)) { if (!File.Exists(file)) { error = $"Indicator file not found: {file}"; return []; } list.AddRange(parser.ParseFile(file, pOpts)); }
+        if (opts.TryGetValue("file", out var file))
+        {
+            var cwd = Directory.GetCurrentDirectory();
+            var matched = new List<string>();
+            foreach (var spec in file.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                matched.AddRange(BundleOrchestrator.ResolveFiles(cwd, spec, ".json", ".csv", ".txt", ".stix", ".ioc"));
+            if (matched.Count == 0) { error = $"Indicator file(s) not found: {file}"; return []; }
+            foreach (var f in matched.Distinct(StringComparer.OrdinalIgnoreCase)) list.AddRange(parser.ParseFile(f, pOpts));
+        }
         list = ThreatIntelParser.Deduplicate(list);
         // Bare words parse as file-name IOCs; during incident response that is almost always a typo, so require an explicit opt-in.
         if (!opts.ContainsKey("allow-filenames"))
@@ -658,12 +694,13 @@ public static partial class Program
           drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado]
           drover plan     <drover.yaml> [--offline] [--state <file.json>] [--prune] [--skip-existing-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment]
           drover apply    <drover.yaml> [--dry-run] [--force] [--prune] [--skip-existing-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4]
-          drover import   <analytic-rules|hunting-queries> <path-or-glob...> [--enable|--disable] [--skip-existing-enabled] [--dry-run] [--force] [--check-rbac] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--ado] --subscription <id> --rg <rg> --workspace <ws>
+          drover import   <analytic-rules|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [--dry-run] [--force] [--check-rbac] [--ado] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--json]
           drover export   <out-dir>     [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws>
           drover hub list [--filter <q>] [--installed] --subscription <id> --rg <rg> --workspace <ws>
           drover hub install <content-id> [--deploy-rules] [--enable-rules] --subscription <id> --rg <rg> --workspace <ws>
           drover rules list|show|enable|disable|delete ...   (targeted live-rule response; 'drover rules' for details)
           drover ti add|revoke <indicator...> ...              (push or revoke IOCs fast; 'drover ti' for details)
+          drover exchange plan|block-domains|unblock-domains|list-blocked ...  (Exchange Online TABL domain blocking; 'drover exchange' for details)
           drover pr-comment <summary.md>
 
         Operations:

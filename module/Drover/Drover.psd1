@@ -58,6 +58,10 @@
         'Get-DroverFalsePositiveFix'
         'New-DroverBundleScaffold'
         'Show-DroverPlan'
+        'Connect-DroverExchange'
+        'Get-DroverExchangeBlockedDomain'
+        'Import-DroverExchangeBlockedDomain'
+        'Remove-DroverExchangeBlockedDomain'
     )
     AliasesToExport      = @()
     PrivateData          = @{

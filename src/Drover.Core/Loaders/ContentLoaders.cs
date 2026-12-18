@@ -448,13 +448,209 @@ public static partial class ContentLoaders
     public static WatchlistDefinition LoadWatchlist(WatchlistSourceConfig config, string resolvedPath)
     {
         var content = File.ReadAllText(resolvedPath);
-        var wl = new WatchlistDefinition { Alias = config.Alias, DisplayName = string.IsNullOrWhiteSpace(config.DisplayName) ? config.Alias : config.DisplayName, Description = config.Description ?? $"Watchlist imported from {Path.GetFileName(resolvedPath)}", Provider = string.IsNullOrWhiteSpace(config.Provider) ? "Drover" : config.Provider, ItemsSearchKey = config.ItemsSearchKey, Labels = [.. config.Labels], SourcePath = resolvedPath };
+        var alias = string.IsNullOrWhiteSpace(config.Alias) ? DeriveWatchlistAlias(resolvedPath) : config.Alias.Trim();
+        var wl = new WatchlistDefinition
+        {
+            Alias = alias,
+            DisplayName = string.IsNullOrWhiteSpace(config.DisplayName) ? alias : config.DisplayName,
+            Description = config.Description ?? $"Watchlist imported from {Path.GetFileName(resolvedPath)}",
+            Provider = string.IsNullOrWhiteSpace(config.Provider) ? "Drover" : config.Provider,
+            ItemsSearchKey = config.ItemsSearchKey ?? "",
+            Labels = [.. config.Labels],
+            SourcePath = resolvedPath
+        };
         if (Path.GetExtension(resolvedPath).Equals(".json", StringComparison.OrdinalIgnoreCase))
         {
-            if (JsonSerializer.Deserialize<List<Dictionary<string, object?>>>(content) is { } rows) foreach (var r in rows) wl.Items.Add(new(r, StringComparer.OrdinalIgnoreCase));
+            var node = JsonNode.Parse(content);
+            JsonArray? arr = node as JsonArray ?? (node as JsonObject)?["items"] as JsonArray;
+            if (arr is not null)
+            {
+                foreach (var item in arr.OfType<JsonObject>())
+                {
+                    var d = new Dictionary<string, object?>(item.Count, StringComparer.OrdinalIgnoreCase);
+                    foreach (var (k, v) in item) d[k] = v is JsonValue jv ? jv.ToString() : v?.ToJsonString();
+                    wl.Items.Add(d);
+                }
+            }
+            else if (JsonSerializer.Deserialize<List<Dictionary<string, object?>>>(content) is { } rows)
+            {
+                foreach (var r in rows) wl.Items.Add(new(r, StringComparer.OrdinalIgnoreCase));
+            }
         }
-        else foreach (var r in CsvHelper.Parse(content)) { var d = new Dictionary<string, object?>(r.Count, StringComparer.OrdinalIgnoreCase); foreach (var (k, v) in r) d[k] = v; wl.Items.Add(d); }
+        else
+        {
+            foreach (var r in CsvHelper.Parse(content))
+            {
+                var d = new Dictionary<string, object?>(r.Count, StringComparer.OrdinalIgnoreCase);
+                foreach (var (k, v) in r) d[k] = v;
+                wl.Items.Add(d);
+            }
+        }
+        if (string.IsNullOrWhiteSpace(wl.ItemsSearchKey) && wl.Items.Count > 0 && wl.Items[0].Count > 0)
+            wl.ItemsSearchKey = wl.Items[0].Keys.First();
         return wl;
+    }
+
+    public static string DeriveWatchlistAlias(string filePath)
+    {
+        var stem = Path.GetFileNameWithoutExtension(filePath);
+        if (stem.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) stem = stem[..^5];
+        else if (stem.EndsWith(".watchlist", StringComparison.OrdinalIgnoreCase)) stem = stem[..^10];
+        var sb = new System.Text.StringBuilder(stem.Length + 2);
+        var prevUnderscore = false;
+        foreach (var ch in stem)
+        {
+            if (char.IsAsciiLetterOrDigit(ch)) { sb.Append(ch); prevUnderscore = false; }
+            else if (!prevUnderscore && sb.Length > 0) { sb.Append('_'); prevUnderscore = true; }
+        }
+        var cleaned = sb.ToString().Trim('_');
+        if (cleaned.Length == 0) return "Watchlist";
+        if (!char.IsAsciiLetter(cleaned[0])) cleaned = "w_" + cleaned;
+        return cleaned.Length <= 64 ? cleaned : cleaned[..64];
+    }
+
+    public static WatchlistSourceConfig? TryLoadWatchlistSidecar(string dataFilePath)
+    {
+        var dir = Path.GetDirectoryName(dataFilePath) ?? ".";
+        var stem = Path.GetFileNameWithoutExtension(dataFilePath);
+        string[] candidates =
+        [
+            Path.Combine(dir, $"{stem}.meta.yaml"),
+            Path.Combine(dir, $"{stem}.meta.yml"),
+            Path.Combine(dir, $"{stem}.watchlist.yaml"),
+            Path.Combine(dir, $"{stem}.watchlist.yml")
+        ];
+        foreach (var candidate in candidates)
+        {
+            if (!File.Exists(candidate)) continue;
+            try { return DroverInternal.YamlCamel.Deserialize<WatchlistSourceConfig>(File.ReadAllText(candidate)); }
+            catch { /* invalid sidecar ignored here; surfaced if loaded directly */ }
+        }
+        return null;
+    }
+
+    public static List<WatchlistDefinition> LoadWatchlistsFromFiles(
+        IEnumerable<string> files,
+        WatchlistSourceConfig? defaults = null,
+        Action<string>? onWarning = null)
+    {
+        var fileList = files.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var dataFiles = new List<string>();
+        var yamlFiles = new List<string>();
+        foreach (var f in fileList)
+        {
+            var ext = Path.GetExtension(f).ToLowerInvariant();
+            if (ext is ".yaml" or ".yml") yamlFiles.Add(f);
+            else if (ext is ".csv" or ".json") dataFiles.Add(f);
+        }
+
+        var dataFileSet = new HashSet<string>(dataFiles, StringComparer.OrdinalIgnoreCase);
+        var consumedDataFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var results = new List<WatchlistDefinition>();
+
+        foreach (var yf in yamlFiles)
+        {
+            var name = Path.GetFileName(yf);
+            if (IsSidecarFileName(name) && HasSiblingDataFile(yf, dataFileSet)) continue;
+            var dir = Path.GetDirectoryName(yf) ?? ".";
+            var specs = ParseWatchlistDescriptorYaml(File.ReadAllText(yf), yf, onWarning);
+            foreach (var spec in specs)
+            {
+                var merged = MergeWatchlistConfig(spec, defaults, singleFile: fileList.Count == 1);
+                if (string.IsNullOrWhiteSpace(merged.Path))
+                {
+                    onWarning?.Invoke($"Skipped watchlist descriptor '{yf}': missing 'path' to CSV/JSON data file.");
+                    continue;
+                }
+                var resolved = Path.GetFullPath(Path.IsPathRooted(merged.Path) ? merged.Path : Path.Combine(dir, merged.Path));
+                if (!File.Exists(resolved))
+                {
+                    onWarning?.Invoke($"Watchlist data file not found: '{resolved}' (referenced by '{yf}').");
+                    continue;
+                }
+                consumedDataFiles.Add(resolved);
+                results.Add(LoadWatchlist(merged, resolved));
+            }
+        }
+
+        var singleData = dataFiles.Count(f => !consumedDataFiles.Contains(f)) == 1 && results.Count == 0;
+        foreach (var df in dataFiles)
+        {
+            if (consumedDataFiles.Contains(df)) continue;
+            var sidecar = TryLoadWatchlistSidecar(df);
+            var cfg = MergeWatchlistConfig(sidecar, defaults, singleFile: singleData);
+            results.Add(LoadWatchlist(cfg, df));
+        }
+
+        return results;
+    }
+
+    private static bool IsSidecarFileName(string fileName) =>
+        fileName.EndsWith(".meta.yaml", StringComparison.OrdinalIgnoreCase) ||
+        fileName.EndsWith(".meta.yml", StringComparison.OrdinalIgnoreCase) ||
+        fileName.EndsWith(".watchlist.yaml", StringComparison.OrdinalIgnoreCase) ||
+        fileName.EndsWith(".watchlist.yml", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasSiblingDataFile(string sidecarPath, HashSet<string> dataFileSet)
+    {
+        var dir = Path.GetDirectoryName(sidecarPath) ?? ".";
+        var name = Path.GetFileName(sidecarPath);
+        var stem = name;
+        foreach (var sfx in new[] { ".meta.yaml", ".meta.yml", ".watchlist.yaml", ".watchlist.yml" })
+            if (stem.EndsWith(sfx, StringComparison.OrdinalIgnoreCase)) { stem = stem[..^sfx.Length]; break; }
+        var csv = Path.GetFullPath(Path.Combine(dir, $"{stem}.csv"));
+        var json = Path.GetFullPath(Path.Combine(dir, $"{stem}.json"));
+        return dataFileSet.Contains(csv) || dataFileSet.Contains(json) || File.Exists(csv) || File.Exists(json);
+    }
+
+    private static List<WatchlistSourceConfig> ParseWatchlistDescriptorYaml(string yaml, string sourcePath, Action<string>? onWarning)
+    {
+        try
+        {
+            var raw = DroverInternal.NormalizeYamlObject(DroverInternal.YamlRaw.Deserialize<object>(yaml));
+            if (raw is List<object?> list)
+                return list.OfType<Dictionary<string, object?>>().Select(MapToWatchlistConfig).ToList();
+            if (raw is Dictionary<string, object?> map)
+            {
+                if (map.TryGetValue("watchlists", out var wlObj) && wlObj is List<object?> wlList)
+                    return wlList.OfType<Dictionary<string, object?>>().Select(MapToWatchlistConfig).ToList();
+                if (map.ContainsKey("path") || map.ContainsKey("itemsSearchKey") || map.ContainsKey("alias"))
+                    return [MapToWatchlistConfig(map)];
+            }
+        }
+        catch (Exception ex)
+        {
+            onWarning?.Invoke($"Failed to parse watchlist descriptor '{sourcePath}': {ex.Message}");
+        }
+        return [];
+    }
+
+    private static WatchlistSourceConfig MapToWatchlistConfig(Dictionary<string, object?> d) => new()
+    {
+        Path = GetStr(d, "path") ?? "",
+        Alias = GetStr(d, "alias") ?? "",
+        DisplayName = GetStr(d, "displayName"),
+        Description = GetStr(d, "description"),
+        ItemsSearchKey = GetStr(d, "itemsSearchKey") ?? GetStr(d, "searchKey") ?? "",
+        Provider = GetStr(d, "provider"),
+        Labels = GetStrList(d, "labels")
+    };
+
+    private static WatchlistSourceConfig MergeWatchlistConfig(WatchlistSourceConfig? fileCfg, WatchlistSourceConfig? defaults, bool singleFile)
+    {
+        var labels = new List<string>();
+        if (fileCfg?.Labels is { Count: > 0 } fl) labels.AddRange(fl);
+        if (defaults?.Labels is { Count: > 0 } dl) labels.AddRange(dl);
+        return new WatchlistSourceConfig
+        {
+            Path = fileCfg?.Path ?? "",
+            Alias = singleFile && !string.IsNullOrWhiteSpace(defaults?.Alias) ? defaults!.Alias : (fileCfg?.Alias ?? ""),
+            DisplayName = singleFile && !string.IsNullOrWhiteSpace(defaults?.DisplayName) ? defaults!.DisplayName : fileCfg?.DisplayName,
+            Description = !string.IsNullOrWhiteSpace(fileCfg?.Description) ? fileCfg!.Description : defaults?.Description,
+            ItemsSearchKey = !string.IsNullOrWhiteSpace(defaults?.ItemsSearchKey) ? defaults!.ItemsSearchKey : (fileCfg?.ItemsSearchKey ?? ""),
+            Provider = !string.IsNullOrWhiteSpace(fileCfg?.Provider) ? fileCfg!.Provider : defaults?.Provider,
+            Labels = labels.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+        };
     }
 
     public static AutomationRuleDefinition LoadAutomationRule(string filePath)

@@ -1,0 +1,227 @@
+# Job template: validate or bulk-upload Sentinel Watchlists from CSV, JSON, or YAML descriptor files in a repo.
+#
+#   jobs:
+#     - template: templates/drover-watchlists.yml
+#       parameters:
+#         mode: deploy                                     # validate | deploy
+#         environmentName: sentinel-production
+#         azureServiceConnection: sc-sentinel-deploy
+#         subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+#         resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+#         workspaceName: $(SENTINEL_WORKSPACE_NAME)
+#         watchlistsPath: 'watchlists/**/*'
+#
+# Each CSV/JSON file auto-derives a valid watchlist alias from its filename and infers itemsSearchKey
+# from its first column, or reads explicit metadata from a sibling <name>.meta.yaml file.
+# Drover signs in through the service connection's Azure CLI login, so no token is fetched or printed.
+
+parameters:
+  - name: mode
+    type: string
+    default: deploy
+    values: [validate, deploy]
+  - name: environmentName
+    displayName: Azure DevOps Environment (deploy mode; add an approval check)
+    type: string
+    default: sentinel-production
+  - name: azureServiceConnection
+    type: string
+    default: ''
+  - name: subscriptionId
+    type: string
+    default: ''
+  - name: resourceGroupName
+    type: string
+    default: ''
+  - name: workspaceName
+    type: string
+    default: ''
+
+  - name: watchlistsPath
+    displayName: Watchlist file(s), folder(s), or globs (comma or newline separated)
+    type: string
+    default: 'watchlists/**/*'
+  - name: alias
+    displayName: Optional explicit alias (single-file imports only)
+    type: string
+    default: ''
+  - name: searchKey
+    displayName: Optional explicit itemsSearchKey column name (auto-inferred from first column when empty)
+    type: string
+    default: ''
+  - name: provider
+    type: string
+    default: Drover
+  - name: labels
+    displayName: Comma-separated labels
+    type: string
+    default: ''
+  - name: checkRbac
+    type: boolean
+    default: true
+  - name: dryRun
+    type: boolean
+    default: false
+  - name: force
+    type: boolean
+    default: false
+  - name: postPrComment
+    type: boolean
+    default: true
+  - name: extraArgs
+    type: string
+    default: ''
+
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+  - name: droverVersion
+    type: string
+    default: main
+  - name: droverSourcePath
+    type: string
+    default: ''
+
+jobs:
+  - ${{ if eq(parameters.mode, 'validate') }}:
+    - job: DroverWatchlistsValidate
+      displayName: Validate Sentinel watchlists
+      pool:
+        vmImage: ${{ parameters.vmImage }}
+      steps:
+        - checkout: self
+
+        - template: drover-install.yml
+          parameters:
+            droverVersion: ${{ parameters.droverVersion }}
+            droverSourcePath: ${{ parameters.droverSourcePath }}
+
+        - template: drover-script.yml
+          parameters:
+            displayName: Validate watchlist files
+            azureServiceConnection: ${{ parameters.azureServiceConnection }}
+            env:
+              DROVER_LIVE: ${{ ne(parameters.azureServiceConnection, '') }}
+              DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
+              DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
+              DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+              DROVER_WL_PATH: ${{ parameters.watchlistsPath }}
+              DROVER_WL_ALIAS: ${{ parameters.alias }}
+              DROVER_WL_KEY: ${{ parameters.searchKey }}
+              DROVER_WL_PROVIDER: ${{ parameters.provider }}
+              DROVER_WL_LABELS: ${{ parameters.labels }}
+              DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
+            script: |
+              $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-watchlists'
+              New-Item -ItemType Directory -Force -Path $reports | Out-Null
+              $live = $env:DROVER_LIVE -eq 'True'
+              if (-not $live) { Remove-Item Env:SENTINEL_* -ErrorAction SilentlyContinue }
+              $paths = $env:DROVER_WL_PATH -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+              $cli = @('import', 'watchlists') + $paths + @(
+                '--dry-run', '--ado',
+                '--provider', $env:DROVER_WL_PROVIDER,
+                '--junit', "$reports/watchlists-validation.xml",
+                '--html', "$reports/watchlists-validate.html",
+                '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-watchlists-summary.md')
+              )
+              if ($env:DROVER_WL_ALIAS)  { $cli += '--alias', $env:DROVER_WL_ALIAS }
+              if ($env:DROVER_WL_KEY)    { $cli += '--search-key', $env:DROVER_WL_KEY }
+              if ($env:DROVER_WL_LABELS) { $cli += '--label', $env:DROVER_WL_LABELS }
+              if ($live) {
+                if ($env:DROVER_SUBSCRIPTION)   { $cli += '--subscription', $env:DROVER_SUBSCRIPTION }
+                if ($env:DROVER_RESOURCE_GROUP) { $cli += '--rg', $env:DROVER_RESOURCE_GROUP }
+                if ($env:DROVER_WORKSPACE)      { $cli += '--workspace', $env:DROVER_WORKSPACE }
+              }
+              if ($env:DROVER_EXTRA_ARGS) { $cli += -split $env:DROVER_EXTRA_ARGS }
+              Write-Host "drover $cli"
+              drover @cli
+              exit $LASTEXITCODE
+
+        - ${{ if eq(parameters.postPrComment, true) }}:
+          - pwsh: |
+              $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-watchlists-summary.md'
+              if (Test-Path $summary) { drover pr-comment $summary }
+            displayName: Post watchlists summary as PR comment
+            condition: and(succeededOrFailed(), eq(variables['Build.Reason'], 'PullRequest'))
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+        - task: PublishTestResults@2
+          displayName: Publish watchlist validation results
+          condition: succeededOrFailed()
+          inputs:
+            testResultsFormat: JUnit
+            testResultsFiles: $(Build.ArtifactStagingDirectory)/drover-watchlists/watchlists-validation.xml
+            testRunTitle: Drover watchlist validation
+
+        - task: PublishPipelineArtifact@1
+          displayName: Publish watchlist validation report
+          condition: succeededOrFailed()
+          inputs:
+            targetPath: $(Build.ArtifactStagingDirectory)/drover-watchlists
+            artifact: drover-watchlists-validate-$(System.StageName)-$(System.JobAttempt)
+
+  - ${{ else }}:
+    - deployment: DroverWatchlistsDeploy
+      displayName: Deploy Sentinel watchlists
+      environment: ${{ parameters.environmentName }}
+      pool:
+        vmImage: ${{ parameters.vmImage }}
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+              - checkout: self
+
+              - template: drover-install.yml
+                parameters:
+                  droverVersion: ${{ parameters.droverVersion }}
+                  droverSourcePath: ${{ parameters.droverSourcePath }}
+
+              - template: drover-script.yml
+                parameters:
+                  displayName: Bulk upsert watchlists to Sentinel
+                  azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                  env:
+                    DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
+                    DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
+                    DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+                    DROVER_WL_PATH: ${{ parameters.watchlistsPath }}
+                    DROVER_WL_ALIAS: ${{ parameters.alias }}
+                    DROVER_WL_KEY: ${{ parameters.searchKey }}
+                    DROVER_WL_PROVIDER: ${{ parameters.provider }}
+                    DROVER_WL_LABELS: ${{ parameters.labels }}
+                    DROVER_CHECK_RBAC: ${{ parameters.checkRbac }}
+                    DROVER_DRY_RUN: ${{ parameters.dryRun }}
+                    DROVER_FORCE: ${{ parameters.force }}
+                    DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
+                  script: |
+                    $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-watchlists'
+                    New-Item -ItemType Directory -Force -Path $reports | Out-Null
+                    $paths = $env:DROVER_WL_PATH -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+                    $cli = @('import', 'watchlists') + $paths + @(
+                      '--ado',
+                      '--provider', $env:DROVER_WL_PROVIDER,
+                      '--html', "$reports/watchlists-deploy.html",
+                      '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-watchlists-summary.md'),
+                      '--subscription', $env:DROVER_SUBSCRIPTION,
+                      '--rg', $env:DROVER_RESOURCE_GROUP,
+                      '--workspace', $env:DROVER_WORKSPACE
+                    )
+                    if ($env:DROVER_WL_ALIAS)             { $cli += '--alias', $env:DROVER_WL_ALIAS }
+                    if ($env:DROVER_WL_KEY)               { $cli += '--search-key', $env:DROVER_WL_KEY }
+                    if ($env:DROVER_WL_LABELS)            { $cli += '--label', $env:DROVER_WL_LABELS }
+                    if ($env:DROVER_CHECK_RBAC -eq 'True') { $cli += '--check-rbac' }
+                    if ($env:DROVER_DRY_RUN -eq 'True')    { $cli += '--dry-run' }
+                    if ($env:DROVER_FORCE -eq 'True')      { $cli += '--force' }
+                    if ($env:DROVER_EXTRA_ARGS)           { $cli += -split $env:DROVER_EXTRA_ARGS }
+                    Write-Host "drover $cli"
+                    drover @cli
+                    exit $LASTEXITCODE
+
+              - task: PublishPipelineArtifact@1
+                displayName: Publish watchlist deployment report
+                condition: succeededOrFailed()
+                inputs:
+                  targetPath: $(Build.ArtifactStagingDirectory)/drover-watchlists
+                  artifact: drover-watchlists-deploy-$(System.StageName)-$(System.JobAttempt)

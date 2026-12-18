@@ -707,11 +707,11 @@ function Invoke-DroverClient {
                     description        = Get-DroverCoalesce $wl.Description ''
                     provider           = if ($wl.Provider) { $wl.Provider } else { 'Drover' }
                     source             = if ($wl.SourcePath) { [System.IO.Path]::GetFileName($wl.SourcePath) } else { "$($wl.Alias).csv" }
-                    sourceType         = 'Local file'
+                    sourceType         = 'Local'
                     itemsSearchKey     = $wl.ItemsSearchKey
                     labels             = @($wl.Labels)
                     rawContent         = $wl.RawCsvContent
-                    contentType        = 'Text/Csv'
+                    contentType        = 'text/csv'
                     numberOfLinesToSkip = 0
                 }
             }

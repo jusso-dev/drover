@@ -1,0 +1,244 @@
+# Job template: validate, plan, or sync Exchange Online Tenant Allow/Block List (TABL) blocked domains from repo files.
+#
+#   jobs:
+#     - template: templates/drover-exchange-block-domains.yml
+#       parameters:
+#         mode: deploy                                     # plan | deploy
+#         environmentName: exchange-production
+#         azureServiceConnection: sc-exchange-tabl
+#         tenantId: $(EXCHANGE_TENANT_ID)
+#         domainsPath: 'exchange/blocked-domains.*'
+#         protectedDomains: 'contoso.com,microsoft.com'
+#
+# Auth: uses the ARM service connection (Workload Identity Federation / OIDC) via AzureCLI@2.
+# Drover acquires the https://outlook.office365.com/.default token in-process — no token is fetched or printed.
+# Required Entra/Exchange permissions on the service connection's app registration:
+#   - API permission: Office 365 Exchange Online -> Exchange.ManageAsApp (Application, admin consented)
+#   - Exchange RBAC:  Tenant AllowBlockList Manager (or Security Administrator / Exchange Administrator)
+
+parameters:
+  - name: mode
+    type: string
+    default: deploy
+    values: [plan, deploy]
+  - name: environmentName
+    displayName: Azure DevOps Environment (deploy mode; add an approval check)
+    type: string
+    default: exchange-production
+  - name: azureServiceConnection
+    type: string
+    default: ''
+  - name: tenantId
+    displayName: Microsoft Entra Tenant ID or primary domain (e.g. contoso.onmicrosoft.com)
+    type: string
+    default: ''
+  - name: organization
+    displayName: Optional Exchange organization domain (e.g. contoso.onmicrosoft.com)
+    type: string
+    default: ''
+  - name: cloud
+    type: string
+    default: Commercial
+    values: [Commercial, USGov]
+
+  - name: domainsPath
+    displayName: Domain block list file(s), folder(s), or globs (TXT, CSV, YAML, JSON, STIX)
+    type: string
+    default: 'exchange/blocked-domains.*'
+  - name: listType
+    type: string
+    default: Sender
+    values: [Sender, Url]
+  - name: notes
+    type: string
+    default: 'Managed by Drover DevOps'
+  - name: expiresDays
+    displayName: Days until block expires (0 = no expiration)
+    type: number
+    default: 0
+  - name: protectedDomains
+    displayName: Comma-separated domains that must never be blocked (safety guard)
+    type: string
+    default: ''
+  - name: statePath
+    displayName: Optional state file path for GitOps pruning of removed entries
+    type: string
+    default: ''
+  - name: prune
+    type: boolean
+    default: false
+  - name: maxChanges
+    displayName: Optional blast-radius limit (empty = no limit)
+    type: string
+    default: ''
+  - name: dryRun
+    type: boolean
+    default: false
+  - name: postPrComment
+    type: boolean
+    default: true
+  - name: extraArgs
+    type: string
+    default: ''
+
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+  - name: droverVersion
+    type: string
+    default: main
+  - name: droverSourcePath
+    type: string
+    default: ''
+
+jobs:
+  - ${{ if eq(parameters.mode, 'plan') }}:
+    - job: DroverExchangePlan
+      displayName: Validate and plan Exchange blocked domains
+      pool:
+        vmImage: ${{ parameters.vmImage }}
+      steps:
+        - checkout: self
+
+        - template: drover-install.yml
+          parameters:
+            droverVersion: ${{ parameters.droverVersion }}
+            droverSourcePath: ${{ parameters.droverSourcePath }}
+
+        - template: drover-script.yml
+          parameters:
+            displayName: Plan Exchange blocked domains
+            azureServiceConnection: ${{ parameters.azureServiceConnection }}
+            env:
+              DROVER_LIVE: ${{ ne(parameters.azureServiceConnection, '') }}
+              DROVER_EX_TENANT: ${{ parameters.tenantId }}
+              DROVER_EX_ORG: ${{ parameters.organization }}
+              DROVER_EX_CLOUD: ${{ parameters.cloud }}
+              DROVER_EX_PATH: ${{ parameters.domainsPath }}
+              DROVER_EX_LIST_TYPE: ${{ parameters.listType }}
+              DROVER_EX_NOTES: ${{ parameters.notes }}
+              DROVER_EX_EXPIRES: ${{ parameters.expiresDays }}
+              DROVER_EX_PROTECT: ${{ parameters.protectedDomains }}
+              DROVER_STATE: ${{ parameters.statePath }}
+              DROVER_PRUNE: ${{ parameters.prune }}
+              DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
+            script: |
+              $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-exchange'
+              New-Item -ItemType Directory -Force -Path $reports | Out-Null
+              $live = $env:DROVER_LIVE -eq 'True'
+              if (-not $live) { Remove-Item Env:EXCHANGE_* -ErrorAction SilentlyContinue }
+              $paths = $env:DROVER_EX_PATH -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+              $cli = @('exchange', 'plan') + $paths + @(
+                '--ado',
+                '--list-type', $env:DROVER_EX_LIST_TYPE,
+                '--notes', $env:DROVER_EX_NOTES,
+                '--cloud', $env:DROVER_EX_CLOUD,
+                '--junit', "$reports/exchange-validation.xml",
+                '--html', "$reports/exchange-plan.html",
+                '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-exchange-summary.md')
+              )
+              if ([int]$env:DROVER_EX_EXPIRES -gt 0) { $cli += '--expires-days', $env:DROVER_EX_EXPIRES }
+              if ($env:DROVER_EX_PROTECT) { $cli += '--protect', $env:DROVER_EX_PROTECT }
+              if ($env:DROVER_STATE)      { $cli += '--state', $env:DROVER_STATE }
+              if ($env:DROVER_PRUNE -eq 'True') { $cli += '--prune' }
+              if ($live) {
+                if ($env:DROVER_EX_TENANT) { $cli += '--tenant', $env:DROVER_EX_TENANT }
+                if ($env:DROVER_EX_ORG)    { $cli += '--organization', $env:DROVER_EX_ORG }
+              } else {
+                $cli += '--offline'
+              }
+              if ($env:DROVER_EXTRA_ARGS) { $cli += -split $env:DROVER_EXTRA_ARGS }
+              Write-Host "drover $cli"
+              drover @cli
+              exit $LASTEXITCODE
+
+        - ${{ if eq(parameters.postPrComment, true) }}:
+          - pwsh: |
+              $summary = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-exchange-summary.md'
+              if (Test-Path $summary) { drover pr-comment $summary }
+            displayName: Post Exchange plan as PR comment
+            condition: and(succeededOrFailed(), eq(variables['Build.Reason'], 'PullRequest'))
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+        - task: PublishTestResults@2
+          displayName: Publish Exchange validation results
+          condition: succeededOrFailed()
+          inputs:
+            testResultsFormat: JUnit
+            testResultsFiles: $(Build.ArtifactStagingDirectory)/drover-exchange/exchange-validation.xml
+            testRunTitle: Drover Exchange domain block validation
+
+        - task: PublishPipelineArtifact@1
+          displayName: Publish Exchange plan report
+          condition: succeededOrFailed()
+          inputs:
+            targetPath: $(Build.ArtifactStagingDirectory)/drover-exchange
+            artifact: drover-exchange-plan-$(System.StageName)-$(System.JobAttempt)
+
+  - ${{ else }}:
+    - deployment: DroverExchangeDeploy
+      displayName: Block domains in Exchange Online
+      environment: ${{ parameters.environmentName }}
+      pool:
+        vmImage: ${{ parameters.vmImage }}
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+              - checkout: self
+
+              - template: drover-install.yml
+                parameters:
+                  droverVersion: ${{ parameters.droverVersion }}
+                  droverSourcePath: ${{ parameters.droverSourcePath }}
+
+              - template: drover-script.yml
+                parameters:
+                  displayName: Sync Exchange Online Tenant Allow/Block List
+                  azureServiceConnection: ${{ parameters.azureServiceConnection }}
+                  env:
+                    DROVER_EX_TENANT: ${{ parameters.tenantId }}
+                    DROVER_EX_ORG: ${{ parameters.organization }}
+                    DROVER_EX_CLOUD: ${{ parameters.cloud }}
+                    DROVER_EX_PATH: ${{ parameters.domainsPath }}
+                    DROVER_EX_LIST_TYPE: ${{ parameters.listType }}
+                    DROVER_EX_NOTES: ${{ parameters.notes }}
+                    DROVER_EX_EXPIRES: ${{ parameters.expiresDays }}
+                    DROVER_EX_PROTECT: ${{ parameters.protectedDomains }}
+                    DROVER_STATE: ${{ parameters.statePath }}
+                    DROVER_PRUNE: ${{ parameters.prune }}
+                    DROVER_MAX_CHANGES: ${{ parameters.maxChanges }}
+                    DROVER_DRY_RUN: ${{ parameters.dryRun }}
+                    DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
+                  script: |
+                    $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-exchange'
+                    New-Item -ItemType Directory -Force -Path $reports | Out-Null
+                    $paths = $env:DROVER_EX_PATH -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
+                    $cli = @('exchange', 'block-domains') + $paths + @(
+                      '--ado',
+                      '--list-type', $env:DROVER_EX_LIST_TYPE,
+                      '--notes', $env:DROVER_EX_NOTES,
+                      '--cloud', $env:DROVER_EX_CLOUD,
+                      '--html', "$reports/exchange-deploy.html",
+                      '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-exchange-summary.md')
+                    )
+                    if ($env:DROVER_EX_TENANT)             { $cli += '--tenant', $env:DROVER_EX_TENANT }
+                    if ($env:DROVER_EX_ORG)                { $cli += '--organization', $env:DROVER_EX_ORG }
+                    if ([int]$env:DROVER_EX_EXPIRES -gt 0) { $cli += '--expires-days', $env:DROVER_EX_EXPIRES }
+                    if ($env:DROVER_EX_PROTECT)            { $cli += '--protect', $env:DROVER_EX_PROTECT }
+                    if ($env:DROVER_STATE)                 { $cli += '--state', $env:DROVER_STATE }
+                    if ($env:DROVER_PRUNE -eq 'True')      { $cli += '--prune' }
+                    if ($env:DROVER_MAX_CHANGES)           { $cli += '--max-changes', $env:DROVER_MAX_CHANGES }
+                    if ($env:DROVER_DRY_RUN -eq 'True')    { $cli += '--dry-run' }
+                    if ($env:DROVER_EXTRA_ARGS)            { $cli += -split $env:DROVER_EXTRA_ARGS }
+                    Write-Host "drover $cli"
+                    drover @cli
+                    exit $LASTEXITCODE
+
+              - task: PublishPipelineArtifact@1
+                displayName: Publish Exchange deployment report
+                condition: succeededOrFailed()
+                inputs:
+                  targetPath: $(Build.ArtifactStagingDirectory)/drover-exchange
+                  artifact: drover-exchange-deploy-$(System.StageName)-$(System.JobAttempt)

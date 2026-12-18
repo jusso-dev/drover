@@ -36,6 +36,9 @@
         "plan": "Plan (Drift preview)",
         "apply": "Apply (Deploy to Sentinel)",
         "import-rules": "Import Analytic Rules (Direct YAML/ARM glob)",
+        "import-ti": "Import Threat Indicators (Bulk CSV/TXT/STIX/MISP)",
+        "import-watchlists": "Import Watchlists (Bulk CSV/JSON/YAML)",
+        "exchange-block-domains": "Exchange Block Domains (Tenant Allow/Block List)",
         "export": "Export (Snapshot workspace)",
         "schema-export": "Schema Export (Cache workspace tables)"
       }
@@ -54,6 +57,111 @@
       "label": "Analytic Rules Path / Glob (for import-rules)",
       "required": false,
       "helpMarkDown": "File, folder, ARM template JSON, or recursive glob (e.g. frameworks/*/sentinel/analytics/*.yaml or deploy/sentinel/artex.json). Multiple paths can be newline- or comma-separated."
+    },
+    {
+      "name": "threatIntelPath",
+      "type": "string",
+      "label": "Threat Intel Path / Glob (for import-ti)",
+      "required": false,
+      "helpMarkDown": "File(s), folder(s), or glob(s) of IOC files (CSV, TXT, STIX JSON, MISP JSON). Comma- or newline-separated."
+    },
+    {
+      "name": "tiSource",
+      "type": "string",
+      "label": "Threat Intel Source System (for import-ti)",
+      "defaultValue": "Drover-DevOps",
+      "required": false
+    },
+    {
+      "name": "tiTlp",
+      "type": "string",
+      "label": "Threat Intel TLP Level (for import-ti)",
+      "defaultValue": "TLP:AMBER",
+      "required": false
+    },
+    {
+      "name": "tiConfidence",
+      "type": "string",
+      "label": "Threat Intel Default Confidence 0-100 (for import-ti)",
+      "defaultValue": "80",
+      "required": false
+    },
+    {
+      "name": "tiValidDays",
+      "type": "string",
+      "label": "Threat Intel Default Valid Days (for import-ti)",
+      "defaultValue": "90",
+      "required": false
+    },
+    {
+      "name": "tiLabels",
+      "type": "string",
+      "label": "Threat Intel Labels (comma-separated, for import-ti)",
+      "required": false
+    },
+    {
+      "name": "syncRevocations",
+      "type": "boolean",
+      "label": "Sync Threat Intel Revocations (requires statePath)",
+      "defaultValue": false,
+      "required": false
+    },
+    {
+      "name": "watchlistsPath",
+      "type": "string",
+      "label": "Watchlists Path / Glob (for import-watchlists)",
+      "required": false,
+      "helpMarkDown": "CSV, JSON, or YAML watchlist descriptor file(s), folder(s), or glob(s). Comma- or newline-separated."
+    },
+    {
+      "name": "watchlistAlias",
+      "type": "string",
+      "label": "Watchlist Alias Override (single-file import-watchlists)",
+      "required": false
+    },
+    {
+      "name": "watchlistSearchKey",
+      "type": "string",
+      "label": "Watchlist Search Key Column (optional; auto-inferred from first column)",
+      "required": false
+    },
+    {
+      "name": "exchangeDomainsPath",
+      "type": "string",
+      "label": "Exchange Blocked Domains Path / Glob (for exchange-block-domains)",
+      "required": false,
+      "helpMarkDown": "TXT, CSV, YAML, JSON, or STIX file(s)/folder(s)/glob(s) of sender domains or email addresses to block in Exchange Online TABL."
+    },
+    {
+      "name": "exchangeTenantId",
+      "type": "string",
+      "label": "Exchange Tenant ID or Primary Domain (for exchange-block-domains)",
+      "required": false
+    },
+    {
+      "name": "exchangeOrganization",
+      "type": "string",
+      "label": "Exchange Organization Domain (optional)",
+      "required": false
+    },
+    {
+      "name": "exchangeNotes",
+      "type": "string",
+      "label": "Exchange Block Notes",
+      "defaultValue": "Managed by Drover DevOps",
+      "required": false
+    },
+    {
+      "name": "exchangeExpiresDays",
+      "type": "string",
+      "label": "Exchange Block Expiration Days (empty or 0 = no expiration)",
+      "required": false
+    },
+    {
+      "name": "exchangeProtectedDomains",
+      "type": "string",
+      "label": "Protected Domains (comma-separated domains that must never be blocked)",
+      "required": false
     },
     {
       "name": "enableRules",

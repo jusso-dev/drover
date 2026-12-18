@@ -77,15 +77,18 @@ drover rules delete  "<selector>" --yes --json          # --yes is mandatory; ba
 deleting. Restore with `drover import analytic-rules <backup-dir> --enable`. Only use `--no-backup` if the user asks.
 Prefer `disable` over `delete` during an incident - it is instantly reversible and keeps rule history.
 
-### Import / update rules from files
+### Import / update rules, threat intel, watchlists, and Exchange block lists from files
 
 ```bash
 drover import analytic-rules <file|folder|glob...> --dry-run
 drover import analytic-rules ./rules/new-rule.yaml [--enable|--disable]
 drover import hunting-queries ./hunting/*.yaml
+drover import threat-intel ./threat-intel/**/* --source "SecOps-CTI" --tlp TLP:AMBER --dry-run --json
+drover import watchlists ./watchlists/**/* --dry-run --json
+drover import exchange-domains ./exchange/blocked-domains.* --tenant <tenant-id> --protect contoso.com --dry-run --json
 ```
 
-Accepts native Sentinel YAML, ARM JSON, Content Hub `mainTemplate.json`. Globs: `*.yaml`, `dir/*/x/*.yaml`, `**/*.yaml`
+Accepts native Sentinel YAML, ARM JSON, Content Hub `mainTemplate.json` for analytic rules; CSV, TXT, STIX JSON, MISP JSON for threat intel; CSV, JSON, or YAML descriptors (plus optional sibling `<name>.meta.yaml` sidecars — alias and `itemsSearchKey` auto-infer when omitted) for watchlists; and TXT, CSV, YAML, JSON, or STIX for Exchange Online blocked domains. Globs: `*.yaml`, `dir/*/x/*.yaml`, `**/*.yaml`
 (quote them). Upsert is keyed by rule `id` - re-importing the same file updates the rule in place.
 Retired placeholder files (no `query`) are skipped with a `DR-LD-001` warning. Validation runs before any write;
 `--skip-validation` bypasses it (only if the user insists).
@@ -94,12 +97,25 @@ Retired placeholder files (no `query`) are skipped with a `DR-LD-001` warning. V
 
 ```bash
 drover ti add 198.51.100.7 "evil[.]example[.]com" <sha256> --confidence 90 --valid-days 30 --description "IR-1234 C2" --dry-run --json
-drover ti add --file iocs.txt --source "IR-1234" --tlp TLP:AMBER --json
+drover ti add --file "threat-intel/**/*.csv" --source "IR-1234" --tlp TLP:AMBER --json
 drover ti revoke 198.51.100.7 --reason "false positive" --json
+drover import threat-intel ./threat-intel/**/* --state .drover-state.json --sync-revocations --dry-run --json
 ```
 
 Defanged input (`hxxp`, `[.]`) is refanged. Bare words are rejected unless `--allow-filenames`.
-`revoke` re-sends the same STIX id with `revoked: true`, so it revokes exactly what `add` created.
+`revoke` re-sends the same STIX id with `revoked: true`, so it revokes exactly what `add` created. `--sync-revocations` with `--state` automatically revokes indicators removed from tracked files.
+
+### Exchange Online domain blocking (Tenant Allow/Block List)
+
+```bash
+drover exchange list-blocked --tenant <tenant-id> --json
+drover exchange plan ./exchange/blocked-domains.* --tenant <tenant-id> --protect contoso.com --json
+drover exchange block-domains ./exchange/blocked-domains.* --tenant <tenant-id> --notes "IR-1234" --protect contoso.com --dry-run --json
+drover exchange block-domains ./exchange/blocked-domains.* --tenant <tenant-id> --state .drover-state.json --prune --dry-run --json
+drover exchange unblock-domains evil.example.com --tenant <tenant-id> --dry-run --json
+```
+
+Targets Exchange Online Tenant Allow/Block List (`New/Get/Remove-TenantAllowBlockListItems` via Exchange Admin REST API, scope `https://outlook.office365.com/.default`). Accepts TXT (with `#` comments), CSV, YAML, JSON, or STIX bundles; defanged domains are refanged automatically. Uses `--tenant` / `EXCHANGE_TENANT_ID` / `AZURE_TENANT_ID`. Always pass `--protect` for corporate domains and `--dry-run` before live writes.
 
 ### Bundles (GitOps)
 

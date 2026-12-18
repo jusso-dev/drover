@@ -172,6 +172,7 @@ public static class AzureDevOpsReporter
         foreach (var a in bundle.AutomationRules) AddCase("AutomationRule", a.DisplayName);
         foreach (var wb in bundle.Workbooks) AddCase("Workbook", wb.DisplayName);
         foreach (var p in bundle.Parsers) AddCase("KqlParser", p.FunctionAlias);
+        foreach (var ex in bundle.ExchangeBlockedDomains) AddCase("ExchangeBlockDomain", ex.Value);
         foreach (var (k, list) in issuesByKey) if (!matched.Contains(k)) AddCase(list[0].ResourceType, list[0].ResourceName);
         var fails = cases.Count(tc => tc.Element("failure") is not null);
         var suite = new XElement("testsuite", new XAttribute("name", $"DroverValidation:{bundle.Name}"), new XAttribute("tests", cases.Count), new XAttribute("failures", fails), new XAttribute("errors", 0), cases);

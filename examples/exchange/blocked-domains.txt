@@ -1,0 +1,6 @@
+# Exchange Online Tenant Allow/Block List — blocked sender domains & addresses
+# Defanged domains ([.], (dot), hxxp) are refanged automatically.
+# Inline comments after '#' become the TABL Notes field for that entry.
+evil-phish[.]example[.]com # Credential harvesting campaign IR-2026-01
+paypa1-verify.example.net # Brand impersonation domain
+attacker@malicious-sender.example.org # Confirmed BEC sender

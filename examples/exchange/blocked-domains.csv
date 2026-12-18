@@ -1,0 +1,4 @@
+domain,notes,expirationDays,action
+spoof-invoice.example.com,Phishing invoice lure campaign,90,block
+dropper[.]bad-actor[.]example,Malware attachment sender,,block
+old-fp.example.net,Cleared false positive,,remove

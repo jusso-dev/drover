@@ -72,19 +72,19 @@ function resolveDroverBinary() {
   );
 }
 
-async function exchangeAzureTokenIfConfigured(endpointId) {
-  if (!endpointId) return { token: null, subscriptionId: null };
+async function exchangeAzureTokenIfConfigured(endpointId, scope = 'https://management.azure.com/.default') {
+  if (!endpointId) return { token: null, subscriptionId: null, tenantId: null };
 
   const auth = getEndpointJson('ENDPOINT_AUTH', endpointId);
   const data = getEndpointJson('ENDPOINT_DATA', endpointId);
   const subscriptionId = data?.subscriptionId || null;
+  const tenantId = auth?.parameters?.tenantid || null;
 
   if (!auth) {
-    return { token: null, subscriptionId };
+    return { token: null, subscriptionId, tenantId };
   }
 
   const clientId = auth.parameters?.serviceprincipalid;
-  const tenantId = auth.parameters?.tenantid;
 
   // Scheme 1: Workload Identity Federation (OIDC — zero client secrets, recommended)
   if (auth.scheme === 'WorkloadIdentityFederation') {
@@ -92,7 +92,7 @@ async function exchangeAzureTokenIfConfigured(endpointId) {
     const systemToken = process.env.SYSTEM_ACCESSTOKEN;
 
     if (!clientId || !tenantId || !oidcUri || !systemToken) {
-      return { token: null, subscriptionId };
+      return { token: null, subscriptionId, tenantId };
     }
 
     const sep = oidcUri.includes('?') ? '&' : '?';
@@ -120,7 +120,7 @@ async function exchangeAzureTokenIfConfigured(endpointId) {
     const form = new URLSearchParams({
       client_id: clientId,
       grant_type: 'client_credentials',
-      scope: 'https://management.azure.com/.default',
+      scope,
       client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
       client_assertion: assertion
     });
@@ -140,14 +140,14 @@ async function exchangeAzureTokenIfConfigured(endpointId) {
       throw new Error('Entra ID WIF token response did not contain access_token.');
     }
 
-    return { token: tokenJson.access_token, subscriptionId };
+    return { token: tokenJson.access_token, subscriptionId, tenantId };
   }
 
   // Scheme 2: Standard Azure RM Service Principal (client secret)
   if (auth.scheme === 'ServicePrincipal') {
     const clientSecret = auth.parameters?.serviceprincipalkey;
     if (!clientId || !tenantId || !clientSecret) {
-      return { token: null, subscriptionId };
+      return { token: null, subscriptionId, tenantId };
     }
 
     const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
@@ -155,7 +155,7 @@ async function exchangeAzureTokenIfConfigured(endpointId) {
       client_id: clientId,
       client_secret: clientSecret,
       grant_type: 'client_credentials',
-      scope: 'https://management.azure.com/.default'
+      scope
     });
 
     const tokenResp = await fetch(tokenUrl, {
@@ -173,16 +173,32 @@ async function exchangeAzureTokenIfConfigured(endpointId) {
       throw new Error('Entra ID Service Principal token response did not contain access_token.');
     }
 
-    return { token: tokenJson.access_token, subscriptionId };
+    return { token: tokenJson.access_token, subscriptionId, tenantId };
   }
 
-  return { token: null, subscriptionId };
+  return { token: null, subscriptionId, tenantId };
 }
 
 async function main() {
   const command = getInput('command', 'plan').toLowerCase();
   const manifestPath = getInput('manifestPath', 'drover.yaml');
   const rulesPath = getInput('rulesPath');
+  const threatIntelPath = getInput('threatIntelPath');
+  const tiSource = getInput('tiSource', 'Drover-DevOps');
+  const tiTlp = getInput('tiTlp', 'TLP:AMBER');
+  const tiConfidence = getInput('tiConfidence', '80');
+  const tiValidDays = getInput('tiValidDays', '90');
+  const tiLabels = getInput('tiLabels');
+  const syncRevocations = getBoolInput('syncRevocations', false);
+  const watchlistsPath = getInput('watchlistsPath');
+  const watchlistAlias = getInput('watchlistAlias');
+  const watchlistSearchKey = getInput('watchlistSearchKey');
+  const exchangeDomainsPath = getInput('exchangeDomainsPath');
+  let exchangeTenantId = getInput('exchangeTenantId');
+  const exchangeOrganization = getInput('exchangeOrganization');
+  const exchangeNotes = getInput('exchangeNotes', 'Managed by Drover DevOps');
+  const exchangeExpiresDays = getInput('exchangeExpiresDays');
+  const exchangeProtectedDomains = getInput('exchangeProtectedDomains');
   const enableRules = getInput('enableRules', 'keep').toLowerCase();
   const skipExistingEnabled = getBoolInput('skipExistingEnabled', false);
   const enabledOnly = getBoolInput('enabledOnly', false);
@@ -210,14 +226,24 @@ async function main() {
   const tempDir = process.env.AGENT_TEMPDIRECTORY || os.tmpdir();
   const summaryPath = path.join(tempDir, `drover-${command}-summary.md`);
 
-  const authRes = await exchangeAzureTokenIfConfigured(endpointId);
+  const tokenScope = command === 'exchange-block-domains'
+    ? 'https://outlook.office365.com/.default'
+    : 'https://management.azure.com/.default';
+  const authRes = await exchangeAzureTokenIfConfigured(endpointId, tokenScope);
   if (!subscriptionId && authRes.subscriptionId) {
     subscriptionId = authRes.subscriptionId;
+  }
+  if (!exchangeTenantId && authRes.tenantId) {
+    exchangeTenantId = authRes.tenantId;
   }
 
   const env = { ...process.env };
   if (authRes.token) {
-    env.AZURE_ACCESS_TOKEN = authRes.token;
+    if (command === 'exchange-block-domains') {
+      env.EXCHANGE_ACCESS_TOKEN = authRes.token;
+    } else {
+      env.AZURE_ACCESS_TOKEN = authRes.token;
+    }
   }
 
   const { cmd, prefixArgs } = resolveDroverBinary();
@@ -294,6 +320,70 @@ async function main() {
       if (junitReportPath) cliArgs.push('--junit', junitReportPath);
       if (htmlReportPath) cliArgs.push('--html', htmlReportPath);
       appendWorkspaceArgs();
+      break;
+    }
+
+    case 'import-ti': {
+      const specs = (threatIntelPath || manifestPath)
+        .split(/[\r\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (specs.length === 0) {
+        throw new Error("Input 'threatIntelPath' is required when command is 'import-ti'.");
+      }
+      cliArgs.push('import', 'threat-intel', ...specs, '--ado', '--summary', summaryPath,
+        '--source', tiSource, '--tlp', tiTlp, '--confidence', tiConfidence, '--valid-days', tiValidDays);
+      if (tiLabels) cliArgs.push('--label', tiLabels);
+      if (statePath) cliArgs.push('--state', statePath);
+      if (syncRevocations) cliArgs.push('--sync-revocations');
+      if (dryRun) cliArgs.push('--dry-run');
+      if (checkRbac) cliArgs.push('--check-rbac');
+      if (junitReportPath) cliArgs.push('--junit', junitReportPath);
+      if (htmlReportPath) cliArgs.push('--html', htmlReportPath);
+      appendWorkspaceArgs();
+      break;
+    }
+
+    case 'import-watchlists': {
+      const specs = (watchlistsPath || manifestPath)
+        .split(/[\r\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (specs.length === 0) {
+        throw new Error("Input 'watchlistsPath' is required when command is 'import-watchlists'.");
+      }
+      cliArgs.push('import', 'watchlists', ...specs, '--ado', '--summary', summaryPath);
+      if (watchlistAlias) cliArgs.push('--alias', watchlistAlias);
+      if (watchlistSearchKey) cliArgs.push('--search-key', watchlistSearchKey);
+      if (dryRun) cliArgs.push('--dry-run');
+      if (force) cliArgs.push('--force');
+      if (checkRbac) cliArgs.push('--check-rbac');
+      if (junitReportPath) cliArgs.push('--junit', junitReportPath);
+      if (htmlReportPath) cliArgs.push('--html', htmlReportPath);
+      appendWorkspaceArgs();
+      break;
+    }
+
+    case 'exchange-block-domains': {
+      const specs = (exchangeDomainsPath || manifestPath)
+        .split(/[\r\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (specs.length === 0) {
+        throw new Error("Input 'exchangeDomainsPath' is required when command is 'exchange-block-domains'.");
+      }
+      cliArgs.push('exchange', 'block-domains', ...specs, '--ado', '--summary', summaryPath, '--notes', exchangeNotes);
+      if (exchangeTenantId) cliArgs.push('--tenant', exchangeTenantId);
+      if (exchangeOrganization) cliArgs.push('--organization', exchangeOrganization);
+      if (exchangeExpiresDays && Number(exchangeExpiresDays) > 0) cliArgs.push('--expires-days', exchangeExpiresDays);
+      if (exchangeProtectedDomains) cliArgs.push('--protect', exchangeProtectedDomains);
+      if (statePath) cliArgs.push('--state', statePath);
+      if (prune) cliArgs.push('--prune');
+      if (maxChanges) cliArgs.push('--max-changes', maxChanges);
+      if (dryRun) cliArgs.push('--dry-run');
+      if (force) cliArgs.push('--force');
+      if (junitReportPath) cliArgs.push('--junit', junitReportPath);
+      if (htmlReportPath) cliArgs.push('--html', htmlReportPath);
       break;
     }
 

@@ -1,0 +1,107 @@
+# Starter pipeline for a DevOps repo that manages:
+#   1. Bulk Threat Intelligence indicators -> Microsoft Sentinel (threat-intel/**)
+#   2. Bulk Watchlists                     -> Microsoft Sentinel (watchlists/**)
+#   3. Blocked Sender Domains              -> Exchange Online Tenant Allow/Block List (exchange/**)
+#
+# Pull requests validate every file and publish JUnit + HTML reports (zero live writes).
+# Merges to main run approval-gated deploys to Sentinel and Exchange Online.
+#
+# No access token is ever fetched, stored, or printed by the pipeline.
+
+trigger:
+  branches:
+    include: [main]
+  paths:
+    include:
+      - threat-intel/**
+      - watchlists/**
+      - exchange/**
+
+pr:
+  branches:
+    include: [main]
+
+resources:
+  repositories:
+    - repository: drover
+      type: github
+      name: jusso-dev/drover
+      endpoint: github                         # <- your GitHub service connection
+      ref: refs/heads/main
+
+variables:
+  threatIntelPath: 'threat-intel/**/*'         # <- CSV, TXT, STIX JSON, MISP JSON
+  watchlistsPath: 'watchlists/**/*'            # <- CSV/JSON (with optional .meta.yaml sidecars)
+  exchangeDomainsPath: 'exchange/**/*'         # <- TXT, CSV, YAML, JSON domain block lists
+  protectedDomains: 'contoso.com,microsoft.com' # <- domains that must never be blocked
+
+stages:
+  - stage: Validate
+    displayName: Validate TI, Watchlists & Exchange Domains
+    jobs:
+      - template: azure-pipelines/templates/drover-threat-intel.yml@drover
+        parameters:
+          mode: validate
+          threatIntelPath: $(threatIntelPath)
+          source: 'Contoso-DevOps-CTI'
+          tlp: 'TLP:AMBER'
+          droverVersion: main
+
+      - template: azure-pipelines/templates/drover-watchlists.yml@drover
+        parameters:
+          mode: validate
+          watchlistsPath: $(watchlistsPath)
+          azureServiceConnection: sc-sentinel-plan       # <- optional read-only connection
+          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+          workspaceName: $(SENTINEL_WORKSPACE_NAME)
+          droverVersion: main
+
+      - template: azure-pipelines/templates/drover-exchange-block-domains.yml@drover
+        parameters:
+          mode: plan
+          domainsPath: $(exchangeDomainsPath)
+          protectedDomains: $(protectedDomains)
+          azureServiceConnection: sc-exchange-tabl       # <- optional for live diff; empty = offline
+          tenantId: $(EXCHANGE_TENANT_ID)
+          droverVersion: main
+
+  - stage: Deploy
+    displayName: Deploy to Sentinel & Exchange Online
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - template: azure-pipelines/templates/drover-threat-intel.yml@drover
+        parameters:
+          mode: deploy
+          environmentName: sentinel-production           # <- environment with approval check
+          azureServiceConnection: sc-sentinel-deploy
+          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+          workspaceName: $(SENTINEL_WORKSPACE_NAME)
+          threatIntelPath: $(threatIntelPath)
+          source: 'Contoso-DevOps-CTI'
+          tlp: 'TLP:AMBER'
+          droverVersion: main
+
+      - template: azure-pipelines/templates/drover-watchlists.yml@drover
+        parameters:
+          mode: deploy
+          environmentName: sentinel-production
+          azureServiceConnection: sc-sentinel-deploy
+          subscriptionId: $(SENTINEL_SUBSCRIPTION_ID)
+          resourceGroupName: $(SENTINEL_RESOURCE_GROUP)
+          workspaceName: $(SENTINEL_WORKSPACE_NAME)
+          watchlistsPath: $(watchlistsPath)
+          droverVersion: main
+
+      - template: azure-pipelines/templates/drover-exchange-block-domains.yml@drover
+        parameters:
+          mode: deploy
+          environmentName: exchange-production           # <- environment with approval check
+          azureServiceConnection: sc-exchange-tabl
+          tenantId: $(EXCHANGE_TENANT_ID)
+          domainsPath: $(exchangeDomainsPath)
+          protectedDomains: $(protectedDomains)
+          notes: 'Managed by Drover DevOps'
+          droverVersion: main

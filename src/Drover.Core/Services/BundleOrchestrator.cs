@@ -76,10 +76,26 @@ public sealed class BundleOrchestrator
         foreach (var wl in manifest.Watchlists)
         {
             var eff = overlay?.WatchlistPathOverrides.TryGetValue(wl.Alias, out var ov) == true && !string.IsNullOrWhiteSpace(ov) ? ov : wl.Path;
-            var resolved = Path.IsPathRooted(eff) ? eff : Path.Combine(baseDir, eff);
-            if (!File.Exists(resolved)) { bundle.LoadWarnings.Add($"Watchlist file not found: {resolved}"); continue; }
-            bundle.Watchlists.Add(ContentLoaders.LoadWatchlist(wl, resolved));
+            var hasGlob = eff.Contains('*') || eff.Contains('?');
+            var resolved = hasGlob ? "" : Path.GetFullPath(Path.IsPathRooted(eff) ? eff : Path.Combine(baseDir, eff));
+            if (hasGlob || Directory.Exists(resolved))
+            {
+                var files = ResolveFiles(baseDir, eff, ".csv", ".json", ".yaml", ".yml");
+                if (files.Count == 0) { bundle.LoadWarnings.Add($"No watchlist files matched '{eff}'."); continue; }
+                bundle.Watchlists.AddRange(ContentLoaders.LoadWatchlistsFromFiles(files, wl, bundle.LoadWarnings.Add));
+            }
+            else if (!File.Exists(resolved)) { bundle.LoadWarnings.Add($"Watchlist file not found: {resolved}"); continue; }
+            else bundle.Watchlists.Add(ContentLoaders.LoadWatchlist(wl, resolved));
         }
+        foreach (var ex in manifest.ExchangeBlockedDomains)
+        {
+            var exOpts = new ExchangeDomainParseOptions { ListType = ex.ListType, DefaultNotes = ex.Notes, DefaultExpirationDays = ex.NoExpiration ? null : ex.ExpirationDays, NoExpiration = ex.NoExpiration };
+            var files = ResolveFiles(baseDir, ex.Path, ".txt", ".list", ".domains", ".csv", ".yaml", ".yml", ".json", ".stix");
+            if (files.Count == 0) { bundle.LoadWarnings.Add($"No Exchange block-domain files matched '{ex.Path}'."); continue; }
+            foreach (var f in files) bundle.ExchangeBlockedDomains.AddRange(ExchangeDomainLoader.LoadFile(f, exOpts));
+        }
+        if (bundle.ExchangeBlockedDomains.Count > 1)
+            bundle.ExchangeBlockedDomains = ExchangeDomainLoader.Deduplicate(bundle.ExchangeBlockedDomains);
         foreach (var p in manifest.AutomationRules) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json")) bundle.AutomationRules.Add(ContentLoaders.LoadAutomationRule(f));
         foreach (var p in manifest.Workbooks) foreach (var f in ResolveFiles(baseDir, p, ".json")) bundle.Workbooks.Add(ContentLoaders.LoadWorkbook(f));
         foreach (var p in manifest.Parsers) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".kql")) bundle.Parsers.Add(ContentLoaders.LoadParser(f));

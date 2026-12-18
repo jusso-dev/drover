@@ -290,22 +290,65 @@ function Import-DroverThreatIntel {
 function Import-DroverWatchlist {
     [CmdletBinding(SupportsShouldProcess)]
     param(
-        [Parameter(Position = 0, Mandatory)][string]$Path,
-        [Parameter(Mandatory)][string]$Alias,
-        [Parameter(Mandatory)][string]$ItemsSearchKey,
+        [Parameter(Position = 0, Mandatory)][string[]]$Path,
+        [string]$Alias,
+        [string]$ItemsSearchKey,
         [string]$DisplayName,
         [string]$Description,
         [string]$Provider = 'Drover',
         [string[]]$Labels = @()
     )
-    $resolved = Resolve-DroverPath $Path
-    $wl = Load-DroverWatchlistFromFile -Config @{ alias = $Alias; displayName = $DisplayName; description = $Description; itemsSearchKey = $ItemsSearchKey; provider = $Provider; labels = $Labels } -ResolvedPath $resolved
-    if (-not $PSCmdlet.ShouldProcess("$($wl.Alias) ($($wl.Items.Count) items)", 'Upsert Sentinel Watchlist')) {
-        Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
+    $files = @(Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.csv', '.json'))
+    if ($files.Count -eq 0) {
+        Write-Warning "No watchlist files (.csv, .json) matched: $($Path -join ', ')"
         return
     }
-    Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
-    Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $true "Upserted ($($wl.Items.Count) items)")
+    foreach ($resolved in $files) {
+        $dir = [System.IO.Path]::GetDirectoryName($resolved)
+        $stem = [System.IO.Path]::GetFileNameWithoutExtension($resolved)
+        $sidecar = $null
+        foreach ($sfx in @('.meta.yaml', '.meta.yml', '.watchlist.yaml', '.watchlist.yml')) {
+            $cand = Join-Path $dir "$stem$sfx"
+            if (Test-Path -LiteralPath $cand) {
+                try { $sidecar = ConvertFrom-DroverYaml -Text ([System.IO.File]::ReadAllText($cand)) } catch { }
+                break
+            }
+        }
+
+        $effAlias = if ($files.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($Alias)) { $Alias }
+                    elseif ($sidecar -and $sidecar['alias']) { [string]$sidecar['alias'] }
+                    else {
+                        $clean = ([regex]::Replace($stem, '[^A-Za-z0-9]+', '_')).Trim('_')
+                        if ([string]::IsNullOrWhiteSpace($clean)) { $clean = 'Watchlist' }
+                        if ($clean -notmatch '^[A-Za-z]') { $clean = "w_$clean" }
+                        if ($clean.Length -gt 64) { $clean.Substring(0, 64) } else { $clean }
+                    }
+        $effDisplay = if ($files.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($DisplayName)) { $DisplayName }
+                      elseif ($sidecar -and $sidecar['displayName']) { [string]$sidecar['displayName'] }
+                      else { $effAlias }
+        $effDesc = if (-not [string]::IsNullOrWhiteSpace($Description)) { $Description }
+                   elseif ($sidecar -and $sidecar['description']) { [string]$sidecar['description'] }
+                   else { $null }
+        $effKey = if (-not [string]::IsNullOrWhiteSpace($ItemsSearchKey)) { $ItemsSearchKey }
+                  elseif ($sidecar -and $sidecar['itemsSearchKey']) { [string]$sidecar['itemsSearchKey'] }
+                  else { '' }
+        $effLabels = @($Labels)
+        if ($sidecar -and $sidecar['labels']) { $effLabels = @($effLabels + @($sidecar['labels'])) | Select-Object -Unique }
+
+        $wl = Load-DroverWatchlistFromFile -Config @{ alias = $effAlias; displayName = $effDisplay; description = $effDesc; itemsSearchKey = $effKey; provider = $Provider; labels = $effLabels } -ResolvedPath $resolved
+        if ([string]::IsNullOrWhiteSpace($wl.ItemsSearchKey) -and $wl.Items.Count -gt 0) {
+            $firstRow = $wl.Items[0]
+            if ($firstRow -is [System.Collections.IDictionary] -and $firstRow.Keys.Count -gt 0) {
+                $wl.ItemsSearchKey = [string](@($firstRow.Keys)[0])
+            }
+        }
+        if (-not $PSCmdlet.ShouldProcess("$($wl.Alias) ($($wl.Items.Count) items)", 'Upsert Sentinel Watchlist')) {
+            Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
+            continue
+        }
+        Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
+        Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $true "Upserted ($($wl.Items.Count) items)")
+    }
 }
 
 function Import-DroverAutomationRule {

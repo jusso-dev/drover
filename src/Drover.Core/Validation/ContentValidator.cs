@@ -49,10 +49,17 @@ public sealed partial class ContentValidator
 
         foreach (var h in bundle.HuntingQueries) ValidateHuntingQueryCore(h, report, schema);
         foreach (var ind in bundle.ThreatIntelIndicators) ValidateThreatIntel(ind, report);
-        foreach (var wl in bundle.Watchlists) ValidateWatchlist(wl, report);
+        var seenWatchlistAliases = new HashSet<string>(bundle.Watchlists.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var wl in bundle.Watchlists)
+        {
+            ValidateWatchlist(wl, report);
+            if (!string.IsNullOrWhiteSpace(wl.Alias) && !seenWatchlistAliases.Add(wl.Alias))
+                Add(report, ValidationSeverity.Error, "DR-WL-004", "Watchlist", wl.Alias, $"Duplicate watchlist alias '{wl.Alias}' in bundle.", wl.SourcePath);
+        }
         foreach (var a in bundle.AutomationRules) ValidateAutomationRule(a, report);
         foreach (var wb in bundle.Workbooks) ValidateWorkbook(wb, report);
         foreach (var p in bundle.Parsers) ValidateParserCore(p, report, schema);
+        foreach (var ex in bundle.ExchangeBlockedDomains) ValidateExchangeBlockEntry(ex, report);
         foreach (var w in bundle.LoadWarnings) Add(report, ValidationSeverity.Warning, "DR-LD-001", "Bundle", bundle.Name, w);
         return report;
     }
@@ -163,6 +170,46 @@ public sealed partial class ContentValidator
         if (string.IsNullOrWhiteSpace(wl.ItemsSearchKey)) Add(r, ValidationSeverity.Error, "DR-WL-002", "Watchlist", name, "Watchlist itemsSearchKey is required.", wl.SourcePath);
         else if (wl.Items.Count > 0 && !wl.Items[0].Keys.Any(k => k.Equals(wl.ItemsSearchKey, StringComparison.OrdinalIgnoreCase)))
             Add(r, ValidationSeverity.Error, "DR-WL-003", "Watchlist", name, $"itemsSearchKey '{wl.ItemsSearchKey}' does not exist in watchlist columns ({string.Join(", ", wl.Items[0].Keys)}).", wl.SourcePath);
+        return r;
+    }
+
+    public ValidationReport ValidateExchangeBlockEntry(ExchangeBlockEntry entry, ValidationReport? existing = null, IReadOnlySet<string>? protectedDomains = null)
+    {
+        var r = existing ?? new ValidationReport();
+        var name = string.IsNullOrWhiteSpace(entry.Value) ? "(empty)" : entry.Value;
+        var lt = Drover.Core.Loaders.ExchangeDomainLoader.NormalizeListType(entry.ListType);
+        if (string.IsNullOrWhiteSpace(entry.Value))
+        {
+            Add(r, ValidationSeverity.Error, "DR-EX-001", "ExchangeBlockDomain", name, "Exchange block entry value is empty.", entry.SourcePath);
+            return r;
+        }
+
+        if (lt.Equals("Url", StringComparison.OrdinalIgnoreCase))
+        {
+            if (entry.Value.Any(char.IsWhiteSpace))
+                Add(r, ValidationSeverity.Error, "DR-EX-001", "ExchangeBlockDomain", name, $"Invalid URL block entry '{entry.Value}': contains whitespace.", entry.SourcePath);
+        }
+        else
+        {
+            var valid = entry.Value.Contains('@')
+                ? Drover.Core.Loaders.ExchangeDomainLoader.IsValidEmail(entry.Value)
+                : Drover.Core.Loaders.ExchangeDomainLoader.IsValidDomain(entry.Value);
+            if (!valid)
+                Add(r, ValidationSeverity.Error, "DR-EX-001", "ExchangeBlockDomain", name, $"Invalid Exchange sender domain or email '{entry.Value}'. Expected a valid domain (e.g. evil.example) or email address without wildcards.", entry.SourcePath);
+        }
+
+        if (!string.IsNullOrWhiteSpace(entry.Notes) && entry.Notes.Length > ExchangeOnlineRestClient.MaxNotesLength)
+            Add(r, ValidationSeverity.Warning, "DR-EX-002", "ExchangeBlockDomain", name, $"Notes length ({entry.Notes.Length}) exceeds Exchange TABL's {ExchangeOnlineRestClient.MaxNotesLength}-character limit and will be truncated.", entry.SourcePath);
+
+        if (!entry.Remove && entry.ExpirationDate.HasValue && entry.ExpirationDate.Value <= DateTimeOffset.UtcNow)
+            Add(r, ValidationSeverity.Error, "DR-EX-003", "ExchangeBlockDomain", name, $"ExpirationDate '{entry.ExpirationDate.Value:O}' is in the past.", entry.SourcePath);
+
+        if (!entry.Remove && protectedDomains is { Count: > 0 })
+        {
+            var domainPart = entry.Value.Contains('@') ? entry.Value[(entry.Value.IndexOf('@') + 1)..] : entry.Value;
+            if (protectedDomains.Contains(entry.Value) || protectedDomains.Contains(domainPart))
+                Add(r, ValidationSeverity.Error, "DR-EX-004", "ExchangeBlockDomain", name, $"Refusing to block protected domain/sender '{entry.Value}'.", entry.SourcePath);
+        }
         return r;
     }
 

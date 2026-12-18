@@ -118,7 +118,8 @@ public static class SentinelPayloadBuilder
 
     public static JsonObject BuildWatchlistPayload(WatchlistDefinition wl, bool includeRawContent = false)
     {
-        var props = new JsonObject { ["displayName"] = string.IsNullOrWhiteSpace(wl.DisplayName) ? wl.Alias : wl.DisplayName, ["description"] = wl.Description ?? "", ["provider"] = string.IsNullOrWhiteSpace(wl.Provider) ? "Drover" : wl.Provider, ["source"] = string.IsNullOrWhiteSpace(wl.Source) ? "Local file" : wl.Source, ["itemsSearchKey"] = wl.ItemsSearchKey, ["defaultDuration"] = string.IsNullOrWhiteSpace(wl.DefaultDuration) ? "P14D" : wl.DefaultDuration };
+        var source = !string.IsNullOrWhiteSpace(wl.SourcePath) ? Path.GetFileName(wl.SourcePath) : (string.IsNullOrWhiteSpace(wl.Source) || wl.Source.Equals("Local file", StringComparison.OrdinalIgnoreCase) ? $"{wl.Alias}.csv" : wl.Source);
+        var props = new JsonObject { ["displayName"] = string.IsNullOrWhiteSpace(wl.DisplayName) ? wl.Alias : wl.DisplayName, ["description"] = wl.Description ?? "", ["provider"] = string.IsNullOrWhiteSpace(wl.Provider) ? "Drover" : wl.Provider, ["source"] = source, ["sourceType"] = "Local", ["itemsSearchKey"] = wl.ItemsSearchKey, ["defaultDuration"] = string.IsNullOrWhiteSpace(wl.DefaultDuration) ? "P14D" : wl.DefaultDuration };
         DroverInternal.SetArrIf(props, "labels", wl.Labels);
         if (includeRawContent && wl.Items.Count > 0) { var csv = SerializeWatchlistToCsv(wl); if (Encoding.UTF8.GetByteCount(csv) <= WatchlistInlineRawContentLimitBytes) { props["contentType"] = "text/csv"; props["numberOfLinesToSkip"] = 0; props["rawContent"] = csv; } }
         return new JsonObject { ["properties"] = props };

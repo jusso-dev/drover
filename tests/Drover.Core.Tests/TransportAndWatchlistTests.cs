@@ -156,7 +156,8 @@ public sealed class TransportAndWatchlistTests
         var payload = SentinelPayloadBuilder.BuildWatchlistPayload(wl, includeRawContent: true);
         var props = payload["properties"] as JsonObject;
         Assert.NotNull(props);
-        Assert.Equal("text/csv", props!["contentType"]?.GetValue<string>());
+        Assert.Equal("Local", props!["sourceType"]?.GetValue<string>());
+        Assert.Equal("text/csv", props["contentType"]?.GetValue<string>());
         Assert.Equal(0, props["numberOfLinesToSkip"]?.GetValue<int>());
         var raw = props["rawContent"]?.GetValue<string>() ?? string.Empty;
         Assert.Contains("UserPrincipalName,Notes", raw);

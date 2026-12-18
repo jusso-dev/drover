@@ -10,8 +10,11 @@ Three ways to run Drover in Azure Pipelines:
 
 | Template | Type | What it does |
 |---|---|---|
-| `drover-validate-plan.yml` | job | Validates rules or a `drover.yaml`, diffs against the live workspace if given a connection, publishes JUnit + HTML report, posts the plan as a PR comment. Never writes to Sentinel. |
-| `drover-deploy.yml` | deployment job | Imports rules (`rulesPath`) or applies a bundle (`manifestPath`) behind an Environment approval. `checkRbac` is on by default. |
+| `drover-validate-plan.yml` | job | Validates rules, threat intel, watchlists, Exchange blocked domains, or a `drover.yaml`, diffs against live targets if given a connection, publishes JUnit + HTML report, posts the plan as a PR comment. Never writes. |
+| `drover-deploy.yml` | deployment job | Imports rules (`rulesPath`), threat intel (`threatIntelPath`), watchlists (`watchlistsPath`), Exchange blocked domains (`exchangeBlockDomainsPath`), or applies a bundle (`manifestPath`) behind an Environment approval. |
+| `drover-threat-intel.yml` | job / deployment | Dedicated PR validation + approval-gated bulk Threat Intelligence uploader to Sentinel (CSV, TXT, STIX JSON, MISP JSON) with optional revocation sync. |
+| `drover-watchlists.yml` | job / deployment | Dedicated PR validation + approval-gated bulk Watchlist sync to Sentinel (CSV/JSON with auto-inferred alias/search key or `.meta.yaml` sidecars). |
+| `drover-exchange-block-domains.yml` | job / deployment | Dedicated PR validation/plan + approval-gated Exchange Online Tenant Allow/Block List (TABL) domain blocking from repo files (TXT, CSV, YAML, JSON, STIX) using OIDC/WIF with zero client secrets. |
 | `drover-install.yml` | steps | Builds the `drover` CLI and puts it on `PATH`. Use it before your own `drover` steps. |
 | `drover-script.yml` | steps | Runs a PowerShell script in `AzureCLI@2` (with a connection) or plain `pwsh` (without). |
 
@@ -35,6 +38,7 @@ Assign roles to the Entra ID Managed Identity or App Registration backing your A
 | **Hunting Queries, KQL/ASIM Parsers, `--test-query`, `drover schema export`** | **Log Analytics Contributor** (or `Log Analytics Reader` for query/schema only) | `Microsoft.OperationalInsights/workspaces/savedSearches/*`<br>`Microsoft.OperationalInsights/workspaces/query/read` | Required because Sentinel hunting queries and parsers are stored as Log Analytics `savedSearches`. |
 | **Workbooks** | **Workbook Contributor** | `Microsoft.Insights/workbooks/read`, `write`, `delete` | Required only if deploying Workbooks. |
 | **Automation Rules + Playbooks** | **Microsoft Sentinel Automation Contributor** (+ **Logic App Contributor** on playbook RG) | `Microsoft.SecurityInsights/automationRules/*` | Required only if deploying Automation Rules that invoke Logic Apps. |
+| **Exchange Online Blocked Domains (TABL)** | **Tenant AllowBlockList Manager** (Exchange RBAC) + **`Exchange.ManageAsApp`** API permission | `New/Get/Remove-TenantAllowBlockListItems` (`https://outlook.office365.com/.default`) | Grant **Office 365 Exchange Online → Application permissions → `Exchange.ManageAsApp`** with admin consent on the WIF service connection app, then assign the Exchange RBAC role `Tenant AllowBlockList Manager` (or `Security Administrator` / `Exchange Administrator`). |
 
 ### Least-Privilege Custom Role (Analytic Rules Only — Strict DevOps)
 
@@ -255,6 +259,26 @@ drover backup verify https://$ACCT.blob.core.windows.net/$CONTAINER/<blob>.zip
 drover restore https://$ACCT.blob.core.windows.net/$CONTAINER/<blob>.zip --dry-run
 drover migrate --to-workspace law-sentinel-dr --to-rg rg-secops-dr --disable-rules --dry-run
 ```
+
+## 3b. Bulk Threat Indicators, Watchlists, and Exchange Blocked Domains from DevOps Files
+
+Copy [`azure-pipelines/examples/threat-intel-watchlists-exchange.yml`](../azure-pipelines/examples/threat-intel-watchlists-exchange.yml) to validate on PRs and deploy on `main` from folders in your Azure Repos repository:
+
+- **`threat-intel/**/*`** (`drover import threat-intel` / `drover-threat-intel.yml` / `DroverSentinel@1` `command: import-ti`): parses CSV, TXT, STIX 2.1 JSON, and MISP JSON files, refangs defanged IOCs, deduplicates across files, and uploads in batches of 100 to the Sentinel Upload Indicators API. Pair `--state` with `--sync-revocations` to revoke indicators removed from Git.
+- **`watchlists/**/*`** (`drover import watchlists` / `drover-watchlists.yml` / `DroverSentinel@1` `command: import-watchlists`): loads CSV, JSON, or YAML descriptor files. Each CSV/JSON file automatically derives a valid Sentinel alias from its filename and infers `itemsSearchKey` from its first column — or reads explicit metadata from a sibling `<name>.meta.yaml` sidecar (see `examples/watchlists/vip-accounts.meta.yaml`). Existing watchlists are delta-synced row by row.
+- **`exchange/**/*`** (`drover exchange block-domains` / `drover-exchange-block-domains.yml` / `DroverSentinel@1` `command: exchange-block-domains`): parses TXT (with `#` inline notes), CSV, YAML, JSON, or STIX files, validates domain/sender syntax, enforces `--protect` safelist guards, and syncs blocks to the Exchange Online Tenant Allow/Block List (`New/Get/Remove-TenantAllowBlockListItems`). Uses the same Workload Identity Federation (OIDC) service connection with zero client secrets and zero printed tokens.
+
+### Granting Exchange Online TABL Permissions to Your WIF Service Connection
+
+1. In **Microsoft Entra admin center → App registrations**, open the app registration backing your Azure DevOps WIF service connection (`sc-exchange-tabl`).
+2. Under **API permissions → Add a permission → APIs my organization uses**, search for **Office 365 Exchange Online**, choose **Application permissions → `Exchange.ManageAsApp`**, and click **Grant admin consent**.
+3. Assign a least-privilege Exchange management role (or Entra **Security Administrator** / **Exchange Administrator**) to the service principal:
+   ```pwsh
+   New-ServicePrincipal -AppId "<APP_CLIENT_ID>" -ObjectId "<ENTERPRISE_APP_OBJECT_ID>" -DisplayName "Drover Exchange TABL"
+   New-ManagementRoleAssignment -Role "Tenant AllowBlockList Manager" -App "<APP_CLIENT_ID>"
+   ```
+
+---
 
 ## 4. Azure Repos Branch Policy & PR Comment Permissions
 

@@ -130,13 +130,29 @@ public sealed class ImportDroverThreatIntelCmdlet : DroverCmdletBase
 [Cmdlet(VerbsData.Import, "DroverWatchlist", SupportsShouldProcess = true), OutputType(typeof(ItemDeploymentResult))]
 public sealed class ImportDroverWatchlistCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0, Mandatory = true)] public string Path { get; set; } = ""; [Parameter(Mandatory = true)] public string Alias { get; set; } = "";
-    [Parameter(Mandatory = true)] public string ItemsSearchKey { get; set; } = ""; [Parameter] public string? DisplayName { get; set; }
-    [Parameter] public string? Description { get; set; } [Parameter] public string Provider { get; set; } = "Drover"; [Parameter] public string[] Labels { get; set; } = [];
+    [Parameter(Position = 0, Mandatory = true)] public string[] Path { get; set; } = [];
+    [Parameter] public string? Alias { get; set; }
+    [Parameter] public string? ItemsSearchKey { get; set; }
+    [Parameter] public string? DisplayName { get; set; }
+    [Parameter] public string? Description { get; set; }
+    [Parameter] public string Provider { get; set; } = "Drover";
+    [Parameter] public string[] Labels { get; set; } = [];
+
     protected override void EndProcessing()
     {
-        var resolved = ResolvePsPath(Path); var wl = ContentLoaders.LoadWatchlist(new() { Path = resolved, Alias = Alias, DisplayName = DisplayName, Description = Description, ItemsSearchKey = ItemsSearchKey, Provider = Provider, Labels = [.. Labels] }, resolved);
-        ExecuteUpsert("Watchlist", wl.Alias, wl.DisplayName, $"{wl.Alias} ({wl.Items.Count} items)", "Upsert Sentinel Watchlist", "UpsertWatchlistFailed", wl, async () => { await DroverSession.RequireClient().UpsertWatchlistAsync(wl, CancellationToken); return $"Upserted ({wl.Items.Count} items)"; });
+        var files = ResolveInputFiles(Path, ".csv", ".json", ".yaml", ".yml");
+        var defaults = new WatchlistSourceConfig
+        {
+            Alias = Alias ?? "",
+            DisplayName = DisplayName,
+            Description = Description,
+            ItemsSearchKey = ItemsSearchKey ?? "",
+            Provider = Provider,
+            Labels = [.. Labels]
+        };
+        var watchlists = ContentLoaders.LoadWatchlistsFromFiles(files, defaults, WriteWarning);
+        foreach (var wl in watchlists)
+            ExecuteUpsert("Watchlist", wl.Alias, wl.DisplayName, $"{wl.Alias} ({wl.Items.Count} items)", "Upsert Sentinel Watchlist", "UpsertWatchlistFailed", wl, async () => { await DroverSession.RequireClient().UpsertWatchlistAsync(wl, CancellationToken); return $"Upserted ({wl.Items.Count} items)"; });
     }
 }
 
