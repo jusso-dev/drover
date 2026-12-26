@@ -706,4 +706,44 @@ entityMappings:
             if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
         }
     }
+
+    It 'Validates watchlist search key blanks/duplicates and STIX 2.1 indicator values in PowerShell' {
+        InModuleScope Drover {
+            $bundle = [PSCustomObject]@{
+                Name = 'val-test'
+                AnalyticRules = @()
+                HuntingQueries = @()
+                ThreatIntelIndicators = @(
+                    [PSCustomObject]@{ Name = 'BadIp'; Pattern = "[ipv4-addr:value = '999.1.1.1']"; PatternType = 'stix'; Confidence = 80; SourcePath = 'ti.csv' }
+                    [PSCustomObject]@{ Name = 'BadHash'; Pattern = "[file:hashes.'SHA-256' = 'short']"; PatternType = 'yara'; Confidence = 80; SourcePath = 'ti.csv' }
+                )
+                Watchlists = @(
+                    [PSCustomObject]@{
+                        Alias = 'vip_users'
+                        ItemsSearchKey = 'UserPrincipalName'
+                        SourcePath = 'vip.csv'
+                        Items = @(
+                            @{ UserPrincipalName = 'a@contoso.com' }
+                            @{ UserPrincipalName = 'A@contoso.com' }
+                            @{ UserPrincipalName = '' }
+                        )
+                    }
+                )
+                AutomationRules = @(
+                    [PSCustomObject]@{ DisplayName = 'NoActions'; Order = 1; TriggersOn = 'Invalid'; TriggersWhen = 'Created'; Actions = @(); SourcePath = 'auto.yaml' }
+                )
+                Parsers = @()
+                LoadWarnings = @()
+            }
+            $rep = Invoke-DroverValidateBundle -Bundle $bundle
+            $rep.IsValid | Should -BeFalse
+            $codes = @($rep.Issues | ForEach-Object { $_.Code })
+            $codes | Should -Contain 'DR-TI-004'
+            $codes | Should -Contain 'DR-TI-008'
+            $codes | Should -Contain 'DR-WL-005'
+            $codes | Should -Contain 'DR-WL-006'
+            $codes | Should -Contain 'DR-AU-003'
+            $codes | Should -Contain 'DR-AU-004'
+        }
+    }
 }

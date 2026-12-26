@@ -19,11 +19,43 @@ public sealed partial class ContentValidator
     };
     public static bool IsValidTactic(string tactic) => ValidTactics.Contains(tactic);
     private static readonly HashSet<string> ValidSeverities = new(StringComparer.OrdinalIgnoreCase) { "Informational", "Low", "Medium", "High" };
+    private static readonly HashSet<string> ValidRuleKinds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Scheduled", "NRT", "Fusion", "ThreatIntelligence", "MicrosoftSecurityIncidentCreation", "MLBehaviorAnalytics"
+    };
+    private static readonly HashSet<string> ValidEventGroupingKinds = new(StringComparer.OrdinalIgnoreCase) { "SingleAlert", "AlertPerResult" };
+    private static readonly HashSet<string> ValidMatchingMethods = new(StringComparer.OrdinalIgnoreCase) { "AllEntities", "AnyAlert", "Selected" };
+    private static readonly HashSet<string> ValidAutomationTriggersOn = new(StringComparer.OrdinalIgnoreCase) { "Incidents", "Alerts" };
+    private static readonly HashSet<string> ValidAutomationTriggersWhen = new(StringComparer.OrdinalIgnoreCase) { "Created", "Updated" };
+    private static readonly HashSet<string> ValidAutomationActionTypes = new(StringComparer.OrdinalIgnoreCase) { "ModifyProperties", "RunPlaybook", "AddIncidentTask" };
     private static readonly HashSet<string> ValidEntityTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "Account", "Host", "IP", "Malware", "File", "Process", "CloudApplication", "DNS", "AzureResource",
         "FileHash", "RegistryKey", "RegistryValue", "SecurityGroup", "URL", "IoTDevice", "SecurityAlert",
         "MailCluster", "MailMessage", "Mailbox", "SubmissionMail", "NIC"
+    };
+    private static readonly Dictionary<string, HashSet<string>> ValidEntityIdentifiers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Account"] = new(["FullName", "Name", "UPNSuffix", "Sid", "AadUserId", "AadTenantId", "PUID", "ObjectGuid", "DisplayName", "NTDomain", "DnsDomain", "IsDomainJoined"], StringComparer.OrdinalIgnoreCase),
+        ["Host"] = new(["FullName", "HostName", "NetBiosName", "NTDomain", "DnsDomain", "AzureID", "OMSAgentID", "OSFamily", "OSVersion", "IsDomainJoined"], StringComparer.OrdinalIgnoreCase),
+        ["IP"] = new(["Address"], StringComparer.OrdinalIgnoreCase),
+        ["URL"] = new(["Url"], StringComparer.OrdinalIgnoreCase),
+        ["DNS"] = new(["DomainName"], StringComparer.OrdinalIgnoreCase),
+        ["FileHash"] = new(["Algorithm", "Value"], StringComparer.OrdinalIgnoreCase),
+        ["File"] = new(["Name", "Directory"], StringComparer.OrdinalIgnoreCase),
+        ["Process"] = new(["ProcessId", "CommandLine", "ElevationToken", "CreationTimeUtc"], StringComparer.OrdinalIgnoreCase),
+        ["RegistryKey"] = new(["Hive", "Key"], StringComparer.OrdinalIgnoreCase),
+        ["RegistryValue"] = new(["Name", "Value", "ValueType"], StringComparer.OrdinalIgnoreCase),
+        ["CloudApplication"] = new(["AppId", "Name", "InstanceName"], StringComparer.OrdinalIgnoreCase),
+        ["AzureResource"] = new(["ResourceId"], StringComparer.OrdinalIgnoreCase),
+        ["MailMessage"] = new(["Recipient", "Urls", "Threats", "Sender", "P1Sender", "P1SenderDisplayName", "P1SenderDomain", "SenderIP", "P2Sender", "P2SenderDisplayName", "P2SenderDomain", "ReceivedDate", "NetworkMessageId", "InternetMessageId", "Subject", "BodyFingerprintBin1", "BodyFingerprintBin2", "BodyFingerprintBin3", "BodyFingerprintBin4", "BodyFingerprintBin5", "AntispamDirection", "DeliveryAction", "DeliveryLocation", "Language", "ThreatDetectionMethods"], StringComparer.OrdinalIgnoreCase),
+        ["Mailbox"] = new(["MailboxPrimaryAddress", "DisplayName", "Upn", "ExternalDirectoryObjectId", "RiskLevel"], StringComparer.OrdinalIgnoreCase),
+        ["SecurityGroup"] = new(["DistinguishedName", "SID", "ObjectGuid"], StringComparer.OrdinalIgnoreCase),
+        ["Malware"] = new(["Name", "Category"], StringComparer.OrdinalIgnoreCase),
+        ["IoTDevice"] = new(["DeviceId", "DeviceName", "Source", "IoTHub", "DeviceType", "Vendor", "Model", "FirmwareVersion", "OperatingSystem", "MacAddress", "Protocols", "Importance", "ImportanceLevel", "Owner"], StringComparer.OrdinalIgnoreCase),
+        ["NIC"] = new(["MacAddress", "IpAddress", "Location"], StringComparer.OrdinalIgnoreCase),
+        ["MailCluster"] = new(["NetworkMessageIds", "CountByDeliveryStatus", "CountByThreatType", "CountByProtectionStatus", "Threats", "Query", "QueryTime", "MailCount", "IsVolumeAnomaly", "Source", "ClusterSourceIdentifier", "ClusterSourceType", "ClusterQueryStartTime", "ClusterQueryEndTime", "ClusterGroup"], StringComparer.OrdinalIgnoreCase),
+        ["SubmissionMail"] = new(["NetworkMessageId", "Timestamp", "Recipient", "Sender", "SenderIp", "Subject", "ReportType", "SubmissionId", "SubmissionDate", "Submitter"], StringComparer.OrdinalIgnoreCase)
     };
     private static readonly HashSet<string> ValidTriggerOperators = new(StringComparer.OrdinalIgnoreCase) { "GreaterThan", "LessThan", "Equal", "NotEqual" };
 
@@ -91,6 +123,18 @@ public sealed partial class ContentValidator
         var p = rule.SourcePath;
         if (string.IsNullOrWhiteSpace(rule.DisplayName)) Add(r, ValidationSeverity.Error, "DR-AR-001", "AnalyticRule", name, "Analytic rule displayName is required.", p);
         else if (rule.DisplayName.Length > 256) Add(r, ValidationSeverity.Error, "DR-AR-002", "AnalyticRule", name, $"DisplayName exceeds Sentinel's 256-character limit ({rule.DisplayName.Length} chars).", p);
+        if (!string.IsNullOrEmpty(rule.Description) && rule.Description.Length > 5000)
+            Add(r, ValidationSeverity.Warning, "DR-AR-022", "AnalyticRule", name, $"Description length ({rule.Description.Length}) exceeds Sentinel's 5,000-character limit.", p);
+        if (rule.AlertDetailsOverride is { } ado)
+        {
+            if (!string.IsNullOrEmpty(ado.AlertDisplayNameFormat) && ado.AlertDisplayNameFormat.Length > 256)
+                Add(r, ValidationSeverity.Warning, "DR-AR-022", "AnalyticRule", name, $"alertDetailsOverride.alertDisplayNameFormat ({ado.AlertDisplayNameFormat.Length} chars) exceeds Sentinel's 256-character limit.", p);
+            if (!string.IsNullOrEmpty(ado.AlertDescriptionFormat) && ado.AlertDescriptionFormat.Length > 5000)
+                Add(r, ValidationSeverity.Warning, "DR-AR-022", "AnalyticRule", name, $"alertDetailsOverride.alertDescriptionFormat ({ado.AlertDescriptionFormat.Length} chars) exceeds Sentinel's 5,000-character limit.", p);
+        }
+
+        if (!string.IsNullOrWhiteSpace(rule.Kind) && !ValidRuleKinds.Contains(rule.Kind))
+            Add(r, ValidationSeverity.Error, "DR-AR-021", "AnalyticRule", name, $"Unsupported analytic rule kind '{rule.Kind}'. Allowed: {string.Join(", ", ValidRuleKinds)}.", p);
 
         var isMsic = rule.Kind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase);
         if (!isMsic && !ValidSeverities.Contains(rule.Severity)) Add(r, ValidationSeverity.Error, "DR-AR-003", "AnalyticRule", name, $"Invalid severity '{rule.Severity}'. Must be Informational, Low, Medium, or High.", p);
@@ -105,10 +149,14 @@ public sealed partial class ContentValidator
                 if (rule.Query.Length > 10000) Add(r, ValidationSeverity.Error, "DR-AR-005", "AnalyticRule", name, $"KQL query length ({rule.Query.Length}) exceeds Sentinel's 10,000-character limit.", p);
                 KustoSchemaValidator.ValidateKqlWithSchema(rule.Query, "AnalyticRule", name, p, r, schema, rule.HasEntityMappings ? rule.EntityMappings : null);
             }
+            if (!string.IsNullOrWhiteSpace(rule.EventGroupingAggregationKind) && !ValidEventGroupingKinds.Contains(rule.EventGroupingAggregationKind))
+                Add(r, ValidationSeverity.Error, "DR-AR-024", "AnalyticRule", name, $"Invalid eventGroupingSettings.aggregationKind '{rule.EventGroupingAggregationKind}'. Must be SingleAlert or AlertPerResult.", p);
         }
         if (isSched)
         {
             if (!ValidTriggerOperators.Contains(rule.TriggerOperator)) Add(r, ValidationSeverity.Error, "DR-AR-006", "AnalyticRule", name, $"Invalid triggerOperator '{rule.TriggerOperator}'.", p);
+            if (rule.TriggerThreshold is < 0 or > 10000)
+                Add(r, ValidationSeverity.Error, "DR-AR-023", "AnalyticRule", name, $"triggerThreshold ({rule.TriggerThreshold}) must be between 0 and 10,000.", p);
             var fOk = TryParseIsoDuration(rule.QueryFrequency, out var freq);
             var pOk = TryParseIsoDuration(rule.QueryPeriod, out var period);
             if (!fOk) Add(r, ValidationSeverity.Error, "DR-AR-007", "AnalyticRule", name, $"Invalid ISO-8601 queryFrequency '{rule.QueryFrequency}'. Example: PT1H, PT15M, P1D.", p);
@@ -120,6 +168,28 @@ public sealed partial class ContentValidator
                 if (freq > period) Add(r, ValidationSeverity.Error, "DR-AR-013", "AnalyticRule", name, $"queryFrequency ({rule.QueryFrequency}) cannot be greater than queryPeriod ({rule.QueryPeriod}).", p);
             }
         }
+        if (!isMsic && !string.IsNullOrWhiteSpace(rule.SuppressionDuration))
+        {
+            if (!TryParseIsoDuration(rule.SuppressionDuration, out var supp))
+                Add(r, ValidationSeverity.Error, "DR-AR-026", "AnalyticRule", name, $"Invalid ISO-8601 suppressionDuration '{rule.SuppressionDuration}'. Example: PT5M, PT5H, P1D.", p);
+            else if (rule.SuppressionEnabled && (supp < TimeSpan.FromMinutes(5) || supp > TimeSpan.FromDays(1)))
+                Add(r, ValidationSeverity.Error, "DR-AR-026", "AnalyticRule", name, $"suppressionDuration '{rule.SuppressionDuration}' must be between PT5M and P1D when suppression is enabled.", p);
+        }
+        if (!isMsic && rule.HasIncidentConfig && rule.IncidentConfiguration.HasGrouping)
+        {
+            var grp = rule.IncidentConfiguration.GroupingConfiguration;
+            if (!string.IsNullOrWhiteSpace(grp.LookbackDuration))
+            {
+                if (!TryParseIsoDuration(grp.LookbackDuration, out var lb))
+                    Add(r, ValidationSeverity.Error, "DR-AR-029", "AnalyticRule", name, $"Invalid ISO-8601 incident grouping lookbackDuration '{grp.LookbackDuration}'. Example: PT5H, P1D.", p);
+                else if (grp.Enabled && (lb < TimeSpan.FromMinutes(5) || lb > TimeSpan.FromDays(7)))
+                    Add(r, ValidationSeverity.Error, "DR-AR-029", "AnalyticRule", name, $"Incident grouping lookbackDuration '{grp.LookbackDuration}' must be between PT5M and P7D when grouping is enabled.", p);
+            }
+            if (!string.IsNullOrWhiteSpace(grp.MatchingMethod) && !ValidMatchingMethods.Contains(grp.MatchingMethod))
+                Add(r, ValidationSeverity.Error, "DR-AR-029", "AnalyticRule", name, $"Invalid incident grouping matchingMethod '{grp.MatchingMethod}'. Must be AllEntities, AnyAlert, or Selected.", p);
+            else if (grp.Enabled && grp.MatchingMethod.Equals("Selected", StringComparison.OrdinalIgnoreCase) && !grp.HasGroupLists)
+                Add(r, ValidationSeverity.Error, "DR-AR-029", "AnalyticRule", name, "Incident grouping matchingMethod 'Selected' requires at least one groupByEntities, groupByAlertDetails, or groupByCustomDetails entry.", p);
+        }
 
         if (rule.HasTactics)
             foreach (var t in rule.Tactics) if (!ValidTactics.Contains(t)) Add(r, ValidationSeverity.Warning, "DR-AR-014", "AnalyticRule", name, $"Unrecognized MITRE tactic '{t}'.", p);
@@ -129,13 +199,36 @@ public sealed partial class ContentValidator
         if (rule.HasEntityMappings)
         {
             if (rule.EntityMappings.Count > 10) Add(r, ValidationSeverity.Error, "DR-AR-015", "AnalyticRule", name, $"Rule has {rule.EntityMappings.Count} entityMappings; Sentinel supports at most 10.", p);
-            foreach (var em in rule.EntityMappings)
+            for (var emIdx = 0; emIdx < rule.EntityMappings.Count; emIdx++)
             {
-                if (!ValidEntityTypes.Contains(em.EntityType)) Add(r, ValidationSeverity.Warning, "DR-AR-016", "AnalyticRule", name, $"Unrecognized entityType '{em.EntityType}'.", p);
+                var em = rule.EntityMappings[emIdx];
+                if (string.IsNullOrWhiteSpace(em.EntityType))
+                    Add(r, ValidationSeverity.Error, "DR-AR-025", "AnalyticRule", name, $"entityMappings[{emIdx}] is missing required entityType.", p);
+                else if (!ValidEntityTypes.Contains(em.EntityType))
+                    Add(r, ValidationSeverity.Warning, "DR-AR-016", "AnalyticRule", name, $"Unrecognized entityType '{em.EntityType}'.", p);
                 if (em.FieldMappings.Count is 0 or > 3) Add(r, ValidationSeverity.Error, "DR-AR-017", "AnalyticRule", name, $"Entity '{em.EntityType}' must define between 1 and 3 fieldMappings (found {em.FieldMappings.Count}).", p);
+                var knownIds = !string.IsNullOrWhiteSpace(em.EntityType) && ValidEntityIdentifiers.TryGetValue(em.EntityType, out var ids) ? ids : null;
+                for (var fmIdx = 0; fmIdx < em.FieldMappings.Count; fmIdx++)
+                {
+                    var fm = em.FieldMappings[fmIdx];
+                    if (string.IsNullOrWhiteSpace(fm.Identifier) || string.IsNullOrWhiteSpace(fm.ColumnName))
+                        Add(r, ValidationSeverity.Error, "DR-AR-025", "AnalyticRule", name, $"entityMappings[{emIdx}].fieldMappings[{fmIdx}] ('{em.EntityType}') requires both identifier and columnName.", p);
+                    else if (knownIds is not null && !knownIds.Contains(fm.Identifier))
+                        Add(r, ValidationSeverity.Warning, "DR-AR-027", "AnalyticRule", name, $"Unrecognised identifier '{fm.Identifier}' for entityType '{em.EntityType}'.", p);
+                }
             }
         }
-        if (rule.HasCustomDetails && rule.CustomDetails.Count > 20) Add(r, ValidationSeverity.Error, "DR-AR-018", "AnalyticRule", name, $"Rule defines {rule.CustomDetails.Count} customDetails; Sentinel supports at most 20.", p);
+        if (rule.HasCustomDetails)
+        {
+            if (rule.CustomDetails.Count > 20) Add(r, ValidationSeverity.Error, "DR-AR-018", "AnalyticRule", name, $"Rule defines {rule.CustomDetails.Count} customDetails; Sentinel supports at most 20.", p);
+            foreach (var (ck, cv) in rule.CustomDetails)
+            {
+                if (string.IsNullOrWhiteSpace(ck) || !CustomDetailKeyRegex().IsMatch(ck))
+                    Add(r, ValidationSeverity.Error, "DR-AR-028", "AnalyticRule", name, $"Invalid customDetails key '{ck}'. Sentinel requires 1-20 ASCII letters, digits, or underscores starting with a letter.", p);
+                if (string.IsNullOrWhiteSpace(cv))
+                    Add(r, ValidationSeverity.Error, "DR-AR-028", "AnalyticRule", name, $"customDetails key '{ck}' must map to a non-empty KQL column name.", p);
+            }
+        }
         if (rule.HasWarnings) foreach (var w in rule.Warnings) Add(r, ValidationSeverity.Warning, "DR-CV-001", "AnalyticRule", name, w, p);
         return r;
     }
@@ -156,9 +249,26 @@ public sealed partial class ContentValidator
     {
         var r = existing ?? new ValidationReport();
         var name = string.IsNullOrWhiteSpace(ind.Name) ? ind.RawValue : ind.Name;
-        if (string.IsNullOrWhiteSpace(ind.Pattern) || !ind.Pattern.TrimStart().StartsWith('[')) Add(r, ValidationSeverity.Error, "DR-TI-001", "ThreatIntel", name, $"Invalid STIX 2.1 pattern '{ind.Pattern}'. Expected bracketed STIX pattern.");
+        var stixResult = StixPatternValidator.Validate(ind.Pattern);
+        if (!stixResult.IsValid)
+        {
+            var code = stixResult.IsSyntaxError ? "DR-TI-001" : "DR-TI-004";
+            Add(r, ValidationSeverity.Error, code, "ThreatIntel", name, $"{stixResult.ErrorMessage} Pattern: '{ind.Pattern}'.");
+        }
         if (ind.Confidence is < 0 or > 100) Add(r, ValidationSeverity.Error, "DR-TI-002", "ThreatIntel", name, $"Confidence {ind.Confidence} must be between 0 and 100.");
         if (ind.ValidUntil.HasValue && ind.ValidUntil.Value <= ind.ValidFrom) Add(r, ValidationSeverity.Warning, "DR-TI-003", "ThreatIntel", name, "Indicator valid_until is earlier than or equal to valid_from.");
+        else if (!ind.Revoked && ind.ValidUntil.HasValue && ind.ValidUntil.Value < DateTimeOffset.UtcNow)
+            Add(r, ValidationSeverity.Warning, "DR-TI-007", "ThreatIntel", name, $"Indicator expired at {ind.ValidUntil.Value:O} and is not revoked.");
+        if (!string.IsNullOrWhiteSpace(ind.Id))
+        {
+            var trimmedId = ind.Id.Trim();
+            if (!trimmedId.StartsWith("indicator--", StringComparison.OrdinalIgnoreCase) || !Guid.TryParse(trimmedId.AsSpan(11), out _))
+                Add(r, ValidationSeverity.Warning, "DR-TI-005", "ThreatIntel", name, $"Indicator ID '{ind.Id}' does not match STIX 2.1 format 'indicator--<uuid>'; Drover will substitute a deterministic STIX UUID on upload.");
+        }
+        if (!string.IsNullOrWhiteSpace(ind.TlpLevel) && SentinelPayloadBuilder.ResolveTlpMarkingRef(ind.TlpLevel) is null)
+            Add(r, ValidationSeverity.Warning, "DR-TI-006", "ThreatIntel", name, $"Unrecognised TLP level '{ind.TlpLevel}'. Expected TLP:CLEAR, TLP:GREEN, TLP:AMBER, TLP:AMBER+STRICT, or TLP:RED.");
+        if (!string.IsNullOrWhiteSpace(ind.PatternType) && !ind.PatternType.Trim().Equals("stix", StringComparison.OrdinalIgnoreCase))
+            Add(r, ValidationSeverity.Error, "DR-TI-008", "ThreatIntel", name, $"Unsupported STIX indicator pattern_type '{ind.PatternType}'. Sentinel Threat Intelligence upload API requires 'stix'.");
         return r;
     }
 
@@ -167,9 +277,64 @@ public sealed partial class ContentValidator
         var r = existing ?? new ValidationReport();
         var name = string.IsNullOrWhiteSpace(wl.Alias) ? "(unnamed)" : wl.Alias;
         if (string.IsNullOrWhiteSpace(wl.Alias) || !WatchlistAliasRegex().IsMatch(wl.Alias)) Add(r, ValidationSeverity.Error, "DR-WL-001", "Watchlist", name, "Watchlist alias must be alphanumeric (starting with a letter, 1-64 chars).", wl.SourcePath);
+        if (!string.IsNullOrEmpty(wl.DisplayName) && wl.DisplayName.Length > 255)
+            Add(r, ValidationSeverity.Warning, "DR-WL-009", "Watchlist", name, $"Watchlist displayName length ({wl.DisplayName.Length}) exceeds Sentinel's 255-character limit.", wl.SourcePath);
+        if (!string.IsNullOrWhiteSpace(wl.DefaultDuration) && (!TryParseIsoDuration(wl.DefaultDuration, out var dur) || dur <= TimeSpan.Zero))
+            Add(r, ValidationSeverity.Error, "DR-WL-008", "Watchlist", name, $"Invalid ISO-8601 defaultDuration '{wl.DefaultDuration}'. Example: P14D, P30D.", wl.SourcePath);
+
         if (string.IsNullOrWhiteSpace(wl.ItemsSearchKey)) Add(r, ValidationSeverity.Error, "DR-WL-002", "Watchlist", name, "Watchlist itemsSearchKey is required.", wl.SourcePath);
-        else if (wl.Items.Count > 0 && !wl.Items[0].Keys.Any(k => k.Equals(wl.ItemsSearchKey, StringComparison.OrdinalIgnoreCase)))
-            Add(r, ValidationSeverity.Error, "DR-WL-003", "Watchlist", name, $"itemsSearchKey '{wl.ItemsSearchKey}' does not exist in watchlist columns ({string.Join(", ", wl.Items[0].Keys)}).", wl.SourcePath);
+        else if (wl.Items.Count == 0)
+            Add(r, ValidationSeverity.Warning, "DR-WL-007", "Watchlist", name, "Watchlist contains no items.", wl.SourcePath);
+        else
+        {
+            var hasSearchKeyCol = wl.Items[0].Keys.Any(k => k.Equals(wl.ItemsSearchKey, StringComparison.OrdinalIgnoreCase));
+            if (!hasSearchKeyCol)
+                Add(r, ValidationSeverity.Error, "DR-WL-003", "Watchlist", name, $"itemsSearchKey '{wl.ItemsSearchKey}' does not exist in watchlist columns ({string.Join(", ", wl.Items[0].Keys)}).", wl.SourcePath);
+            else
+            {
+                var blankCount = 0;
+                var firstBlankRow = -1;
+                var seenKeys = new HashSet<string>(wl.Items.Count, StringComparer.OrdinalIgnoreCase);
+                var duplicateCount = 0;
+                var sampleDuplicates = new List<string>(3);
+                long estBytes = 0;
+
+                for (var idx = 0; idx < wl.Items.Count; idx++)
+                {
+                    var row = wl.Items[idx];
+                    object? keyVal = null;
+                    if (!row.TryGetValue(wl.ItemsSearchKey, out keyVal))
+                    {
+                        foreach (var (k, v) in row)
+                            if (k.Equals(wl.ItemsSearchKey, StringComparison.OrdinalIgnoreCase)) { keyVal = v; break; }
+                    }
+                    var keyStr = keyVal?.ToString()?.Trim();
+                    if (string.IsNullOrEmpty(keyStr))
+                    {
+                        blankCount++;
+                        if (firstBlankRow < 0) firstBlankRow = idx + 1;
+                    }
+                    else if (!seenKeys.Add(keyStr))
+                    {
+                        duplicateCount++;
+                        if (sampleDuplicates.Count < 3) sampleDuplicates.Add(keyStr);
+                    }
+                    foreach (var (k, v) in row)
+                    {
+                        if (idx == 0) estBytes += k.Length + 1;
+                        estBytes += (v?.ToString()?.Length ?? 0) + 1;
+                    }
+                    estBytes += 2;
+                }
+
+                if (blankCount > 0)
+                    Add(r, ValidationSeverity.Error, "DR-WL-005", "Watchlist", name, $"{blankCount} row(s) have a missing or blank itemsSearchKey '{wl.ItemsSearchKey}' value (first at row {firstBlankRow}).", wl.SourcePath);
+                if (duplicateCount > 0)
+                    Add(r, ValidationSeverity.Warning, "DR-WL-006", "Watchlist", name, $"Found {duplicateCount} duplicate itemsSearchKey '{wl.ItemsSearchKey}' value(s) (e.g. {string.Join(", ", sampleDuplicates)}).", wl.SourcePath);
+                if (estBytes > SentinelPayloadBuilder.WatchlistInlineRawContentLimitBytes)
+                    Add(r, ValidationSeverity.Warning, "DR-WL-009", "Watchlist", name, $"Estimated watchlist CSV payload (~{estBytes / 1_000_000.0:F1} MB) exceeds Sentinel's 3.8 MB inline rawContent limit and will require item-by-item API upload.", wl.SourcePath);
+            }
+        }
         return r;
     }
 
@@ -220,6 +385,39 @@ public sealed partial class ContentValidator
         if (string.IsNullOrWhiteSpace(rule.DisplayName)) Add(r, ValidationSeverity.Error, "DR-AU-001", "AutomationRule", name, "Automation rule displayName is required.", rule.SourcePath);
         if (rule.Order is < 1 or > 1000) Add(r, ValidationSeverity.Error, "DR-AU-002", "AutomationRule", name, $"Automation rule order {rule.Order} must be between 1 and 1000.", rule.SourcePath);
         if (rule.Actions.Count == 0) Add(r, ValidationSeverity.Error, "DR-AU-003", "AutomationRule", name, "Automation rule must contain at least one action.", rule.SourcePath);
+        if (!string.IsNullOrWhiteSpace(rule.TriggersOn) && !ValidAutomationTriggersOn.Contains(rule.TriggersOn))
+            Add(r, ValidationSeverity.Error, "DR-AU-004", "AutomationRule", name, $"Invalid automation rule triggersOn '{rule.TriggersOn}'. Must be Incidents or Alerts.", rule.SourcePath);
+        if (!string.IsNullOrWhiteSpace(rule.TriggersWhen) && !ValidAutomationTriggersWhen.Contains(rule.TriggersWhen))
+            Add(r, ValidationSeverity.Error, "DR-AU-004", "AutomationRule", name, $"Invalid automation rule triggersWhen '{rule.TriggersWhen}'. Must be Created or Updated.", rule.SourcePath);
+
+        var seenOrders = new HashSet<int>();
+        for (var i = 0; i < rule.Actions.Count; i++)
+        {
+            var act = rule.Actions[i];
+            if (!seenOrders.Add(act.Order))
+                Add(r, ValidationSeverity.Warning, "DR-AU-007", "AutomationRule", name, $"Duplicate automation action order {act.Order}.", rule.SourcePath);
+            if (!ValidAutomationActionTypes.Contains(act.ActionType))
+                Add(r, ValidationSeverity.Error, "DR-AU-005", "AutomationRule", name, $"Unsupported automation actionType '{act.ActionType}' at actions[{i}]. Allowed: ModifyProperties, RunPlaybook, AddIncidentTask.", rule.SourcePath);
+            else if (act.ActionType.Equals("RunPlaybook", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(act.LogicAppResourceId) || !act.LogicAppResourceId.TrimStart().StartsWith("/subscriptions/", StringComparison.OrdinalIgnoreCase))
+                    Add(r, ValidationSeverity.Error, "DR-AU-005", "AutomationRule", name, $"RunPlaybook action at actions[{i}] requires a valid ARM logicAppResourceId starting with '/subscriptions/'.", rule.SourcePath);
+            }
+            else if (act.ActionType.Equals("AddIncidentTask", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(act.TaskTitle))
+                    Add(r, ValidationSeverity.Error, "DR-AU-006", "AutomationRule", name, $"AddIncidentTask action at actions[{i}] requires a non-empty taskTitle.", rule.SourcePath);
+                if (rule.TriggersOn.Equals("Alerts", StringComparison.OrdinalIgnoreCase))
+                    Add(r, ValidationSeverity.Error, "DR-AU-006", "AutomationRule", name, "AddIncidentTask actions are only supported when triggersOn is 'Incidents'.", rule.SourcePath);
+            }
+            else if (act.ActionType.Equals("ModifyProperties", StringComparison.OrdinalIgnoreCase))
+            {
+                var hasAnyProp = !string.IsNullOrWhiteSpace(act.Severity) || !string.IsNullOrWhiteSpace(act.Status) ||
+                    !string.IsNullOrWhiteSpace(act.Classification) || !string.IsNullOrWhiteSpace(act.OwnerObjectId) || act.Labels.Count > 0;
+                if (!hasAnyProp)
+                    Add(r, ValidationSeverity.Warning, "DR-AU-007", "AutomationRule", name, $"ModifyProperties action at actions[{i}] does not set any incident properties or labels.", rule.SourcePath);
+            }
+        }
         return r;
     }
 
@@ -282,4 +480,5 @@ public sealed partial class ContentValidator
     }
 
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]{0,63}\z")] private static partial Regex WatchlistAliasRegex();
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]{0,19}\z")] private static partial Regex CustomDetailKeyRegex();
 }

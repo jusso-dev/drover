@@ -190,7 +190,7 @@ function Invoke-DroverAdoPrComment {
     $existing = $threads.value | Where-Object { $_.comments -and ($_.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) } | Select-Object -First 1
     if ($existing) {
         $cid = $existing.comments[0].id
-        $patchUrl = "$($coll.TrimEnd('/'))/$([Uri]::EscapeDataString($proj))/_apis/git/repositories/$repo/pullRequests/$prId/threads/$($existing.id)/comments/$cid?api-version=7.1"
+        $patchUrl = "$($coll.TrimEnd('/'))/$([Uri]::EscapeDataString($proj))/_apis/git/repositories/$repo/pullRequests/$prId/threads/$($existing.id)/comments/${cid}?api-version=7.1"
         [void](Invoke-RestMethod -Method Patch -Uri $patchUrl -Headers $headers -ContentType 'application/json' -Body (@{ content = $Markdown } | ConvertTo-Json))
         return "Updated Azure DevOps PR #$prId comment thread $($existing.id)."
     }
