@@ -163,7 +163,7 @@ function Invoke-DroverBackupRestore {
         }
         foreach ($e in $zip.Entries) {
             if ($e.FullName.EndsWith('/')) { continue }
-            if ($e.FullName.Contains('..') -or $e.FullName.Contains('\') -or $e.FullName.Contains([char]0) -or $e.FullName.StartsWith('/') -or [System.IO.Path]::IsPathRooted($e.FullName)) {
+            if ($e.FullName.Contains('..') -or $e.FullName.Contains('\') -or $e.FullName.IndexOf([char]0) -ge 0 -or $e.FullName.StartsWith('/') -or [System.IO.Path]::IsPathRooted($e.FullName)) {
                 throw "Backup contains unsafe entry path '$($e.FullName)'."
             }
             if ($entries.ContainsKey($e.FullName)) {
@@ -191,13 +191,15 @@ function Invoke-DroverBackupRestore {
     $manifest = ConvertFrom-DroverJson ([System.Text.Encoding]::UTF8.GetString($entries['backup.json']))
     $manifestFiles = $manifest['Files']
     if (-not ($manifestFiles -is [System.Collections.IDictionary])) { throw 'Invalid backup archive: manifest Files table is missing.' }
+    $manifestKeySet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($fp in $manifestFiles.Keys) {
+        [void]$manifestKeySet.Add([string]$fp)
         if (-not $entries.ContainsKey($fp)) { throw "Backup integrity failure: missing file '$fp'." }
         $actual = Get-DroverBytesSha256Hex $entries[$fp]
         if ($actual -ine [string]$manifestFiles[$fp]) { throw "Backup integrity failure: SHA-256 mismatch for '$fp'." }
     }
     foreach ($extra in $entries.Keys) {
-        if ($extra -ne 'backup.json' -and -not $manifestFiles.Contains($extra)) {
+        if ($extra -ne 'backup.json' -and -not $manifestKeySet.Contains([string]$extra)) {
             throw "Backup integrity failure: archive contains unlisted file '$extra'."
         }
     }

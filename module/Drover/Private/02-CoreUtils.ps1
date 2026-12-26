@@ -60,6 +60,26 @@ function Get-DroverBytesSha256Hex {
     return [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
 }
 
+function ConvertTo-DroverPs5Hashtable {
+    param([object]$Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $ht = @{}
+        foreach ($k in $Value.Keys) {
+            $ht[$k] = ConvertTo-DroverPs5Hashtable $Value[$k]
+        }
+        return $ht
+    }
+    if ($Value -is [System.Collections.IEnumerable] -and -not ($Value -is [string])) {
+        $arr = [System.Collections.Generic.List[object]]::new()
+        foreach ($item in $Value) {
+            $arr.Add((ConvertTo-DroverPs5Hashtable $item))
+        }
+        return ,$arr.ToArray()
+    }
+    return $Value
+}
+
 function ConvertFrom-DroverJson {
     param([Parameter(Mandatory)][string]$Json)
     if ($PSVersionTable.PSVersion.Major -ge 6) {
@@ -69,7 +89,7 @@ function ConvertFrom-DroverJson {
     $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $ser.MaxJsonLength = [int]::MaxValue
     $ser.RecursionLimit = 100
-    return $ser.DeserializeObject($Json)
+    return (ConvertTo-DroverPs5Hashtable ($ser.DeserializeObject($Json)))
 }
 
 function ConvertFrom-DroverJsonObject {
