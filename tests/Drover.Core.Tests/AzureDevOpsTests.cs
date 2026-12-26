@@ -239,6 +239,27 @@ public sealed class AzureDevOpsTests
         Assert.DoesNotContain(lines, l => l.TrimStart().StartsWith("##vso[task.prependpath]", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void PipelineTemplatesNeverFetchEchoOrSetSecretAccessTokensAndHaveNoEmDashes()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var pipelinesDir = Path.Combine(repoRoot, "azure-pipelines");
+        var files = Directory.GetFiles(pipelinesDir, "*.yml", SearchOption.AllDirectories);
+        Assert.True(files.Length >= 10);
+
+        foreach (var file in files)
+        {
+            var content = File.ReadAllText(file);
+            var rel = Path.GetRelativePath(repoRoot, file);
+            Assert.DoesNotContain("get-access-token", content, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("issecret=true", content, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("setsecret", content, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("AZURE_ACCESS_TOKEN", content, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("EXCHANGE_ACCESS_TOKEN", content, StringComparison.OrdinalIgnoreCase);
+            Assert.False(content.Contains('—'), $"{rel} must not contain em dashes.");
+        }
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -11,7 +11,7 @@
 #         protectedDomains: 'contoso.com,microsoft.com'
 #
 # Auth: uses the ARM service connection (Workload Identity Federation / OIDC) via AzureCLI@2.
-# Drover acquires the https://outlook.office365.com/.default token in-process — no token is fetched or printed.
+# Drover acquires the https://outlook.office365.com/.default token in-process, so no token is fetched or printed.
 # Required Entra/Exchange permissions on the service connection's app registration:
 #   - API permission: Office 365 Exchange Online -> Exchange.ManageAsApp (Application, admin consented)
 #   - Exchange RBAC:  Tenant AllowBlockList Manager (or Security Administrator / Exchange Administrator)
@@ -65,6 +65,10 @@ parameters:
     type: string
     default: ''
   - name: prune
+    type: boolean
+    default: false
+  - name: confirmDestructive
+    displayName: 'Explicitly pass --yes to confirm destructive unmanaged Exchange removals (default false previews safely and exits 6)'
     type: boolean
     default: false
   - name: maxChanges
@@ -208,6 +212,7 @@ jobs:
                     DROVER_EX_PROTECT: ${{ parameters.protectedDomains }}
                     DROVER_STATE: ${{ parameters.statePath }}
                     DROVER_PRUNE: ${{ parameters.prune }}
+                    DROVER_CONFIRM_DESTRUCTIVE: ${{ parameters.confirmDestructive }}
                     DROVER_MAX_CHANGES: ${{ parameters.maxChanges }}
                     DROVER_DRY_RUN: ${{ parameters.dryRun }}
                     DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
@@ -230,11 +235,16 @@ jobs:
                     if ($env:DROVER_STATE)                 { $cli += '--state', $env:DROVER_STATE }
                     if ($env:DROVER_PRUNE -eq 'True')      { $cli += '--prune' }
                     if ($env:DROVER_MAX_CHANGES)           { $cli += '--max-changes', $env:DROVER_MAX_CHANGES }
-                    if ($env:DROVER_DRY_RUN -eq 'True')    { $cli += '--dry-run' }
-                    if ($env:DROVER_EXTRA_ARGS)            { $cli += -split $env:DROVER_EXTRA_ARGS }
+                    if ($env:DROVER_DRY_RUN -eq 'True')             { $cli += '--dry-run' }
+                    if ($env:DROVER_CONFIRM_DESTRUCTIVE -eq 'True') { $cli += '--yes' }
+                    if ($env:DROVER_EXTRA_ARGS)                     { $cli += -split $env:DROVER_EXTRA_ARGS }
                     Write-Host "drover $cli"
                     drover @cli
-                    exit $LASTEXITCODE
+                    $code = $LASTEXITCODE
+                    if ($code -eq 6) {
+                      Write-Host '##vso[task.logissue type=warning]Destructive Exchange removals were previewed without modifying the tenant. Set confirmDestructive: true to confirm.'
+                    }
+                    exit $code
 
               - task: PublishPipelineArtifact@1
                 displayName: Publish Exchange deployment report

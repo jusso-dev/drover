@@ -75,6 +75,10 @@ parameters:
     displayName: 'manifestPath / exchangeBlockDomainsPath: delete managed content that was removed from the repo'
     type: boolean
     default: false
+  - name: confirmDestructive
+    displayName: 'Explicitly pass --yes to confirm destructive Delete/Replace operations (default false previews safely and exits 6)'
+    type: boolean
+    default: false
   - name: syncRevocations
     displayName: 'threatIntelPath / manifestPath: revoke indicators removed from tracked feeds (requires --state in extraArgs)'
     type: boolean
@@ -130,6 +134,7 @@ jobs:
                   DROVER_CHECK_RBAC: ${{ parameters.checkRbac }}
                   DROVER_DRY_RUN: ${{ parameters.dryRun }}
                   DROVER_PRUNE: ${{ parameters.prune }}
+                  DROVER_CONFIRM_DESTRUCTIVE: ${{ parameters.confirmDestructive }}
                   DROVER_SYNC_REVOCATIONS: ${{ parameters.syncRevocations }}
                   DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
                 script: |
@@ -173,11 +178,16 @@ jobs:
                     if ($env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cli += '--skip-existing-enabled' }
                   }
                   if ($env:DROVER_DRY_RUN -eq 'True') { $cli += '--dry-run' }
+                  if ($env:DROVER_CONFIRM_DESTRUCTIVE -eq 'True') { $cli += '--yes' }
                   if ($env:DROVER_EXTRA_ARGS) { $cli += -split $env:DROVER_EXTRA_ARGS }
 
                   Write-Host "drover $cli"
                   drover @cli
-                  exit $LASTEXITCODE
+                  $code = $LASTEXITCODE
+                  if ($code -eq 6) {
+                    Write-Host '##vso[task.logissue type=warning]Destructive changes (Delete/Replace) were detected and previewed without writing. Re-run with confirmDestructive: true or supply a reviewed --plan-in artifact.'
+                  }
+                  exit $code
 
             - task: PublishPipelineArtifact@1
               displayName: Publish HTML deployment report

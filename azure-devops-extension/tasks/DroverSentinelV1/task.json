@@ -248,6 +248,14 @@
       "helpMarkDown": "Opt-in deletion of Drover-tracked resources removed from the bundle (requires statePath)."
     },
     {
+      "name": "confirmDestructive",
+      "type": "boolean",
+      "label": "Confirm Destructive Changes (--yes)",
+      "defaultValue": false,
+      "required": false,
+      "helpMarkDown": "Explicitly confirm destructive Delete or Replace operations. When false (default), Drover previews destructive changes safely and exits with code 6."
+    },
+    {
       "name": "statePath",
       "type": "string",
       "label": "State Manifest Path",

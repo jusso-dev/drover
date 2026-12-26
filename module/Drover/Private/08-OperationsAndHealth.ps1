@@ -224,9 +224,9 @@ function Invoke-DroverBackupRestore {
                 $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' 'Already exists (pass -Overwrite to replace)'))
                 continue
             }
-            foreach ($ro in $readOnlyTop) { $obj.Remove($ro) }
+            foreach ($ro in $readOnlyTop) { [void]$obj.Remove($ro) }
             if ($obj['properties'] -is [System.Collections.IDictionary]) {
-                foreach ($rop in $readOnlyProps) { $obj['properties'].Remove($rop) }
+                foreach ($rop in $readOnlyProps) { [void]$obj['properties'].Remove($rop) }
                 if ($DisableRules -and $kind -eq 'alertRules') { $obj['properties']['enabled'] = $false }
             }
             if (-not $DryRun) {

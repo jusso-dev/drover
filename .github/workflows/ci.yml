@@ -175,8 +175,8 @@ jobs:
           $bkZip = Join-Path $env:TEMP 'drover-win51-bk.zip'
           $bm = Backup-DroverWorkspace -OutputPath $bkZip
           if ($bm.Counts['alertRules'] -ne 1) { throw 'Backup failed in PS 5.1.' }
-          $res = Restore-DroverWorkspace -Path $bkZip -Overwrite -WhatIf
-          if ($res.Count -lt 1) { throw 'Restore -WhatIf failed in PS 5.1.' }
+          $res = @(Restore-DroverWorkspace -Path $bkZip -Overwrite -WhatIf)
+          if ($res.Count -ne 1 -or $res[0].Action -ne 'WouldRestore') { throw "Restore -WhatIf failed in PS 5.1 (count=$($res.Count))." }
           Remove-Item $bkZip -Force
 
           # 3b. Exercise recursive child-directory YAML import + technical YAML error diagnostics in PS 5.1

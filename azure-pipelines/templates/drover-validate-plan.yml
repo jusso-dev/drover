@@ -128,7 +128,7 @@ jobs:
               $cli = @('exchange', 'plan') + $paths
               if (-not $live) { $cli += '--offline' }
             } else {
-              $cli = @('plan', $env:DROVER_MANIFEST)
+              $cli = @('plan', $env:DROVER_MANIFEST, '--diff')
               if (-not $live) { $cli += '--offline' }
             }
 

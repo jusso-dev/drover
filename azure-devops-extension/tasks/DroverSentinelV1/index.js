@@ -211,6 +211,7 @@ async function main() {
   const force = getBoolInput('force', false);
   const checkRbac = getBoolInput('checkRbac', false);
   const prune = getBoolInput('prune', false);
+  const confirmDestructive = getBoolInput('confirmDestructive', false);
   const statePath = getInput('statePath');
   const planOut = getInput('planOut');
   const planIn = getInput('planIn');
@@ -286,6 +287,7 @@ async function main() {
     case 'apply':
       cliArgs.push('apply', manifestPath, '--ado', '--summary', summaryPath);
       if (dryRun) cliArgs.push('--dry-run');
+      if (confirmDestructive) cliArgs.push('--yes');
       if (force) cliArgs.push('--force');
       if (checkRbac) cliArgs.push('--check-rbac');
       if (prune) cliArgs.push('--prune');
@@ -314,6 +316,7 @@ async function main() {
       else if (enableRules === 'false') cliArgs.push('--disable');
       if (skipExistingEnabled) cliArgs.push('--skip-existing-enabled');
       if (dryRun) cliArgs.push('--dry-run');
+      if (confirmDestructive) cliArgs.push('--yes');
       if (force) cliArgs.push('--force');
       if (checkRbac) cliArgs.push('--check-rbac');
       if (schemaPath) cliArgs.push('--schema', schemaPath);
@@ -381,6 +384,7 @@ async function main() {
       if (prune) cliArgs.push('--prune');
       if (maxChanges) cliArgs.push('--max-changes', maxChanges);
       if (dryRun) cliArgs.push('--dry-run');
+      if (confirmDestructive) cliArgs.push('--yes');
       if (force) cliArgs.push('--force');
       if (junitReportPath) cliArgs.push('--junit', junitReportPath);
       if (htmlReportPath) cliArgs.push('--html', htmlReportPath);
@@ -410,6 +414,10 @@ async function main() {
 
   if (result.error) {
     throw result.error;
+  }
+
+  if (result.status === 6) {
+    console.error('##vso[task.logissue type=warning]Destructive changes (Delete/Replace) were previewed safely without modifying Azure. Set confirmDestructive: true or supply a reviewed planIn artifact.');
   }
 
   process.exit(result.status ?? 1);

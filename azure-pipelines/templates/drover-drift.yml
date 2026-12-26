@@ -80,7 +80,7 @@ jobs:
             $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover'
             New-Item -ItemType Directory -Force -Path $reports | Out-Null
             $summary = Join-Path $reports 'drift.md'
-            $cli = @('drift', $env:DROVER_MANIFEST, '--ado', '--junit', "$reports/drift.xml", '--summary', $summary,
+            $cli = @('drift', $env:DROVER_MANIFEST, '--diff', '--ado', '--junit', "$reports/drift.xml", '--summary', $summary,
                      '--subscription', $env:DROVER_SUBSCRIPTION, '--rg', $env:DROVER_RESOURCE_GROUP, '--workspace', $env:DROVER_WORKSPACE)
             if ($env:DROVER_UNMANAGED -eq 'True')      { $cli += '--unmanaged' }
             if ($env:DROVER_FAIL_UNMANAGED -eq 'True') { $cli += '--fail-on-unmanaged' }

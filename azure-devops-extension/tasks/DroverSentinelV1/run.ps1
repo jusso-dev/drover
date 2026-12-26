@@ -54,7 +54,7 @@ switch ($command.ToLowerInvariant()) {
     'plan' {
         $isOffline = -not ($subscriptionId -and $resourceGroupName -and $workspaceName)
         $plan = Get-DroverPlan -ManifestPath $manifestPath -Offline:$isOffline -SkipExistingEnabled:$skipExisting
-        $plan | Show-DroverPlan
+        $plan | Show-DroverPlan -ShowDiff
         if ($junitReportPath) {
             Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath | Out-Null
         }
@@ -109,6 +109,9 @@ switch ($command.ToLowerInvariant()) {
         $exParams = @{ Path = $specs; WhatIf = $dryRun }
         if ($env:INPUT_EXCHANGENOTES) { $exParams['Notes'] = $env:INPUT_EXCHANGENOTES }
         if ($env:INPUT_EXCHANGEEXPIRESDAYS -and [int]$env:INPUT_EXCHANGEEXPIRESDAYS -gt 0) { $exParams['ExpiresDays'] = [int]$env:INPUT_EXCHANGEEXPIRESDAYS }
+        if ($env:INPUT_EXCHANGEPROTECTEDDOMAINS) {
+            $exParams['ProtectedDomains'] = @($env:INPUT_EXCHANGEPROTECTEDDOMAINS -split '[,;]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
         $results = Import-DroverExchangeBlockedDomain @exParams
         $failed = @($results | Where-Object { -not $_.Succeeded })
         if ($failed.Count -gt 0) { exit 1 }
