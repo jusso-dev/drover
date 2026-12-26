@@ -171,27 +171,38 @@ public static partial class ContentLoaders
             if (rest[0] is '|' or '>')
             {
                 if (rest.Length > 2 || (rest.Length == 2 && rest[1] is not ('-' or '+'))) return false;
-                var folded = rest[0] == '>'; var stripTrail = rest.Length == 2 && rest[1] == '-';
+                var folded = rest[0] == '>';
+                var stripTrail = rest.Length == 2 && rest[1] == '-';
+                var keepTrail = rest.Length == 2 && rest[1] == '+';
                 var blockIndent = -1;
                 var sb = new System.Text.StringBuilder(128);
                 var anyLine = false;
+                var pendingBlanks = 0;
                 while (i < span.Length)
                 {
                     var save = i;
                     var n2 = span[i..].IndexOf('\n');
                     var e2 = n2 < 0 ? span.Length : i + n2;
                     var raw2 = span[i..(e2 > i && span[e2 - 1] == '\r' ? e2 - 1 : e2)];
-                    if (raw2.Trim().IsEmpty) { if (anyLine) sb.Append('\n'); i = n2 < 0 ? span.Length : e2 + 1; continue; }
+                    if (raw2.Trim().IsEmpty) { if (anyLine) pendingBlanks++; i = n2 < 0 ? span.Length : e2 + 1; continue; }
                     var ind = 0; while (ind < raw2.Length && raw2[ind] == ' ') ind++;
                     if (ind == 0) { i = save; break; }
                     if (blockIndent < 0) blockIndent = ind;
                     if (ind < blockIndent) { i = save; break; }
-                    if (anyLine) sb.Append(folded ? ' ' : '\n');
+                    if (anyLine)
+                    {
+                        if (pendingBlanks > 0) { sb.Append('\n', folded ? pendingBlanks : pendingBlanks + 1); pendingBlanks = 0; }
+                        else sb.Append(folded ? ' ' : '\n');
+                    }
                     sb.Append(raw2[blockIndent..]);
                     anyLine = true;
                     i = n2 < 0 ? span.Length : e2 + 1;
                 }
-                if (anyLine && !stripTrail) sb.Append('\n');
+                if (anyLine)
+                {
+                    if (keepTrail) sb.Append('\n', 1 + pendingBlanks);
+                    else if (!stripTrail) sb.Append('\n');
+                }
                 var blockVal = sb.ToString();
                 if (key.Equals("query", StringComparison.OrdinalIgnoreCase)) r.Query = blockVal;
                 else if (key.Equals("description", StringComparison.OrdinalIgnoreCase)) r.Description = blockVal;
@@ -666,9 +677,10 @@ public static partial class ContentLoaders
     {
         var content = File.ReadAllText(filePath);
         var node = JsonNode.Parse(content) as JsonObject ?? throw new InvalidOperationException($"Invalid workbook JSON '{filePath}'.");
-        if (node["properties"] is JsonObject props && props["serializedData"] is not null)
+        if (node["properties"] is JsonObject props && props["serializedData"] is { } sdNode)
         {
-            var wb = new WorkbookDefinition { Id = node["name"]?.GetValue<string>() ?? "", DisplayName = props["displayName"]?.GetValue<string>() ?? Path.GetFileNameWithoutExtension(filePath), Category = props["category"]?.GetValue<string>() ?? "sentinel", Location = node["location"]?.GetValue<string>() ?? "", Version = props["version"]?.GetValue<string>() ?? "Notebook/1.0", SerializedData = props["serializedData"]!.GetValue<string>(), SourcePath = filePath };
+            var serializedData = sdNode is JsonValue sv && sv.TryGetValue<string>(out var sdStr) ? sdStr : sdNode.ToJsonString();
+            var wb = new WorkbookDefinition { Id = node["name"]?.GetValue<string>() ?? "", DisplayName = props["displayName"]?.GetValue<string>() ?? Path.GetFileNameWithoutExtension(filePath), Category = props["category"]?.GetValue<string>() ?? "sentinel", Location = node["location"]?.GetValue<string>() ?? "", Version = props["version"]?.GetValue<string>() ?? "Notebook/1.0", SerializedData = serializedData, SourcePath = filePath };
             if (node["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (v?.GetValue<string>() is { } s) wb.Tags[k] = s;
             return wb;
         }
@@ -697,11 +709,15 @@ public static partial class ContentLoaders
             return sp.Length == value.Length ? value : sp.ToString();
         }
         var u = char.ToLowerInvariant(sp[^1]);
-        if (sp.Length >= 2 && u is 'm' or 'h' or 'd')
+        if (sp.Length >= 2 && u is 's' or 'm' or 'h' or 'd' or 'w')
         {
             var digits = sp[..^1]; var allDigits = true;
             foreach (var c in digits) if (!char.IsAsciiDigit(c)) { allDigits = false; break; }
-            if (allDigits) return u switch { 'm' => $"PT{digits}M", 'h' => $"PT{digits}H", _ => $"P{digits}D" };
+            if (allDigits)
+            {
+                if (u == 'w' && int.TryParse(digits, out var weeks)) return $"P{weeks * 7}D";
+                if (u != 'w') return u switch { 's' => $"PT{digits}S", 'm' => $"PT{digits}M", 'h' => $"PT{digits}H", _ => $"P{digits}D" };
+            }
         }
         return sp.Length == value.Length ? value : sp.ToString();
     }
@@ -714,7 +730,7 @@ public static partial class ContentLoaders
         if (s.Equals("LessThan", StringComparison.OrdinalIgnoreCase) || s.Equals("lt", StringComparison.OrdinalIgnoreCase)) return "LessThan";
         if (s.Equals("Equal", StringComparison.OrdinalIgnoreCase) || s.Equals("eq", StringComparison.OrdinalIgnoreCase)) return "Equal";
         if (s.Equals("NotEqual", StringComparison.OrdinalIgnoreCase) || s.Equals("ne", StringComparison.OrdinalIgnoreCase)) return "NotEqual";
-        return "GreaterThan";
+        return s.ToString();
     }
 
     private static string NormalizeKind(string? k)
@@ -726,7 +742,8 @@ public static partial class ContentLoaders
         if (s.Equals("Fusion", StringComparison.OrdinalIgnoreCase)) return "Fusion";
         if (s.Equals("ThreatIntelligence", StringComparison.OrdinalIgnoreCase)) return "ThreatIntelligence";
         if (s.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase)) return "MicrosoftSecurityIncidentCreation";
-        return "Scheduled";
+        if (s.Equals("MLBehaviorAnalytics", StringComparison.OrdinalIgnoreCase)) return "MLBehaviorAnalytics";
+        return s.ToString();
     }
 
     private static string? GetStr(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) ? v?.ToString() : null;
@@ -774,7 +791,7 @@ public static partial class ContentLoaders
     private static string? GetJsonStr(JsonNode? node, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
         ResolveArmNode(node, p, v) is not JsonValue val ? null : val.TryGetValue<string>(out var s) ? s : val.TryGetValue<bool>(out var b) ? (b ? "true" : "false") : val.TryGetValue<int>(out var i) ? i.ToString() : val.TryGetValue<long>(out var l) ? l.ToString() : val.ToString();
     private static bool GetJsonBool(JsonNode? node, bool def, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
-        ResolveArmNode(node, p, v) is JsonValue val && (val.TryGetValue<bool>(out var b) ? b : val.TryGetValue<string>(out var s) && bool.TryParse(s.Trim(), out b) ? b : def);
+        ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<bool>(out var b) ? b : val.TryGetValue<string>(out var s) && bool.TryParse(s.Trim(), out b) ? b : def) : def;
     private static int GetJsonInt(JsonNode? node, int def, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
         ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<int>(out var i) ? i : val.TryGetValue<long>(out var l) ? (int)l : val.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), out var pi) ? pi : def) : def;
 

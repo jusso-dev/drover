@@ -511,6 +511,114 @@ public sealed class ServiceHardeningTests
         Assert.Contains("````diff", md);
     }
 
+    [Fact]
+    public void ContentLoaders_PreservesJsonBoolDefaultsBlockChompingInvalidKindAndObjectWorkbook()
+    {
+        // 1. Omitted enabled / createIncident in ARM JSON must default to true (not false!)
+        var jsonRule = """
+            {
+              "kind": "Scheduled",
+              "name": "11111111-2222-3333-4444-555555555555",
+              "properties": {
+                "displayName": "Default Bool JSON Rule",
+                "severity": "High",
+                "query": "SigninLogs | take 1",
+                "incidentConfiguration": {}
+              }
+            }
+            """;
+        var parsed = Assert.Single(ContentLoaders.ParseAnalyticRuleJson(jsonRule));
+        Assert.True(parsed.Enabled);
+        Assert.True(parsed.IncidentConfiguration.CreateIncident);
+
+        // 2. Direct YAML fast-path block scalar chomping + invalid kind/op preservation + week/second durations
+        var yaml = """
+            displayName: Chomp Test
+            kind: AlertRuleTemplate
+            severity: High
+            queryFrequency: 30s
+            queryPeriod: 1w
+            triggerOperator: InvalidOp
+            query: |
+              SecurityEvent
+              | take 5
+
+
+            description: |-
+              Trimmed description
+
+
+            """;
+        var rule = ContentLoaders.ParseAnalyticRuleYaml(yaml);
+        Assert.Equal("AlertRuleTemplate", rule.Kind);
+        Assert.Equal("InvalidOp", rule.TriggerOperator);
+        Assert.Equal("PT30S", rule.QueryFrequency);
+        Assert.Equal("P7D", rule.QueryPeriod);
+        Assert.Equal("SecurityEvent\n| take 5\n", rule.Query);
+        Assert.Equal("Trimmed description", rule.Description);
+
+        // 3. Workbook JSON with embedded serializedData object
+        var dir = Directory.CreateTempSubdirectory("drover-wb-obj-").FullName;
+        try
+        {
+            var wbPath = Path.Combine(dir, "wb.json");
+            File.WriteAllText(wbPath, """
+                {
+                  "name": "wb-obj-1",
+                  "properties": {
+                    "displayName": "Object Workbook",
+                    "serializedData": { "version": "Notebook/1.0", "items": [] }
+                  }
+                }
+                """);
+            var wb = ContentLoaders.LoadWorkbook(wbPath);
+            Assert.Equal("Object Workbook", wb.DisplayName);
+            Assert.Contains("Notebook/1.0", wb.SerializedData);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void ThreatIntelParser_HandlesWideCsvHeadersAndRevokedColumn()
+    {
+        // Wide CSV with 200 columns must not stack-overflow stackalloc
+        var extraHeaders = string.Join(',', Enumerable.Range(0, 200).Select(i => $"col{i}"));
+        var extraVals = string.Join(',', Enumerable.Repeat("", 200));
+        var csv = $"indicator,revoked,{extraHeaders}\n198.51.100.42,true,{extraVals}\n203.0.113.10,false,{extraVals}\n";
+        var parser = new ThreatIntelParser();
+        var inds = parser.ParseContent(csv, "csv");
+        Assert.Equal(2, inds.Count);
+        Assert.True(inds.Single(i => i.RawValue == "198.51.100.42").Revoked);
+        Assert.False(inds.Single(i => i.RawValue == "203.0.113.10").Revoked);
+    }
+
+    [Fact]
+    public void TableMigrationKustoAndCoverage_HandleCascadingRenamesDeepParensAndSubTechniques()
+    {
+        // Single-pass column rename does not cascade ColA -> ColB -> ColC and handles $1 literally
+        var mig = new TableMigration
+        {
+            From = "OldTable",
+            To = "NewTable",
+            Rewrite = "rename",
+            Columns = new(StringComparer.OrdinalIgnoreCase) { ["ColA"] = "ColB", ["ColB"] = "ColC_$1" }
+        };
+        var rewritten = TableMigrationService.ProposeRewrite("OldTable | project ColA, ColB", mig);
+        Assert.Equal("NewTable | project ColB, ColC_$1", rewritten);
+
+        // Deeply nested parentheses in KQL do not stack-overflow fast verifier
+        var deep = "SecurityEvent | where " + new string('(', 90) + "EventID == 4625" + new string(')', 90);
+        var rep = new ValidationReport();
+        KustoSchemaValidator.ValidateKql(deep, "AnalyticRule", "Deep", null, rep);
+        Assert.True(rep.IsValid);
+
+        // SubTechnique-only rule is not counted as unmapped
+        var covMd = Drover.Core.Reporting.CoverageReporter.RenderMarkdown(
+            [new AnalyticRuleDefinition { DisplayName = "SubTech Only", Enabled = true, SubTechniques = ["T1059.001"] }],
+            "test");
+        Assert.Contains("0 enabled rule(s) have no MITRE mapping", covMd);
+    }
+
     private sealed class ThrowingPlaybookSentinelClient : ISentinelClient
     {
         private readonly InMemorySentinelClient _inner;

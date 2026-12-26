@@ -160,8 +160,8 @@ public sealed class ThreatIntelParser
         if (w > 0 && (res[0] <= ' ' || res[w - 1] <= ' ')) res = res.Trim();
         if (!replacedHxxp && res.Length >= 7 && (res[0] | 0x20) == 'h' && (res[1] | 0x20) == 'x')
         {
-            if (res.StartsWith("hxxps://", StringComparison.OrdinalIgnoreCase)) { "https".CopyTo(buf); res = buf[..w].Trim(); }
-            else if (res.StartsWith("hxxp://", StringComparison.OrdinalIgnoreCase)) { "http".CopyTo(buf); res = buf[..w].Trim(); }
+            if (res.StartsWith("hxxps://", StringComparison.OrdinalIgnoreCase)) "https".CopyTo(res);
+            else if (res.StartsWith("hxxp://", StringComparison.OrdinalIgnoreCase)) "http".CopyTo(res);
         }
         return res.ToString();
     }
@@ -342,7 +342,7 @@ public sealed class ThreatIntelParser
 
     private static ReadOnlySpan<char> MapMispType(string? t) => t?.ToLowerInvariant() switch { "domain" or "hostname" => "domain", "url" or "uri" => "url", "md5" => "md5", "sha1" => "sha1", "sha256" => "sha256", "email-src" or "email-dst" => "email", _ => default };
 
-    private readonly record struct CsvCols(int Val, int Type, int Conf, int Tlp, int Src, int Desc, int Name, int Vf, int Vu, int Tags, int Max);
+    private readonly record struct CsvCols(int Val, int Type, int Conf, int Tlp, int Src, int Desc, int Name, int Vf, int Vu, int Tags, int Revoked, int Max);
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     private static void DedupShard(int s, int shardMask, int chunks, List<ThreatIntelIndicator>[] parts, int[][] chunkHashes, int[] offsets, bool[] removed, int[] dupsPerShard, int total)
@@ -410,7 +410,7 @@ public sealed class ThreatIntelParser
         var pos = 0; var hdr = ReadCsvRow(content, ref pos);
         if (hdr is null || hdr.Count == 0) return [];
         int Col(params string[] names) { for (var n = 0; n < names.Length; n++) for (var c = 0; c < hdr.Count; c++) if (hdr[c].Trim().Trim('\uFEFF').Equals(names[n], StringComparison.OrdinalIgnoreCase)) return c; return -1; }
-        var cols = new CsvCols(Col("indicator", "value", "ioc", "observable", "ip", "domain", "hash", "url"), Col("type", "indicator_type", "kind"), Col("confidence"), Col("tlp", "tlp_level"), Col("source", "feed"), Col("description", "comment", "notes"), Col("name", "title"), Col("valid_from", "validFrom"), Col("valid_until", "validUntil", "expiration"), Col("tags", "labels"), hdr.Count);
+        var cols = new CsvCols(Col("indicator", "value", "ioc", "observable", "ip", "domain", "hash", "url"), Col("type", "indicator_type", "kind"), Col("confidence"), Col("tlp", "tlp_level"), Col("source", "feed"), Col("description", "comment", "notes"), Col("name", "title"), Col("valid_from", "validFrom"), Col("valid_until", "validUntil", "expiration"), Col("tags", "labels"), Col("revoked"), hdr.Count);
         if (cols.Val < 0) return [];
 
         if (content.AsSpan(pos).IndexOf('"') < 0)
@@ -471,7 +471,7 @@ public sealed class ThreatIntelParser
         {
             var row = ReadCsvRow(content, ref pos); if (row is null) break;
             var rawVal = Cell(row, cols.Val); if (rawVal.IsEmpty) continue;
-            results.Add(BuildCsvIndicator(rawVal, Cell(row, cols.Type), Cell(row, cols.Conf), Cell(row, cols.Tlp), Cell(row, cols.Src), Cell(row, cols.Desc), Cell(row, cols.Name), Cell(row, cols.Vf), Cell(row, cols.Vu), Cell(row, cols.Tags), options, now, defaultUntil, out _));
+            results.Add(BuildCsvIndicator(rawVal, Cell(row, cols.Type), Cell(row, cols.Conf), Cell(row, cols.Tlp), Cell(row, cols.Src), Cell(row, cols.Desc), Cell(row, cols.Name), Cell(row, cols.Vf), Cell(row, cols.Vu), Cell(row, cols.Tags), Cell(row, cols.Revoked), options, now, defaultUntil, out _));
         }
         return Deduplicate(results);
     }
@@ -482,7 +482,8 @@ public sealed class ThreatIntelParser
     {
         var span = content.AsSpan();
         var maxCols = Math.Max(cols.Max + 2, 12);
-        Span<int> st = stackalloc int[maxCols]; Span<int> ln = stackalloc int[maxCols];
+        Span<int> st = maxCols <= 128 ? stackalloc int[maxCols] : new int[maxCols];
+        Span<int> ln = maxCols <= 128 ? stackalloc int[maxCols] : new int[maxCols];
         ref char srcRef = ref MemoryMarshal.GetReference(span);
         static ReadOnlySpan<char> C(ReadOnlySpan<char> sp, ReadOnlySpan<int> s, ReadOnlySpan<int> l, int cnt, int idx)
         {
@@ -518,6 +519,7 @@ public sealed class ThreatIntelParser
                 cols.Vf >= 0 ? C(span, st, ln, col, cols.Vf) : default,
                 cols.Vu >= 0 ? C(span, st, ln, col, cols.Vu) : default,
                 cols.Tags >= 0 ? C(span, st, ln, col, cols.Tags) : default,
+                cols.Revoked >= 0 ? C(span, st, ln, col, cols.Revoked) : default,
                 options, now, defaultUntil, out var patHash);
             var idx = output.Count;
             output.Add(ind);
@@ -541,17 +543,19 @@ public sealed class ThreatIntelParser
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private static ThreatIntelIndicator BuildCsvIndicator(ReadOnlySpan<char> rawVal, ReadOnlySpan<char> typeSpan, ReadOnlySpan<char> confSpan, ReadOnlySpan<char> tlpSpan, ReadOnlySpan<char> srcSpan, ReadOnlySpan<char> descSpan, ReadOnlySpan<char> nameSpan, ReadOnlySpan<char> vfSpan, ReadOnlySpan<char> vuSpan, ReadOnlySpan<char> tagSpan, ThreatIntelParseOptions options, DateTimeOffset now, DateTimeOffset defaultUntil, out int patternHash)
+    private static ThreatIntelIndicator BuildCsvIndicator(ReadOnlySpan<char> rawVal, ReadOnlySpan<char> typeSpan, ReadOnlySpan<char> confSpan, ReadOnlySpan<char> tlpSpan, ReadOnlySpan<char> srcSpan, ReadOnlySpan<char> descSpan, ReadOnlySpan<char> nameSpan, ReadOnlySpan<char> vfSpan, ReadOnlySpan<char> vuSpan, ReadOnlySpan<char> tagSpan, ReadOnlySpan<char> revokedSpan, ThreatIntelParseOptions options, DateTimeOffset now, DateTimeOffset defaultUntil, out int patternHash)
     {
         var refanged = RefangSpan(rawVal); var (kind, pattern) = InferStixPatternRefanged(refanged, typeSpan, out patternHash);
         var src = srcSpan.IsEmpty ? options.Source : srcSpan.ToString();
-        var vf = !vfSpan.IsEmpty && DateTimeOffset.TryParse(vfSpan, out var vfp) ? vfp : now;
-        var vu = !vuSpan.IsEmpty && DateTimeOffset.TryParse(vuSpan, out var vup) ? vup : (vf == now ? defaultUntil : vf.AddDays(options.DefaultValidDays));
+        var vf = !vfSpan.IsEmpty && DateTimeOffset.TryParse(vfSpan, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var vfp) ? vfp : now;
+        var vu = !vuSpan.IsEmpty && DateTimeOffset.TryParse(vuSpan, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var vup) ? vup : (vf == now ? defaultUntil : vf.AddDays(options.DefaultValidDays));
         var ind = new ThreatIntelIndicator(now, vf, vu, kind, refanged, pattern,
             nameSpan.IsEmpty ? refanged : nameSpan.ToString(),
             descSpan.IsEmpty ? $"Imported {kind} indicator from {src}" : descSpan.ToString(),
             !confSpan.IsEmpty && TryParseFastInt(confSpan, out var cv) ? cv : options.DefaultConfidence,
             src, options.FeedName, tlpSpan.IsEmpty ? options.TlpLevel : InternTlp(tlpSpan));
+        if (!revokedSpan.IsEmpty && (revokedSpan.Equals("true", StringComparison.OrdinalIgnoreCase) || revokedSpan.Equals("1", StringComparison.Ordinal) || revokedSpan.Equals("yes", StringComparison.OrdinalIgnoreCase)))
+            ind.Revoked = true;
         if (options.DefaultLabels.Count > 0 || !tagSpan.IsEmpty)
         {
             var labels = new List<string>(options.DefaultLabels);

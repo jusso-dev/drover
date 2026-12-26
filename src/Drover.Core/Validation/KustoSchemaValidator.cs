@@ -190,25 +190,27 @@ public static partial class KustoSchemaValidator
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static bool ParseBoolExpr(ReadOnlySpan<char> s, ref int i, Dictionary<string, ColKind>.AlternateLookup<ReadOnlySpan<char>>? cols, ReadOnlySpan<int> ps, ReadOnlySpan<int> pl, int pc)
+    private static bool ParseBoolExpr(ReadOnlySpan<char> s, ref int i, Dictionary<string, ColKind>.AlternateLookup<ReadOnlySpan<char>>? cols, ReadOnlySpan<int> ps, ReadOnlySpan<int> pl, int pc, int depth = 0)
     {
-        if (!ParseAtom(s, ref i, cols, ps, pl, pc)) return false;
+        if (depth > 64) return false;
+        if (!ParseAtom(s, ref i, cols, ps, pl, pc, depth + 1)) return false;
         while (true)
         {
             var save = i; SkipWs(s, ref i);
             if (!ReadIdent(s, ref i, out var kw) || (!kw.Equals("and", StringComparison.Ordinal) && !kw.Equals("or", StringComparison.Ordinal))) { i = save; return true; }
-            if (!ParseAtom(s, ref i, cols, ps, pl, pc)) return false;
+            if (!ParseAtom(s, ref i, cols, ps, pl, pc, depth + 1)) return false;
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static bool ParseAtom(ReadOnlySpan<char> s, ref int i, Dictionary<string, ColKind>.AlternateLookup<ReadOnlySpan<char>>? cols, ReadOnlySpan<int> ps, ReadOnlySpan<int> pl, int pc)
+    private static bool ParseAtom(ReadOnlySpan<char> s, ref int i, Dictionary<string, ColKind>.AlternateLookup<ReadOnlySpan<char>>? cols, ReadOnlySpan<int> ps, ReadOnlySpan<int> pl, int pc, int depth = 0)
     {
+        if (depth > 64) return false;
         SkipWs(s, ref i);
         if (i >= s.Length) return false;
-        if (s[i] == '(') { i++; if (!ParseBoolExpr(s, ref i, cols, ps, pl, pc)) return false; SkipWs(s, ref i); return i < s.Length && s[i++] == ')'; }
+        if (s[i] == '(') { i++; if (!ParseBoolExpr(s, ref i, cols, ps, pl, pc, depth + 1)) return false; SkipWs(s, ref i); return i < s.Length && s[i++] == ')'; }
         if (!ReadIdent(s, ref i, out var lhs)) return false;
-        if (lhs.Equals("not", StringComparison.Ordinal)) { SkipWs(s, ref i); if (i >= s.Length || s[i++] != '(' || !ParseBoolExpr(s, ref i, cols, ps, pl, pc)) return false; SkipWs(s, ref i); return i < s.Length && s[i++] == ')'; }
+        if (lhs.Equals("not", StringComparison.Ordinal)) { SkipWs(s, ref i); if (i >= s.Length || s[i++] != '(' || !ParseBoolExpr(s, ref i, cols, ps, pl, pc, depth + 1)) return false; SkipWs(s, ref i); return i < s.Length && s[i++] == ')'; }
         if (lhs.Equals("isempty", StringComparison.Ordinal) || lhs.Equals("isnotempty", StringComparison.Ordinal))
         {
             SkipWs(s, ref i); if (i >= s.Length || s[i++] != '(') return false;

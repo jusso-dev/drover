@@ -38,7 +38,9 @@ public static partial class TableMigrationService
     /// <summary>Built-in catalogue plus optional user files; user entries replace built-ins with the same <c>from</c>.</summary>
     public static MigrationCatalog LoadCatalog(IEnumerable<string> extraFiles)
     {
-        var map = LoadBuiltInCatalog().Migrations.ToDictionary(m => m.From, StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, TableMigration>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in LoadBuiltInCatalog().Migrations)
+            if (!string.IsNullOrWhiteSpace(m.From)) map[m.From] = m;
         foreach (var f in extraFiles)
             foreach (var m in (DroverInternal.YamlCamel.Deserialize<MigrationCatalog>(File.ReadAllText(f)) ?? new()).Migrations)
                 if (!string.IsNullOrWhiteSpace(m.From)) map[m.From] = m;
@@ -55,16 +57,24 @@ public static partial class TableMigrationService
                 if (!prelude.EndsWith(';')) prelude += ";";
                 return query.Contains(prelude, StringComparison.Ordinal) ? query : $"// drover migrate-tables: {m.From} -> {m.To} ({m.Source})\n{prelude}\n{query.TrimStart()}";
             case "rename":
-                var q = Regex.Replace(query, $@"\b{Regex.Escape(m.From)}\b", m.To);
-                foreach (var (oldCol, newCol) in m.Columns) q = Regex.Replace(q, $@"\b{Regex.Escape(oldCol)}\b", newCol);
-                return q;
+            {
+                var replacements = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (!string.IsNullOrWhiteSpace(m.From)) replacements[m.From] = m.To;
+                foreach (var (oldCol, newCol) in m.Columns)
+                    if (!string.IsNullOrWhiteSpace(oldCol)) replacements[oldCol] = newCol;
+                if (replacements.Count == 0) return query;
+                var pattern = @"\b(?:" + string.Join('|', replacements.Keys.OrderByDescending(k => k.Length).Select(Regex.Escape)) + @")\b";
+                return Regex.Replace(query, pattern, match => replacements[match.Value], RegexOptions.None, TimeSpan.FromSeconds(2));
+            }
             default: return null;
         }
     }
 
     public static List<MigrationFinding> ScanContent(IEnumerable<(string Type, string Id, string Name, string? Path, string? Query)> content, MigrationCatalog catalog, IReadOnlyCollection<TableInfo> tables, WorkspaceSchemaCache? schema)
     {
-        var byFrom = catalog.Migrations.ToDictionary(m => m.From, StringComparer.OrdinalIgnoreCase);
+        var byFrom = new Dictionary<string, TableMigration>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in catalog.Migrations)
+            if (!string.IsNullOrWhiteSpace(m.From)) byFrom[m.From] = m;
         var classic = tables.Where(t => t.IsClassicCustomLog).Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var findings = new List<MigrationFinding>();
         var validator = new ContentValidator { SchemaCache = schema };
