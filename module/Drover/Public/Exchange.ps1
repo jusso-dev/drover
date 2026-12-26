@@ -6,6 +6,7 @@ $script:DroverExchangeSession = @{
     Cloud        = 'Commercial'
     Endpoint     = 'https://outlook.office365.com'
     TokenCache   = $null
+    HttpClient   = $null
 }
 
 function Connect-DroverExchange {
@@ -19,18 +20,112 @@ function Connect-DroverExchange {
     $endpoint = if ($Cloud -eq 'USGov') { 'https://outlook.office365.us' } else { 'https://outlook.office365.com' }
     $authority = if ($Cloud -eq 'USGov') { 'https://login.microsoftonline.us' } else { 'https://login.microsoftonline.com' }
     $tok = if (-not [string]::IsNullOrWhiteSpace($AccessToken)) { $AccessToken } else { $env:EXCHANGE_ACCESS_TOKEN }
+    if ($script:DroverExchangeSession.HttpClient) {
+        try { $script:DroverExchangeSession.HttpClient.Dispose() } catch { }
+    }
+    $http = [System.Net.Http.HttpClient]::new()
+    $http.Timeout = [TimeSpan]::FromSeconds(120)
     $script:DroverExchangeSession = @{
         TenantId     = $TenantId
         Organization = $Organization
         Cloud        = $Cloud
         Endpoint     = $endpoint
         TokenCache   = (New-DroverTokenCache -StaticToken $tok -TenantId $TenantId -AuthorityHost $authority)
+        HttpClient   = $http
     }
     [PSCustomObject]@{
         TenantId     = $TenantId
         Organization = $Organization
         Cloud        = $Cloud
         Endpoint     = $endpoint
+    }
+}
+
+function Invoke-DroverExchangeHttp {
+    param(
+        [Parameter(Mandatory)][string]$Method,
+        [Parameter(Mandatory)][string]$Uri,
+        [string]$JsonBody = $null
+    )
+    Test-DroverAllowedEndpoint -Url $Uri -ManagementEndpoint $script:DroverExchangeSession.Endpoint
+    if (-not $script:DroverExchangeSession.HttpClient) {
+        $script:DroverExchangeSession.HttpClient = [System.Net.Http.HttpClient]::new()
+        $script:DroverExchangeSession.HttpClient.Timeout = [TimeSpan]::FromSeconds(120)
+    }
+    $scope = "$($script:DroverExchangeSession.Endpoint)/.default"
+    $maxRetries = 4
+    $attempt = 0
+    $refreshed401 = $false
+
+    while ($true) {
+        $token = Get-DroverAccessToken -TokenCache $script:DroverExchangeSession.TokenCache -Scope $scope -ForceRefresh:$refreshed401
+        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($Method.ToUpperInvariant()), $Uri)
+        $req.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $token)
+        $req.Headers.Accept.Add([System.Net.Http.Headers.MediaTypeWithQualityHeaderValue]::new('application/json'))
+        $req.Headers.UserAgent.Add([System.Net.Http.Headers.ProductInfoHeaderValue]::new('Drover-PowerShell', $script:DroverVersion))
+        if (-not [string]::IsNullOrWhiteSpace($script:DroverExchangeSession.Organization)) {
+            [void]$req.Headers.TryAddWithoutValidation('X-AnchorMailbox', "UPN:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@$($script:DroverExchangeSession.Organization)")
+        }
+        if ($null -ne $JsonBody) {
+            $req.Content = [System.Net.Http.StringContent]::new($JsonBody, [System.Text.Encoding]::UTF8, 'application/json')
+        }
+
+        try {
+            $resp = $script:DroverExchangeSession.HttpClient.SendAsync($req).GetAwaiter().GetResult()
+            $code = [int]$resp.StatusCode
+            $respText = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+
+            if ($code -eq 401 -and -not $refreshed401) {
+                $refreshed401 = $true
+                $resp.Dispose(); $req.Dispose()
+                continue
+            }
+
+            if (($code -eq 429 -or $code -eq 408 -or $code -ge 500) -and $attempt -lt $maxRetries) {
+                $delayMs = [int]([Math]::Min(30000, 500 * [Math]::Pow(2, $attempt) + (Get-Random -Minimum 0 -Maximum 250)))
+                if ($resp.Headers.RetryAfter) {
+                    if ($resp.Headers.RetryAfter.Delta) {
+                        $delayMs = [int][Math]::Min(30000, [Math]::Max(0, $resp.Headers.RetryAfter.Delta.Value.TotalMilliseconds))
+                    }
+                    elseif ($resp.Headers.RetryAfter.Date) {
+                        $delayMs = [int][Math]::Min(30000, [Math]::Max(0, ($resp.Headers.RetryAfter.Date.Value - [DateTimeOffset]::UtcNow).TotalMilliseconds))
+                    }
+                }
+                else {
+                    foreach ($msHdr in @('x-ms-retry-after-ms', 'retry-after-ms')) {
+                        if ($resp.Headers.Contains($msHdr)) {
+                            $rawMs = ($resp.Headers.GetValues($msHdr) | Select-Object -First 1)
+                            $parsedMs = 0.0
+                            if ([double]::TryParse($rawMs, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedMs)) {
+                                $delayMs = [int][Math]::Min(30000, [Math]::Max(0, $parsedMs))
+                                break
+                            }
+                        }
+                    }
+                }
+                $resp.Dispose(); $req.Dispose()
+                Start-Sleep -Milliseconds $delayMs
+                $attempt++
+                continue
+            }
+
+            $resp.Dispose(); $req.Dispose()
+            if ($code -lt 200 -or $code -ge 300) {
+                $snippet = if ($respText.Length -gt 500) { $respText.Substring(0, 500) + '...' } else { $respText }
+                throw [System.InvalidOperationException]::new("Exchange Online Admin API $Method $Uri failed (HTTP $code): $snippet")
+            }
+            if ([string]::IsNullOrWhiteSpace($respText)) { return $null }
+            return (ConvertFrom-DroverJsonObject $respText)
+        }
+        catch [System.Net.Http.HttpRequestException] {
+            $req.Dispose()
+            if ($attempt -lt $maxRetries) {
+                Start-Sleep -Milliseconds ([int]([Math]::Min(30000, 500 * [Math]::Pow(2, $attempt))))
+                $attempt++
+                continue
+            }
+            throw
+        }
     }
 }
 
@@ -42,25 +137,69 @@ function Invoke-DroverExchangeCmdlet {
     if ([string]::IsNullOrWhiteSpace($script:DroverExchangeSession.TenantId)) {
         throw 'Not connected to Exchange Online. Run Connect-DroverExchange first.'
     }
-    $scope = "$($script:DroverExchangeSession.Endpoint)/.default"
-    $token = Get-DroverAccessToken -TokenCache $script:DroverExchangeSession.TokenCache -Scope $scope
     $uri = "$($script:DroverExchangeSession.Endpoint)/adminapi/beta/$([Uri]::EscapeDataString($script:DroverExchangeSession.TenantId))/InvokeCommand"
-    $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json' }
-    if (-not [string]::IsNullOrWhiteSpace($script:DroverExchangeSession.Organization)) {
-        $headers['X-AnchorMailbox'] = "UPN:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@$($script:DroverExchangeSession.Organization)"
-    }
     $body = @{ CmdletInput = @{ CmdletName = $CmdletName; Parameters = $Parameters } } | ConvertTo-Json -Depth 6
-    $resp = Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'application/json' -Body $body
+    $resp = Invoke-DroverExchangeHttp -Method 'POST' -Uri $uri -JsonBody $body
     $items = [System.Collections.Generic.List[object]]::new()
-    if ($resp -and $resp.value) { foreach ($v in $resp.value) { $items.Add($v) } }
+    if ($resp -and $resp.PSObject.Properties['value'] -and $resp.value) { foreach ($v in $resp.value) { $items.Add($v) } }
     $next = if ($resp -and $resp.PSObject.Properties['@odata.nextLink']) { $resp.'@odata.nextLink' } else { $null }
     while (-not [string]::IsNullOrWhiteSpace($next)) {
-        Test-DroverAllowedEndpoint -Url $next -ManagementEndpoint $script:DroverExchangeSession.Endpoint
-        $page = Invoke-RestMethod -Method Get -Uri $next -Headers $headers
-        if ($page -and $page.value) { foreach ($v in $page.value) { $items.Add($v) } }
+        $page = Invoke-DroverExchangeHttp -Method 'GET' -Uri $next
+        if ($page -and $page.PSObject.Properties['value'] -and $page.value) { foreach ($v in $page.value) { $items.Add($v) } }
         $next = if ($page -and $page.PSObject.Properties['@odata.nextLink']) { $page.'@odata.nextLink' } else { $null }
     }
     return $items.ToArray()
+}
+
+function Format-DroverExchangeEntry {
+    param([string]$RawValue, [string]$ListType = 'Sender')
+    $refanged = (Convert-DroverRefangIndicator $RawValue).Trim()
+    if ([string]::IsNullOrWhiteSpace($refanged)) { return '' }
+    if ($ListType -ieq 'Url') { return $refanged }
+    if ($refanged.StartsWith('mailto:', [StringComparison]::OrdinalIgnoreCase)) {
+        $refanged = $refanged.Substring(7).Trim()
+    }
+    if ($refanged.StartsWith('@') -and $refanged.Length -gt 1 -and -not $refanged.Substring(1).Contains('@')) {
+        $refanged = $refanged.Substring(1).Trim()
+    }
+    return $refanged.TrimEnd('.').ToLowerInvariant()
+}
+
+function Test-DroverExchangeEntry {
+    param(
+        [string]$Value,
+        [string]$ListType = 'Sender',
+        [System.Collections.Generic.HashSet[string]]$ProtectedSet = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($Value)) { return 'Entry value is empty.' }
+    if ($ListType -ieq 'Url') {
+        $uri = $null
+        if (-not ([Uri]::TryCreate($Value, [UriKind]::Absolute, [ref]$uri) -and ($uri.Scheme -ieq 'http' -or $uri.Scheme -ieq 'https'))) {
+            return "Invalid URL '$Value' (must be an absolute http/https URL)."
+        }
+        if ($ProtectedSet -and $ProtectedSet.Contains($uri.Host)) {
+            return "URL host '$($uri.Host)' is in -ProtectedDomains and must not be blocked."
+        }
+        return $null
+    }
+    if ($Value.Contains('*') -or $Value.Contains('?')) {
+        return "Wildcard entry '$Value' is not allowed in Exchange Online TABL."
+    }
+    $domainPart = $Value
+    if ($Value.Contains('@')) {
+        $atParts = $Value.Split('@')
+        if ($atParts.Length -ne 2 -or [string]::IsNullOrWhiteSpace($atParts[0]) -or $atParts[0].Length -gt 64 -or $atParts[0] -match '\s') {
+            return "Invalid email address '$Value'."
+        }
+        $domainPart = $atParts[1]
+    }
+    if ($domainPart.Length -gt 253 -or -not ($domainPart -match '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')) {
+        return "Invalid domain '$Value'."
+    }
+    if ($ProtectedSet -and ($ProtectedSet.Contains($Value) -or $ProtectedSet.Contains($domainPart))) {
+        return "Domain '$domainPart' is in -ProtectedDomains and must not be blocked."
+    }
+    return $null
 }
 
 function Get-DroverExchangeBlockedDomain {
@@ -87,19 +226,29 @@ function Import-DroverExchangeBlockedDomain {
         [Parameter(Position = 0, Mandatory)][string[]]$Path,
         [ValidateSet('Sender', 'Url')][string]$ListType = 'Sender',
         [string]$Notes = 'Managed by Drover',
-        [int]$ExpiresDays = 0
+        [int]$ExpiresDays = 0,
+        [string[]]$ProtectedDomains = @(),
+        [switch]$SkipValidation
     )
     $files = @(Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.txt', '.list', '.domains', '.csv'))
     $entries = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $removeActions = @('remove', 'unblock', 'delete', 'allow', 'revoke', 'revoked', 'false')
     foreach ($f in $files) {
         if ([System.IO.Path]::GetExtension($f) -ieq '.csv') {
             foreach ($row in (Import-Csv -LiteralPath $f)) {
+                $skipRow = $false
+                if ($row.PSObject.Properties['revoked'] -and (ConvertTo-DroverBool $row.revoked $false)) { $skipRow = $true }
+                if (-not $skipRow -and $row.PSObject.Properties['action']) {
+                    $act = ([string]$row.action).Trim().ToLowerInvariant()
+                    if ($removeActions -contains $act) { $skipRow = $true }
+                }
+                if ($skipRow) { continue }
                 $val = $null
                 foreach ($col in @('domain', 'sender', 'entry', 'value', 'indicator', 'host', 'email', 'url')) {
                     if ($row.PSObject.Properties[$col] -and -not [string]::IsNullOrWhiteSpace([string]$row.$col)) { $val = [string]$row.$col; break }
                 }
                 if ($val) {
-                    $clean = (Convert-DroverRefangIndicator $val).Trim().TrimStart('@').TrimEnd('.').ToLowerInvariant()
+                    $clean = Format-DroverExchangeEntry -RawValue $val -ListType $ListType
                     if ($clean) { [void]$entries.Add($clean) }
                 }
             }
@@ -107,15 +256,43 @@ function Import-DroverExchangeBlockedDomain {
         else {
             foreach ($raw in (Get-Content -LiteralPath $f)) {
                 $line = $raw.Trim()
-                if (-not $line -or $line.StartsWith('#') -or $line.StartsWith('//')) { continue }
-                $hash = $line.IndexOf('#')
+                if (-not $line -or $line.StartsWith('#') -or $line.StartsWith('//') -or $line.StartsWith(';')) { continue }
+                $hash = -1
+                if ($ListType -ieq 'Url') {
+                    for ($hi = 1; $hi -lt $line.Length; $hi++) {
+                        if ($line[$hi] -eq '#' -and [char]::IsWhiteSpace($line[$hi - 1])) { $hash = $hi; break }
+                    }
+                }
+                else { $hash = $line.IndexOf('#') }
                 if ($hash -gt 0) { $line = $line.Substring(0, $hash).Trim() }
-                $clean = (Convert-DroverRefangIndicator $line).Trim().TrimStart('@').TrimEnd('.').ToLowerInvariant()
+                if (-not $line) { continue }
+                $clean = Format-DroverExchangeEntry -RawValue $line -ListType $ListType
                 if ($clean) { [void]$entries.Add($clean) }
             }
         }
     }
-    $list = @($entries)
+
+    $protectedSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($pd in $ProtectedDomains) {
+        $normPd = Format-DroverExchangeEntry -RawValue $pd -ListType 'Sender'
+        if ($normPd) { [void]$protectedSet.Add($normPd) }
+    }
+
+    $validList = [System.Collections.Generic.List[string]]::new()
+    foreach ($d in $entries) {
+        if (-not $SkipValidation) {
+            $err = Test-DroverExchangeEntry -Value $d -ListType $ListType -ProtectedSet $protectedSet
+            if ($err) {
+                $fullMsg = "Rejected Exchange $ListType entry '$d': $err"
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ExchangeEntryValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $d))
+                Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${ListType}:${d}" $d $false 'Failed' $fullMsg)
+                continue
+            }
+        }
+        $validList.Add($d)
+    }
+
+    $list = $validList.ToArray()
     if ($list.Count -eq 0) { return }
     if (-not $PSCmdlet.ShouldProcess("$($list.Count) Exchange $ListType entry/entries", 'Block in Exchange Online TABL')) {
         foreach ($d in $list) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${ListType}:${d}" $d $true 'WhatIf' 'Skipped by -WhatIf') }
@@ -137,7 +314,7 @@ function Remove-DroverExchangeBlockedDomain {
         [Parameter(Position = 0, Mandatory)][string[]]$Domain,
         [ValidateSet('Sender', 'Url')][string]$ListType = 'Sender'
     )
-    $clean = @($Domain | ForEach-Object { (Convert-DroverRefangIndicator $_).Trim().TrimStart('@').TrimEnd('.').ToLowerInvariant() } | Where-Object { $_ } | Select-Object -Unique)
+    $clean = @($Domain | ForEach-Object { Format-DroverExchangeEntry -RawValue $_ -ListType $ListType } | Where-Object { $_ } | Select-Object -Unique)
     if ($clean.Count -eq 0) { return }
     if (-not $PSCmdlet.ShouldProcess("$($clean.Count) Exchange $ListType entry/entries", 'Unblock in Exchange Online TABL')) {
         foreach ($d in $clean) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${ListType}:${d}" $d $true 'WhatIf' 'Skipped by -WhatIf') }

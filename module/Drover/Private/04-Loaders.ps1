@@ -119,7 +119,7 @@ function ConvertFrom-DroverArmAnalyticRule {
         -QueryPeriod ([string](Get-DroverDictValue $props @('queryPeriod') 'PT1H')) `
         -TriggerOperator ([string](Get-DroverDictValue $props @('triggerOperator') 'GreaterThan')) `
         -TriggerThreshold ([int](Get-DroverDictValue $props @('triggerThreshold') 0)) `
-        -SuppressionEnabled ([bool](Get-DroverDictValue $props @('suppressionEnabled') $false)) `
+        -SuppressionEnabled (ConvertTo-DroverBool (Get-DroverDictValue $props @('suppressionEnabled')) $false) `
         -SuppressionDuration ([string](Get-DroverDictValue $props @('suppressionDuration') 'PT5H')) `
         -EventGroupingAggregationKind $aggKind `
         -Tactics (ConvertTo-DroverStringList (Get-DroverDictValue $props @('tactics'))) `
@@ -383,13 +383,13 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
     $rawSev = Get-DroverDictValue $Doc @('severity')
     $sevStr = if ($null -ne $rawSev -and -not [string]::IsNullOrWhiteSpace([string]$rawSev)) { [string]$rawSev } else { 'Medium' }
     $rawFreq = Get-DroverDictValue $Doc @('queryFrequency')
-    $freqStr = if ($null -ne $rawFreq -and -not [string]::IsNullOrWhiteSpace([string]$rawFreq)) { [string]$rawFreq } else { 'PT1H' }
+    $freqStr = if ($null -ne $rawFreq -and -not [string]::IsNullOrWhiteSpace([string]$rawFreq)) { ConvertTo-DroverIsoDuration ([string]$rawFreq) ([string]$rawFreq) } else { 'PT1H' }
     $rawPeriod = Get-DroverDictValue $Doc @('queryPeriod')
-    $periodStr = if ($null -ne $rawPeriod -and -not [string]::IsNullOrWhiteSpace([string]$rawPeriod)) { [string]$rawPeriod } else { 'PT1H' }
+    $periodStr = if ($null -ne $rawPeriod -and -not [string]::IsNullOrWhiteSpace([string]$rawPeriod)) { ConvertTo-DroverIsoDuration ([string]$rawPeriod) ([string]$rawPeriod) } else { 'PT1H' }
     $rawOp = Get-DroverDictValue $Doc @('triggerOperator')
     $opStr = if ($null -ne $rawOp -and -not [string]::IsNullOrWhiteSpace([string]$rawOp)) { [string]$rawOp } else { 'GreaterThan' }
     $rawSuppDur = Get-DroverDictValue $Doc @('suppressionDuration')
-    $suppDurStr = if ($null -ne $rawSuppDur -and -not [string]::IsNullOrWhiteSpace([string]$rawSuppDur)) { [string]$rawSuppDur } else { 'PT5H' }
+    $suppDurStr = if ($null -ne $rawSuppDur -and -not [string]::IsNullOrWhiteSpace([string]$rawSuppDur)) { ConvertTo-DroverIsoDuration ([string]$rawSuppDur) ([string]$rawSuppDur) } else { 'PT5H' }
 
     # Merge techniques and relevantTechniques without duplicates
     $mergedTechs = [System.Collections.Generic.List[string]]::new()
@@ -707,25 +707,95 @@ function Load-DroverHuntingQueriesFromFile {
     return ,$out.ToArray()
 }
 
+function Format-DroverCsvCell {
+    param([object]$Value)
+    $s = if ($null -eq $Value) { '' } else { [string]$Value }
+    if ($s.IndexOfAny([char[]]@(',', '"', "`n", "`r")) -ge 0) {
+        return '"' + $s.Replace('"', '""') + '"'
+    }
+    return $s
+}
+
 function Load-DroverWatchlistFromFile {
     param([hashtable]$Config, [string]$ResolvedPath)
-    $rawCsv = [System.IO.File]::ReadAllText($ResolvedPath)
-    $rows = @(Import-Csv -LiteralPath $ResolvedPath)
+    $ext = [System.IO.Path]::GetExtension($ResolvedPath).ToLowerInvariant()
     $items = [System.Collections.Generic.List[hashtable]]::new()
-    foreach ($row in $rows) {
-        $dict = [ordered]@{}
-        foreach ($p in $row.PSObject.Properties) { $dict[$p.Name] = $p.Value }
-        $items.Add($dict)
+    $rawCsv = ''
+    $metaFromFile = $null
+
+    if ($ext -eq '.json') {
+        $text = [System.IO.File]::ReadAllText($ResolvedPath)
+        $parsed = ConvertFrom-DroverJson $text
+        $rawRows = @()
+        if ($parsed -is [System.Collections.IDictionary]) {
+            $metaFromFile = $parsed
+            $maybeItems = Get-DroverDictValue $parsed @('items', 'rows', 'data')
+            if ($maybeItems -is [System.Collections.IEnumerable] -and -not ($maybeItems -is [string])) {
+                $rawRows = @($maybeItems)
+            }
+        }
+        elseif ($parsed -is [System.Collections.IEnumerable] -and -not ($parsed -is [string])) {
+            $rawRows = @($parsed)
+        }
+
+        $colOrder = [System.Collections.Generic.List[string]]::new()
+        $colSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($row in $rawRows) {
+            if (-not ($row -is [System.Collections.IDictionary])) { continue }
+            $dict = [ordered]@{}
+            foreach ($k in $row.Keys) {
+                $ks = [string]$k
+                $dict[$ks] = if ($null -eq $row[$k]) { '' } else { [string]$row[$k] }
+                if ($colSet.Add($ks)) { $colOrder.Add($ks) }
+            }
+            $items.Add($dict)
+        }
+        if ($colOrder.Count -gt 0) {
+            $sb = [System.Text.StringBuilder]::new()
+            [void]$sb.AppendLine((($colOrder | ForEach-Object { Format-DroverCsvCell $_ }) -join ','))
+            foreach ($it in $items) {
+                $cells = @()
+                foreach ($c in $colOrder) {
+                    $cells += Format-DroverCsvCell $(if ($it.Contains($c)) { $it[$c] } else { '' })
+                }
+                [void]$sb.AppendLine(($cells -join ','))
+            }
+            $rawCsv = $sb.ToString()
+        }
     }
+    else {
+        $rawCsv = [System.IO.File]::ReadAllText($ResolvedPath)
+        $rows = @(Import-Csv -LiteralPath $ResolvedPath)
+        foreach ($row in $rows) {
+            $dict = [ordered]@{}
+            foreach ($p in $row.PSObject.Properties) { $dict[$p.Name] = $p.Value }
+            $items.Add($dict)
+        }
+    }
+
     $alias = [string](Get-DroverDictValue $Config @('alias') '')
+    if ([string]::IsNullOrWhiteSpace($alias) -and $metaFromFile) { $alias = [string](Get-DroverDictValue $metaFromFile @('alias', 'watchlistAlias') '') }
+    $displayName = [string](Get-DroverDictValue $Config @('displayName') '')
+    if ([string]::IsNullOrWhiteSpace($displayName) -and $metaFromFile) { $displayName = [string](Get-DroverDictValue $metaFromFile @('displayName') '') }
+    if ([string]::IsNullOrWhiteSpace($displayName)) { $displayName = $alias }
+    $desc = [string](Get-DroverDictValue $Config @('description') '')
+    if ([string]::IsNullOrWhiteSpace($desc) -and $metaFromFile) { $desc = [string](Get-DroverDictValue $metaFromFile @('description') '') }
+    $searchKey = [string](Get-DroverDictValue $Config @('itemsSearchKey') '')
+    if ([string]::IsNullOrWhiteSpace($searchKey) -and $metaFromFile) { $searchKey = [string](Get-DroverDictValue $metaFromFile @('itemsSearchKey') '') }
+    $provider = [string](Get-DroverDictValue $Config @('provider') '')
+    if ([string]::IsNullOrWhiteSpace($provider) -and $metaFromFile) { $provider = [string](Get-DroverDictValue $metaFromFile @('provider') '') }
+    if ([string]::IsNullOrWhiteSpace($provider)) { $provider = 'Drover' }
+    $labels = ConvertTo-DroverStringList (Get-DroverDictValue $Config @('labels'))
+    if ($labels.Count -eq 0 -and $metaFromFile) { $labels = ConvertTo-DroverStringList (Get-DroverDictValue $metaFromFile @('labels')) }
+
     [PSCustomObject]@{
         PSTypeName     = 'Drover.Watchlist'
         Alias          = $alias
-        DisplayName    = [string](Get-DroverDictValue $Config @('displayName') $alias)
-        Description    = [string](Get-DroverDictValue $Config @('description') '')
-        ItemsSearchKey = [string](Get-DroverDictValue $Config @('itemsSearchKey') '')
-        Provider       = [string](Get-DroverDictValue $Config @('provider') 'Drover')
-        Labels         = ConvertTo-DroverStringList (Get-DroverDictValue $Config @('labels'))
+        DisplayName    = $displayName
+        Description    = $desc
+        ItemsSearchKey = $searchKey
+        Provider       = $provider
+        Labels         = $labels
         Items          = $items.ToArray()
         RawCsvContent  = $rawCsv
         SourcePath     = $ResolvedPath
@@ -737,16 +807,36 @@ function Load-DroverAutomationRuleFromFile {
     $full = [System.IO.Path]::GetFullPath($FilePath)
     $text = [System.IO.File]::ReadAllText($full)
     $doc = if ($full.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) { ConvertFrom-DroverJson $text } else { ConvertFrom-DroverYaml $text }
+    $props = Get-DroverDictValue $doc @('properties')
+    $src = if ($props -is [System.Collections.IDictionary]) { $props } else { $doc }
+    $tl = Get-DroverDictValue $src @('triggeringLogic')
+    $rawId = if ($props -is [System.Collections.IDictionary]) {
+        [string](Get-DroverDictValue $doc @('name', 'id') '')
+    } else {
+        [string](Get-DroverDictValue $doc @('id') '')
+    }
+    if ($rawId.Contains('/')) { $rawId = $rawId.Split('/')[-1] }
+    $enabledRaw = Get-DroverDictValue $src @('enabled')
+    if ($null -eq $enabledRaw -and $tl -is [System.Collections.IDictionary]) { $enabledRaw = Get-DroverDictValue $tl @('isEnabled') }
+    $triggersOn = [string](Get-DroverDictValue $src @('triggersOn') '')
+    if ([string]::IsNullOrWhiteSpace($triggersOn) -and $tl -is [System.Collections.IDictionary]) { $triggersOn = [string](Get-DroverDictValue $tl @('triggersOn') '') }
+    if ([string]::IsNullOrWhiteSpace($triggersOn)) { $triggersOn = 'Incidents' }
+    $triggersWhen = [string](Get-DroverDictValue $src @('triggersWhen') '')
+    if ([string]::IsNullOrWhiteSpace($triggersWhen) -and $tl -is [System.Collections.IDictionary]) { $triggersWhen = [string](Get-DroverDictValue $tl @('triggersWhen') '') }
+    if ([string]::IsNullOrWhiteSpace($triggersWhen)) { $triggersWhen = 'Created' }
+    $conds = Get-DroverDictList $src @('conditions')
+    if ($conds.Count -eq 0 -and $tl -is [System.Collections.IDictionary]) { $conds = Get-DroverDictList $tl @('conditions') }
+
     [PSCustomObject]@{
         PSTypeName   = 'Drover.AutomationRule'
-        Id           = [string](Get-DroverDictValue $doc @('id') '')
-        DisplayName  = [string](Get-DroverDictValue $doc @('displayName', 'name') [System.IO.Path]::GetFileNameWithoutExtension($full))
-        Order        = [int](Get-DroverDictValue $doc @('order') 1)
-        Enabled      = [bool](Get-DroverDictValue $doc @('enabled') $true)
-        TriggersOn   = [string](Get-DroverDictValue $doc @('triggersOn') 'Incidents')
-        TriggersWhen = [string](Get-DroverDictValue $doc @('triggersWhen') 'Created')
-        Conditions   = Get-DroverDictList $doc @('conditions')
-        Actions      = Get-DroverDictList $doc @('actions')
+        Id           = $rawId
+        DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') [System.IO.Path]::GetFileNameWithoutExtension($full))
+        Order        = [int](Get-DroverDictValue $src @('order') 1)
+        Enabled      = ConvertTo-DroverBool $enabledRaw $true
+        TriggersOn   = $triggersOn
+        TriggersWhen = $triggersWhen
+        Conditions   = $conds
+        Actions      = Get-DroverDictList $src @('actions')
         SourcePath   = $full
     }
 }

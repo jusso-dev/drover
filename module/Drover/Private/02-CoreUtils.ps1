@@ -8,6 +8,16 @@ function Get-DroverCoalesce {
     return $Fallback
 }
 
+function ConvertTo-DroverBool {
+    param([object]$Value, [bool]$Default = $false)
+    if ($null -eq $Value) { return $Default }
+    if ($Value -is [bool]) { return $Value }
+    $s = ([string]$Value).Trim()
+    if ($s -ieq 'true' -or $s -eq '1') { return $true }
+    if ($s -ieq 'false' -or $s -eq '0') { return $false }
+    return $Default
+}
+
 function Get-DroverSha256Bytes {
     param([byte[]]$Bytes)
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -184,13 +194,14 @@ function ConvertTo-DroverIsoDuration {
     if ([string]::IsNullOrWhiteSpace($Value)) { return $Default }
     $v = $Value.Trim()
     if ($v -match '^P') { return $v.ToUpperInvariant() }
-    if ($v -match '^(\d+)\s*([smhdSMHD])$') {
+    if ($v -match '^(\d+)\s*([smhdwSMHDW])$') {
         $n = [int]$Matches[1]
         switch ($Matches[2].ToLowerInvariant()) {
             's' { return "PT${n}S" }
             'm' { return "PT${n}M" }
             'h' { return "PT${n}H" }
             'd' { return "P${n}D" }
+            'w' { return "P$($n * 7)D" }
         }
     }
     return $v

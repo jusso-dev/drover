@@ -44,4 +44,7 @@ $ExecutionContext.SessionState.Module.OnRemove = {
     if ($script:DroverSession -and $script:DroverSession.Client -and $script:DroverSession.Client.Kind -eq 'Rest' -and $script:DroverSession.Client.HttpClient) {
         try { $script:DroverSession.Client.HttpClient.Dispose() } catch { }
     }
+    if ($script:DroverExchangeSession -and $script:DroverExchangeSession.HttpClient) {
+        try { $script:DroverExchangeSession.HttpClient.Dispose() } catch { }
+    }
 }

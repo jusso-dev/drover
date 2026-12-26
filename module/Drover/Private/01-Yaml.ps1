@@ -804,9 +804,9 @@ function Format-DroverYamlScalar {
         return "|`n" + (($lines | ForEach-Object { if ($_.Length -eq 0) { '' } else { "$pad$_" } }) -join "`n")
     }
     $needsQuote = $s -match '^(true|false|null|~|-?\d+(\.\d+)?)$' -or
-                  $s -match '[:#\[\]\{\},&*!|>''"%@`]|^\s|\s$|^-'
+                  $s -match "[:#\[\]\{\},&*!|>''""%@``\r\t]|^\s|\s$|^-|\\"
     if ($needsQuote) {
-        $escaped = $s.Replace('\', '\\').Replace('"', '\"')
+        $escaped = $s.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`t", '\t')
         return "`"$escaped`""
     }
     return $s
@@ -829,7 +829,7 @@ function ConvertTo-DroverYaml {
         foreach ($k in $InputObject.Keys) {
             $v = $InputObject[$k]
             if ($null -eq $v) { continue }
-            $keyStr = if ([string]$k -match '[:#\s\[\]\{\},''"]') { "`"$([string]$k)`"" } else { [string]$k }
+            $keyStr = if ([string]$k -match '[:#\s\[\]\{\},''"\\]') { "`"$(([string]$k).Replace('\', '\\').Replace('"', '\"'))`"" } else { [string]$k }
             if ($v -is [System.Collections.IDictionary]) {
                 if ($v.Count -eq 0) { [void]$sb.AppendLine("${pad}${keyStr}: {}") }
                 else {
@@ -851,12 +851,24 @@ function ConvertTo-DroverYaml {
                                 if ($null -eq $iv) { continue }
                                 $prefix = if ($first) { "${pad}  - " } else { "${pad}    " }
                                 $first = $false
-                                if ($iv -is [System.Collections.IDictionary] -or ($iv -is [System.Collections.IEnumerable] -and -not ($iv -is [string]))) {
-                                    [void]$sb.AppendLine("${prefix}${ik}:")
-                                    [void]$sb.Append((ConvertTo-DroverYaml -InputObject $iv -Indent ($Indent + 6)))
+                                $ikStr = if ([string]$ik -match '[:#\s\[\]\{\},''"\\]') { "`"$(([string]$ik).Replace('\', '\\').Replace('"', '\"'))`"" } else { [string]$ik }
+                                if ($iv -is [System.Collections.IDictionary]) {
+                                    if ($iv.Count -eq 0) { [void]$sb.AppendLine("${prefix}${ikStr}: {}") }
+                                    else {
+                                        [void]$sb.AppendLine("${prefix}${ikStr}:")
+                                        [void]$sb.Append((ConvertTo-DroverYaml -InputObject $iv -Indent ($Indent + 6)))
+                                    }
+                                }
+                                elseif ($iv -is [System.Collections.IEnumerable] -and -not ($iv -is [string])) {
+                                    $ivItems = @($iv)
+                                    if ($ivItems.Count -eq 0) { [void]$sb.AppendLine("${prefix}${ikStr}: []") }
+                                    else {
+                                        [void]$sb.AppendLine("${prefix}${ikStr}:")
+                                        [void]$sb.Append((ConvertTo-DroverYaml -InputObject $ivItems -Indent ($Indent + 6)))
+                                    }
                                 }
                                 else {
-                                    [void]$sb.AppendLine("${prefix}${ik}: $(Format-DroverYamlScalar -Value $iv -Indent ($Indent + 4))")
+                                    [void]$sb.AppendLine("${prefix}${ikStr}: $(Format-DroverYamlScalar -Value $iv -Indent ($Indent + 4))")
                                 }
                             }
                         }

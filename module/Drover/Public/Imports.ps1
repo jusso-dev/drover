@@ -258,7 +258,8 @@ function Import-DroverThreatIntel {
         [string]$TlpLevel = 'TLP:AMBER',
         [ValidateRange(0, 100)][int]$Confidence = 75,
         [int]$ValidDays = 90,
-        [string[]]$Labels = @()
+        [string[]]$Labels = @(),
+        [switch]$SkipValidation
     )
 
     begin { $inds = [System.Collections.Generic.List[object]]::new() }
@@ -278,12 +279,33 @@ function Import-DroverThreatIntel {
     }
     end {
         if ($inds.Count -eq 0) { return }
-        if (-not $PSCmdlet.ShouldProcess("$($inds.Count) STIX 2.1 indicator(s)", 'Upload Sentinel Threat Intelligence')) {
-            Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($inds.Count) indicator(s)" $true 'WhatIf' 'Skipped by -WhatIf')
+        $validInds = [System.Collections.Generic.List[object]]::new()
+        if ($SkipValidation) {
+            foreach ($ind in $inds) { $validInds.Add($ind) }
+        }
+        else {
+            foreach ($ind in $inds) {
+                $rep = New-DroverValidationReport
+                Invoke-DroverValidateThreatIntel -Indicator $ind -Report $rep
+                $errs = @($rep.Issues | Where-Object { $_.Severity -eq 'Error' })
+                if ($errs.Count -gt 0) {
+                    $indName = [string](Get-DroverDictValue $ind @('Name', 'RawValue') '(unnamed)')
+                    $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                    $fullMsg = "Cannot import threat indicator '$indName': $reasons."
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ThreatIntelValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $ind))
+                    Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' '' $indName $false 'Failed' $fullMsg)
+                    continue
+                }
+                $validInds.Add($ind)
+            }
+        }
+        if ($validInds.Count -eq 0) { return }
+        if (-not $PSCmdlet.ShouldProcess("$($validInds.Count) STIX 2.1 indicator(s)", 'Upload Sentinel Threat Intelligence')) {
+            Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($validInds.Count) indicator(s)" $true 'WhatIf' 'Skipped by -WhatIf')
             return
         }
-        [void](Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UploadThreatIntel' -Payload @{ Indicators = $inds.ToArray(); SourceSystem = $Source })
-        Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($inds.Count) indicator(s)" $true 'Uploaded')
+        [void](Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UploadThreatIntel' -Payload @{ Indicators = $validInds.ToArray(); SourceSystem = $Source })
+        Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($validInds.Count) indicator(s)" $true 'Uploaded')
     }
 }
 
@@ -296,13 +318,15 @@ function Import-DroverWatchlist {
         [string]$DisplayName,
         [string]$Description,
         [string]$Provider = 'Drover',
-        [string[]]$Labels = @()
+        [string[]]$Labels = @(),
+        [switch]$SkipValidation
     )
     $files = @(Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.csv', '.json'))
     if ($files.Count -eq 0) {
         Write-Warning "No watchlist files (.csv, .json) matched: $($Path -join ', ')"
         return
     }
+    $providerSpecified = $PSBoundParameters.ContainsKey('Provider')
     foreach ($resolved in $files) {
         $dir = [System.IO.Path]::GetDirectoryName($resolved)
         $stem = [System.IO.Path]::GetFileNameWithoutExtension($resolved)
@@ -310,13 +334,14 @@ function Import-DroverWatchlist {
         foreach ($sfx in @('.meta.yaml', '.meta.yml', '.watchlist.yaml', '.watchlist.yml')) {
             $cand = Join-Path $dir "$stem$sfx"
             if (Test-Path -LiteralPath $cand) {
-                try { $sidecar = ConvertFrom-DroverYaml -Text ([System.IO.File]::ReadAllText($cand)) } catch { }
+                try { $sidecar = ConvertFrom-DroverYaml -Yaml ([System.IO.File]::ReadAllText($cand)) }
+                catch { Write-Warning "Failed to parse watchlist sidecar '$cand': $($_.Exception.Message)" }
                 break
             }
         }
 
         $effAlias = if ($files.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($Alias)) { $Alias }
-                    elseif ($sidecar -and $sidecar['alias']) { [string]$sidecar['alias'] }
+                    elseif ($sidecar -and (Get-DroverDictValue $sidecar @('alias'))) { [string](Get-DroverDictValue $sidecar @('alias')) }
                     else {
                         $clean = ([regex]::Replace($stem, '[^A-Za-z0-9]+', '_')).Trim('_')
                         if ([string]::IsNullOrWhiteSpace($clean)) { $clean = 'Watchlist' }
@@ -324,22 +349,40 @@ function Import-DroverWatchlist {
                         if ($clean.Length -gt 64) { $clean.Substring(0, 64) } else { $clean }
                     }
         $effDisplay = if ($files.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($DisplayName)) { $DisplayName }
-                      elseif ($sidecar -and $sidecar['displayName']) { [string]$sidecar['displayName'] }
+                      elseif ($sidecar -and (Get-DroverDictValue $sidecar @('displayName'))) { [string](Get-DroverDictValue $sidecar @('displayName')) }
                       else { $effAlias }
         $effDesc = if (-not [string]::IsNullOrWhiteSpace($Description)) { $Description }
-                   elseif ($sidecar -and $sidecar['description']) { [string]$sidecar['description'] }
+                   elseif ($sidecar -and (Get-DroverDictValue $sidecar @('description'))) { [string](Get-DroverDictValue $sidecar @('description')) }
                    else { $null }
         $effKey = if (-not [string]::IsNullOrWhiteSpace($ItemsSearchKey)) { $ItemsSearchKey }
-                  elseif ($sidecar -and $sidecar['itemsSearchKey']) { [string]$sidecar['itemsSearchKey'] }
+                  elseif ($sidecar -and (Get-DroverDictValue $sidecar @('itemsSearchKey'))) { [string](Get-DroverDictValue $sidecar @('itemsSearchKey')) }
                   else { '' }
+        $effProvider = if ($providerSpecified) { $Provider }
+                       elseif ($sidecar -and (Get-DroverDictValue $sidecar @('provider'))) { [string](Get-DroverDictValue $sidecar @('provider')) }
+                       else { $Provider }
         $effLabels = @($Labels)
-        if ($sidecar -and $sidecar['labels']) { $effLabels = @($effLabels + @($sidecar['labels'])) | Select-Object -Unique }
+        if ($sidecar -and (Get-DroverDictValue $sidecar @('labels'))) { $effLabels = @($effLabels + @(Get-DroverDictValue $sidecar @('labels'))) | Select-Object -Unique }
 
-        $wl = Load-DroverWatchlistFromFile -Config @{ alias = $effAlias; displayName = $effDisplay; description = $effDesc; itemsSearchKey = $effKey; provider = $Provider; labels = $effLabels } -ResolvedPath $resolved
+        $wl = Load-DroverWatchlistFromFile -Config @{ alias = $effAlias; displayName = $effDisplay; description = $effDesc; itemsSearchKey = $effKey; provider = $effProvider; labels = $effLabels } -ResolvedPath $resolved
         if ([string]::IsNullOrWhiteSpace($wl.ItemsSearchKey) -and $wl.Items.Count -gt 0) {
             $firstRow = $wl.Items[0]
             if ($firstRow -is [System.Collections.IDictionary] -and $firstRow.Keys.Count -gt 0) {
                 $wl.ItemsSearchKey = [string](@($firstRow.Keys)[0])
+            }
+        }
+        if (-not $SkipValidation) {
+            $valRep = New-DroverValidationReport
+            Invoke-DroverValidateWatchlist -Watchlist $wl -Report $valRep
+            $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
+            if ($errs.Count -gt 0) {
+                $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                $fullMsg = "Cannot import watchlist '$($wl.Alias)' from '$resolved': $reasons."
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'WatchlistValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $resolved))
+                Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $resolved)
+                continue
+            }
+            foreach ($warnIss in @($valRep.Issues | Where-Object { $_.Severity -eq 'Warning' })) {
+                Write-Warning "Watchlist '$($wl.Alias)': [$($warnIss.Code)] $($warnIss.Message)"
             }
         }
         if (-not $PSCmdlet.ShouldProcess("$($wl.Alias) ($($wl.Items.Count) items)", 'Upsert Sentinel Watchlist')) {
@@ -353,10 +396,25 @@ function Import-DroverWatchlist {
 
 function Import-DroverAutomationRule {
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Position = 0, Mandatory)][string[]]$Path)
+    param(
+        [Parameter(Position = 0, Mandatory)][string[]]$Path,
+        [switch]$SkipValidation
+    )
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {
         $r = Load-DroverAutomationRuleFromFile -FilePath $f
         $id = Resolve-DroverRuleId $r
+        if (-not $SkipValidation) {
+            $valRep = New-DroverValidationReport
+            Invoke-DroverValidateAutomationRule -Rule $r -Report $valRep
+            $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
+            if ($errs.Count -gt 0) {
+                $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                $fullMsg = "Cannot import automation rule '$($r.DisplayName)' from '$f': $reasons."
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AutomationRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+                continue
+            }
+        }
         if (-not $PSCmdlet.ShouldProcess("$($r.DisplayName) ($id)", 'Upsert Sentinel Automation Rule')) {
             Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
             continue
@@ -368,10 +426,25 @@ function Import-DroverAutomationRule {
 
 function Import-DroverWorkbook {
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Position = 0, Mandatory)][string[]]$Path)
+    param(
+        [Parameter(Position = 0, Mandatory)][string[]]$Path,
+        [switch]$SkipValidation
+    )
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.json'))) {
         $wb = Load-DroverWorkbookFromFile -FilePath $f
         $id = Resolve-DroverWorkbookId $wb
+        if (-not $SkipValidation) {
+            $valRep = New-DroverValidationReport
+            Invoke-DroverValidateWorkbook -Workbook $wb -Report $valRep
+            $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
+            if ($errs.Count -gt 0) {
+                $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                $fullMsg = "Cannot import workbook '$($wb.DisplayName)' from '$f': $reasons."
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'WorkbookValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+                continue
+            }
+        }
         if (-not $PSCmdlet.ShouldProcess("$($wb.DisplayName) ($id)", 'Upsert Sentinel Workbook')) {
             Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
             continue
@@ -383,10 +456,25 @@ function Import-DroverWorkbook {
 
 function Import-DroverParser {
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Position = 0, Mandatory)][string[]]$Path)
+    param(
+        [Parameter(Position = 0, Mandatory)][string[]]$Path,
+        [switch]$SkipValidation
+    )
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.kql'))) {
         $p = Load-DroverParserFromFile -FilePath $f
         $id = Resolve-DroverSearchId $p 'parser'
+        if (-not $SkipValidation) {
+            $valRep = New-DroverValidationReport
+            Invoke-DroverValidateParser -Parser $p -Report $valRep
+            $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
+            if ($errs.Count -gt 0) {
+                $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                $fullMsg = "Cannot import KQL parser '$($p.FunctionAlias)' from '$f': $reasons."
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ParserValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+                continue
+            }
+        }
         if (-not $PSCmdlet.ShouldProcess("$($p.FunctionAlias) ($id)", 'Upsert Sentinel KQL Parser')) {
             Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $true 'WhatIf' 'Skipped by -WhatIf')
             continue

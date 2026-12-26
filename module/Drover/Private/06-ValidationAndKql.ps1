@@ -330,6 +330,131 @@ function Invoke-DroverValidateAnalyticRule {
     }
 }
 
+function Invoke-DroverValidateThreatIntel {
+    param([object]$Indicator, [PSCustomObject]$Report)
+    $pat = [string](Get-DroverDictValue $Indicator @('Pattern') '')
+    $indName = [string](Get-DroverDictValue $Indicator @('Name', 'RawValue') '(unnamed)')
+    $indSrc = Get-DroverDictValue $Indicator @('SourcePath') $null
+    if ([string]::IsNullOrWhiteSpace($pat) -or -not ($pat.Trim() -match '^\[.+\]$')) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-TI-001' 'ThreatIntel' $indName "Invalid STIX 2.1 pattern '$pat'. Expected bracketed STIX observation expression." $indSrc
+    }
+    elseif ($pat -match "ipv4-addr:value\s*=\s*'([^']+)'") {
+        $ipVal = $Matches[1]
+        $parts = $ipVal.Split('/')
+        $ipPart = $parts[0]
+        $cidrOk = $true
+        if ($parts.Length -eq 2) {
+            $prefix = 0
+            $cidrOk = [int]::TryParse($parts[1], [ref]$prefix) -and $prefix -ge 0 -and $prefix -le 32
+        } elseif ($parts.Length -gt 2) { $cidrOk = $false }
+        if (-not $cidrOk -or -not ($ipPart -match '^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$')) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid IPv4 address '$ipVal' in STIX pattern." $indSrc
+        }
+    }
+    elseif ($pat -match "ipv6-addr:value\s*=\s*'([^']+)'") {
+        $ipVal = $Matches[1]
+        $parts = $ipVal.Split('/')
+        $parsedIp = $null
+        $cidrOk = $true
+        if ($parts.Length -eq 2) {
+            $prefix = 0
+            $cidrOk = [int]::TryParse($parts[1], [ref]$prefix) -and $prefix -ge 0 -and $prefix -le 128
+        } elseif ($parts.Length -gt 2) { $cidrOk = $false }
+        if (-not $cidrOk -or -not ([System.Net.IPAddress]::TryParse($parts[0], [ref]$parsedIp) -and $parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid IPv6 address '$ipVal' in STIX pattern." $indSrc
+        }
+    }
+    elseif ($pat -match "file:hashes\.'?(MD5|SHA-1|SHA-256|SHA-512)'?\s*=\s*'([^']+)'") {
+        $alg = $Matches[1].ToUpperInvariant(); $hv = $Matches[2]
+        $expLen = switch ($alg) { 'MD5' { 32 } 'SHA-1' { 40 } 'SHA-256' { 64 } 'SHA-512' { 128 } }
+        if ($hv.Length -ne $expLen -or -not ($hv -match '^[0-9A-Fa-f]+$')) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid $alg hash '$hv' (expected $expLen hex characters)." $indSrc
+        }
+    }
+    $conf = [int](Get-DroverDictValue $Indicator @('Confidence') 0)
+    if ($conf -lt 0 -or $conf -gt 100) { Add-DroverValidationIssue $Report 'Error' 'DR-TI-002' 'ThreatIntel' $indName 'Confidence must be between 0 and 100.' $indSrc }
+    $patType = [string](Get-DroverDictValue $Indicator @('PatternType') '')
+    if (-not [string]::IsNullOrWhiteSpace($patType) -and $patType -ine 'stix') { Add-DroverValidationIssue $Report 'Error' 'DR-TI-008' 'ThreatIntel' $indName "Unsupported STIX pattern_type '$patType' (Sentinel requires 'stix')." $indSrc }
+}
+
+function Invoke-DroverValidateWatchlist {
+    param([object]$Watchlist, [PSCustomObject]$Report, [System.Collections.Generic.HashSet[string]]$SeenAliases = $null)
+    $wlAlias = [string](Get-DroverDictValue $Watchlist @('Alias') '')
+    $wlKey = [string](Get-DroverDictValue $Watchlist @('ItemsSearchKey') '')
+    $wlSrc = Get-DroverDictValue $Watchlist @('SourcePath') $null
+    if (-not ($wlAlias -cmatch '^[A-Za-z][A-Za-z0-9_]{0,63}\z')) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-WL-001' 'Watchlist' $wlAlias "Invalid watchlist alias '$wlAlias'." $wlSrc
+    }
+    elseif ($null -ne $SeenAliases -and -not $SeenAliases.Add($wlAlias)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-WL-004' 'Watchlist' $wlAlias "Duplicate watchlist alias '$wlAlias' in bundle." $wlSrc
+    }
+    if ([string]::IsNullOrWhiteSpace($wlKey)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-WL-002' 'Watchlist' $wlAlias 'itemsSearchKey is required.' $wlSrc
+    }
+    else {
+        $wlItems = Get-DroverDictList $Watchlist @('Items')
+        if ($wlItems.Count -eq 0) {
+            Add-DroverValidationIssue $Report 'Warning' 'DR-WL-007' 'Watchlist' $wlAlias 'Watchlist contains no items.' $wlSrc
+        }
+        else {
+            $firstKeys = if ($wlItems[0] -is [System.Collections.IDictionary]) { @($wlItems[0].Keys) } else { @($wlItems[0].PSObject.Properties.Name) }
+            $matchedKey = $firstKeys | Where-Object { $_ -ieq $wlKey } | Select-Object -First 1
+            if (-not $matchedKey) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-WL-003' 'Watchlist' $wlAlias "itemsSearchKey '$wlKey' does not exist in watchlist columns ($($firstKeys -join ', '))." $wlSrc
+            }
+            else {
+                $seenSearchKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                $blankRows = 0; $dupKeys = 0
+                foreach ($row in $wlItems) {
+                    $val = if ($row -is [System.Collections.IDictionary]) { $row[$matchedKey] } else { $row.$matchedKey }
+                    $strVal = if ($null -eq $val) { '' } else { ([string]$val).Trim() }
+                    if ([string]::IsNullOrEmpty($strVal)) { $blankRows++ }
+                    elseif (-not $seenSearchKeys.Add($strVal)) { $dupKeys++ }
+                }
+                if ($blankRows -gt 0) { Add-DroverValidationIssue $Report 'Error' 'DR-WL-005' 'Watchlist' $wlAlias "$blankRows row(s) have a missing or blank itemsSearchKey '$wlKey' value." $wlSrc }
+                if ($dupKeys -gt 0) { Add-DroverValidationIssue $Report 'Warning' 'DR-WL-006' 'Watchlist' $wlAlias "Found $dupKeys duplicate itemsSearchKey '$wlKey' value(s)." $wlSrc }
+            }
+        }
+    }
+}
+
+function Invoke-DroverValidateAutomationRule {
+    param([object]$Rule, [PSCustomObject]$Report)
+    $aName = [string](Get-DroverDictValue $Rule @('DisplayName') '')
+    $aSrc = Get-DroverDictValue $Rule @('SourcePath') $null
+    $aOrder = [int](Get-DroverDictValue $Rule @('Order') 0)
+    $aActions = Get-DroverDictList $Rule @('Actions')
+    $aTrigOn = [string](Get-DroverDictValue $Rule @('TriggersOn') '')
+    $aTrigWhen = [string](Get-DroverDictValue $Rule @('TriggersWhen') '')
+    if ([string]::IsNullOrWhiteSpace($aName)) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-001' 'AutomationRule' '(unnamed)' 'Automation rule displayName is required.' $aSrc }
+    if ($aOrder -lt 1 -or $aOrder -gt 1000) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-002' 'AutomationRule' $aName 'Order must be between 1 and 1000.' $aSrc }
+    if ($aActions.Count -eq 0) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-003' 'AutomationRule' $aName 'Automation rule must contain at least one action.' $aSrc }
+    if (-not [string]::IsNullOrWhiteSpace($aTrigOn) -and $aTrigOn -notin @('Incidents', 'Alerts')) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid triggersOn '$aTrigOn'." $aSrc }
+    if (-not [string]::IsNullOrWhiteSpace($aTrigWhen) -and $aTrigWhen -notin @('Created', 'Updated')) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid triggersWhen '$aTrigWhen'." $aSrc }
+}
+
+function Invoke-DroverValidateWorkbook {
+    param([object]$Workbook, [PSCustomObject]$Report)
+    $wbName = [string](Get-DroverDictValue $Workbook @('DisplayName') '')
+    $wbSrc = Get-DroverDictValue $Workbook @('SourcePath') $null
+    $sd = [string](Get-DroverDictValue $Workbook @('SerializedData') '')
+    if ([string]::IsNullOrWhiteSpace($wbName)) { Add-DroverValidationIssue $Report 'Error' 'DR-WB-001' 'Workbook' '(unnamed)' 'Workbook displayName is required.' $wbSrc }
+    if ([string]::IsNullOrWhiteSpace($sd)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-WB-002' 'Workbook' $wbName 'Workbook serializedData is required.' $wbSrc
+    }
+    else {
+        try { [void](ConvertFrom-DroverJson $sd) }
+        catch { Add-DroverValidationIssue $Report 'Error' 'DR-WB-002' 'Workbook' $wbName "Workbook serializedData is not valid JSON: $($_.Exception.Message)" $wbSrc }
+    }
+}
+
+function Invoke-DroverValidateParser {
+    param([object]$Parser, [PSCustomObject]$Report, [object]$SchemaCache = $null)
+    if ([string]::IsNullOrWhiteSpace($Parser.FunctionAlias)) { Add-DroverValidationIssue $Report 'Error' 'DR-PR-001' 'KqlParser' $Parser.DisplayName 'FunctionAlias is required.' $Parser.SourcePath }
+    if ([string]::IsNullOrWhiteSpace($Parser.Query)) { Add-DroverValidationIssue $Report 'Error' 'DR-PR-002' 'KqlParser' $Parser.FunctionAlias 'Parser query is required.' $Parser.SourcePath }
+    else { Test-DroverKqlStatic -Query $Parser.Query -ResourceType 'KqlParser' -ResourceName $Parser.FunctionAlias -SourcePath $Parser.SourcePath -Report $Report -SchemaCache $SchemaCache }
+}
+
 function Invoke-DroverValidateBundle {
     param(
         [PSCustomObject]$Bundle,
@@ -356,90 +481,24 @@ function Invoke-DroverValidateBundle {
     }
 
     foreach ($ind in @($Bundle.ThreatIntelIndicators)) {
-        $pat = [string](Get-DroverDictValue $ind @('Pattern') '')
-        $indName = [string](Get-DroverDictValue $ind @('Name', 'RawValue') '(unnamed)')
-        $indSrc = Get-DroverDictValue $ind @('SourcePath') $null
-        if ([string]::IsNullOrWhiteSpace($pat) -or -not ($pat.Trim() -match '^\[.+\]$')) {
-            Add-DroverValidationIssue $report 'Error' 'DR-TI-001' 'ThreatIntel' $indName "Invalid STIX 2.1 pattern '$pat'. Expected bracketed STIX observation expression." $indSrc
-        }
-        elseif ($pat -match "ipv4-addr:value\s*=\s*'([^']+)'") {
-            $ipVal = $Matches[1]
-            $ipPart = $ipVal.Split('/')[0]
-            if (-not ($ipPart -match '^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$')) {
-                Add-DroverValidationIssue $report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid IPv4 address '$ipVal' in STIX pattern." $indSrc
-            }
-        }
-        elseif ($pat -match "file:hashes\.'?(MD5|SHA-1|SHA-256|SHA-512)'?\s*=\s*'([^']+)'") {
-            $alg = $Matches[1].ToUpperInvariant(); $hv = $Matches[2]
-            $expLen = switch ($alg) { 'MD5' { 32 } 'SHA-1' { 40 } 'SHA-256' { 64 } 'SHA-512' { 128 } }
-            if ($hv.Length -ne $expLen -or -not ($hv -match '^[0-9A-Fa-f]+$')) {
-                Add-DroverValidationIssue $report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid $alg hash '$hv' (expected $expLen hex characters)." $indSrc
-            }
-        }
-        $conf = [int](Get-DroverDictValue $ind @('Confidence') 0)
-        if ($conf -lt 0 -or $conf -gt 100) { Add-DroverValidationIssue $report 'Error' 'DR-TI-002' 'ThreatIntel' $indName 'Confidence must be between 0 and 100.' $indSrc }
-        $patType = [string](Get-DroverDictValue $ind @('PatternType') '')
-        if (-not [string]::IsNullOrWhiteSpace($patType) -and $patType -ine 'stix') { Add-DroverValidationIssue $report 'Error' 'DR-TI-008' 'ThreatIntel' $indName "Unsupported STIX pattern_type '$patType' (Sentinel requires 'stix')." $indSrc }
+        Invoke-DroverValidateThreatIntel -Indicator $ind -Report $report
     }
 
     $seenWlAliases = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($wl in @($Bundle.Watchlists)) {
-        $wlAlias = [string](Get-DroverDictValue $wl @('Alias') '')
-        $wlKey = [string](Get-DroverDictValue $wl @('ItemsSearchKey') '')
-        $wlSrc = Get-DroverDictValue $wl @('SourcePath') $null
-        if (-not ($wlAlias -cmatch '^[A-Za-z][A-Za-z0-9_]{0,63}\z')) {
-            Add-DroverValidationIssue $report 'Error' 'DR-WL-001' 'Watchlist' $wlAlias "Invalid watchlist alias '$wlAlias'." $wlSrc
-        }
-        elseif (-not $seenWlAliases.Add($wlAlias)) {
-            Add-DroverValidationIssue $report 'Error' 'DR-WL-004' 'Watchlist' $wlAlias "Duplicate watchlist alias '$wlAlias' in bundle." $wlSrc
-        }
-        if ([string]::IsNullOrWhiteSpace($wlKey)) {
-            Add-DroverValidationIssue $report 'Error' 'DR-WL-002' 'Watchlist' $wlAlias 'itemsSearchKey is required.' $wlSrc
-        }
-        else {
-            $wlItems = Get-DroverDictList $wl @('Items')
-            if ($wlItems.Count -eq 0) {
-                Add-DroverValidationIssue $report 'Warning' 'DR-WL-007' 'Watchlist' $wlAlias 'Watchlist contains no items.' $wlSrc
-            }
-            else {
-                $firstKeys = if ($wlItems[0] -is [System.Collections.IDictionary]) { @($wlItems[0].Keys) } else { @($wlItems[0].PSObject.Properties.Name) }
-                $matchedKey = $firstKeys | Where-Object { $_ -ieq $wlKey } | Select-Object -First 1
-                if (-not $matchedKey) {
-                    Add-DroverValidationIssue $report 'Error' 'DR-WL-003' 'Watchlist' $wlAlias "itemsSearchKey '$wlKey' does not exist in watchlist columns ($($firstKeys -join ', '))." $wlSrc
-                }
-                else {
-                    $seenSearchKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-                    $blankRows = 0; $dupKeys = 0
-                    foreach ($row in $wlItems) {
-                        $val = if ($row -is [System.Collections.IDictionary]) { $row[$matchedKey] } else { $row.$matchedKey }
-                        $strVal = if ($null -eq $val) { '' } else { ([string]$val).Trim() }
-                        if ([string]::IsNullOrEmpty($strVal)) { $blankRows++ }
-                        elseif (-not $seenSearchKeys.Add($strVal)) { $dupKeys++ }
-                    }
-                    if ($blankRows -gt 0) { Add-DroverValidationIssue $report 'Error' 'DR-WL-005' 'Watchlist' $wlAlias "$blankRows row(s) have a missing or blank itemsSearchKey '$wlKey' value." $wlSrc }
-                    if ($dupKeys -gt 0) { Add-DroverValidationIssue $report 'Warning' 'DR-WL-006' 'Watchlist' $wlAlias "Found $dupKeys duplicate itemsSearchKey '$wlKey' value(s)." $wlSrc }
-                }
-            }
-        }
+        Invoke-DroverValidateWatchlist -Watchlist $wl -Report $report -SeenAliases $seenWlAliases
     }
 
     foreach ($a in @($Bundle.AutomationRules)) {
-        $aName = [string](Get-DroverDictValue $a @('DisplayName') '')
-        $aSrc = Get-DroverDictValue $a @('SourcePath') $null
-        $aOrder = [int](Get-DroverDictValue $a @('Order') 0)
-        $aActions = Get-DroverDictList $a @('Actions')
-        $aTrigOn = [string](Get-DroverDictValue $a @('TriggersOn') '')
-        $aTrigWhen = [string](Get-DroverDictValue $a @('TriggersWhen') '')
-        if ([string]::IsNullOrWhiteSpace($aName)) { Add-DroverValidationIssue $report 'Error' 'DR-AU-001' 'AutomationRule' '(unnamed)' 'Automation rule displayName is required.' $aSrc }
-        if ($aOrder -lt 1 -or $aOrder -gt 1000) { Add-DroverValidationIssue $report 'Error' 'DR-AU-002' 'AutomationRule' $aName 'Order must be between 1 and 1000.' $aSrc }
-        if ($aActions.Count -eq 0) { Add-DroverValidationIssue $report 'Error' 'DR-AU-003' 'AutomationRule' $aName 'Automation rule must contain at least one action.' $aSrc }
-        if (-not [string]::IsNullOrWhiteSpace($aTrigOn) -and $aTrigOn -notin @('Incidents', 'Alerts')) { Add-DroverValidationIssue $report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid triggersOn '$aTrigOn'." $aSrc }
-        if (-not [string]::IsNullOrWhiteSpace($aTrigWhen) -and $aTrigWhen -notin @('Created', 'Updated')) { Add-DroverValidationIssue $report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid triggersWhen '$aTrigWhen'." $aSrc }
+        Invoke-DroverValidateAutomationRule -Rule $a -Report $report
+    }
+
+    foreach ($wb in (Get-DroverDictList $Bundle @('Workbooks'))) {
+        Invoke-DroverValidateWorkbook -Workbook $wb -Report $report
     }
 
     foreach ($p in @($Bundle.Parsers)) {
-        if ([string]::IsNullOrWhiteSpace($p.FunctionAlias)) { Add-DroverValidationIssue $report 'Error' 'DR-PR-001' 'KqlParser' $p.DisplayName 'FunctionAlias is required.' $p.SourcePath }
-        if ([string]::IsNullOrWhiteSpace($p.Query)) { Add-DroverValidationIssue $report 'Error' 'DR-PR-002' 'KqlParser' $p.FunctionAlias 'Parser query is required.' $p.SourcePath }
+        Invoke-DroverValidateParser -Parser $p -Report $report -SchemaCache $SchemaCache
     }
 
     foreach ($w in @($Bundle.LoadWarnings)) {

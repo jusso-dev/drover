@@ -916,4 +916,131 @@ private rule TestYaraParity {
         ($yr.Warnings -join "`n") | Should -Match 'private'
         ($yr.Warnings -join "`n") | Should -Match 'hex'
     }
+
+    It 'Loads watchlist sidecar metadata and JSON watchlists, and validates before upsert' {
+        $mock = New-DroverMockClient -WorkspaceName 'ws-wl-imp'
+        Set-DroverTestClient -Client $mock
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-wl-ps-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            # 1. CSV + .meta.yaml sidecar (previously silently broken due to -Text param bug)
+            $csvPath = Join-Path $tmp 'vips.csv'
+            $metaPath = Join-Path $tmp 'vips.meta.yaml'
+            Set-Content -Path $csvPath -Value "UserPrincipalName,Role`nalice@contoso.com,Admin`nbob@contoso.com,Exec"
+            Set-Content -Path $metaPath -Value "alias: custom_vip_alias`ndisplayName: VIP Accounts`nitemsSearchKey: UserPrincipalName`nprovider: SecOps`nlabels:`n  - critical"
+
+            $res = @(Import-DroverWatchlist -Path $csvPath)
+            $res.Count | Should -Be 1
+            $res[0].Succeeded | Should -BeTrue
+            $res[0].ResourceId | Should -Be 'custom_vip_alias'
+            $mock.Watchlists[0].DisplayName | Should -Be 'VIP Accounts'
+            $mock.Watchlists[0].Provider | Should -Be 'SecOps'
+            $mock.Watchlists[0].Items.Count | Should -Be 2
+
+            # 2. JSON watchlist file
+            $jsonPath = Join-Path $tmp 'servers.json'
+            Set-Content -Path $jsonPath -Value '[{"HostName":"srv-01","Tier":"1"},{"HostName":"srv-02","Tier":"2"}]'
+            $resJson = @(Import-DroverWatchlist -Path $jsonPath -Alias 'tier_servers' -ItemsSearchKey 'HostName')
+            $resJson.Count | Should -Be 1
+            $resJson[0].Succeeded | Should -BeTrue
+            $wlJson = $mock.Watchlists | Where-Object Alias -eq 'tier_servers'
+            $wlJson.Items.Count | Should -Be 2
+            $wlJson.RawCsvContent | Should -Match 'HostName,Tier'
+
+            # 3. Blank search key row fails pre-upsert validation
+            $badCsv = Join-Path $tmp 'bad.csv'
+            Set-Content -Path $badCsv -Value "SearchKey,Note`n,missing_key`nval1,ok"
+            $badRes = @(Import-DroverWatchlist -Path $badCsv -Alias 'bad_wl' -ItemsSearchKey 'SearchKey' -ErrorAction SilentlyContinue)
+            $badRes[0].Succeeded | Should -BeFalse
+            $badRes[0].Message | Should -Match 'DR-WL-005'
+            ($mock.Watchlists | Where-Object Alias -eq 'bad_wl') | Should -BeNullOrEmpty
+        }
+        finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+    }
+
+    It 'Validates automation rules, threat intel, parsers, shorthand durations, and Exchange entries' {
+        $mock = New-DroverMockClient -WorkspaceName 'ws-val-imp'
+        Set-DroverTestClient -Client $mock
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-val-ps-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            # Automation rule with string "false" enabled must remain false (not [bool]"false" -> true)
+            $autoPath = Join-Path $tmp 'auto.yaml'
+            Set-Content -Path $autoPath -Value @"
+displayName: Disabled Auto Rule
+order: 5
+enabled: "false"
+triggersOn: Incidents
+triggersWhen: Created
+actions:
+  - actionType: ModifyProperties
+    order: 1
+"@
+            $autoRes = @(Import-DroverAutomationRule -Path $autoPath)
+            $autoRes[0].Succeeded | Should -BeTrue
+            $mock.AutomationRules[0].Enabled | Should -BeFalse
+
+            # Invalid automation rule (no actions) blocked before upsert
+            $badAuto = Join-Path $tmp 'bad-auto.yaml'
+            Set-Content -Path $badAuto -Value "displayName: Broken Auto`norder: 1`nactions: []"
+            $badAutoRes = @(Import-DroverAutomationRule -Path $badAuto -ErrorAction SilentlyContinue)
+            $badAutoRes[0].Succeeded | Should -BeFalse
+            $badAutoRes[0].Message | Should -Match 'DR-AU-003'
+
+            # Invalid STIX indicator blocked before upload
+            $badInd = [PSCustomObject]@{ Name = 'BadIP'; Pattern = "[ipv4-addr:value = '999.1.2.3']"; Confidence = 80; PatternType = 'stix' }
+            $tiRes = @(Import-DroverThreatIntel -InputObject @($badInd) -ErrorAction SilentlyContinue)
+            $tiRes[0].Succeeded | Should -BeFalse
+            $tiRes[0].Message | Should -Match 'DR-TI-004'
+
+            # Shorthand durations in YAML analytic rule normalize properly
+            $rulePath = Join-Path $tmp 'short-dur.yaml'
+            Set-Content -Path $rulePath -Value @"
+name: Shorthand Duration Rule
+kind: Scheduled
+severity: High
+queryFrequency: 15m
+queryPeriod: 1d
+suppressionDuration: 2h
+query: |
+  SecurityEvent | where EventID == 4625
+"@
+            $ruleRes = @(Import-DroverAnalyticRule -Path $rulePath)
+            $ruleRes[0].Succeeded | Should -BeTrue
+            $mock.AnalyticRules[0].QueryFrequency | Should -Be 'PT15M'
+            $mock.AnalyticRules[0].QueryPeriod | Should -Be 'P1D'
+            $mock.AnalyticRules[0].SuppressionDuration | Should -Be 'PT2H'
+
+            # Exchange validation: protected domains, wildcards, CSV revoked skip, URL fragment preservation
+            $exCsv = Join-Path $tmp 'domains.csv'
+            Set-Content -Path $exCsv -Value "domain,action,revoked`nevil.example,block,false`nrevoked.example,block,true`nremoved.example,remove,false`ncontoso.com,block,false`n*.wild.example,block,false"
+            $exRes = @(Import-DroverExchangeBlockedDomain -Path $exCsv -ProtectedDomains @('contoso.com') -WhatIf -ErrorAction SilentlyContinue)
+            ($exRes | Where-Object { $_.DisplayName -eq 'evil.example' -and $_.Action -eq 'WhatIf' }).Count | Should -Be 1
+            ($exRes | Where-Object { $_.DisplayName -eq 'revoked.example' }).Count | Should -Be 0
+            ($exRes | Where-Object { $_.DisplayName -eq 'removed.example' }).Count | Should -Be 0
+            ($exRes | Where-Object { $_.DisplayName -eq 'contoso.com' -and -not $_.Succeeded }).Count | Should -Be 1
+            ($exRes | Where-Object { $_.DisplayName -eq '*.wild.example' -and -not $_.Succeeded }).Count | Should -Be 1
+
+            $urlTxt = Join-Path $tmp 'urls.txt'
+            Set-Content -Path $urlTxt -Value "hxxps://Evil.Example/Path#frag1 # inline note"
+            $urlRes = @(Import-DroverExchangeBlockedDomain -Path $urlTxt -ListType Url -WhatIf)
+            $urlRes.Count | Should -Be 1
+            $urlRes[0].DisplayName | Should -Be 'https://Evil.Example/Path#frag1'
+
+            # YAML serializer handles escaped keys and empty nested collections inside sequences
+            InModuleScope Drover {
+                $obj = [ordered]@{
+                    'key "quoted"' = "val`twith\slash"
+                    items = @(
+                        [ordered]@{ name = 'a'; emptyMap = [ordered]@{}; emptyList = @() }
+                    )
+                }
+                $yaml = ConvertTo-DroverYaml -InputObject $obj
+                $back = ConvertFrom-DroverYaml -Yaml $yaml
+                $back['key "quoted"'] | Should -Be "val`twith\slash"
+                $back['items'][0]['name'] | Should -Be 'a'
+            }
+        }
+        finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+    }
 }
