@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -186,7 +187,7 @@ public static class ReconciliationEngine
                 Mark(ref changed, "queryPeriod", string.IsNullOrWhiteSpace(cur.QueryPeriod) ? "PT1H" : cur.QueryPeriod.Trim(), string.IsNullOrWhiteSpace(des.QueryPeriod) ? "PT1H" : des.QueryPeriod.Trim());
             if (!OrDefEqual(cur.TriggerOperator, des.TriggerOperator, "GreaterThan"))
                 Mark(ref changed, "triggerOperator", string.IsNullOrWhiteSpace(cur.TriggerOperator) ? "GreaterThan" : cur.TriggerOperator.Trim(), string.IsNullOrWhiteSpace(des.TriggerOperator) ? "GreaterThan" : des.TriggerOperator.Trim());
-            if (cur.TriggerThreshold != des.TriggerThreshold) Mark(ref changed, "triggerThreshold", cur.TriggerThreshold.ToString(), des.TriggerThreshold.ToString());
+            if (cur.TriggerThreshold != des.TriggerThreshold) Mark(ref changed, "triggerThreshold", cur.TriggerThreshold.ToString(CultureInfo.InvariantCulture), des.TriggerThreshold.ToString(CultureInfo.InvariantCulture));
             if (!OrDefEqual(cur.EventGroupingAggregationKind, des.EventGroupingAggregationKind, "SingleAlert"))
                 Mark(ref changed, "eventGroupingSettings", string.IsNullOrWhiteSpace(cur.EventGroupingAggregationKind) ? "SingleAlert" : cur.EventGroupingAggregationKind.Trim(), string.IsNullOrWhiteSpace(des.EventGroupingAggregationKind) ? "SingleAlert" : des.EventGroupingAggregationKind.Trim());
         }
@@ -407,13 +408,26 @@ public static class ReconciliationEngine
         return new() { BundleName = bundleName, WorkspaceKey = workspaceKey, PayloadSha256 = sha, HmacSignature = string.IsNullOrWhiteSpace(secret) ? null : ComputeHmacHex(secret, $"{workspaceKey}|{sha}"), Plan = plan };
     }
 
-    public static void SaveSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string outputPath, string? hmacSecret = null) { DroverInternal.EnsureParentDir(outputPath); File.WriteAllText(Path.GetFullPath(outputPath), JsonSerializer.Serialize(CreateSignedPlan(plan, bundleName, workspaceKey, hmacSecret), PrettyJson)); }
+    public static void SaveSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string outputPath, string? hmacSecret = null) =>
+        DroverInternal.AtomicWriteAllText(outputPath, JsonSerializer.Serialize(CreateSignedPlan(plan, bundleName, workspaceKey, hmacSecret), PrettyJson));
 
     public static SignedPlanArtifact LoadAndVerifySignedPlan(string inputPath, string? expectedWorkspaceKey = null, string? hmacSecret = null)
     {
-        var artifact = JsonSerializer.Deserialize<SignedPlanArtifact>(File.ReadAllText(inputPath)) ?? throw new InvalidOperationException($"Failed to deserialize Drover plan artifact '{inputPath}'.");
+        SignedPlanArtifact artifact;
+        try
+        {
+            artifact = JsonSerializer.Deserialize<SignedPlanArtifact>(File.ReadAllText(inputPath))
+                ?? throw new InvalidOperationException($"Failed to deserialize Drover plan artifact '{inputPath}'.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"Drover plan artifact '{inputPath}' contains invalid JSON: {ex.Message}", ex);
+        }
+        if (artifact.Plan is null)
+            throw new InvalidOperationException($"Drover plan artifact '{inputPath}' is missing its 'Plan' payload.");
         var actualSha = ComputeSha256Hex($"{artifact.BundleName}|{artifact.WorkspaceKey}|{JsonSerializer.Serialize(artifact.Plan, CompactJson)}");
-        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(actualSha), Encoding.UTF8.GetBytes(artifact.PayloadSha256 ?? "")))
+        var recordedSha = (artifact.PayloadSha256 ?? "").Trim().ToLowerInvariant();
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(actualSha), Encoding.UTF8.GetBytes(recordedSha)))
             throw new InvalidOperationException($"Plan artifact integrity check failed for '{inputPath}': SHA-256 digest mismatch (file may have been modified after review).");
         var secret = hmacSecret ?? Environment.GetEnvironmentVariable("DROVER_PLAN_SIGNING_KEY");
         if (!string.IsNullOrWhiteSpace(secret) || !string.IsNullOrWhiteSpace(artifact.HmacSignature))
@@ -421,14 +435,27 @@ public static class ReconciliationEngine
             if (string.IsNullOrWhiteSpace(secret)) throw new InvalidOperationException($"Plan artifact '{inputPath}' is HMAC-signed, but no signing key was provided (set DROVER_PLAN_SIGNING_KEY).");
             if (string.IsNullOrWhiteSpace(artifact.HmacSignature)) throw new InvalidOperationException($"Signing key is configured, but plan artifact '{inputPath}' is missing an HMAC signature.");
             var expectedSig = ComputeHmacHex(secret, $"{artifact.WorkspaceKey}|{actualSha}");
-            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expectedSig), Encoding.UTF8.GetBytes(artifact.HmacSignature))) throw new InvalidOperationException($"Plan artifact HMAC signature verification failed for '{inputPath}'.");
+            var recordedSig = artifact.HmacSignature.Trim().ToLowerInvariant();
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expectedSig), Encoding.UTF8.GetBytes(recordedSig))) throw new InvalidOperationException($"Plan artifact HMAC signature verification failed for '{inputPath}'.");
         }
         if (!string.IsNullOrWhiteSpace(expectedWorkspaceKey) && (string.IsNullOrWhiteSpace(artifact.WorkspaceKey) || !expectedWorkspaceKey.Equals(artifact.WorkspaceKey, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException($"Plan artifact target workspace '{artifact.WorkspaceKey ?? "(offline/none)"}' does not match current target '{expectedWorkspaceKey}'.");
         return artifact;
     }
 
-    public static DroverStateManifest LoadState(string statePath) => File.Exists(statePath) ? JsonSerializer.Deserialize<DroverStateManifest>(File.ReadAllText(statePath)) ?? new() : new();
-    public static void SaveState(string statePath, DroverStateManifest state) { state.UpdatedAt = DateTimeOffset.UtcNow; DroverInternal.EnsureParentDir(statePath); File.WriteAllText(Path.GetFullPath(statePath), JsonSerializer.Serialize(state, PrettyJson)); }
+    public static DroverStateManifest LoadState(string statePath)
+    {
+        if (!File.Exists(statePath)) return new();
+        var raw = File.ReadAllText(statePath);
+        if (string.IsNullOrWhiteSpace(raw)) return new();
+        try { return JsonSerializer.Deserialize<DroverStateManifest>(raw) ?? new(); }
+        catch (JsonException ex) { throw new InvalidOperationException($"Drover state file '{statePath}' contains invalid JSON: {ex.Message}", ex); }
+    }
+
+    public static void SaveState(string statePath, DroverStateManifest state)
+    {
+        state.UpdatedAt = DateTimeOffset.UtcNow;
+        DroverInternal.AtomicWriteAllText(statePath, JsonSerializer.Serialize(state, PrettyJson));
+    }
     public static string BuildWorkspaceKey(SentinelWorkspaceTarget target) => $"{target.SubscriptionId}/{target.ResourceGroupName}/{target.WorkspaceName}".ToLowerInvariant();
 }

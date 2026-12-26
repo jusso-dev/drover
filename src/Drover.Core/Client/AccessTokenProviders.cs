@@ -86,13 +86,24 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
             psi.ArgumentList.Add("json");
             using var proc = new Process { StartInfo = psi };
             if (!proc.Start()) return null;
-            var outTask = proc.StandardOutput.ReadToEndAsync(ct); var errTask = proc.StandardError.ReadToEndAsync(ct);
-            await Task.WhenAll(outTask, errTask, proc.WaitForExitAsync(ct)).ConfigureAwait(false);
-            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(outTask.Result)) return null;
-            using var doc = JsonDocument.Parse(outTask.Result);
-            var token = doc.RootElement.TryGetProperty("accessToken", out var p) ? p.GetString() : null;
-            if (string.IsNullOrWhiteSpace(token)) return null;
-            return (token, doc.RootElement.TryGetProperty("expires_on", out var e) && e.TryGetInt64(out var unix) ? DateTimeOffset.FromUnixTimeSeconds(unix) : DateTimeOffset.UtcNow.AddMinutes(30));
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
+            try
+            {
+                var outTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                var errTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+                await Task.WhenAll(outTask, errTask, proc.WaitForExitAsync(timeoutCts.Token)).ConfigureAwait(false);
+                if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(outTask.Result)) return null;
+                using var doc = JsonDocument.Parse(outTask.Result);
+                var token = doc.RootElement.TryGetProperty("accessToken", out var p) ? p.GetString() : null;
+                if (string.IsNullOrWhiteSpace(token)) return null;
+                return (token, doc.RootElement.TryGetProperty("expires_on", out var e) && e.TryGetInt64(out var unix) ? DateTimeOffset.FromUnixTimeSeconds(unix) : DateTimeOffset.UtcNow.AddMinutes(30));
+            }
+            catch
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
         }
         catch { return null; }
     }

@@ -189,8 +189,7 @@ public static class RuleDiscoveryService
         if (!dryRun && (addedEntries.Count > 0 || !exists))
         {
             manifest.AnalyticRules.AddRange(addedEntries);
-            DroverInternal.EnsureParentDir(fullManifest);
-            File.WriteAllText(fullManifest, DroverInternal.YamlCamelSerializer.Serialize(manifest));
+            DroverInternal.AtomicWriteAllText(fullManifest, DroverInternal.YamlCamelSerializer.Serialize(manifest));
             written = true;
         }
 

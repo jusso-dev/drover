@@ -789,6 +789,71 @@ public sealed class ServiceHardeningTests
         finally { CultureInfo.CurrentCulture = prevCulture; }
     }
 
+    [Fact]
+    public async Task ExchangeOnlineRestClient_BreaksCyclicPaginationRejectsHeaderInjectionAndFormatsErrors()
+    {
+        var getHits = 0;
+        var nextUrl = "https://outlook.office365.com/adminapi/beta/contoso.onmicrosoft.com/InvokeCommand?$skiptoken=loop";
+        var handler = new StubHttpHandler(req =>
+        {
+            if (req.Method == HttpMethod.Get) getHits++;
+            var payload = req.Method == HttpMethod.Post
+                ? $"{{\"value\":[{{\"Identity\":\"1\",\"Value\":\"evil.example\",\"ListType\":\"Sender\",\"SysManaged\":\"true\",\"ExpirationDate\":\"2027-01-01T00:00:00Z\"}}],\"@odata.nextLink\":\"{nextUrl}\"}}"
+                : $"{{\"value\":[],\"@odata.nextLink\":\"{nextUrl}\"}}";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(payload, Encoding.UTF8, "application/json") };
+        });
+
+        using var http = new HttpClient(handler);
+        var target = new ExchangeTenantTarget { TenantId = "contoso.onmicrosoft.com", Organization = "contoso.onmicrosoft.com" };
+        using var client = new ExchangeOnlineRestClient(target, new StaticAccessTokenProvider("fake-token"), http, new SentinelClientOptions { MaxRetries = 0 });
+
+        var items = await client.ListBlockedSendersAsync("Sender");
+        var item = Assert.Single(items);
+        Assert.True(item.SysManaged);
+        Assert.Equal(1, getHits); // broke out of cyclic @odata.nextLink after first visit
+
+        // Rejects CR/LF in Organization header
+        var badTarget = new ExchangeTenantTarget { TenantId = "contoso.onmicrosoft.com", Organization = "contoso.com\r\nX-Injected: yes" };
+        using var badClient = new ExchangeOnlineRestClient(badTarget, new StaticAccessTokenProvider("fake-token"), http, new SentinelClientOptions { MaxRetries = 0 });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => badClient.ListBlockedSendersAsync("Sender"));
+
+        // ExchangeApiException extracts JSON OData error and caps long raw bodies
+        var jsonEx = new ExchangeApiException(HttpStatusCode.BadRequest, "https://outlook.office365.com/x", """{"error":{"code":"InvalidEntry","message":"Bad sender value"}}""");
+        Assert.Contains("[InvalidEntry] Bad sender value", jsonEx.Message);
+        var longEx = new ExchangeApiException(HttpStatusCode.InternalServerError, "https://outlook.office365.com/x", new string('A', 2000));
+        Assert.True(longEx.Message.Length < 1000);
+    }
+
+    [Fact]
+    public void ReconciliationEngineAndYaml_AtomicSaveClearCorruptJsonErrorsAndCaseCollidingYaml()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-recon-hard-").FullName;
+        try
+        {
+            var statePath = Path.Combine(dir, ".drover-state.json");
+            var state = new DroverStateManifest { WorkspaceKey = "sub/rg/ws", Resources = [new() { ResourceType = "AnalyticRule", ResourceId = "r1", DisplayName = "R1" }] };
+            ReconciliationEngine.SaveState(statePath, state);
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+            Assert.Single(ReconciliationEngine.LoadState(statePath).Resources);
+
+            // Corrupt JSON reports file path clearly
+            var badStatePath = Path.Combine(dir, "bad-state.json");
+            File.WriteAllText(badStatePath, "{ not json");
+            var stateEx = Assert.Throws<InvalidOperationException>(() => ReconciliationEngine.LoadState(badStatePath));
+            Assert.Contains("bad-state.json", stateEx.Message);
+
+            var badPlanPath = Path.Combine(dir, "bad-plan.json");
+            File.WriteAllText(badPlanPath, "{ not json");
+            var planEx = Assert.Throws<InvalidOperationException>(() => ReconciliationEngine.LoadAndVerifySignedPlan(badPlanPath));
+            Assert.Contains("bad-plan.json", planEx.Message);
+
+            // Case-colliding YAML keys do not throw ArgumentException in NormalizeYamlObject
+            var parsed = ContentLoaders.ParseAnalyticRuleYaml("Name: First\nname: Second\nseverity: High\nquery: SigninLogs | take 1\n");
+            Assert.Equal("Second", parsed.DisplayName);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -88,7 +88,8 @@ public static class HtmlReportRenderer
         }
 
         public (char[] Buf, int Len) Detach() { var r = (_buf, _pos); _buf = []; _pos = 0; return r; }
-        public string Finish() { var s = new string(_buf, 0, _pos); ArrayPool<char>.Shared.Return(_buf); _buf = []; return s; }
+        public string Finish() { var s = new string(_buf, 0, _pos); Dispose(); return s; }
+        public void Dispose() { if (_buf.Length > 0) { ArrayPool<char>.Shared.Return(_buf); _buf = []; _pos = 0; } }
     }
 
     private const string ThemeCss = """
@@ -137,20 +138,24 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         var rStart = (int)((long)items.Count * ch / chunks);
         var rEnd = (int)((long)items.Count * (ch + 1) / chunks);
         var local = new HtmlBuf(Math.Max(1024, (rEnd - rStart) * 280));
-        for (var i = rStart; i < rEnd; i++)
+        try
         {
-            var item = items[i];
-            var (opKey, badgeClass, opSymbol) = item.Operation switch
+            for (var i = rStart; i < rEnd; i++)
             {
-                PlanOperation.Create => ("create", "badge--ok", "+ Create"), PlanOperation.Update => ("update", "badge--warn", "~ Update"),
-                PlanOperation.Replace => ("replace", "badge--warn", "! Replace"), PlanOperation.Delete => ("delete", "badge--err", "- Delete"),
-                PlanOperation.Upload => ("upload", "badge--upload", "^ Upload"), PlanOperation.Unchanged => ("unchanged", "badge--muted", "= In sync"),
-                _ => ("skip", "badge--muted", "- Skip")
-            };
-            var snippet = BuildPlanSnippet(item, queryLookup, redactKql, out var detailLabel);
-            local.Row(opKey, badgeClass, opSymbol, item.ResourceType, item.DisplayName, string.IsNullOrWhiteSpace(item.SourcePath) ? null : ShortPath(item.SourcePath), snippet, detailLabel, item.Reason);
+                var item = items[i];
+                var (opKey, badgeClass, opSymbol) = item.Operation switch
+                {
+                    PlanOperation.Create => ("create", "badge--ok", "+ Create"), PlanOperation.Update => ("update", "badge--warn", "~ Update"),
+                    PlanOperation.Replace => ("replace", "badge--warn", "! Replace"), PlanOperation.Delete => ("delete", "badge--err", "- Delete"),
+                    PlanOperation.Upload => ("upload", "badge--upload", "^ Upload"), PlanOperation.Unchanged => ("unchanged", "badge--muted", "= In sync"),
+                    _ => ("skip", "badge--muted", "- Skip")
+                };
+                var snippet = BuildPlanSnippet(item, queryLookup, redactKql, out var detailLabel);
+                local.Row(opKey, badgeClass, opSymbol, item.ResourceType, item.DisplayName, string.IsNullOrWhiteSpace(item.SourcePath) ? null : ShortPath(item.SourcePath), snippet, detailLabel, item.Reason);
+            }
+            (bufs[ch], lens[ch]) = local.Detach();
         }
-        (bufs[ch], lens[ch]) = local.Detach();
+        finally { local.Dispose(); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -168,44 +173,48 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
 
         var buf = new HtmlBuf(ThemeCss.Length + ScriptJs.Length + plan.Items.Count * 280 + plan.Validation.Issues.Count * 180 + 4096);
-        WriteHeader(ref buf, $"Drover Plan - {bundle.Name}", options.RedactThreatIntel ? $"{modeLabel} · TLP Redacted" : modeLabel,
-            totalChanges.ToString(), isValid ? "READY" : "BLOCKED", isValid ? "ok" : "err",
-            totalChanges == 1 ? $"1 planned change for {bundle.Name}." : $"{totalChanges} planned changes for {bundle.Name}.",
-            isValid ? $"Pre-flight validation passed with {warnCount} warning(s). Ready to apply." : $"Pre-flight validation found {errCount} blocking error(s) and {warnCount} warning(s).",
-            [(cCreate.ToString(), "Create", "ok"), ((cUpdate + cReplace).ToString(), "Update / Replace", "warn"), (cDelete.ToString(), "Delete", cDelete > 0 ? "err" : "muted"), (cUpload.ToString(), "TI Upload", "upload"), (cUnchanged.ToString(), "Unchanged", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok")],
-            [("all", $"All ({plan.Items.Count})"), ("create", $"Create ({cCreate})"), ("update", $"Update ({cUpdate})"), ("replace", $"Replace ({cReplace})"), ("delete", $"Delete ({cDelete})"), ("upload", $"Upload ({cUpload})"), ("unchanged", $"Unchanged ({cUnchanged})")],
-            ["Action", "Resource", "Item", "Details"]);
+        try
+        {
+            WriteHeader(ref buf, $"Drover Plan - {bundle.Name}", options.RedactThreatIntel ? $"{modeLabel} · TLP Redacted" : modeLabel,
+                totalChanges.ToString(), isValid ? "READY" : "BLOCKED", isValid ? "ok" : "err",
+                totalChanges == 1 ? $"1 planned change for {bundle.Name}." : $"{totalChanges} planned changes for {bundle.Name}.",
+                isValid ? $"Pre-flight validation passed with {warnCount} warning(s). Ready to apply." : $"Pre-flight validation found {errCount} blocking error(s) and {warnCount} warning(s).",
+                [(cCreate.ToString(), "Create", "ok"), ((cUpdate + cReplace).ToString(), "Update / Replace", "warn"), (cDelete.ToString(), "Delete", cDelete > 0 ? "err" : "muted"), (cUpload.ToString(), "TI Upload", "upload"), (cUnchanged.ToString(), "Unchanged", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok")],
+                [("all", $"All ({plan.Items.Count})"), ("create", $"Create ({cCreate})"), ("update", $"Update ({cUpdate})"), ("replace", $"Replace ({cReplace})"), ("delete", $"Delete ({cDelete})"), ("upload", $"Upload ({cUpload})"), ("unchanged", $"Unchanged ({cUnchanged})")],
+                ["Action", "Resource", "Item", "Details"]);
 
-        if (plan.Items.Count >= 256)
-        {
-            var chunks = Math.Min(Environment.ProcessorCount, 4);
-            var bufs = new char[]?[chunks]; var lens = new int[chunks];
-            try
+            if (plan.Items.Count >= 256)
             {
-                Parallel.For(0, chunks, ch => RenderPlanChunk(ch, chunks, plan.Items, queryLookup, options.RedactKql, bufs, lens));
-                for (var ch = 0; ch < chunks; ch++) if (bufs[ch] is { } b) buf.Raw(b.AsSpan(0, lens[ch]));
-            }
-            finally { for (var ch = 0; ch < chunks; ch++) if (bufs[ch] is { } b) ArrayPool<char>.Shared.Return(b); }
-        }
-        else
-        {
-            foreach (var item in plan.Items)
-            {
-                var (opKey, badgeClass, opSymbol) = item.Operation switch
+                var chunks = Math.Min(Environment.ProcessorCount, 4);
+                var bufs = new char[]?[chunks]; var lens = new int[chunks];
+                try
                 {
-                    PlanOperation.Create => ("create", "badge--ok", "+ Create"), PlanOperation.Update => ("update", "badge--warn", "~ Update"),
-                    PlanOperation.Replace => ("replace", "badge--warn", "! Replace"), PlanOperation.Delete => ("delete", "badge--err", "- Delete"),
-                    PlanOperation.Upload => ("upload", "badge--upload", "^ Upload"), PlanOperation.Unchanged => ("unchanged", "badge--muted", "= In sync"),
-                    _ => ("skip", "badge--muted", "- Skip")
-                };
-                var snippet = BuildPlanSnippet(item, queryLookup, options.RedactKql, out var detailLabel);
-                buf.Row(opKey, badgeClass, opSymbol, item.ResourceType, item.DisplayName, string.IsNullOrWhiteSpace(item.SourcePath) ? null : ShortPath(item.SourcePath), snippet, detailLabel, item.Reason);
+                    Parallel.For(0, chunks, ch => RenderPlanChunk(ch, chunks, plan.Items, queryLookup, options.RedactKql, bufs, lens));
+                    for (var ch = 0; ch < chunks; ch++) if (bufs[ch] is { } b) buf.Raw(b.AsSpan(0, lens[ch]));
+                }
+                finally { for (var ch = 0; ch < chunks; ch++) if (bufs[ch] is { } b) ArrayPool<char>.Shared.Return(b); }
             }
-        }
+            else
+            {
+                foreach (var item in plan.Items)
+                {
+                    var (opKey, badgeClass, opSymbol) = item.Operation switch
+                    {
+                        PlanOperation.Create => ("create", "badge--ok", "+ Create"), PlanOperation.Update => ("update", "badge--warn", "~ Update"),
+                        PlanOperation.Replace => ("replace", "badge--warn", "! Replace"), PlanOperation.Delete => ("delete", "badge--err", "- Delete"),
+                        PlanOperation.Upload => ("upload", "badge--upload", "^ Upload"), PlanOperation.Unchanged => ("unchanged", "badge--muted", "= In sync"),
+                        _ => ("skip", "badge--muted", "- Skip")
+                    };
+                    var snippet = BuildPlanSnippet(item, queryLookup, options.RedactKql, out var detailLabel);
+                    buf.Row(opKey, badgeClass, opSymbol, item.ResourceType, item.DisplayName, string.IsNullOrWhiteSpace(item.SourcePath) ? null : ShortPath(item.SourcePath), snippet, detailLabel, item.Reason);
+                }
+            }
 
-        WriteIssues(ref buf, plan.Validation, bundle, options);
-        WriteFooter(ref buf, "Reproduce or apply this plan", $"drover apply {QuotePosix(manifestArg)} --dry-run --subscription <sub-id> --rg <resource-group> --workspace <workspace>", $"Import-DroverBundle -ManifestPath {QuotePowerShell(manifestArg)} -WhatIf", plan.GeneratedAt);
-        return buf.Finish();
+            WriteIssues(ref buf, plan.Validation, bundle, options);
+            WriteFooter(ref buf, "Reproduce or apply this plan", $"drover apply {QuotePosix(manifestArg)} --dry-run --subscription <sub-id> --rg <resource-group> --workspace <workspace>", $"Import-DroverBundle -ManifestPath {QuotePowerShell(manifestArg)} -WhatIf", plan.GeneratedAt);
+            return buf.Finish();
+        }
+        finally { buf.Dispose(); }
     }
 
     public static string RenderValidationReport(DroverBundle bundle, ValidationReport report, string? manifestLabel = null, HtmlReportOptions? options = null)
@@ -219,45 +228,53 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         foreach (var iss in report.Issues) { var k = (iss.ResourceType, iss.ResourceName); if (!issuesByKey.TryGetValue(k, out var list)) issuesByKey[k] = list = []; list.Add(iss); }
         var passCount = 0;
         var rowBuf = new HtmlBuf(Math.Max(1024, totalAssets * 260));
-
-        static void Emit(ref HtmlBuf rb, Dictionary<(string, string), List<ValidationIssue>> byKey, ref int pass, string type, string lookupName, string displayName, string meta, string? codeSnippet, bool redactIssueMsg = false)
+        string rowsHtml;
+        try
         {
-            byKey.TryGetValue((type, lookupName), out var issues);
-            var hasErr = issues?.Any(i => i.Severity == ValidationSeverity.Error) == true;
-            var hasWarn = issues?.Any(i => i.Severity == ValidationSeverity.Warning) == true;
-            if (!hasErr && !hasWarn) pass++;
-            var (sk, bc, bt) = hasErr ? ("error", "badge--err", "Error") : hasWarn ? ("warning", "badge--warn", "Warning") : ("pass", "badge--ok", "Pass");
-            rb.Row(sk, bc, bt, type, displayName, null, codeSnippet, "Inspect KQL / STIX", issues is { Count: > 0 } ? string.Join(" · ", issues.Select(i => $"[{i.Code}] {(redactIssueMsg ? "[REDACTED sensitive indicator detail]" : i.Message)}")) : meta);
-        }
+            static void Emit(ref HtmlBuf rb, Dictionary<(string, string), List<ValidationIssue>> byKey, ref int pass, string type, string lookupName, string displayName, string meta, string? codeSnippet, bool redactIssueMsg = false)
+            {
+                byKey.TryGetValue((type, lookupName), out var issues);
+                var hasErr = issues?.Any(i => i.Severity == ValidationSeverity.Error) == true;
+                var hasWarn = issues?.Any(i => i.Severity == ValidationSeverity.Warning) == true;
+                if (!hasErr && !hasWarn) pass++;
+                var (sk, bc, bt) = hasErr ? ("error", "badge--err", "Error") : hasWarn ? ("warning", "badge--warn", "Warning") : ("pass", "badge--ok", "Pass");
+                rb.Row(sk, bc, bt, type, displayName, null, codeSnippet, "Inspect KQL / STIX", issues is { Count: > 0 } ? string.Join(" · ", issues.Select(i => $"[{i.Code}] {(redactIssueMsg ? "[REDACTED sensitive indicator detail]" : i.Message)}")) : meta);
+            }
 
-        foreach (var r in bundle.AnalyticRules) Emit(ref rowBuf, issuesByKey, ref passCount, "AnalyticRule", r.DisplayName, r.DisplayName, $"{r.Severity} · {r.Kind} · {r.SourceFormat ?? "Native"}", options.RedactKql ? "// [REDACTED KQL payload]" : r.Query);
-        foreach (var h in bundle.HuntingQueries) Emit(ref rowBuf, issuesByKey, ref passCount, "HuntingQuery", h.DisplayName, h.DisplayName, $"Tactics: {(h.Tactics.Count > 0 ? string.Join(", ", h.Tactics) : "-")}", options.RedactKql ? "// [REDACTED KQL payload]" : h.Query);
-        foreach (var p in bundle.Parsers) Emit(ref rowBuf, issuesByKey, ref passCount, "KqlParser", p.FunctionAlias, p.FunctionAlias, p.DisplayName, options.RedactKql ? "// [REDACTED KQL payload]" : p.Query);
-        foreach (var wl in bundle.Watchlists) Emit(ref rowBuf, issuesByKey, ref passCount, "Watchlist", wl.Alias, wl.Alias, $"{wl.Items.Count} row(s) · key: {wl.ItemsSearchKey}", null);
-        foreach (var a in bundle.AutomationRules) Emit(ref rowBuf, issuesByKey, ref passCount, "AutomationRule", a.DisplayName, a.DisplayName, $"Order {a.Order} · {a.Actions.Count} action(s)", null);
-        foreach (var wb in bundle.Workbooks) Emit(ref rowBuf, issuesByKey, ref passCount, "Workbook", wb.DisplayName, wb.DisplayName, wb.Category, null);
-        foreach (var ch in bundle.ContentHubSolutions) Emit(ref rowBuf, issuesByKey, ref passCount, "ContentHub", ch.DisplayName ?? ch.ContentId, ch.DisplayName ?? ch.ContentId, ch.Version ?? "latest", null);
-        foreach (var ti in bundle.ThreatIntelIndicators)
-        {
-            var rawName = string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name;
-            var redact = options.RedactThreatIntel && DroverInternal.IsSensitiveTlp(ti.TlpLevel);
-            Emit(ref rowBuf, issuesByKey, ref passCount, "ThreatIntel", rawName, redact ? $"[REDACTED - {ti.TlpLevel}] ({ti.IndicatorKind})" : rawName, $"{ti.IndicatorKind} · confidence {ti.Confidence} · {ti.TlpLevel}", redact ? $"[REDACTED STIX pattern - {ti.TlpLevel}]" : ti.Pattern, redact);
+            foreach (var r in bundle.AnalyticRules) Emit(ref rowBuf, issuesByKey, ref passCount, "AnalyticRule", r.DisplayName, r.DisplayName, $"{r.Severity} · {r.Kind} · {r.SourceFormat ?? "Native"}", options.RedactKql ? "// [REDACTED KQL payload]" : r.Query);
+            foreach (var h in bundle.HuntingQueries) Emit(ref rowBuf, issuesByKey, ref passCount, "HuntingQuery", h.DisplayName, h.DisplayName, $"Tactics: {(h.Tactics.Count > 0 ? string.Join(", ", h.Tactics) : "-")}", options.RedactKql ? "// [REDACTED KQL payload]" : h.Query);
+            foreach (var p in bundle.Parsers) Emit(ref rowBuf, issuesByKey, ref passCount, "KqlParser", p.FunctionAlias, p.FunctionAlias, p.DisplayName, options.RedactKql ? "// [REDACTED KQL payload]" : p.Query);
+            foreach (var wl in bundle.Watchlists) Emit(ref rowBuf, issuesByKey, ref passCount, "Watchlist", wl.Alias, wl.Alias, $"{wl.Items.Count} row(s) · key: {wl.ItemsSearchKey}", null);
+            foreach (var a in bundle.AutomationRules) Emit(ref rowBuf, issuesByKey, ref passCount, "AutomationRule", a.DisplayName, a.DisplayName, $"Order {a.Order} · {a.Actions.Count} action(s)", null);
+            foreach (var wb in bundle.Workbooks) Emit(ref rowBuf, issuesByKey, ref passCount, "Workbook", wb.DisplayName, wb.DisplayName, wb.Category, null);
+            foreach (var ch in bundle.ContentHubSolutions) Emit(ref rowBuf, issuesByKey, ref passCount, "ContentHub", ch.DisplayName ?? ch.ContentId, ch.DisplayName ?? ch.ContentId, ch.Version ?? "latest", null);
+            foreach (var ti in bundle.ThreatIntelIndicators)
+            {
+                var rawName = string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name;
+                var redact = options.RedactThreatIntel && DroverInternal.IsSensitiveTlp(ti.TlpLevel);
+                Emit(ref rowBuf, issuesByKey, ref passCount, "ThreatIntel", rawName, redact ? $"[REDACTED - {ti.TlpLevel}] ({ti.IndicatorKind})" : rawName, $"{ti.IndicatorKind} · confidence {ti.Confidence} · {ti.TlpLevel}", redact ? $"[REDACTED STIX pattern - {ti.TlpLevel}]" : ti.Pattern, redact);
+            }
+            rowsHtml = rowBuf.Finish();
         }
-        var rowsHtml = rowBuf.Finish();
+        finally { rowBuf.Dispose(); }
         var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
 
         var buf = new HtmlBuf(ThemeCss.Length + ScriptJs.Length + rowsHtml.Length + report.Issues.Count * 180 + 4096);
-        WriteHeader(ref buf, $"Drover Validation - {bundle.Name}", options.RedactThreatIntel ? "Static Validation & KQL Lint · TLP Redacted" : "Static Validation & KQL Lint",
-            isValid ? totalAssets.ToString() : errCount.ToString(), isValid ? "VALID" : "FAILED", isValid ? "ok" : "err",
-            isValid ? $"{totalAssets} assets validated in {bundle.Name}." : $"{errCount} blocking error(s) found in {bundle.Name}.",
-            isValid ? $"All Sentinel API constraints, ISO-8601 windows, entity mappings, and KQL syntax checks passed ({warnCount} warning(s))." : "Resolve each error below before deploying to Microsoft Sentinel.",
-            [(bundle.AnalyticRules.Count.ToString(), "Analytic Rules", "ok"), (bundle.HuntingQueries.Count.ToString(), "Hunting Queries", "ok"), (bundle.ThreatIntelIndicators.Count.ToString(), "TI Indicators", "upload"), ((bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count).ToString(), "Ops Assets", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok"), (warnCount.ToString(), "Warnings", warnCount > 0 ? "warn" : "muted")],
-            [("all", $"All ({totalAssets})"), ("pass", $"Pass ({passCount})"), ("warning", $"Warnings ({warnCount})"), ("error", $"Errors ({errCount})")],
-            ["Status", "Resource", "Item", "Validation Notes"]);
-        buf.Raw(rowsHtml);
-        WriteIssues(ref buf, report, bundle, options);
-        WriteFooter(ref buf, "Re-run validation locally or in CI", $"drover validate {QuotePosix(manifestArg)} --html drover-validation.html --junit drover-junit.xml", $"Test-DroverContent -ManifestPath {QuotePowerShell(manifestArg)}", DateTimeOffset.UtcNow);
-        return buf.Finish();
+        try
+        {
+            WriteHeader(ref buf, $"Drover Validation - {bundle.Name}", options.RedactThreatIntel ? "Static Validation & KQL Lint · TLP Redacted" : "Static Validation & KQL Lint",
+                isValid ? totalAssets.ToString() : errCount.ToString(), isValid ? "VALID" : "FAILED", isValid ? "ok" : "err",
+                isValid ? $"{totalAssets} assets validated in {bundle.Name}." : $"{errCount} blocking error(s) found in {bundle.Name}.",
+                isValid ? $"All Sentinel API constraints, ISO-8601 windows, entity mappings, and KQL syntax checks passed ({warnCount} warning(s))." : "Resolve each error below before deploying to Microsoft Sentinel.",
+                [(bundle.AnalyticRules.Count.ToString(), "Analytic Rules", "ok"), (bundle.HuntingQueries.Count.ToString(), "Hunting Queries", "ok"), (bundle.ThreatIntelIndicators.Count.ToString(), "TI Indicators", "upload"), ((bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count).ToString(), "Ops Assets", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok"), (warnCount.ToString(), "Warnings", warnCount > 0 ? "warn" : "muted")],
+                [("all", $"All ({totalAssets})"), ("pass", $"Pass ({passCount})"), ("warning", $"Warnings ({warnCount})"), ("error", $"Errors ({errCount})")],
+                ["Status", "Resource", "Item", "Validation Notes"]);
+            buf.Raw(rowsHtml);
+            WriteIssues(ref buf, report, bundle, options);
+            WriteFooter(ref buf, "Re-run validation locally or in CI", $"drover validate {QuotePosix(manifestArg)} --html drover-validation.html --junit drover-junit.xml", $"Test-DroverContent -ManifestPath {QuotePowerShell(manifestArg)}", DateTimeOffset.UtcNow);
+            return buf.Finish();
+        }
+        finally { buf.Dispose(); }
     }
 
     public static string RenderDeploymentReport(DeploymentSummary summary, string bundleName = "sentinel-bundle", string? manifestLabel = null)
@@ -267,21 +284,25 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         foreach (var r in summary.Results) if (r.Succeeded) ok++; else fail++;
         var allOk = fail == 0; var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
         var buf = new HtmlBuf(ThemeCss.Length + ScriptJs.Length + summary.Results.Count * 240 + 4096);
-        WriteHeader(ref buf, $"Drover Deployment - {bundleName}", summary.DryRun ? "Dry-Run Apply" : "Live Sentinel Apply",
-            ok.ToString(), allOk ? (summary.DryRun ? "DRY-RUN OK" : "DEPLOYED") : "ERRORS", allOk ? "ok" : "err",
-            allOk ? $"{ok} items {(summary.DryRun ? "simulated" : "deployed")} for {bundleName}." : $"{fail} deployment failure(s) in {bundleName}.",
-            $"Completed in {dur:F2} s ({ok} succeeded, {fail} failed).",
-            [(ok.ToString(), "Succeeded", "ok"), (fail.ToString(), "Failed", fail > 0 ? "err" : "muted"), (summary.Results.Count.ToString(), "Total Items", "muted"), ($"{dur:F2}s", "Elapsed", "muted")],
-            [("all", $"All ({summary.Results.Count})"), ("ok", $"Succeeded ({ok})"), ("failed", $"Failed ({fail})")],
-            ["Result", "Resource", "Item", "Details"]);
-        foreach (var r in summary.Results)
+        try
         {
-            var timing = r.Duration > TimeSpan.Zero ? $"{r.Duration.TotalMilliseconds:F0} ms" : "-";
-            buf.Row(r.Succeeded ? "ok" : "failed", r.Succeeded ? "badge--ok" : "badge--err", r.Succeeded ? r.Action : "Failed", r.ResourceType, r.DisplayName, r.ResourceId, null, "", string.IsNullOrWhiteSpace(r.Message) ? timing : $"{r.Message} ({timing})");
+            WriteHeader(ref buf, $"Drover Deployment - {bundleName}", summary.DryRun ? "Dry-Run Apply" : "Live Sentinel Apply",
+                ok.ToString(), allOk ? (summary.DryRun ? "DRY-RUN OK" : "DEPLOYED") : "ERRORS", allOk ? "ok" : "err",
+                allOk ? $"{ok} items {(summary.DryRun ? "simulated" : "deployed")} for {bundleName}." : $"{fail} deployment failure(s) in {bundleName}.",
+                $"Completed in {dur:F2} s ({ok} succeeded, {fail} failed).",
+                [(ok.ToString(), "Succeeded", "ok"), (fail.ToString(), "Failed", fail > 0 ? "err" : "muted"), (summary.Results.Count.ToString(), "Total Items", "muted"), ($"{dur:F2}s", "Elapsed", "muted")],
+                [("all", $"All ({summary.Results.Count})"), ("ok", $"Succeeded ({ok})"), ("failed", $"Failed ({fail})")],
+                ["Result", "Resource", "Item", "Details"]);
+            foreach (var r in summary.Results)
+            {
+                var timing = r.Duration > TimeSpan.Zero ? $"{r.Duration.TotalMilliseconds:F0} ms" : "-";
+                buf.Row(r.Succeeded ? "ok" : "failed", r.Succeeded ? "badge--ok" : "badge--err", r.Succeeded ? r.Action : "Failed", r.ResourceType, r.DisplayName, r.ResourceId, null, "", string.IsNullOrWhiteSpace(r.Message) ? timing : $"{r.Message} ({timing})");
+            }
+            buf.Raw("</tbody></table></div>");
+            WriteFooter(ref buf, "Re-run deployment", $"drover apply {QuotePosix(manifestArg)} --html drover-apply.html", $"Import-DroverBundle -ManifestPath {QuotePowerShell(manifestArg)}", summary.CompletedAt);
+            return buf.Finish();
         }
-        buf.Raw("</tbody></table></div>");
-        WriteFooter(ref buf, "Re-run deployment", $"drover apply {QuotePosix(manifestArg)} --html drover-apply.html", $"Import-DroverBundle -ManifestPath {QuotePowerShell(manifestArg)}", summary.CompletedAt);
-        return buf.Finish();
+        finally { buf.Dispose(); }
     }
 
     public static string RenderMultiWorkspaceReport(string bundleName, IReadOnlyList<WorkspaceRolloutOutcome> outcomes, bool isPlanOnly, string? manifestLabel = null)
@@ -290,18 +311,22 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         foreach (var o in outcomes) { if (o.Succeeded) ok++; changes += o.ChangeCount; if (o.IsCanary) canaries++; skipped += o.SkippedCount; }
         var fail = outcomes.Count - ok; var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
         var buf = new HtmlBuf(ThemeCss.Length + ScriptJs.Length + outcomes.Count * 240 + 4096);
-        WriteHeader(ref buf, $"Drover Fleet Rollout - {bundleName}", isPlanOnly ? "Multi-Workspace Fleet Plan" : "Multi-Workspace Fleet Apply",
-            outcomes.Count.ToString(), fail == 0 ? "HEALTHY" : "DEGRADED", fail == 0 ? "ok" : "err",
-            fail == 0 ? $"{outcomes.Count} Sentinel workspace(s) {(isPlanOnly ? "planned" : "deployed")} for {bundleName}." : $"{fail} of {outcomes.Count} workspace(s) failed during {bundleName} rollout.",
-            $"{ok} succeeded, {fail} failed · {changes} total resource change(s) across fleet.",
-            [(outcomes.Count.ToString(), "Workspaces", "muted"), (ok.ToString(), "Succeeded", "ok"), (fail.ToString(), "Failed", fail > 0 ? "err" : "muted"), (changes.ToString(), "Total Changes", "upload"), (canaries.ToString(), "Canary", "warn"), (skipped.ToString(), "In Sync", "muted")],
-            [("all", $"All ({outcomes.Count})"), ("ok", $"Succeeded ({ok})"), ("failed", $"Failed ({fail})")],
-            ["Status", "Target", "Workspace", "Outcome"]);
-        foreach (var o in outcomes)
-            buf.Row(o.Succeeded ? "ok" : "failed", o.Succeeded ? "badge--ok" : "badge--err", o.Succeeded ? (o.IsCanary ? "Canary OK" : "Succeeded") : "Failed", o.TargetName, o.WorkspaceName, $"{o.SubscriptionId} / {o.ResourceGroupName}", null, "", !string.IsNullOrWhiteSpace(o.ErrorMessage) ? o.ErrorMessage : $"{o.ChangeCount} change(s), {o.SkippedCount} unchanged ({o.Duration.TotalSeconds:F1}s)");
-        buf.Raw("</tbody></table></div>");
-        WriteFooter(ref buf, "Re-run multi-workspace rollout", $"drover {(isPlanOnly ? "plan" : "apply")} {QuotePosix(manifestArg)} --html fleet-report.html", $"Import-DroverBundle -ManifestPath {QuotePowerShell(manifestArg)} -WhatIf", DateTimeOffset.UtcNow);
-        return buf.Finish();
+        try
+        {
+            WriteHeader(ref buf, $"Drover Fleet Rollout - {bundleName}", isPlanOnly ? "Multi-Workspace Fleet Plan" : "Multi-Workspace Fleet Apply",
+                outcomes.Count.ToString(), fail == 0 ? "HEALTHY" : "DEGRADED", fail == 0 ? "ok" : "err",
+                fail == 0 ? $"{outcomes.Count} Sentinel workspace(s) {(isPlanOnly ? "planned" : "deployed")} for {bundleName}." : $"{fail} of {outcomes.Count} workspace(s) failed during {bundleName} rollout.",
+                $"{ok} succeeded, {fail} failed · {changes} total resource change(s) across fleet.",
+                [(outcomes.Count.ToString(), "Workspaces", "muted"), (ok.ToString(), "Succeeded", "ok"), (fail.ToString(), "Failed", fail > 0 ? "err" : "muted"), (changes.ToString(), "Total Changes", "upload"), (canaries.ToString(), "Canary", "warn"), (skipped.ToString(), "In Sync", "muted")],
+                [("all", $"All ({outcomes.Count})"), ("ok", $"Succeeded ({ok})"), ("failed", $"Failed ({fail})")],
+                ["Status", "Target", "Workspace", "Outcome"]);
+            foreach (var o in outcomes)
+                buf.Row(o.Succeeded ? "ok" : "failed", o.Succeeded ? "badge--ok" : "badge--err", o.Succeeded ? (o.IsCanary ? "Canary OK" : "Succeeded") : "Failed", o.TargetName, o.WorkspaceName, $"{o.SubscriptionId} / {o.ResourceGroupName}", null, "", !string.IsNullOrWhiteSpace(o.ErrorMessage) ? o.ErrorMessage : $"{o.ChangeCount} change(s), {o.SkippedCount} unchanged ({o.Duration.TotalSeconds:F1}s)");
+            buf.Raw("</tbody></table></div>");
+            WriteFooter(ref buf, "Re-run multi-workspace rollout", $"drover {(isPlanOnly ? "plan" : "apply")} {QuotePosix(manifestArg)} --html fleet-report.html", $"Import-DroverBundle -ManifestPath {QuotePowerShell(manifestArg)} -WhatIf", DateTimeOffset.UtcNow);
+            return buf.Finish();
+        }
+        finally { buf.Dispose(); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

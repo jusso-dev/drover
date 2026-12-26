@@ -54,6 +54,24 @@ internal static class DroverInternal
         tlp.Equals("TLP:AMBER", StringComparison.OrdinalIgnoreCase) || tlp.Equals("TLP:AMBER+STRICT", StringComparison.OrdinalIgnoreCase);
 
     public static void EnsureParentDir(string path) { if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } d) Directory.CreateDirectory(d); }
+
+    public static void AtomicWriteAllText(string path, string content)
+    {
+        var full = Path.GetFullPath(path);
+        EnsureParentDir(full);
+        var dir = Path.GetDirectoryName(full) ?? Directory.GetCurrentDirectory();
+        var tmp = Path.Combine(dir, $".{Path.GetFileName(full)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tmp, content);
+            File.Move(tmp, full, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
     public static JsonArray ToJsonArray(IEnumerable<string> items) { var a = new JsonArray(); foreach (var i in items) a.Add(i); return a; }
     public static void SetIf(JsonObject o, string k, string? v) { if (!string.IsNullOrWhiteSpace(v)) o[k] = v; }
     public static void SetArrIf(JsonObject o, string k, IReadOnlyCollection<string>? items) { if (items is { Count: > 0 }) o[k] = ToJsonArray(items); }
@@ -79,9 +97,23 @@ internal static class DroverInternal
     public static object? NormalizeYamlObject(object? obj) => obj switch
     {
         Dictionary<string, object?> sd when sd.Comparer == StringComparer.OrdinalIgnoreCase => sd,
-        IDictionary<object, object> d => d.ToDictionary(k => k.Key?.ToString() ?? "", v => NormalizeYamlObject(v.Value), StringComparer.OrdinalIgnoreCase),
-        IDictionary<string, object?> d => d.ToDictionary(k => k.Key, v => NormalizeYamlObject(v.Value), StringComparer.OrdinalIgnoreCase),
+        IDictionary<object, object> d => NormalizeDictionary(d),
+        IDictionary<string, object?> d => NormalizeStringDictionary(d),
         IList<object?> l => l.Select(NormalizeYamlObject).ToList(),
         _ => obj
     };
+
+    private static Dictionary<string, object?> NormalizeDictionary(IDictionary<object, object> source)
+    {
+        var result = new Dictionary<string, object?>(source.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in source) result[k?.ToString() ?? ""] = NormalizeYamlObject(v);
+        return result;
+    }
+
+    private static Dictionary<string, object?> NormalizeStringDictionary(IDictionary<string, object?> source)
+    {
+        var result = new Dictionary<string, object?>(source.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in source) result[k] = NormalizeYamlObject(v);
+        return result;
+    }
 }

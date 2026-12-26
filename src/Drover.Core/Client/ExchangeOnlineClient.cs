@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -18,11 +19,34 @@ public interface IExchangeOnlineClient
 }
 
 public sealed class ExchangeApiException(HttpStatusCode statusCode, string url, string responseBody)
-    : Exception($"Exchange Online Admin API returned HTTP {(int)statusCode} ({statusCode}) for {url}: {responseBody}")
+    : Exception(FormatMessage(statusCode, url, responseBody))
 {
     public HttpStatusCode StatusCode { get; } = statusCode;
     public string Url { get; } = url;
     public string ResponseBody { get; } = responseBody;
+
+    internal static string FormatMessage(HttpStatusCode statusCode, string url, string responseBody)
+    {
+        var summary = TryExtractError(responseBody);
+        if (string.IsNullOrWhiteSpace(summary))
+            summary = responseBody.Length <= 800 ? responseBody : responseBody[..800] + "...";
+        return $"Exchange Online Admin API returned HTTP {(int)statusCode} ({statusCode}) for {url}: {summary}";
+    }
+
+    private static string? TryExtractError(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body) || !body.AsSpan().TrimStart().StartsWith("{")) return null;
+        try
+        {
+            if (JsonNode.Parse(body) is not JsonObject root) return null;
+            var err = root["error"] as JsonObject ?? root;
+            var code = err["code"] is JsonValue cv && cv.TryGetValue<string>(out var cs) ? cs : null;
+            var msg = err["message"] is JsonValue mv && mv.TryGetValue<string>(out var ms) ? ms : null;
+            if (string.IsNullOrWhiteSpace(code) && string.IsNullOrWhiteSpace(msg)) return null;
+            return !string.IsNullOrWhiteSpace(code) && !string.IsNullOrWhiteSpace(msg) ? $"[{code}] {msg}" : msg ?? $"[{code}]";
+        }
+        catch { return null; }
+    }
 }
 
 public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposable
@@ -90,13 +114,14 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
         var first = await PostInvokeCommandAsync(InvokeCommandUrl, payload, ct);
         AppendItems(first, lt, items);
 
-        var nextLink = first?["@odata.nextLink"]?.GetValue<string>();
-        while (!string.IsNullOrWhiteSpace(nextLink))
+        var nextLink = first is not null ? Str(first, "@odata.nextLink") : null;
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        for (var pageNum = 0; !string.IsNullOrWhiteSpace(nextLink) && pageNum < 200 && visited.Add(nextLink); pageNum++)
         {
             DroverInternal.EnsureAllowedEndpoint(_endpointUri, nextLink, "Exchange pagination");
             var page = await GetJsonAsync(nextLink, ct);
             AppendItems(page, lt, items);
-            nextLink = page?["@odata.nextLink"]?.GetValue<string>();
+            nextLink = page is not null ? Str(page, "@odata.nextLink") : null;
         }
         return items;
     }
@@ -112,7 +137,7 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
         var groups = list.GroupBy(e => (
             ListType: ExchangeDomainLoader.NormalizeListType(e.ListType),
             Notes: TruncateNotes(e.Notes),
-            Expiration: e.ExpirationDate?.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") ?? ""));
+            Expiration: e.ExpirationDate?.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) ?? ""));
 
         foreach (var group in groups)
         {
@@ -192,9 +217,9 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
             var value = Str(node, "Value") ?? Str(node, "Entry") ?? "";
             if (string.IsNullOrWhiteSpace(value)) continue;
             DateTimeOffset? exp = null;
-            if (Str(node, "ExpirationDate") is { Length: > 0 } es && DateTimeOffset.TryParse(es, out var parsed))
+            if (Str(node, "ExpirationDate") is { Length: > 0 } es && DateTimeOffset.TryParse(es, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
                 exp = parsed.ToUniversalTime();
-            var sysManaged = node["SysManaged"]?.GetValue<bool>() ?? false;
+            var sysManaged = Bool(node, "SysManaged") ?? false;
             output.Add(new ExchangeBlockItemInfo
             {
                 Identity = Str(node, "Identity") ?? "",
@@ -217,6 +242,17 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
         return null;
     }
 
+    private static bool? Bool(JsonObject obj, string key)
+    {
+        static bool? TryRead(JsonNode? n) => n is JsonValue jv
+            ? (jv.TryGetValue<bool>(out var b) ? b : jv.TryGetValue<string>(out var s) && bool.TryParse(s, out var bs) ? bs : null)
+            : null;
+        if (obj.TryGetPropertyValue(key, out var val)) return TryRead(val);
+        foreach (var (k, v) in obj)
+            if (k.Equals(key, StringComparison.OrdinalIgnoreCase)) return TryRead(v);
+        return null;
+    }
+
     private Task<JsonObject?> PostInvokeCommandAsync(string url, JsonObject payload, CancellationToken ct) =>
         SendJsonAsync(HttpMethod.Post, url, payload, ct);
 
@@ -236,7 +272,12 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
             req.Headers.Accept.Add(JsonAccept);
             req.Headers.UserAgent.Add(UserAgent);
             if (!string.IsNullOrWhiteSpace(Target.Organization))
-                req.Headers.TryAddWithoutValidation("X-AnchorMailbox", $"UPN:SystemMailbox{{bb558c35-97f1-4cb9-8ff7-d53741dc928c}}@{Target.Organization.Trim()}");
+            {
+                var org = Target.Organization.Trim();
+                if (org.IndexOfAny(['\r', '\n']) >= 0)
+                    throw new InvalidOperationException("Exchange Online Organization value contains invalid control characters.");
+                req.Headers.TryAddWithoutValidation("X-AnchorMailbox", $"UPN:SystemMailbox{{bb558c35-97f1-4cb9-8ff7-d53741dc928c}}@{org}");
+            }
             if (jsonText is not null) req.Content = new StringContent(jsonText, Encoding.UTF8, "application/json");
             return await _http.SendAsync(req, token).ConfigureAwait(false);
         }
