@@ -57,8 +57,34 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
         try
         {
             var resource = scope.EndsWith("/.default", StringComparison.OrdinalIgnoreCase) ? scope[..^"/.default".Length] : scope;
-            var scopeArg = !string.IsNullOrWhiteSpace(tenantId) ? $" --tenant {tenantId}" : (!string.IsNullOrWhiteSpace(subscriptionId) ? $" --subscription {subscriptionId}" : "");
-            using var proc = new Process { StartInfo = new() { FileName = OperatingSystem.IsWindows() ? "az.cmd" : "az", Arguments = $"account get-access-token --resource {resource}{scopeArg} --output json", RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true } };
+            if (string.IsNullOrWhiteSpace(resource) || ContainsDisallowedCliChars(resource)) return null;
+            var psi = new ProcessStartInfo
+            {
+                FileName = OperatingSystem.IsWindows() ? "az.cmd" : "az",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            psi.ArgumentList.Add("account");
+            psi.ArgumentList.Add("get-access-token");
+            psi.ArgumentList.Add("--resource");
+            psi.ArgumentList.Add(resource);
+            if (!string.IsNullOrWhiteSpace(tenantId))
+            {
+                if (ContainsDisallowedCliChars(tenantId)) return null;
+                psi.ArgumentList.Add("--tenant");
+                psi.ArgumentList.Add(tenantId.Trim());
+            }
+            else if (!string.IsNullOrWhiteSpace(subscriptionId))
+            {
+                if (ContainsDisallowedCliChars(subscriptionId)) return null;
+                psi.ArgumentList.Add("--subscription");
+                psi.ArgumentList.Add(subscriptionId.Trim());
+            }
+            psi.ArgumentList.Add("--output");
+            psi.ArgumentList.Add("json");
+            using var proc = new Process { StartInfo = psi };
             if (!proc.Start()) return null;
             var outTask = proc.StandardOutput.ReadToEndAsync(ct); var errTask = proc.StandardError.ReadToEndAsync(ct);
             await Task.WhenAll(outTask, errTask, proc.WaitForExitAsync(ct)).ConfigureAwait(false);
@@ -69,6 +95,14 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
             return (token, doc.RootElement.TryGetProperty("expires_on", out var e) && e.TryGetInt64(out var unix) ? DateTimeOffset.FromUnixTimeSeconds(unix) : DateTimeOffset.UtcNow.AddMinutes(30));
         }
         catch { return null; }
+    }
+
+    internal static bool ContainsDisallowedCliChars(string value)
+    {
+        foreach (var ch in value)
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '&' or '|' or ';' or '<' or '>' or '^' or '%' or '!' or '"' or '\'' or '`')
+                return true;
+        return false;
     }
 
     public void Dispose() { _adoOidc?.Dispose(); _refreshGate.Dispose(); }

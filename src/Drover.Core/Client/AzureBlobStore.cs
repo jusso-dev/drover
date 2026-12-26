@@ -59,17 +59,30 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
 
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, Uri uri, CancellationToken ct, Action<HttpRequestMessage>? configure = null, bool allowNotFound = false)
     {
+        var maxDelay = TimeSpan.FromSeconds(30);
         for (var attempt = 0; ; attempt++)
         {
             using var req = new HttpRequestMessage(method, uri);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await _tokens.GetAccessTokenAsync(_scope, ct));
             req.Headers.Add("x-ms-version", ApiVersion); req.Headers.Add("x-ms-date", DateTimeOffset.UtcNow.ToString("R"));
             configure?.Invoke(req);
-            var resp = await _http.SendAsync(req, ct);
+            HttpResponseMessage resp;
+            try { resp = await _http.SendAsync(req, ct); }
+            catch (Exception ex) when ((ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested)) && attempt < 3)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(500 * (1 << attempt)), ct);
+                continue;
+            }
             if (resp.IsSuccessStatusCode || (allowNotFound && resp.StatusCode == HttpStatusCode.NotFound)) return resp;
             var transient = resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout || (int)resp.StatusCode >= 500;
             if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0) { _tokens.InvalidateToken(_scope); resp.Dispose(); continue; }
-            if (transient && attempt < 3) { resp.Dispose(); await Task.Delay(TimeSpan.FromMilliseconds(500 * (1 << attempt)), ct); continue; }
+            if (transient && attempt < 3)
+            {
+                var delay = SentinelRestClient.ResolveRetryDelay(resp.Headers, maxDelay) ?? TimeSpan.FromMilliseconds(500 * (1 << attempt));
+                resp.Dispose();
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
+                continue;
+            }
             var body = await resp.Content.ReadAsStringAsync(ct); var status = resp.StatusCode; resp.Dispose();
             var code = ErrorCodeRegex().Match(body) is { Success: true } m ? m.Groups[1].Value : status.ToString();
             var hint = status == HttpStatusCode.Forbidden ? " The identity needs 'Storage Blob Data Contributor' (write) or 'Storage Blob Data Reader' (read) on the container, and the storage firewall must allow this client." : "";

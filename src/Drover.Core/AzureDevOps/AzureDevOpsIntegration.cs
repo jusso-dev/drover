@@ -52,22 +52,53 @@ public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = n
     {
         if (!_env.CanUseOidcFederation) throw new InvalidOperationException("Azure DevOps OIDC Workload Identity Federation variables are incomplete. Expected SYSTEM_OIDCREQUESTURI, SYSTEM_ACCESSTOKEN, AZURESUBSCRIPTION_SERVICE_CONNECTION_ID (or AZURE_SERVICE_CONNECTION_ID), AZURE_TENANT_ID, and AZURE_CLIENT_ID.");
         var oidcUrl = $"{_env.OidcRequestUri}{(_env.OidcRequestUri!.Contains('?') ? "&" : "?")}api-version=7.1&serviceConnectionId={Uri.EscapeDataString(_env.ServiceConnectionId!)}";
-        using var oidcReq = new HttpRequestMessage(HttpMethod.Post, oidcUrl) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
-        oidcReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _env.AccessToken);
-        using var oidcResp = await _http.SendAsync(oidcReq, ct);
+        using var oidcResp = await SendWithRetryAsync(_http, () =>
+        {
+            var r = new HttpRequestMessage(HttpMethod.Post, oidcUrl) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+            r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _env.AccessToken);
+            return r;
+        }, ct);
         var oidcBody = await oidcResp.Content.ReadAsStringAsync(ct);
         if (!oidcResp.IsSuccessStatusCode) throw new InvalidOperationException($"Azure DevOps OIDC token request failed ({(int)oidcResp.StatusCode}): {oidcBody}");
         using var oidcDoc = JsonDocument.Parse(oidcBody);
         var oidcToken = oidcDoc.RootElement.GetProperty("oidcToken").GetString() ?? throw new InvalidOperationException("Azure DevOps OIDC response did not contain 'oidcToken'.");
 
-        using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["client_id"] = _env.ClientId!, ["grant_type"] = "client_credentials", ["scope"] = scope, ["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", ["client_assertion"] = oidcToken });
-        using var tokenResp = await _http.PostAsync($"{_authorityHost.ToString().TrimEnd('/')}/{Uri.EscapeDataString(_env.TenantId!)}/oauth2/v2.0/token", form, ct);
+        var tokenEndpoint = $"{_authorityHost.ToString().TrimEnd('/')}/{Uri.EscapeDataString(_env.TenantId!)}/oauth2/v2.0/token";
+        using var tokenResp = await SendWithRetryAsync(_http, () => new HttpRequestMessage(HttpMethod.Post, tokenEndpoint)
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["client_id"] = _env.ClientId!, ["grant_type"] = "client_credentials", ["scope"] = scope, ["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", ["client_assertion"] = oidcToken })
+        }, ct);
         var tokenBody = await tokenResp.Content.ReadAsStringAsync(ct);
         if (!tokenResp.IsSuccessStatusCode) throw new InvalidOperationException($"Entra ID OIDC token exchange failed ({(int)tokenResp.StatusCode}): {tokenBody}");
         using var tokenDoc = JsonDocument.Parse(tokenBody);
         var accessToken = tokenDoc.RootElement.GetProperty("access_token").GetString() ?? throw new InvalidOperationException("Entra ID response did not contain 'access_token'.");
         var secs = tokenDoc.RootElement.TryGetProperty("expires_in", out var exp) && exp.TryGetInt32(out var s) ? s : 3600;
         return (accessToken, DateTimeOffset.UtcNow.AddSeconds(secs));
+    }
+
+    internal static async Task<HttpResponseMessage> SendWithRetryAsync(HttpClient http, Func<HttpRequestMessage> buildRequest, CancellationToken ct, int maxRetries = 3)
+    {
+        var maxDelay = TimeSpan.FromSeconds(30);
+        for (var attempt = 0; ; attempt++)
+        {
+            using var req = buildRequest();
+            HttpResponseMessage resp;
+            try { resp = await http.SendAsync(req, ct); }
+            catch (Exception ex) when ((ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested)) && attempt < maxRetries)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(300 * (1 << attempt)), ct);
+                continue;
+            }
+            var transient = resp.StatusCode is System.Net.HttpStatusCode.TooManyRequests or System.Net.HttpStatusCode.RequestTimeout || (int)resp.StatusCode >= 500;
+            if (transient && attempt < maxRetries)
+            {
+                var delay = SentinelRestClient.ResolveRetryDelay(resp.Headers, maxDelay) ?? TimeSpan.FromMilliseconds(300 * (1 << attempt));
+                resp.Dispose();
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
+                continue;
+            }
+            return resp;
+        }
     }
 
     public void Dispose() { if (_ownsHttp) _http.Dispose(); }
@@ -186,20 +217,21 @@ public static class AzureDevOpsReporter
         try
         {
             var prBase = $"{env.CollectionUri!.TrimEnd('/')}/{Uri.EscapeDataString(env.TeamProject!)}/_apis/git/repositories/{Uri.EscapeDataString(env.RepositoryId!)}/pullRequests/{Uri.EscapeDataString(env.PullRequestId!)}/threads";
-            using var getReq = AuthReq(HttpMethod.Get, $"{prBase}?api-version=7.1", env.AccessToken!);
-            using var getResp = await http.SendAsync(getReq, ct);
+            using var getResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Get, $"{prBase}?api-version=7.1", env.AccessToken!), ct);
             if (getResp.IsSuccessStatusCode && JsonNode.Parse(await getResp.Content.ReadAsStringAsync(ct))?["value"] is JsonArray threads)
                 foreach (var thread in threads.OfType<JsonObject>())
                 {
                     if (thread["id"]?.GetValue<int>() is not { } tid || thread["comments"] is not JsonArray comments) continue;
                     var match = comments.OfType<JsonObject>().FirstOrDefault(c => (c["content"]?.GetValue<string>() ?? "").Contains(PrCommentMarker, StringComparison.Ordinal));
                     if (match is null) continue;
-                    using var patch = AuthReq(HttpMethod.Patch, $"{prBase}/{tid}/comments/{match["id"]?.GetValue<int>() ?? 1}?api-version=7.1", env.AccessToken!, new JsonObject { ["content"] = markdownContent }.ToJsonString());
-                    (await http.SendAsync(patch, ct)).EnsureSuccessStatusCode();
+                    var patchBody = new JsonObject { ["content"] = markdownContent }.ToJsonString();
+                    using var patchResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Patch, $"{prBase}/{tid}/comments/{match["id"]?.GetValue<int>() ?? 1}?api-version=7.1", env.AccessToken!, patchBody), ct);
+                    patchResp.EnsureSuccessStatusCode();
                     return $"Updated PR thread #{tid}";
                 }
-            using var post = AuthReq(HttpMethod.Post, $"{prBase}?api-version=7.1", env.AccessToken!, new JsonObject { ["comments"] = new JsonArray { new JsonObject { ["parentCommentId"] = 0, ["content"] = markdownContent, ["commentType"] = 1 } }, ["status"] = 1 }.ToJsonString());
-            (await http.SendAsync(post, ct)).EnsureSuccessStatusCode();
+            var postBody = new JsonObject { ["comments"] = new JsonArray { new JsonObject { ["parentCommentId"] = 0, ["content"] = markdownContent, ["commentType"] = 1 } }, ["status"] = 1 }.ToJsonString();
+            using var postResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Post, $"{prBase}?api-version=7.1", env.AccessToken!, postBody), ct);
+            postResp.EnsureSuccessStatusCode();
             return "Created PR comment thread";
         }
         finally { if (owns) http.Dispose(); }

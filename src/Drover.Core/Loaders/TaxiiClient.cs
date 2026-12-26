@@ -1,14 +1,19 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using Drover.Core.Client;
 using Drover.Core.Models;
 
 namespace Drover.Core.Loaders;
 
-public sealed class TaxiiClient(HttpClient? httpClient = null) : IDisposable
+public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 3, TimeSpan? baseRetryDelay = null) : IDisposable
 {
     private readonly HttpClient _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
     private readonly bool _ownsHttp = httpClient is null;
+    private readonly int _maxRetries = Math.Max(0, maxRetries);
+    private readonly TimeSpan _baseRetryDelay = baseRetryDelay ?? TimeSpan.FromMilliseconds(500);
+    private readonly TimeSpan _maxRetryDelay = TimeSpan.FromSeconds(30);
 
     public async Task<List<ThreatIntelIndicator>> PullCollectionAsync(ThreatIntelSourceConfig config, ThreatIntelParseOptions options, CancellationToken ct = default)
     {
@@ -30,12 +35,7 @@ public sealed class TaxiiClient(HttpClient? httpClient = null) : IDisposable
             qs.Add("match[type]=indicator");
             var url = $"{baseUri}?{string.Join("&", qs)}";
 
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/taxii+json") { Parameters = { new NameValueHeaderValue("version", "2.1") } });
-            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            ApplyAuth(req, config);
-
-            using var resp = await _http.SendAsync(req, ct);
+            using var resp = await SendWithRetryAsync(url, config, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
                 throw new InvalidOperationException($"TAXII 2.1 pull failed with HTTP {(int)resp.StatusCode} from '{url}': {(body.Length > 300 ? body[..300] : body)}");
@@ -49,6 +49,37 @@ public sealed class TaxiiClient(HttpClient? httpClient = null) : IDisposable
 
         var deduped = ThreatIntelParser.Deduplicate(results);
         return config.MaxObjects > 0 && deduped.Count > config.MaxObjects ? deduped.Take(config.MaxObjects).ToList() : deduped;
+    }
+
+    private async Task<HttpResponseMessage> SendWithRetryAsync(string url, ThreatIntelSourceConfig config, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/taxii+json") { Parameters = { new NameValueHeaderValue("version", "2.1") } });
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            ApplyAuth(req, config);
+
+            HttpResponseMessage resp;
+            try { resp = await _http.SendAsync(req, ct); }
+            catch (Exception ex) when ((ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested)) && attempt < _maxRetries)
+            {
+                var delay = TimeSpan.FromMilliseconds(Math.Min(_maxRetryDelay.TotalMilliseconds, _baseRetryDelay.TotalMilliseconds * (1 << attempt)));
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
+                continue;
+            }
+
+            var transient = resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout || (int)resp.StatusCode >= 500;
+            if (transient && attempt < _maxRetries)
+            {
+                var delay = SentinelRestClient.ResolveRetryDelay(resp.Headers, _maxRetryDelay)
+                    ?? TimeSpan.FromMilliseconds(Math.Min(_maxRetryDelay.TotalMilliseconds, _baseRetryDelay.TotalMilliseconds * (1 << attempt)));
+                resp.Dispose();
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
+                continue;
+            }
+            return resp;
+        }
     }
 
     private static void ApplyAuth(HttpRequestMessage req, ThreatIntelSourceConfig config)

@@ -238,15 +238,15 @@ function Select-DroverAnalyticRules {
 
     foreach ($raw in $Selectors) {
         $sel = $raw.Trim()
-        $matches = @($LiveRules | Where-Object { (Resolve-DroverRuleId $_) -ieq $sel -or $_.Id -ieq $sel })
-        if ($matches.Count -eq 0) { $matches = @($LiveRules | Where-Object { $_.DisplayName.Trim() -ieq $sel }) }
-        if ($matches.Count -eq 0 -and $sel.IndexOfAny([char[]]@('*', '?')) -ge 0) {
+        $matchedRules = @($LiveRules | Where-Object { (Resolve-DroverRuleId $_) -ieq $sel -or $_.Id -ieq $sel })
+        if ($matchedRules.Count -eq 0) { $matchedRules = @($LiveRules | Where-Object { $_.DisplayName.Trim() -ieq $sel }) }
+        if ($matchedRules.Count -eq 0 -and $sel.IndexOfAny([char[]]@('*', '?')) -ge 0) {
             $wc = [System.Management.Automation.WildcardPattern]::new($sel, [System.Management.Automation.WildcardOptions]::IgnoreCase)
-            $matches = @($LiveRules | Where-Object { $wc.IsMatch($_.DisplayName) })
+            $matchedRules = @($LiveRules | Where-Object { $wc.IsMatch($_.DisplayName) })
         }
-        if ($matches.Count -eq 0) { $notFound.Add($sel) }
-        elseif ($matches.Count -gt 1 -and -not $AllowMultiple) { $ambiguous[$sel] = @($matches | ForEach-Object { $_.DisplayName }) }
-        else { foreach ($m in $matches) { if ($seenIds.Add((Resolve-DroverRuleId $m))) { $selected.Add($m) } } }
+        if ($matchedRules.Count -eq 0) { $notFound.Add($sel) }
+        elseif ($matchedRules.Count -gt 1 -and -not $AllowMultiple) { $ambiguous[$sel] = @($matchedRules | ForEach-Object { $_.DisplayName }) }
+        else { foreach ($m in $matchedRules) { if ($seenIds.Add((Resolve-DroverRuleId $m))) { $selected.Add($m) } } }
     }
     [PSCustomObject]@{ Rules = $selected.ToArray(); NotFound = $notFound.ToArray(); Ambiguous = $ambiguous; IsComplete = ($notFound.Count -eq 0 -and $ambiguous.Count -eq 0) }
 }

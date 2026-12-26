@@ -61,7 +61,7 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
                 .Handle<HttpRequestException>()
                 .Handle<TaskCanceledException>(ex => !ex.CancellationToken.IsCancellationRequested)
                 .HandleResult(r => r.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout || (int)r.StatusCode >= 500),
-            DelayGenerator = args => new ValueTask<TimeSpan?>(SentinelRestClient.ResolveRetryAfterDelay(args.Outcome.Result?.Headers.RetryAfter, _options.MaxRetryDelay)),
+            DelayGenerator = args => new ValueTask<TimeSpan?>(SentinelRestClient.ResolveRetryDelay(args.Outcome.Result?.Headers, _options.MaxRetryDelay)),
             OnRetry = args => { args.Outcome.Result?.Dispose(); return default; }
         }).Build();
     }

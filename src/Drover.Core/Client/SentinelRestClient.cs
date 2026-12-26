@@ -116,7 +116,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         {
             MaxRetryAttempts = _options.MaxRetries, BackoffType = DelayBackoffType.Exponential, UseJitter = true, Delay = _options.BaseRetryDelay, MaxDelay = _options.MaxRetryDelay,
             ShouldHandle = new PredicateBuilder<HttpResponseMessage>().Handle<HttpRequestException>().Handle<TaskCanceledException>(ex => !ex.CancellationToken.IsCancellationRequested).HandleResult(r => r.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout || (int)r.StatusCode >= 500),
-            DelayGenerator = args => new ValueTask<TimeSpan?>(ResolveRetryAfterDelay(args.Outcome.Result?.Headers.RetryAfter, _options.MaxRetryDelay)),
+            DelayGenerator = args => new ValueTask<TimeSpan?>(ResolveRetryDelay(args.Outcome.Result?.Headers, _options.MaxRetryDelay)),
             OnRetry = args => { args.Outcome.Result?.Dispose(); return default; }
         }).Build();
     }
@@ -126,6 +126,27 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         if (header is null) return null;
         TimeSpan? raw = header.Delta ?? (header.Date.HasValue ? header.Date.Value - DateTimeOffset.UtcNow : null);
         return raw is null ? null : raw.Value < TimeSpan.Zero ? TimeSpan.Zero : raw.Value > maxDelay ? maxDelay : raw.Value;
+    }
+
+    /// <summary>Resolves retry delay from standard Retry-After or Azure millisecond throttling headers (retry-after-ms, x-ms-retry-after-ms).</summary>
+    public static TimeSpan? ResolveRetryDelay(HttpResponseHeaders? headers, TimeSpan maxDelay)
+    {
+        if (headers is null) return null;
+        if (ResolveRetryAfterDelay(headers.RetryAfter, maxDelay) is { } std) return std;
+        foreach (var headerName in new[] { "x-ms-retry-after-ms", "retry-after-ms" })
+        {
+            if (headers.TryGetValues(headerName, out var vals))
+            {
+                var raw = vals.FirstOrDefault()?.Trim();
+                if (!string.IsNullOrEmpty(raw) && double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var ms) && !double.IsNaN(ms) && !double.IsInfinity(ms))
+                {
+                    if (ms <= 0) return TimeSpan.Zero;
+                    var ts = ms >= maxDelay.TotalMilliseconds ? maxDelay : TimeSpan.FromMilliseconds(ms);
+                    return ts > maxDelay ? maxDelay : ts;
+                }
+            }
+        }
+        return null;
     }
 
     private string BuildUrl(string path, string ver, string extra = "") => $"{Target.ManagementEndpoint.TrimEnd('/')}{path}?api-version={ver}{extra}";
@@ -694,31 +715,33 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             var content = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode) throw new SentinelApiException(resp.StatusCode, method.Method, url, content);
             var asyncOpUrl = (resp.Headers.TryGetValues("Azure-AsyncOperation", out var v) ? v.FirstOrDefault() : null) ?? resp.Headers.Location?.ToString();
-            if (resp.StatusCode == HttpStatusCode.Accepted && !string.IsNullOrWhiteSpace(asyncOpUrl)) return await PollLroAsync(asyncOpUrl, scope, resp.Headers.RetryAfter, ct);
+            if (resp.StatusCode == HttpStatusCode.Accepted && !string.IsNullOrWhiteSpace(asyncOpUrl)) return await PollLroAsync(asyncOpUrl, scope, resp.Headers, ct);
             var parsed = string.IsNullOrWhiteSpace(content) ? null : JsonNode.Parse(content);
-            return !string.IsNullOrWhiteSpace(asyncOpUrl) && IsInProgressState(parsed) ? await PollLroAsync(asyncOpUrl, scope, resp.Headers.RetryAfter, ct) : parsed;
+            return !string.IsNullOrWhiteSpace(asyncOpUrl) && IsInProgressState(parsed) ? await PollLroAsync(asyncOpUrl, scope, resp.Headers, ct) : parsed;
         }
     }
 
-    private async Task<JsonNode?> PollLroAsync(string pollUrl, string scope, RetryConditionHeaderValue? initialRetryAfter, CancellationToken ct)
+    private async Task<JsonNode?> PollLroAsync(string pollUrl, string scope, HttpResponseHeaders? initialHeaders, CancellationToken ct)
     {
         DroverInternal.EnsureAllowedEndpoint(_managementUri, pollUrl, "LRO");
         var deadline = DateTimeOffset.UtcNow + _options.LroTimeout;
-        var nextDelay = ResolveRetryAfterDelay(initialRetryAfter, _options.MaxRetryDelay) ?? _options.LroPollInterval;
+        var nextDelay = ResolveRetryDelay(initialHeaders, _options.MaxRetryDelay) ?? _options.LroPollInterval;
+        var consecutive401 = 0;
         while (DateTimeOffset.UtcNow < deadline)
         {
             if (nextDelay > TimeSpan.Zero) await Task.Delay(nextDelay, ct);
             var token = await _tokenProvider.GetAccessTokenAsync(scope, ct);
             using var resp = await _retryPipeline.ExecuteAsync(async tct => { using var req = CreateRequest(HttpMethod.Get, pollUrl, token, null); return await _http.SendAsync(req, tct); }, ct);
-            if (resp.StatusCode == HttpStatusCode.Unauthorized) { _tokenProvider.InvalidateToken(scope); nextDelay = TimeSpan.Zero; continue; }
+            if (resp.StatusCode == HttpStatusCode.Unauthorized && consecutive401 == 0) { consecutive401++; _tokenProvider.InvalidateToken(scope); nextDelay = TimeSpan.Zero; continue; }
+            consecutive401 = 0;
             var content = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode) throw new SentinelApiException(resp.StatusCode, "GET (LRO)", pollUrl, content);
-            if (resp.StatusCode == HttpStatusCode.Accepted) { nextDelay = ResolveRetryAfterDelay(resp.Headers.RetryAfter, _options.MaxRetryDelay) ?? _options.LroPollInterval; continue; }
+            if (resp.StatusCode == HttpStatusCode.Accepted) { nextDelay = ResolveRetryDelay(resp.Headers, _options.MaxRetryDelay) ?? _options.LroPollInterval; continue; }
             var node = string.IsNullOrWhiteSpace(content) ? null : JsonNode.Parse(content);
             var status = ExtractLroStatus(node);
             if (string.IsNullOrWhiteSpace(status) || status.Equals("Succeeded", StringComparison.OrdinalIgnoreCase) || status.Equals("Completed", StringComparison.OrdinalIgnoreCase) || status.Equals("Deleted", StringComparison.OrdinalIgnoreCase)) return node;
             if (status.Equals("Failed", StringComparison.OrdinalIgnoreCase) || status.Equals("Canceled", StringComparison.OrdinalIgnoreCase) || status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase)) throw new SentinelApiException(HttpStatusCode.InternalServerError, "LRO", pollUrl, content);
-            nextDelay = ResolveRetryAfterDelay(resp.Headers.RetryAfter, _options.MaxRetryDelay) ?? _options.LroPollInterval;
+            nextDelay = ResolveRetryDelay(resp.Headers, _options.MaxRetryDelay) ?? _options.LroPollInterval;
         }
         throw new TimeoutException($"Timed out waiting for Azure LRO at '{pollUrl}' after {_options.LroTimeout}.");
     }
@@ -744,9 +767,84 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     [GeneratedRegex(@"\|\s*(?:take|limit)\s+\d+\s*$|\|\s*render\s+\w+.*$", RegexOptions.IgnoreCase)] private static partial Regex TailTakeOrRenderRegex();
 }
 
-public sealed class SentinelApiException(HttpStatusCode statusCode, string method, string url, string responseBody)
-    : Exception($"Sentinel API {method} {url} failed with {(int)statusCode} ({statusCode}): {(responseBody.Length <= 800 ? responseBody : responseBody[..800] + "...")}")
+public sealed class SentinelApiException : Exception
 {
-    public HttpStatusCode StatusCode { get; } = statusCode;
-    public string ResponseBody { get; } = responseBody;
+    public HttpStatusCode StatusCode { get; }
+    public string Method { get; }
+    public string Url { get; }
+    public string ResponseBody { get; }
+    public string? ErrorCode { get; }
+    public string? ErrorDetail { get; }
+
+    public SentinelApiException(HttpStatusCode statusCode, string method, string url, string responseBody)
+        : base(FormatMessage(statusCode, method, url, responseBody, out var code, out var detail))
+    {
+        StatusCode = statusCode;
+        Method = method;
+        Url = url;
+        ResponseBody = responseBody;
+        ErrorCode = code;
+        ErrorDetail = detail;
+    }
+
+    internal static string FormatMessage(HttpStatusCode statusCode, string method, string url, string responseBody, out string? errorCode, out string? errorDetail)
+    {
+        errorCode = null;
+        errorDetail = null;
+        var summary = TryParseArmError(responseBody, out errorCode, out errorDetail);
+        if (string.IsNullOrWhiteSpace(summary))
+            summary = responseBody.Length <= 800 ? responseBody : responseBody[..800] + "...";
+
+        var hint = statusCode switch
+        {
+            HttpStatusCode.Unauthorized => " Hint: verify your Azure login ('az login' / Connect-AzAccount) or refresh the access token.",
+            HttpStatusCode.Forbidden => " Hint: verify RBAC permissions on the workspace (e.g. Microsoft Sentinel Contributor) or run with --check-rbac.",
+            HttpStatusCode.NotFound => " Hint: verify --subscription, --rg, --workspace, and that Microsoft Sentinel is enabled on the workspace.",
+            HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed => " Hint: the resource was modified concurrently (etag mismatch); re-run to refresh.",
+            HttpStatusCode.TooManyRequests => " Hint: ARM/Sentinel throttled requests after retries; lower --concurrency and try again.",
+            _ => ""
+        };
+        return $"Sentinel API {method} {url} failed with {(int)statusCode} ({statusCode}): {summary}{hint}";
+    }
+
+    private static string? TryParseArmError(string body, out string? code, out string? detail)
+    {
+        code = null;
+        detail = null;
+        if (string.IsNullOrWhiteSpace(body) || !body.AsSpan().TrimStart().StartsWith("{")) return null;
+        try
+        {
+            if (JsonNode.Parse(body) is not JsonObject root) return null;
+            var err = root["error"] as JsonObject ?? root;
+            code = err["code"] is JsonValue cv && cv.TryGetValue<string>(out var cs) ? cs : null;
+            var msg = err["message"] is JsonValue mv && mv.TryGetValue<string>(out var ms) ? ms : null;
+            var inner = err["innererror"] as JsonObject;
+            var innerMsg = inner?["message"] is JsonValue imv && imv.TryGetValue<string>(out var ims) ? ims : null;
+
+            var subDetails = new List<string>();
+            if (err["details"] is JsonArray details)
+            {
+                foreach (var d in details.OfType<JsonObject>())
+                {
+                    var dc = d["code"] is JsonValue dcv && dcv.TryGetValue<string>(out var dcs) ? dcs : null;
+                    var dm = d["message"] is JsonValue dmv && dmv.TryGetValue<string>(out var dms) ? dms : null;
+                    if (!string.IsNullOrWhiteSpace(dc) && !string.IsNullOrWhiteSpace(dm)) subDetails.Add($"[{dc}] {dm}");
+                    else if (!string.IsNullOrWhiteSpace(dm)) subDetails.Add(dm);
+                    else if (!string.IsNullOrWhiteSpace(dc)) subDetails.Add($"[{dc}]");
+                }
+            }
+
+            var primary = !string.IsNullOrWhiteSpace(innerMsg) && !string.Equals(innerMsg, msg, StringComparison.Ordinal)
+                ? (string.IsNullOrWhiteSpace(msg) ? innerMsg : $"{msg} ({innerMsg})")
+                : msg;
+            detail = primary;
+            if (string.IsNullOrWhiteSpace(code) && string.IsNullOrWhiteSpace(primary)) return null;
+            var sb = new StringBuilder();
+            if (!string.IsNullOrWhiteSpace(code)) sb.Append('[').Append(code).Append("] ");
+            if (!string.IsNullOrWhiteSpace(primary)) sb.Append(primary);
+            if (subDetails.Count > 0) sb.Append(" (details: ").Append(string.Join("; ", subDetails.Take(5))).Append(')');
+            return sb.ToString().Trim();
+        }
+        catch { return null; }
+    }
 }

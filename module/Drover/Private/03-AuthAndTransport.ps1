@@ -244,6 +244,18 @@ function Invoke-DroverHttp {
                         $delayMs = [int][Math]::Min(30000, [Math]::Max(0, ($resp.Headers.RetryAfter.Date.Value - [DateTimeOffset]::UtcNow).TotalMilliseconds))
                     }
                 }
+                else {
+                    foreach ($msHdr in @('x-ms-retry-after-ms', 'retry-after-ms')) {
+                        if ($resp.Headers.Contains($msHdr)) {
+                            $rawMs = ($resp.Headers.GetValues($msHdr) | Select-Object -First 1)
+                            $parsedMs = 0.0
+                            if ([double]::TryParse($rawMs, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedMs)) {
+                                $delayMs = [int][Math]::Min(30000, [Math]::Max(0, $parsedMs))
+                                break
+                            }
+                        }
+                    }
+                }
                 $resp.Dispose(); $req.Dispose()
                 Start-Sleep -Milliseconds $delayMs
                 $attempt++

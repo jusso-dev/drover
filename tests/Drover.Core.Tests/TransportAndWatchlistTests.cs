@@ -309,6 +309,129 @@ public sealed class TransportAndWatchlistTests
         Assert.Equal("item-remove", itemDeletes[0]);
     }
 
+    [Fact]
+    public async Task RetriesOnMsRetryAfterHeadersAndBoundsConsecutive401DuringLroPolling()
+    {
+        // 1. ResolveRetryDelay parses x-ms-retry-after-ms and retry-after-ms and clamps to maxDelay
+        using (var r1 = new HttpResponseMessage(HttpStatusCode.TooManyRequests))
+        {
+            r1.Headers.Add("x-ms-retry-after-ms", "25");
+            Assert.Equal(TimeSpan.FromMilliseconds(25), SentinelRestClient.ResolveRetryDelay(r1.Headers, TimeSpan.FromSeconds(5)));
+        }
+        using (var r2 = new HttpResponseMessage(HttpStatusCode.TooManyRequests))
+        {
+            r2.Headers.Add("retry-after-ms", "999999");
+            Assert.Equal(TimeSpan.FromSeconds(5), SentinelRestClient.ResolveRetryDelay(r2.Headers, TimeSpan.FromSeconds(5)));
+        }
+
+        // 2. SentinelRestClient retries 429 with x-ms-retry-after-ms header
+        var attempts = 0;
+        var handler = new DelegateHandler((_, _) =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                var throttled = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                throttled.Headers.Add("x-ms-retry-after-ms", "5");
+                return throttled;
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"value\":[]}", Encoding.UTF8, "application/json") };
+        });
+        using var http = new HttpClient(handler);
+        using var client = new SentinelRestClient(CreateTarget(), new StaticAccessTokenProvider("tok"), http, FastOptions());
+        Assert.Empty(await client.ListAnalyticRulesAsync());
+        Assert.Equal(2, attempts);
+
+        // 3. PollLroAsync must fail fast on repeated 401 instead of spinning until LroTimeout
+        var pollCalls = 0;
+        var lroHandler = new DelegateHandler((req, _) =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath.EndsWith("/alertRules/rule-401"))
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (req.Method == HttpMethod.Put)
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent("{\"status\":\"InProgress\"}") };
+                resp.Headers.Add("Azure-AsyncOperation", "https://management.azure.com/operations/lro-401");
+                return resp;
+            }
+            pollCalls++;
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("{\"error\":{\"code\":\"ExpiredAuthenticationToken\",\"message\":\"Token expired\"}}") };
+        });
+        using var lroHttp = new HttpClient(lroHandler);
+        using var lroClient = new SentinelRestClient(CreateTarget(), new StaticAccessTokenProvider("bad-tok"), lroHttp, FastOptions());
+        var ex = await Assert.ThrowsAsync<SentinelApiException>(() => lroClient.UpsertAnalyticRuleAsync(new AnalyticRuleDefinition { Id = "rule-401", DisplayName = "R", Query = "SecurityEvent | take 1" }));
+        Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
+        Assert.Equal("ExpiredAuthenticationToken", ex.ErrorCode);
+        Assert.Equal(2, pollCalls); // 1 initial 401 + 1 refresh retry, then fail fast!
+    }
+
+    [Fact]
+    public void SentinelApiExceptionFormatsStructuredArmErrorsWithActionableHints()
+    {
+        var body = """{"error":{"code":"AuthorizationFailed","message":"The client does not have authorization to perform action.","details":[{"code":"MissingRole","message":"Need Sentinel Contributor"}]}}""";
+        var ex = new SentinelApiException(HttpStatusCode.Forbidden, "PUT", "https://management.azure.com/test", body);
+        Assert.Equal(HttpStatusCode.Forbidden, ex.StatusCode);
+        Assert.Equal("AuthorizationFailed", ex.ErrorCode);
+        Assert.Contains("[AuthorizationFailed]", ex.Message);
+        Assert.Contains("[MissingRole] Need Sentinel Contributor", ex.Message);
+        Assert.Contains("--check-rbac", ex.Message);
+        Assert.Equal(body, ex.ResponseBody);
+
+        var ex429 = new SentinelApiException(HttpStatusCode.TooManyRequests, "POST", "https://management.azure.com/test", "{}");
+        Assert.Contains("--concurrency", ex429.Message);
+    }
+
+    [Fact]
+    public async Task TaxiiClientAndAzureBlobStoreRetryTransientThrottling()
+    {
+        // TAXII 429 + 503 retry
+        var taxiiCalls = 0;
+        var taxiiHandler = new DelegateHandler((_, _) =>
+        {
+            taxiiCalls++;
+            if (taxiiCalls == 1)
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                r.Headers.Add("retry-after-ms", "5");
+                return r;
+            }
+            if (taxiiCalls == 2) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"more":false,"objects":[{"type":"indicator","id":"indicator--11111111-1111-1111-1111-111111111111","pattern":"[ipv4-addr:value = '198.51.100.1']"}]}""", Encoding.UTF8, "application/json")
+            };
+        });
+        using var taxiiHttp = new HttpClient(taxiiHandler);
+        using var taxii = new Drover.Core.Loaders.TaxiiClient(taxiiHttp, maxRetries: 3, baseRetryDelay: TimeSpan.FromMilliseconds(5));
+        var inds = await taxii.PullCollectionAsync(new ThreatIntelSourceConfig { CollectionUrl = "https://taxii.example/collections/1" }, new Drover.Core.Loaders.ThreatIntelParseOptions());
+        Assert.Single(inds);
+        Assert.Equal(3, taxiiCalls);
+
+        // AzureBlobStore 429 with x-ms-retry-after-ms retry
+        var blobCalls = 0;
+        var blobHandler = new DelegateHandler((_, _) =>
+        {
+            blobCalls++;
+            if (blobCalls == 1)
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                r.Headers.Add("x-ms-retry-after-ms", "5");
+                return r;
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) };
+        });
+        using var blobHttp = new HttpClient(blobHandler);
+        using var store = new AzureBlobStore(new Uri("https://acct.blob.core.windows.net/backups"), new StaticAccessTokenProvider("tok"), blobHttp);
+        var data = await store.DownloadAsync("snap.zip");
+        Assert.Equal([1, 2, 3], data);
+        Assert.Equal(2, blobCalls);
+
+        // CLI arg injection guard
+        Assert.False(AzureIdentityTokenProvider.ContainsDisallowedCliChars("00000000-0000-0000-0000-000000000001"));
+        Assert.True(AzureIdentityTokenProvider.ContainsDisallowedCliChars("sub & whoami"));
+        Assert.True(AzureIdentityTokenProvider.ContainsDisallowedCliChars("sub\nid"));
+    }
+
     private sealed class RefreshableTestTokenProvider(Func<string> getToken, Action onInvalidate) : IAccessTokenProvider
     {
         public Task<string> GetAccessTokenAsync(string scope, CancellationToken cancellationToken = default) =>
