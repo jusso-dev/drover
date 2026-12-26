@@ -21,10 +21,20 @@ public static partial class Program
 
     public static async Task<int> Main(string[] args)
     {
-        if (args.Length == 0 || args[0] is "-h" or "--help" or "help") { PrintUsage(); return 0; }
+        if (args.Length == 0 || args[0] is "-h" or "--help") { PrintUsage(); return 0; }
+        if (args[0].Equals("help", StringComparison.OrdinalIgnoreCase))
+        {
+            if (args.Length == 1) { PrintUsage(); return 0; }
+            return TryPrintCommandHelp(args[1]) ? 0 : Err($"Unknown command '{args[1]}'. Run 'drover --help' for usage.");
+        }
         if (args[0] is "-v" or "--version" or "version") { Console.WriteLine($"drover {DroverVersion}"); return 0; }
+        if (HasHelpFlag(args[1..]))
+            return TryPrintCommandHelp(args[0]) ? 0 : Err($"Unknown command '{args[0]}'. Run 'drover --help' for usage.");
+
+        var jsonMode = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase) || a.Equals("--json=true", StringComparison.OrdinalIgnoreCase));
         using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+        ConsoleCancelEventHandler cancelHandler = (_, e) => { e.Cancel = true; cts.Cancel(); };
+        Console.CancelKeyPress += cancelHandler;
         try
         {
             return args[0].ToLowerInvariant() switch
@@ -48,7 +58,8 @@ public static partial class Program
             };
         }
         catch (OperationCanceledException) { Console.Error.WriteLine("Operation cancelled."); return 130; }
-        catch (Exception ex) { return Err($"Error: {ex.Message}"); }
+        catch (Exception ex) { return HandleUnhandledException(ex, jsonMode); }
+        finally { Console.CancelKeyPress -= cancelHandler; }
     }
 
     private static int Err(string msg, int code = 1) { Console.Error.WriteLine(msg); return code; }
@@ -515,7 +526,7 @@ public static partial class Program
     private static async Task<int> RunFleetAsync(DroverManifest manifest, string manifestPath, string baseDir, List<WorkspaceTargetConfig> targets, Dictionary<string, string> opts, bool planOnly, DeployOptions deployOpts, CancellationToken ct)
     {
         var outcomes = await new MultiWorkspaceOrchestrator().ExecuteFleetAsync(manifest, baseDir, targets, ws => CreateClient(ws, opts), planOnly, deployOpts, opts.GetValueOrDefault("canary"), opts.ContainsKey("check-rbac"), ct);
-        foreach (var o in outcomes) Console.WriteLine($"  [{(o.Succeeded ? "OK" : "FAIL")}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} {(planOnly ? "unchanged" : "skipped")}{(o.ErrorMessage is null ? "" : $" — {o.ErrorMessage}")}");
+        foreach (var o in outcomes) Console.WriteLine($"  [{(o.Succeeded ? "OK" : "FAIL")}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} {(planOnly ? "unchanged" : "skipped")}{(o.ErrorMessage is null ? "" : $" - {o.ErrorMessage}")}");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderMultiWorkspaceReport(manifest.Name, outcomes, planOnly, manifestPath), $"multi-workspace HTML {(planOnly ? "plan" : "deployment")} report");
         return outcomes.All(o => o.Succeeded) ? 0 : (planOnly ? 2 : 1);
     }
@@ -817,36 +828,37 @@ public static partial class Program
     private static string SafeName(string s) { var c = new string(s.Select(ch => char.IsLetterOrDigit(ch) ? char.ToLowerInvariant(ch) : '-').ToArray()).Trim('-'); return string.IsNullOrWhiteSpace(c) ? "rule" : c; }
 
     private static void PrintUsage() => Console.WriteLine("""
-        Drover — Bulk Microsoft Sentinel Content Manager (C# + PowerShell)
+        Drover - Bulk Microsoft Sentinel Content Manager (C# + PowerShell)
 
         Usage:
+          drover help <command>   (or 'drover <command> --help' for detailed command options)
           drover init [dir] [--discover] [--name <bundle>] [--dry-run] [--json]
           drover discover [dir] [--manifest <drover.yaml>] [--add] [--name <bundle>] [--dry-run] [--json]
-          drover convert sigma <path> [--profile SentinelNative|DefenderXDR|ASIM] [--mapping <file>] [--out <dir>] [--format yaml|json]
-          drover convert yara  <path> [--mode DefenderXDR|SentinelNative] [--kind AnalyticRule|HuntingQuery] [--extract-ti] [--out <dir>]
+          drover convert sigma <path> [--profile SentinelNative|DefenderXDR|ASIM] [--mapping <file>] [--out <dir>] [--format yaml|json] [--strict] [--json]
+          drover convert yara  <path> [--mode DefenderXDR|SentinelNative] [--kind AnalyticRule|HuntingQuery] [--extract-ti] [--out <dir>] [--strict] [--json]
           drover convert ti    <path> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--tlp TLP:AMBER] [--out <file>]
           drover schema export <out.json> --subscription <id> --rg <rg> --workspace <ws>
-          drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado]
-          drover plan     <drover.yaml> [--offline] [--state <file.json>] [--prune] [--skip-existing-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment]
-          drover apply    <drover.yaml> [--dry-run] [--force] [--prune] [--skip-existing-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4]
-          drover import   <analytic-rules|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [--dry-run] [--force] [--check-rbac] [--ado] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--json]
+          drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado] [--json]
+          drover plan     <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--skip-existing-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
+          drover apply    <drover.yaml> [--dry-run] [--yes] [--diff] [--force] [--prune] [--skip-existing-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
+          drover import   <analytic-rules|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [--dry-run] [--yes] [--force] [--check-rbac] [--ado] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--json]
           drover export   <out-dir>     [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws>
           drover hub list [--filter <q>] [--installed] --subscription <id> --rg <rg> --workspace <ws>
           drover hub install <content-id> [--deploy-rules] [--enable-rules] --subscription <id> --rg <rg> --workspace <ws>
-          drover rules list|show|enable|disable|delete ...   (targeted live-rule response; 'drover rules' for details)
-          drover ti add|revoke <indicator...> ...              (push or revoke IOCs fast; 'drover ti' for details)
-          drover exchange plan|block-domains|unblock-domains|list-blocked ...  (Exchange Online TABL domain blocking; 'drover exchange' for details)
+          drover rules list|show|enable|disable|delete ...   (targeted live-rule response; 'drover rules --help' for details)
+          drover ti add|revoke <indicator...> ...              (push or revoke IOCs fast; 'drover ti --help' for details)
+          drover exchange plan|block-domains|unblock-domains|list-blocked ...  (Exchange Online TABL domain blocking; 'drover exchange --help' for details)
           drover pr-comment <summary.md>
 
         Operations:
-          drover drift    <drover.yaml> [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--junit <f>] [--summary <f.md>] [--json]
-          drover backup   create|list|verify ...   (zip of every content type; local file or Azure Storage via Entra ID; 'drover backup')
+          drover drift    <drover.yaml> [--diff] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--junit <f>] [--summary <f.md>] [--json]
+          drover backup   create|list|verify ...   (zip of every content type; local file or Azure Storage via Entra ID; 'drover backup --help')
           drover restore  <backup.zip|blob-url> [--kinds ...] [--overwrite] [--disable-rules] [--rewrite old=new] [--dry-run]
           drover migrate  --to-workspace <ws> [--to-subscription <id>] [--to-rg <rg>] [--kinds ...] [--disable-rules] [--dry-run]
           drover rules    health|set ...           (rule health report; bulk edit by filter)
           drover templates outdated|upgrade ...     (Content Hub template upgrades that keep your tuning)
           drover coverage [<drover.yaml>] [--navigator <layer.json>] [--summary <f.md>] [--enabled-only] [--json]
-          drover lint     [<drover.yaml>] --defender-portal | --upstream <src> | --asim   ('drover lint' for details)
+          drover lint     [<drover.yaml>] --defender-portal | --upstream <src> | --asim   ('drover lint --help' for details)
           drover doctor   unified | install <content-id>      (Defender portal playbook wiring; Content Hub install preflight)
           drover sources  health [--table <t>] [--new-since 7]   (log source health, deep checks on newly added sources)
           drover tables   usage [--table <t>]                 (which content reads each table; safe tier moves)
@@ -856,7 +868,7 @@ public static partial class Program
           drover adopt    <drover.yaml> [--into <dir>]         (portal-created rules -> repo YAML)
           drover promote  <rule...> --to-workspace <ws> [--overlays <f>]   (dev -> prod with per-workspace overlays)
 
-        Exit codes: 0 ok, 1 failure, 2 validation/lint failed, 3 RBAC preflight failed, 4 rule selector not found/ambiguous, 5 drift found.
+        Exit codes: 0 ok, 1 failure, 2 validation/lint/parse failed, 3 RBAC preflight failed, 4 rule selector not found/ambiguous, 5 drift found, 6 destructive-change confirmation required.
         Agents: most commands accept --json and --dry-run; see skills/drover-sentinel/SKILL.md.
         """);
 }

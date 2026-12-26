@@ -746,4 +746,22 @@ entityMappings:
             $codes | Should -Contain 'DR-AU-004'
         }
     }
+
+    It 'Supports --help, inline --flag=value, and flags before positional args in drover.ps1' {
+        $cli = Join-Path $script:RepoRoot 'drover.ps1'
+        $manifest = Join-Path $script:ExamplesDir 'drover.yaml'
+
+        $helpOut = & $cli plan --help
+        $LASTEXITCODE | Should -Be 0
+        ($helpOut -join "`n") | Should -Match 'plan'
+
+        # Boolean --json before positional manifest must not swallow manifest path
+        $valOut = & $cli validate --json $manifest
+        $LASTEXITCODE | Should -Be 0
+        (($valOut -join "`n") | ConvertFrom-Json).IsValid | Should -BeTrue
+
+        $planOut = & $cli plan --offline=true --json $manifest
+        $LASTEXITCODE | Should -Be 0
+        (($planOut -join "`n") | ConvertFrom-Json).OfflineMode | Should -BeTrue
+    }
 }

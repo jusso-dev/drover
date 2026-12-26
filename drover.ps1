@@ -19,22 +19,72 @@ param(
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'module/Drover/Drover.psd1') -Force
 
+$script:DroverBoolFlags = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+    'help', 'json', 'dry-run', 'offline', 'prune', 'yes', 'auto-approve', 'diff', 'add', 'discover',
+    'skip-existing-enabled', 'force-target', 'redact-ti', 'redact-kql', 'unmanaged', 'absorb',
+    'attribute', 'enabled-only', 'analytic-rules-only', 'overwrite', 'disable-rules'
+), [StringComparer]::OrdinalIgnoreCase)
+
 function Parse-CliFlags {
     param([string[]]$ArgsList)
     $pos = [System.Collections.Generic.List[string]]::new()
     $flags = @{}
     for ($i = 0; $i -lt $ArgsList.Count; $i++) {
         $a = $ArgsList[$i]
+        if ($a -eq '-h' -or $a -eq '--help') {
+            $flags['help'] = $true
+            continue
+        }
         if ($a.StartsWith('--')) {
-            $name = $a.Substring(2).ToLowerInvariant()
-            if ($i + 1 -lt $ArgsList.Count -and -not $ArgsList[$i + 1].StartsWith('--')) {
-                $flags[$name] = $ArgsList[$i + 1]
-                $i++
-            } else { $flags[$name] = $true }
+            $eq = $a.IndexOf('=')
+            if ($eq -gt 2) {
+                $name = $a.Substring(2, $eq - 2).ToLowerInvariant()
+                $rawVal = $a.Substring($eq + 1)
+                if ($script:DroverBoolFlags.Contains($name)) {
+                    $flags[$name] = ($rawVal -ine 'false' -and $rawVal -ne '0')
+                } else {
+                    $flags[$name] = $rawVal
+                }
+            }
+            else {
+                $name = $a.Substring(2).ToLowerInvariant()
+                if ($script:DroverBoolFlags.Contains($name)) {
+                    $flags[$name] = $true
+                }
+                elseif ($i + 1 -lt $ArgsList.Count -and -not $ArgsList[$i + 1].StartsWith('-')) {
+                    $flags[$name] = $ArgsList[$i + 1]
+                    $i++
+                }
+                else { $flags[$name] = $true }
+            }
         }
         else { $pos.Add($a) }
     }
     return @{ Positional = $pos.ToArray(); Flags = $flags }
+}
+
+function Show-DroverPsHelp {
+    param([string]$Topic = '')
+    switch ($Topic.ToLowerInvariant()) {
+        'init'     { Write-Output 'Usage: ./drover.ps1 init [dir] [--discover] [--dry-run] [--json]' }
+        'discover' { Write-Output 'Usage: ./drover.ps1 discover [dir] [--add] [--dry-run] [--json]' }
+        'validate' { Write-Output 'Usage: ./drover.ps1 validate [drover.yaml] [--junit <file>] [--html <file>] [--redact-ti] [--json]' }
+        'plan'     { Write-Output 'Usage: ./drover.ps1 plan [drover.yaml] [--offline] [--prune] [--skip-existing-enabled] [--plan-out <file>] [--html <file>] [--redact-ti] [--json]' }
+        'apply'    { Write-Output 'Usage: ./drover.ps1 apply [drover.yaml] [--dry-run] [--yes] [--prune] [--skip-existing-enabled] [--force-target] [--json]' }
+        'export'   { Write-Output 'Usage: ./drover.ps1 export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
+        'drift'    { Write-Output 'Usage: ./drover.ps1 drift [drover.yaml] [--unmanaged] [--absorb] [--attribute] [--json]' }
+        'backup'   { Write-Output 'Usage: ./drover.ps1 backup create --out <file.zip> [--storage-account <acct> --container <name> --prefix <path>] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
+        'restore'  { Write-Output 'Usage: ./drover.ps1 restore <backup.zip> [--kinds alertRules,...] [--overwrite] [--disable-rules] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
+        'coverage' { Write-Output 'Usage: ./drover.ps1 coverage [drover.yaml] [--navigator <layer.json>] [--enabled-only] [--json]' }
+        'lint'     { Write-Output 'Usage: ./drover.ps1 lint [drover.yaml] [--json]' }
+        'tuning'   { Write-Output 'Usage: ./drover.ps1 tuning [--out <overlays.yaml>] [--json]' }
+        default {
+            Write-Output 'Drover (Pure Native PowerShell CLI - zero .NET build required)'
+            Write-Output 'Commands: init, discover, validate, plan, apply, export, drift, backup, restore, coverage, lint, tuning, version'
+            Write-Output 'Run "./drover.ps1 <command> --help" for command options.'
+            Write-Output 'Exit codes: 0 ok, 1 failure, 2 validation/lint failed, 5 drift found, 6 destructive-change confirmation required.'
+        }
+    }
 }
 
 function Connect-FromCliFlags {
@@ -53,14 +103,19 @@ function Connect-FromCliFlags {
 $parsed = Parse-CliFlags $Rest
 $pos = $parsed.Positional
 $f = $parsed.Flags
+$cmdLower = $Command.ToLowerInvariant()
 
 try {
-    switch ($Command.ToLowerInvariant()) {
-        { $_ -in 'help', '-h', '--help' } {
-            Write-Host 'Drover (Pure Native PowerShell CLI — zero .NET build required)'
-            Write-Host 'Commands: init, discover, validate, plan, apply, export, drift, backup, restore, coverage, lint, tuning, version'
-            exit 0
-        }
+    if ($cmdLower -in 'help', '-h', '--help') {
+        Show-DroverPsHelp (if ($pos.Count -gt 0) { $pos[0] } else { '' })
+        exit 0
+    }
+    if ($f['help']) {
+        Show-DroverPsHelp $cmdLower
+        exit 0
+    }
+
+    switch ($cmdLower) {
         { $_ -in 'version', '-v', '--version' } {
             Write-Host "drover 0.3.0 (native PowerShell $($PSVersionTable.PSVersion))"
             exit 0
@@ -96,9 +151,64 @@ try {
         'apply' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { 'drover.yaml' }
             Connect-FromCliFlags $f
-            $sum = Import-DroverBundle -ManifestPath $mp -WhatIf:([bool]$f['dry-run']) -Prune:([bool]$f['prune']) -SkipExistingEnabled:([bool]$f['skip-existing-enabled']) -ForceTarget:([bool]$f['force-target'])
+            $isDry = [bool]$f['dry-run']
+            $isConfirmed = [bool]$f['yes'] -or [bool]$f['auto-approve']
+            if (-not $isDry -and -not $isConfirmed) {
+                $preview = Get-DroverPlan -ManifestPath $mp -Prune:([bool]$f['prune']) -SkipExistingEnabled:([bool]$f['skip-existing-enabled'])
+                if ($preview.DeleteCount -gt 0 -or $preview.ReplaceCount -gt 0) {
+                    $destructive = @($preview.Items | Where-Object { $_.Operation -in 'Delete', 'Replace' })
+                    if ($f['json']) {
+                        [PSCustomObject]@{
+                            dryRun = $true; confirmationRequired = $true
+                            deleteCount = $preview.DeleteCount; replaceCount = $preview.ReplaceCount
+                            message = "Destructive changes detected ($($preview.DeleteCount) delete(s), $($preview.ReplaceCount) replace(s)). Defaulting to safe dry-run preview; pass --yes to confirm."
+                            destructiveItems = $destructive
+                        } | ConvertTo-Json -Depth 10
+                    }
+                    else {
+                        [Console]::Error.WriteLine("Destructive changes detected ($($preview.DeleteCount) delete(s), $($preview.ReplaceCount) replace(s)). Defaulting to safe dry-run preview (no workspace changes made):")
+                        foreach ($dItem in $destructive) {
+                            [Console]::Error.WriteLine("  [$($dItem.Operation)] $($dItem.ResourceType)/$($dItem.DisplayName) -- $($dItem.Reason)")
+                        }
+                        [Console]::Error.WriteLine('Re-run with --yes to confirm destructive changes.')
+                    }
+                    exit 6
+                }
+            }
+            $sum = Import-DroverBundle -ManifestPath $mp -WhatIf:$isDry -Prune:([bool]$f['prune']) -SkipExistingEnabled:([bool]$f['skip-existing-enabled']) -ForceTarget:([bool]$f['force-target'])
             if ($f['json']) { $sum | ConvertTo-Json -Depth 10 } else { $sum.Results | Format-Table }
             exit $(if ($sum.AllSucceeded) { 0 } else { 1 })
+        }
+        'export' {
+            if ($pos.Count -eq 0) { Show-DroverPsHelp 'export'; exit 1 }
+            Connect-FromCliFlags $f
+            $manifestOut = Export-DroverBundle -OutputDirectory $pos[0] -EnabledOnly:([bool]$f['enabled-only']) -AnalyticRulesOnly:([bool]$f['analytic-rules-only'])
+            if ($f['json']) { [PSCustomObject]@{ manifestPath = $manifestOut } | ConvertTo-Json } else { Write-Host "Exported bundle -> $manifestOut" }
+            exit 0
+        }
+        'backup' {
+            $sub = if ($pos.Count -gt 0) { $pos[0].ToLowerInvariant() } else { '' }
+            if ($sub -ne 'create') { Show-DroverPsHelp 'backup'; exit 1 }
+            Connect-FromCliFlags $f
+            $bp = @{}
+            if ($f['storage-account'] -and $f['container']) {
+                $bp['StorageAccount'] = $f['storage-account']; $bp['Container'] = $f['container']
+                if ($f['prefix']) { $bp['Prefix'] = $f['prefix'] }
+            }
+            elseif ($f['out']) { $bp['OutputPath'] = $f['out'] }
+            else { Show-DroverPsHelp 'backup'; exit 1 }
+            $manifest = Backup-DroverWorkspace @bp
+            if ($f['json']) { $manifest | ConvertTo-Json -Depth 10 } else { $manifest | Format-List }
+            exit 0
+        }
+        'restore' {
+            if ($pos.Count -eq 0) { Show-DroverPsHelp 'restore'; exit 1 }
+            Connect-FromCliFlags $f
+            $rp = @{ Path = $pos[0]; Overwrite = [bool]$f['overwrite']; DisableRules = [bool]$f['disable-rules']; WhatIf = [bool]$f['dry-run'] }
+            if ($f['kinds']) { $rp['Kind'] = @($f['kinds'].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+            $res = @(Restore-DroverWorkspace @rp)
+            if ($f['json']) { $res | ConvertTo-Json -Depth 10 } else { $res | Format-Table }
+            exit $(if (@($res | Where-Object { -not $_.Succeeded }).Count -eq 0) { 0 } else { 1 })
         }
         'drift' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { 'drover.yaml' }
@@ -133,6 +243,9 @@ try {
     }
 }
 catch {
+    if ($f['json']) {
+        [PSCustomObject]@{ error = $_.Exception.Message; exitCode = 1 } | ConvertTo-Json -Compress
+    }
     Write-Error $_.Exception.Message
     exit 1
 }
