@@ -8,7 +8,7 @@ using Drover.Core.Validation;
 
 namespace Drover.Core.Services;
 
-public sealed record DiffResult(PlanOperation Operation, string Reason);
+public sealed record DiffResult(PlanOperation Operation, string Reason, List<FieldDiff>? Changes = null);
 
 public static class ReconciliationEngine
 {
@@ -16,7 +16,137 @@ public static class ReconciliationEngine
     private static readonly JsonSerializerOptions PrettyJson = new() { WriteIndented = true };
     private static readonly DiffResult InSyncResult = new(PlanOperation.Unchanged, "In sync");
 
-    private static void Mark(ref List<string>? list, string field) => (list ??= new(4)).Add(field);
+    private static void Mark(ref List<FieldDiff>? list, string field, string? before, string? after, string? unifiedDiff = null)
+        => (list ??= new(4)).Add(new(field, before, after, unifiedDiff));
+
+    private static string JoinSorted(IEnumerable<string> items)
+    {
+        var arr = items.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
+        return arr.Length == 0 ? "(none)" : string.Join(", ", arr);
+    }
+
+    private static string FormatDict(Dictionary<string, string>? dict, bool ignoreHidden)
+    {
+        if (dict is null || dict.Count == 0) return "(none)";
+        var pairs = dict.Where(kv => !(ignoreHidden && kv.Key.StartsWith("hidden-", StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(kv => $"{kv.Key}={kv.Value?.Trim()}");
+        var res = string.Join(", ", pairs);
+        return res.Length == 0 ? "(none)" : res;
+    }
+
+    private static string FormatEntities(List<EntityMappingDefinition> list)
+    {
+        if (list.Count == 0) return "(none)";
+        return string.Join("; ", list.Select(e => $"{e.EntityType}({string.Join(",", e.FieldMappings.Select(f => $"{f.Identifier}={f.ColumnName}"))})"));
+    }
+
+    private static string FormatIncidentConfig(IncidentConfigurationDefinition cfg)
+    {
+        var g = cfg.HasGrouping ? cfg.GroupingConfiguration : null;
+        return g is null || !g.Enabled
+            ? $"createIncident={cfg.CreateIncident}, grouping=off"
+            : $"createIncident={cfg.CreateIncident}, grouping=on ({g.MatchingMethod}, lookback={g.LookbackDuration}, reopen={g.ReopenClosedIncident})";
+    }
+
+    private static string FormatAlertOverride(AlertDetailsOverrideDefinition? o)
+    {
+        if (o is null) return "(none)";
+        var parts = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(o.AlertDisplayNameFormat)) parts.Add($"name={o.AlertDisplayNameFormat}");
+        if (!string.IsNullOrWhiteSpace(o.AlertDescriptionFormat)) parts.Add($"desc={Preview(o.AlertDescriptionFormat, 60)}");
+        if (!string.IsNullOrWhiteSpace(o.AlertSeverityColumnName)) parts.Add($"severityCol={o.AlertSeverityColumnName}");
+        if (!string.IsNullOrWhiteSpace(o.AlertTacticsColumnName)) parts.Add($"tacticsCol={o.AlertTacticsColumnName}");
+        return parts.Count == 0 ? "(none)" : string.Join(", ", parts);
+    }
+
+    private static string Preview(string? value, int maxLen = 100)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "(empty)";
+        var s = value.Replace("\r\n", "\n").Trim().Replace('\n', ' ');
+        return s.Length <= maxLen ? s : s[..(maxLen - 3)] + "...";
+    }
+
+    public static string BuildUnifiedDiff(string? before, string? after, int contextLines = 2, int maxOutputLines = 40)
+    {
+        var bNorm = (before ?? "").Replace("\r\n", "\n").TrimEnd();
+        var aNorm = (after ?? "").Replace("\r\n", "\n").TrimEnd();
+        var bLines = bNorm.Length == 0 ? Array.Empty<string>() : bNorm.Split('\n');
+        var aLines = aNorm.Length == 0 ? Array.Empty<string>() : aNorm.Split('\n');
+
+        var prefix = 0;
+        while (prefix < bLines.Length && prefix < aLines.Length && string.Equals(bLines[prefix], aLines[prefix], StringComparison.Ordinal)) prefix++;
+        var suffix = 0;
+        while (suffix < bLines.Length - prefix && suffix < aLines.Length - prefix && string.Equals(bLines[bLines.Length - 1 - suffix], aLines[aLines.Length - 1 - suffix], StringComparison.Ordinal)) suffix++;
+
+        var bMidLen = bLines.Length - prefix - suffix;
+        var aMidLen = aLines.Length - prefix - suffix;
+        var rawOps = new List<(char Op, string Line)>(bMidLen + aMidLen + contextLines * 2);
+
+        var ctxBeforeStart = Math.Max(0, prefix - contextLines);
+        for (var i = ctxBeforeStart; i < prefix; i++) rawOps.Add((' ', bLines[i]));
+
+        if ((long)bMidLen * aMidLen <= 40_000)
+        {
+            var dp = new int[bMidLen + 1, aMidLen + 1];
+            for (var i = bMidLen - 1; i >= 0; i--)
+                for (var j = aMidLen - 1; j >= 0; j--)
+                    dp[i, j] = string.Equals(bLines[prefix + i], aLines[prefix + j], StringComparison.Ordinal)
+                        ? dp[i + 1, j + 1] + 1
+                        : Math.Max(dp[i + 1, j], dp[i, j + 1]);
+
+            int bi = 0, aj = 0;
+            while (bi < bMidLen && aj < aMidLen)
+            {
+                if (string.Equals(bLines[prefix + bi], aLines[prefix + aj], StringComparison.Ordinal)) { rawOps.Add((' ', bLines[prefix + bi])); bi++; aj++; }
+                else if (dp[bi + 1, aj] >= dp[bi, aj + 1]) { rawOps.Add(('-', bLines[prefix + bi])); bi++; }
+                else { rawOps.Add(('+', aLines[prefix + aj])); aj++; }
+            }
+            while (bi < bMidLen) { rawOps.Add(('-', bLines[prefix + bi])); bi++; }
+            while (aj < aMidLen) { rawOps.Add(('+', aLines[prefix + aj])); aj++; }
+        }
+        else
+        {
+            for (var i = 0; i < bMidLen; i++) rawOps.Add(('-', bLines[prefix + i]));
+            for (var j = 0; j < aMidLen; j++) rawOps.Add(('+', aLines[prefix + j]));
+        }
+
+        var ctxAfterCount = Math.Min(suffix, contextLines);
+        for (var i = 0; i < ctxAfterCount; i++) rawOps.Add((' ', bLines[bLines.Length - suffix + i]));
+
+        var sb = new StringBuilder(Math.Min(rawOps.Count, maxOutputLines) * 48);
+        var limit = Math.Min(rawOps.Count, maxOutputLines);
+        for (var i = 0; i < limit; i++)
+        {
+            if (i > 0) sb.Append('\n');
+            sb.Append(rawOps[i].Op).Append(' ').Append(rawOps[i].Line);
+        }
+        if (rawOps.Count > maxOutputLines) sb.Append($"\n... (+{rawOps.Count - maxOutputLines} more diff line(s))");
+        return sb.ToString();
+    }
+
+    public static List<string> FormatFieldDiffLines(IReadOnlyList<FieldDiff> changes, string indent = "    ", bool redactKql = false)
+    {
+        var lines = new List<string>(changes.Count * 2);
+        foreach (var ch in changes)
+        {
+            if (redactKql && ch.Field.Equals("query", StringComparison.OrdinalIgnoreCase))
+            {
+                lines.Add($"{indent}query: [REDACTED KQL diff]");
+                continue;
+            }
+            if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
+            {
+                lines.Add($"{indent}{ch.Field}:");
+                foreach (var dl in ch.UnifiedDiff.Split('\n')) lines.Add($"{indent}  {dl}");
+            }
+            else
+            {
+                lines.Add($"{indent}{ch.Field}: {ch.Before ?? "(none)"} -> {ch.After ?? "(none)"}");
+            }
+        }
+        return lines;
+    }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public static DiffResult DiffAnalyticRule(AnalyticRuleDefinition cur, AnalyticRuleDefinition des)
@@ -24,44 +154,59 @@ public static class ReconciliationEngine
         var curKind = string.IsNullOrWhiteSpace(cur.Kind) ? "Scheduled" : cur.Kind;
         var desKind = string.IsNullOrWhiteSpace(des.Kind) ? "Scheduled" : des.Kind;
         if (!curKind.Equals(desKind, StringComparison.OrdinalIgnoreCase))
-            return new(PlanOperation.Replace, $"Kind changed ({curKind} -> {desKind}); requires delete + create");
+            return new(PlanOperation.Replace, $"Kind changed ({curKind} -> {desKind}); requires delete + create", [new("kind", curKind, desKind)]);
 
-        List<string>? changed = null;
-        if (!NormEqual(cur.DisplayName, des.DisplayName)) Mark(ref changed, "displayName");
-        if (!NormEqual(cur.Description, des.Description)) Mark(ref changed, "description");
-        if (cur.Enabled != des.Enabled) Mark(ref changed, "enabled");
+        List<FieldDiff>? changed = null;
+        if (!NormEqual(cur.DisplayName, des.DisplayName)) Mark(ref changed, "displayName", Preview(cur.DisplayName), Preview(des.DisplayName));
+        if (!NormEqual(cur.Description, des.Description))
+        {
+            var useUnified = (cur.Description?.Contains('\n') == true || des.Description?.Contains('\n') == true || (cur.Description?.Length ?? 0) > 100 || (des.Description?.Length ?? 0) > 100);
+            Mark(ref changed, "description", Preview(cur.Description), Preview(des.Description), useUnified ? BuildUnifiedDiff(cur.Description, des.Description) : null);
+        }
+        if (cur.Enabled != des.Enabled) Mark(ref changed, "enabled", cur.Enabled.ToString().ToLowerInvariant(), des.Enabled.ToString().ToLowerInvariant());
 
         var isMsic = curKind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase);
         if (!isMsic)
         {
-            if (!ReferenceEquals(cur.Severity, des.Severity) && !SentinelPayloadBuilder.NormalizeSeverity(cur.Severity).Equals(SentinelPayloadBuilder.NormalizeSeverity(des.Severity), StringComparison.Ordinal)) Mark(ref changed, "severity");
-            if (!OrDefEqual(cur.SuppressionDuration, des.SuppressionDuration, "PT5H")) Mark(ref changed, "suppressionDuration");
-            if (cur.SuppressionEnabled != des.SuppressionEnabled) Mark(ref changed, "suppressionEnabled");
-            if ((cur.HasIncidentConfig || des.HasIncidentConfig) && !IncidentConfigEqual(cur.IncidentConfiguration, des.IncidentConfiguration)) Mark(ref changed, "incidentConfiguration");
+            if (!ReferenceEquals(cur.Severity, des.Severity) && !SentinelPayloadBuilder.NormalizeSeverity(cur.Severity).Equals(SentinelPayloadBuilder.NormalizeSeverity(des.Severity), StringComparison.Ordinal))
+                Mark(ref changed, "severity", SentinelPayloadBuilder.NormalizeSeverity(cur.Severity), SentinelPayloadBuilder.NormalizeSeverity(des.Severity));
+            if (!OrDefEqual(cur.SuppressionDuration, des.SuppressionDuration, "PT5H"))
+                Mark(ref changed, "suppressionDuration", string.IsNullOrWhiteSpace(cur.SuppressionDuration) ? "PT5H" : cur.SuppressionDuration.Trim(), string.IsNullOrWhiteSpace(des.SuppressionDuration) ? "PT5H" : des.SuppressionDuration.Trim());
+            if (cur.SuppressionEnabled != des.SuppressionEnabled)
+                Mark(ref changed, "suppressionEnabled", cur.SuppressionEnabled.ToString().ToLowerInvariant(), des.SuppressionEnabled.ToString().ToLowerInvariant());
+            if ((cur.HasIncidentConfig || des.HasIncidentConfig) && !IncidentConfigEqual(cur.IncidentConfiguration, des.IncidentConfiguration))
+                Mark(ref changed, "incidentConfiguration", FormatIncidentConfig(cur.IncidentConfiguration), FormatIncidentConfig(des.IncidentConfiguration));
         }
         if (curKind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase))
         {
-            if (!NormEqual(cur.Query, des.Query)) Mark(ref changed, "query");
-            if (!OrDefEqual(cur.QueryFrequency, des.QueryFrequency, "PT1H")) Mark(ref changed, "queryFrequency");
-            if (!OrDefEqual(cur.QueryPeriod, des.QueryPeriod, "PT1H")) Mark(ref changed, "queryPeriod");
-            if (!OrDefEqual(cur.TriggerOperator, des.TriggerOperator, "GreaterThan")) Mark(ref changed, "triggerOperator");
-            if (cur.TriggerThreshold != des.TriggerThreshold) Mark(ref changed, "triggerThreshold");
-            if (!OrDefEqual(cur.EventGroupingAggregationKind, des.EventGroupingAggregationKind, "SingleAlert")) Mark(ref changed, "eventGroupingSettings");
+            if (!NormEqual(cur.Query, des.Query)) Mark(ref changed, "query", Preview(cur.Query, 80), Preview(des.Query, 80), BuildUnifiedDiff(cur.Query, des.Query));
+            if (!OrDefEqual(cur.QueryFrequency, des.QueryFrequency, "PT1H"))
+                Mark(ref changed, "queryFrequency", string.IsNullOrWhiteSpace(cur.QueryFrequency) ? "PT1H" : cur.QueryFrequency.Trim(), string.IsNullOrWhiteSpace(des.QueryFrequency) ? "PT1H" : des.QueryFrequency.Trim());
+            if (!OrDefEqual(cur.QueryPeriod, des.QueryPeriod, "PT1H"))
+                Mark(ref changed, "queryPeriod", string.IsNullOrWhiteSpace(cur.QueryPeriod) ? "PT1H" : cur.QueryPeriod.Trim(), string.IsNullOrWhiteSpace(des.QueryPeriod) ? "PT1H" : des.QueryPeriod.Trim());
+            if (!OrDefEqual(cur.TriggerOperator, des.TriggerOperator, "GreaterThan"))
+                Mark(ref changed, "triggerOperator", string.IsNullOrWhiteSpace(cur.TriggerOperator) ? "GreaterThan" : cur.TriggerOperator.Trim(), string.IsNullOrWhiteSpace(des.TriggerOperator) ? "GreaterThan" : des.TriggerOperator.Trim());
+            if (cur.TriggerThreshold != des.TriggerThreshold) Mark(ref changed, "triggerThreshold", cur.TriggerThreshold.ToString(), des.TriggerThreshold.ToString());
+            if (!OrDefEqual(cur.EventGroupingAggregationKind, des.EventGroupingAggregationKind, "SingleAlert"))
+                Mark(ref changed, "eventGroupingSettings", string.IsNullOrWhiteSpace(cur.EventGroupingAggregationKind) ? "SingleAlert" : cur.EventGroupingAggregationKind.Trim(), string.IsNullOrWhiteSpace(des.EventGroupingAggregationKind) ? "SingleAlert" : des.EventGroupingAggregationKind.Trim());
         }
         else if (curKind.Equals("NRT", StringComparison.OrdinalIgnoreCase))
         {
-            if (!NormEqual(cur.Query, des.Query)) Mark(ref changed, "query");
-            if (!OrDefEqual(cur.EventGroupingAggregationKind, des.EventGroupingAggregationKind, "SingleAlert")) Mark(ref changed, "eventGroupingSettings");
+            if (!NormEqual(cur.Query, des.Query)) Mark(ref changed, "query", Preview(cur.Query, 80), Preview(des.Query, 80), BuildUnifiedDiff(cur.Query, des.Query));
+            if (!OrDefEqual(cur.EventGroupingAggregationKind, des.EventGroupingAggregationKind, "SingleAlert"))
+                Mark(ref changed, "eventGroupingSettings", string.IsNullOrWhiteSpace(cur.EventGroupingAggregationKind) ? "SingleAlert" : cur.EventGroupingAggregationKind.Trim(), string.IsNullOrWhiteSpace(des.EventGroupingAggregationKind) ? "SingleAlert" : des.EventGroupingAggregationKind.Trim());
         }
         else if (isMsic)
         {
-            if (!NormEqual(cur.ProductFilter, des.ProductFilter)) Mark(ref changed, "productFilter");
-            if (!SetEqualCI(cur.SeveritiesFilter.Select(SentinelPayloadBuilder.NormalizeSeverity), des.SeveritiesFilter.Select(SentinelPayloadBuilder.NormalizeSeverity))) Mark(ref changed, "severitiesFilter");
-            if (!ListSetEqualCI(cur.DisplayNamesFilter, des.DisplayNamesFilter)) Mark(ref changed, "displayNamesFilter");
-            if (!ListSetEqualCI(cur.DisplayNamesExcludeFilter, des.DisplayNamesExcludeFilter)) Mark(ref changed, "displayNamesExcludeFilter");
+            if (!NormEqual(cur.ProductFilter, des.ProductFilter)) Mark(ref changed, "productFilter", Preview(cur.ProductFilter), Preview(des.ProductFilter));
+            if (!SetEqualCI(cur.SeveritiesFilter.Select(SentinelPayloadBuilder.NormalizeSeverity), des.SeveritiesFilter.Select(SentinelPayloadBuilder.NormalizeSeverity)))
+                Mark(ref changed, "severitiesFilter", JoinSorted(cur.SeveritiesFilter.Select(SentinelPayloadBuilder.NormalizeSeverity)), JoinSorted(des.SeveritiesFilter.Select(SentinelPayloadBuilder.NormalizeSeverity)));
+            if (!ListSetEqualCI(cur.DisplayNamesFilter, des.DisplayNamesFilter)) Mark(ref changed, "displayNamesFilter", JoinSorted(cur.DisplayNamesFilter), JoinSorted(des.DisplayNamesFilter));
+            if (!ListSetEqualCI(cur.DisplayNamesExcludeFilter, des.DisplayNamesExcludeFilter)) Mark(ref changed, "displayNamesExcludeFilter", JoinSorted(cur.DisplayNamesExcludeFilter), JoinSorted(des.DisplayNamesExcludeFilter));
         }
 
-        if ((cur.HasTactics || des.HasTactics) && !ListSetEqualCI(cur.HasTactics ? cur.Tactics : [], des.HasTactics ? des.Tactics : [])) Mark(ref changed, "tactics");
+        if ((cur.HasTactics || des.HasTactics) && !ListSetEqualCI(cur.HasTactics ? cur.Tactics : [], des.HasTactics ? des.Tactics : []))
+            Mark(ref changed, "tactics", JoinSorted(cur.HasTactics ? cur.Tactics : []), JoinSorted(des.HasTactics ? des.Tactics : []));
         if (cur.HasTechniques || des.HasTechniques || cur.HasSubTechniques || des.HasSubTechniques)
         {
             var curRaw = cur.HasTechniques ? cur.Techniques : [];
@@ -72,17 +217,22 @@ public static class ReconciliationEngine
                 var (curTechs, curSubs) = SentinelPayloadBuilder.SplitTechniques(curRaw, cur.HasSubTechniques ? cur.SubTechniques : []);
                 var (desTechs, desSubs) = SentinelPayloadBuilder.SplitTechniques(desRaw, des.HasSubTechniques ? des.SubTechniques : []);
                 var curSet = new HashSet<string>(curTechs, StringComparer.OrdinalIgnoreCase);
-                if (!SetEqualCI(curTechs, desTechs.Where(t => curSet.Contains(t) || MitreAttackMatrix.IsSentinelSupportedTechniqueId(t)))) Mark(ref changed, "techniques");
-                if (cur.HasSubTechniques && !ListSetEqualCI(curSubs, desSubs)) Mark(ref changed, "subTechniques");
+                var filteredDesTechs = desTechs.Where(t => curSet.Contains(t) || MitreAttackMatrix.IsSentinelSupportedTechniqueId(t)).ToList();
+                if (!SetEqualCI(curTechs, filteredDesTechs)) Mark(ref changed, "techniques", JoinSorted(curTechs), JoinSorted(filteredDesTechs));
+                if (cur.HasSubTechniques && !ListSetEqualCI(curSubs, desSubs)) Mark(ref changed, "subTechniques", JoinSorted(curSubs), JoinSorted(desSubs));
             }
         }
-        if ((cur.HasEntityMappings || des.HasEntityMappings) && !EntityMappingsEqual(cur.HasEntityMappings ? cur.EntityMappings : [], des.HasEntityMappings ? des.EntityMappings : [])) Mark(ref changed, "entityMappings");
-        if ((cur.HasCustomDetails || des.HasCustomDetails) && !DictEqual(cur.HasCustomDetails ? cur.CustomDetails : null, des.HasCustomDetails ? des.CustomDetails : null, false)) Mark(ref changed, "customDetails");
-        if ((cur.AlertDetailsOverride is not null || des.AlertDetailsOverride is not null) && !AlertDetailsOverrideEqual(cur.AlertDetailsOverride, des.AlertDetailsOverride)) Mark(ref changed, "alertDetailsOverride");
+        if ((cur.HasEntityMappings || des.HasEntityMappings) && !EntityMappingsEqual(cur.HasEntityMappings ? cur.EntityMappings : [], des.HasEntityMappings ? des.EntityMappings : []))
+            Mark(ref changed, "entityMappings", FormatEntities(cur.HasEntityMappings ? cur.EntityMappings : []), FormatEntities(des.HasEntityMappings ? des.EntityMappings : []));
+        if ((cur.HasCustomDetails || des.HasCustomDetails) && !DictEqual(cur.HasCustomDetails ? cur.CustomDetails : null, des.HasCustomDetails ? des.CustomDetails : null, false))
+            Mark(ref changed, "customDetails", FormatDict(cur.HasCustomDetails ? cur.CustomDetails : null, false), FormatDict(des.HasCustomDetails ? des.CustomDetails : null, false));
+        if ((cur.AlertDetailsOverride is not null || des.AlertDetailsOverride is not null) && !AlertDetailsOverrideEqual(cur.AlertDetailsOverride, des.AlertDetailsOverride))
+            Mark(ref changed, "alertDetailsOverride", FormatAlertOverride(cur.AlertDetailsOverride), FormatAlertOverride(des.AlertDetailsOverride));
 
         if (changed is null) return InSyncResult;
-        var summary = changed.Count == 1 ? changed[0] : changed.Count <= 6 ? string.Join(", ", changed) : $"{string.Join(", ", changed.GetRange(0, 6))} (+{changed.Count - 6} more)";
-        return new(PlanOperation.Update, $"Changed: {summary}");
+        var names = changed.Select(c => c.Field).ToList();
+        var summary = names.Count == 1 ? names[0] : names.Count <= 6 ? string.Join(", ", names) : $"{string.Join(", ", names.GetRange(0, 6))} (+{names.Count - 6} more)";
+        return new(PlanOperation.Update, $"Changed: {summary}", changed);
     }
 
     public static DiffResult DiffAutomationRule(AutomationRuleDefinition cur, AutomationRuleDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildAutomationRulePayload(cur), SentinelPayloadBuilder.BuildAutomationRulePayload(des));
@@ -92,25 +242,36 @@ public static class ReconciliationEngine
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public static DiffResult DiffWorkbook(WorkbookDefinition cur, WorkbookDefinition des, SentinelWorkspaceTarget target)
     {
-        List<string>? changed = null;
-        if (!string.Equals(cur.DisplayName, des.DisplayName, StringComparison.Ordinal)) Mark(ref changed, "displayName");
-        if (!string.Equals(cur.Category, des.Category, StringComparison.OrdinalIgnoreCase)) Mark(ref changed, "category");
-        if (!string.Equals(cur.Version, des.Version, StringComparison.OrdinalIgnoreCase)) Mark(ref changed, "version");
-        if (!ReferenceEquals(cur.SerializedData, des.SerializedData) && !string.Equals(cur.SerializedData, des.SerializedData, StringComparison.Ordinal) && !string.Equals(NormalizeJsonString(cur.SerializedData), NormalizeJsonString(des.SerializedData), StringComparison.Ordinal)) Mark(ref changed, "serializedData");
-        if ((cur.Tags.Count > 0 || des.Tags.Count > 0) && !DictEqual(cur.Tags, des.Tags, true)) Mark(ref changed, "tags");
-        return changed is null ? InSyncResult : new(PlanOperation.Update, $"Changed: {string.Join(", ", changed)}");
+        List<FieldDiff>? changed = null;
+        if (!string.Equals(cur.DisplayName, des.DisplayName, StringComparison.Ordinal)) Mark(ref changed, "displayName", Preview(cur.DisplayName), Preview(des.DisplayName));
+        if (!string.Equals(cur.Category, des.Category, StringComparison.OrdinalIgnoreCase)) Mark(ref changed, "category", cur.Category, des.Category);
+        if (!string.Equals(cur.Version, des.Version, StringComparison.OrdinalIgnoreCase)) Mark(ref changed, "version", cur.Version, des.Version);
+        if (!ReferenceEquals(cur.SerializedData, des.SerializedData) && !string.Equals(cur.SerializedData, des.SerializedData, StringComparison.Ordinal) && !string.Equals(NormalizeJsonString(cur.SerializedData), NormalizeJsonString(des.SerializedData), StringComparison.Ordinal))
+            Mark(ref changed, "serializedData", $"{cur.SerializedData.Length} chars", $"{des.SerializedData.Length} chars", BuildUnifiedDiff(cur.SerializedData, des.SerializedData, 1, 24));
+        if ((cur.Tags.Count > 0 || des.Tags.Count > 0) && !DictEqual(cur.Tags, des.Tags, true)) Mark(ref changed, "tags", FormatDict(cur.Tags, true), FormatDict(des.Tags, true));
+        return changed is null ? InSyncResult : new(PlanOperation.Update, $"Changed: {string.Join(", ", changed.Select(c => c.Field))}", changed);
     }
 
     public static DiffResult DiffWatchlist(WatchlistMetadataInfo cur, WatchlistDefinition des)
     {
         if (!string.IsNullOrWhiteSpace(cur.ItemsSearchKey) && !cur.ItemsSearchKey.Equals(des.ItemsSearchKey, StringComparison.OrdinalIgnoreCase))
-            return new(PlanOperation.Replace, $"Immutable itemsSearchKey changed ({cur.ItemsSearchKey} -> {des.ItemsSearchKey}); requires delete + create");
-        if (des.Items.Count == 0 && string.Equals(cur.DisplayName, string.IsNullOrWhiteSpace(des.DisplayName) ? des.Alias : des.DisplayName, StringComparison.Ordinal) && string.Equals(cur.Description, des.Description ?? "", StringComparison.Ordinal) && ListSetEqualCI(cur.Labels, des.Labels))
+            return new(PlanOperation.Replace, $"Immutable itemsSearchKey changed ({cur.ItemsSearchKey} -> {des.ItemsSearchKey}); requires delete + create", [new("itemsSearchKey", cur.ItemsSearchKey, des.ItemsSearchKey)]);
+        var desiredName = string.IsNullOrWhiteSpace(des.DisplayName) ? des.Alias : des.DisplayName;
+        if (des.Items.Count == 0 && string.Equals(cur.DisplayName, desiredName, StringComparison.Ordinal) && string.Equals(cur.Description, des.Description ?? "", StringComparison.Ordinal) && ListSetEqualCI(cur.Labels, des.Labels))
             return InSyncResult;
-        return new(PlanOperation.Update, $"Delta sync {des.Items.Count} item(s)");
+        var changes = new List<FieldDiff>(4);
+        if (!string.Equals(cur.DisplayName, desiredName, StringComparison.Ordinal)) changes.Add(new("displayName", cur.DisplayName, desiredName));
+        if (!string.Equals(cur.Description, des.Description ?? "", StringComparison.Ordinal)) changes.Add(new("description", Preview(cur.Description), Preview(des.Description)));
+        if (!ListSetEqualCI(cur.Labels, des.Labels)) changes.Add(new("labels", JoinSorted(cur.Labels), JoinSorted(des.Labels)));
+        changes.Add(new("items", "workspace", $"{des.Items.Count} desired item(s)"));
+        return new(PlanOperation.Update, $"Delta sync {des.Items.Count} item(s)", changes);
     }
 
-    private static DiffResult DiffPayloads(JsonObject left, JsonObject right) { var d = ComparePropertyMaps(left["properties"] as JsonObject, right["properties"] as JsonObject); return d.Count == 0 ? InSyncResult : new(PlanOperation.Update, $"Changed: {string.Join(", ", d)}"); }
+    private static DiffResult DiffPayloads(JsonObject left, JsonObject right)
+    {
+        var changes = ComparePropertyMaps(left["properties"] as JsonObject, right["properties"] as JsonObject);
+        return changes.Count == 0 ? InSyncResult : new(PlanOperation.Update, $"Changed: {string.Join(", ", changes.Select(c => c.Field))}", changes);
+    }
 
     private static bool NormEqual(string? a, string? b)
     {
@@ -193,20 +354,34 @@ public static class ReconciliationEngine
         return ga.Enabled == gb.Enabled && ga.ReopenClosedIncident == gb.ReopenClosedIncident && OrDefEqual(ga.LookbackDuration, gb.LookbackDuration, "PT5H") && OrDefEqual(ga.MatchingMethod, gb.MatchingMethod, "AllEntities") && ((!ga.HasGroupLists && !gb.HasGroupLists) || (ListSetEqualCI(ga.GroupByEntities, gb.GroupByEntities) && ListSetEqualCI(ga.GroupByAlertDetails, gb.GroupByAlertDetails) && ListSetEqualCI(ga.GroupByCustomDetails, gb.GroupByCustomDetails)));
     }
 
-    private static List<string> ComparePropertyMaps(JsonObject? left, JsonObject? right)
+    private static List<FieldDiff> ComparePropertyMaps(JsonObject? left, JsonObject? right)
     {
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (left is not null) foreach (var (k, _) in left) keys.Add(k);
         if (right is not null) foreach (var (k, _) in right) keys.Add(k);
-        var diffs = new List<string>();
+        var diffs = new List<FieldDiff>();
         foreach (var key in keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
             var lVal = TryGetCI(left, key); var rVal = TryGetCI(right, key);
             if (IsEmpty(lVal) && IsEmpty(rVal)) continue;
-            if (!string.Equals(CanonicalizeNode(lVal), CanonicalizeNode(rVal), StringComparison.Ordinal)) diffs.Add(key);
+            var lCan = CanonicalizeNode(lVal); var rCan = CanonicalizeNode(rVal);
+            if (!string.Equals(lCan, rCan, StringComparison.Ordinal))
+            {
+                if (key.Equals("query", StringComparison.OrdinalIgnoreCase) && lVal is JsonValue lv && rVal is JsonValue rv && lv.TryGetValue<string>(out var ls) && rv.TryGetValue<string>(out var rs))
+                    diffs.Add(new(key, Preview(ls, 80), Preview(rs, 80), BuildUnifiedDiff(ls, rs)));
+                else
+                    diffs.Add(new(key, Preview(FormatNodeSummary(lVal)), Preview(FormatNodeSummary(rVal))));
+            }
         }
         return diffs;
     }
+
+    private static string FormatNodeSummary(JsonNode? node) => node switch
+    {
+        null => "(none)",
+        JsonValue v when v.TryGetValue<string>(out var s) => s,
+        _ => node.ToJsonString(CompactJson)
+    };
 
     private static bool IsEmpty(JsonNode? n) => n switch { null => true, JsonArray a => a.Count == 0, JsonObject o => o.Count == 0, JsonValue v when v.TryGetValue<string>(out var s) => string.IsNullOrWhiteSpace(s), _ => false };
     private static JsonNode? TryGetCI(JsonObject? o, string k) { if (o is null) return null; if (o.TryGetPropertyValue(k, out var ex)) return ex; foreach (var (p, v) in o) if (p.Equals(k, StringComparison.OrdinalIgnoreCase)) return v; return null; }

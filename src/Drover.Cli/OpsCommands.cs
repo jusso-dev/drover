@@ -13,6 +13,7 @@ public static partial class Program
 {
     internal const string DroverVersion = "0.3.0";
     internal const int ExitDrift = 5;
+    internal const int ExitConfirmationRequired = 6;
 
     // ---------------- backup ----------------
     private const string BackupUsage = """
@@ -178,8 +179,8 @@ public static partial class Program
     // ---------------- drift ----------------
     private static async Task<int> RunDriftAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0 || args[0].StartsWith("--")) return Err("Usage: drover drift <drover.yaml> [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--json] [--junit <file>] [--summary <file.md>] [--ado]\n  Exit 0 = no drift, 5 = drift found, 1 = error.");
-        var opts = ParseOptions(args[1..], ["json", "unmanaged", "absorb", "attribute", "fail-on-unmanaged", "ado"], [.. WsOpts, "junit", "summary"]);
+        if (args.Length == 0 || args[0].StartsWith("--")) return Err("Usage: drover drift <drover.yaml> [--diff] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--json] [--junit <file>] [--summary <file.md>] [--ado]\n  Exit 0 = no drift, 5 = drift found, 1 = error.");
+        var opts = ParseOptions(args[1..], ["json", "diff", "unmanaged", "absorb", "attribute", "fail-on-unmanaged", "ado"], [.. WsOpts, "junit", "summary"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(args[0]);
         var bundle = orch.LoadBundle(manifest, Path.GetDirectoryName(Path.GetFullPath(args[0])) ?? Directory.GetCurrentDirectory());
         var target = BuildTarget(manifest.Workspace, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or workspace in drover.yaml).");
@@ -190,13 +191,19 @@ public static partial class Program
     internal static async Task<int> DriftCoreAsync(ISentinelClient client, DroverBundle bundle, Dictionary<string, string> opts, CancellationToken ct)
     {
         var report = await DriftService.DetectAsync(bundle, client, new() { IncludeUnmanaged = opts.ContainsKey("unmanaged") || opts.ContainsKey("fail-on-unmanaged"), Absorb = opts.ContainsKey("absorb"), Attribute = opts.ContainsKey("attribute") }, ct);
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, DriftService.BuildJUnitXml(report), "JUnit drift report");
-        if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, DriftService.RenderMarkdown(report), "drift summary");
-        if (opts.ContainsKey("json")) PrintJson(new { workspace = report.WorkspaceName, drift = report.DriftCount, unmanaged = report.UnmanagedCount, inSync = report.InSyncCount, items = report.Items, warnings = report.Warnings });
+        var json = opts.ContainsKey("json");
+        var showDiff = opts.ContainsKey("diff");
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, DriftService.BuildJUnitXml(report), json ? null : "JUnit drift report");
+        if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, DriftService.RenderMarkdown(report), json ? null : "drift summary");
+        if (json) PrintJson(new { workspace = report.WorkspaceName, drift = report.DriftCount, unmanaged = report.UnmanagedCount, inSync = report.InSyncCount, items = report.Items, warnings = report.Warnings });
         else
         {
             foreach (var i in report.Items.OrderBy(i => i.Kind))
+            {
                 Console.WriteLine($"  {i.Kind switch { DriftKind.Modified => "~", DriftKind.Missing => "-", DriftKind.Replaced => "!", DriftKind.Unmanaged => "?", _ => "^" }} [{i.ResourceType,-18}] {i.DisplayName} -- {i.Detail}{(i.AbsorbedTo is null ? "" : $" [absorbed -> {i.AbsorbedTo}]")}");
+                if ((showDiff || i.Kind == DriftKind.Replaced) && i.Changes is { Count: > 0 })
+                    foreach (var line in ReconciliationEngine.FormatFieldDiffLines(i.Changes)) Console.WriteLine(line);
+            }
             foreach (var w in report.Warnings) Console.Error.WriteLine($"  warning: {w}");
             Console.WriteLine($"Drift: {report.DriftCount} drifted, {report.UnmanagedCount} unmanaged, {report.InSyncCount} in sync ({report.WorkspaceName}).");
         }

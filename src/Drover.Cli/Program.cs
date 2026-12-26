@@ -203,9 +203,10 @@ public static partial class Program
 
     private static async Task<int> RunValidateAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0) return Err("Usage: drover validate <drover.yaml> [--schema <file.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file>] [--html <file>] [--ado]");
-        var opts = ParseOptions(args[1..], ["ado", "test-query", "redact-ti", "redact-kql"], [.. WsOpts, "junit", "html", "schema"]);
+        if (args.Length == 0) return Err("Usage: drover validate <drover.yaml> [--schema <file.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file>] [--html <file>] [--ado] [--json]");
+        var opts = ParseOptions(args[1..], ["ado", "test-query", "redact-ti", "redact-kql", "json"], [.. WsOpts, "junit", "html", "schema"]);
         var adoMode = AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines || opts.ContainsKey("ado");
+        var json = opts.ContainsKey("json");
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(args[0]);
         var bundle = orch.LoadBundle(manifest, Path.GetDirectoryName(Path.GetFullPath(args[0])) ?? Directory.GetCurrentDirectory());
         var validator = new ContentValidator { SchemaCache = opts.TryGetValue("schema", out var sp) ? KustoSchemaValidator.LoadSchemaCache(sp) : null };
@@ -218,22 +219,46 @@ public static partial class Program
         }
         else report = validator.ValidateBundle(bundle);
 
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit validation report");
+        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderValidationReport(bundle, report, args[0], HtmlOpts(opts, adoMode)), json ? null : "HTML validation report");
+        if (adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+        if (json)
+        {
+            PrintJson(new
+            {
+                bundleName = bundle.Name,
+                valid = report.IsValid,
+                errorCount = report.ErrorCount,
+                warningCount = report.WarningCount,
+                counts = new
+                {
+                    analyticRules = bundle.AnalyticRules.Count,
+                    huntingQueries = bundle.HuntingQueries.Count,
+                    threatIntelIndicators = bundle.ThreatIntelIndicators.Count,
+                    watchlists = bundle.Watchlists.Count,
+                    automationRules = bundle.AutomationRules.Count,
+                    workbooks = bundle.Workbooks.Count,
+                    parsers = bundle.Parsers.Count,
+                    exchangeBlockedDomains = bundle.ExchangeBlockedDomains.Count
+                },
+                issues = report.Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath })
+            });
+            return report.IsValid ? 0 : 2;
+        }
         var exPart = bundle.ExchangeBlockedDomains.Count > 0 ? $", {bundle.ExchangeBlockedDomains.Count} Exchange blocked domain(s)" : "";
         Console.WriteLine($"Validated bundle '{bundle.Name}': {bundle.AnalyticRules.Count} analytic rules, {bundle.HuntingQueries.Count} hunting queries, {bundle.ThreatIntelIndicators.Count} TI indicators, {bundle.Watchlists.Count} watchlists, {bundle.AutomationRules.Count} automation rules, {bundle.Workbooks.Count} workbooks, {bundle.Parsers.Count} parsers{exPart}.");
         foreach (var i in report.Issues) Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{i.ResourceName}): {i.Message}");
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), "JUnit validation report");
-        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderValidationReport(bundle, report, args[0], HtmlOpts(opts, adoMode)), "HTML validation report");
-        if (adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
         Console.WriteLine($"Result: {(report.IsValid ? "VALID" : "FAILED")} ({report.ErrorCount} error(s), {report.WarningCount} warning(s))");
         return report.IsValid ? 0 : 2;
     }
 
     private static async Task<int> RunPlanAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0) return Err("Usage: drover plan <drover.yaml> [--offline] [--state <file>] [--prune] [--plan-out <file>] [--targets-file <file>] [--canary <ws>] [--check-rbac] [--redact-ti] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment]");
+        if (args.Length == 0) return Err("Usage: drover plan <drover.yaml> [--offline] [--diff] [--state <file>] [--prune] [--plan-out <file>] [--targets-file <file>] [--canary <ws>] [--check-rbac] [--redact-ti] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment] [--json]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["offline", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "cloud", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
+        var opts = ParseOptions(args[1..], ["offline", "diff", "json", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "cloud", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables(); var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
+        var json = opts.ContainsKey("json"); var showDiff = opts.ContainsKey("diff");
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         var fleet = ResolveFleetTargets(manifest, opts);
         if (fleet.Count > 0 && !opts.ContainsKey("offline"))
@@ -243,7 +268,7 @@ public static partial class Program
         var state = opts.TryGetValue("state", out var sp) ? ReconciliationEngine.LoadState(sp) : null;
         var target = opts.ContainsKey("offline") ? null : BuildTarget(manifest.Workspace, opts);
         using var client = target is { IsConfigured: true } ? CreateClient(target, opts) : null;
-        if (client is not null && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, true, ct)) return 3;
+        if (client is not null && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
         var plan = await orch.BuildPlanAsync(bundle, client, state, opts.ContainsKey("prune"), opts.ContainsKey("skip-existing-enabled"), ct);
         if (bundle.ExchangeBlockedDomains.Count > 0)
         {
@@ -253,25 +278,50 @@ public static partial class Program
             plan.Items.AddRange(exPlan.Items);
         }
 
-        Console.WriteLine($"Drover Plan ({(plan.OfflineMode ? "OFFLINE" : plan.WorkspaceName)})");
-        foreach (var item in plan.Items)
-            Console.WriteLine($"  {(item.Operation switch { PlanOperation.Create => "+", PlanOperation.Update => "~", PlanOperation.Replace => "!", PlanOperation.Delete => "-", PlanOperation.Upload => "^", PlanOperation.Unchanged => "=", _ => "." })} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
-        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po); Console.WriteLine($"Wrote signed plan artifact -> {Path.GetFullPath(po)}"); }
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation), "JUnit validation report");
-        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, HtmlOpts(opts, adoMode)), "HTML plan report");
+        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po); if (!json) Console.WriteLine($"Wrote signed plan artifact -> {Path.GetFullPath(po)}"); }
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation), json ? null : "JUnit validation report");
+        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, HtmlOpts(opts, adoMode)), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
         if (adoMode) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan));
-        if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest) Console.WriteLine($"Azure DevOps PR: {await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan), ct: ct)}");
+        if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
+        {
+            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan), ct: ct);
+            if (!json) Console.WriteLine($"Azure DevOps PR: {prRes}");
+        }
+        if (json)
+        {
+            PrintJson(new
+            {
+                bundleName = bundle.Name,
+                offline = plan.OfflineMode,
+                workspace = plan.WorkspaceName,
+                valid = plan.Validation.IsValid,
+                hasDestructiveChanges = plan.HasDestructiveChanges,
+                create = plan.CreateCount, update = plan.UpdateCount, replace = plan.ReplaceCount, delete = plan.DeleteCount, upload = plan.UploadCount, unchanged = plan.UnchangedCount,
+                items = plan.Items.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, sourcePath = i.SourcePath, changes = i.Changes }),
+                issues = plan.Validation.Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath })
+            });
+            return plan.Validation.IsValid ? 0 : 2;
+        }
+        Console.WriteLine($"Drover Plan ({(plan.OfflineMode ? "OFFLINE" : plan.WorkspaceName)})");
+        foreach (var item in plan.Items)
+        {
+            Console.WriteLine($"  {(item.Operation switch { PlanOperation.Create => "+", PlanOperation.Update => "~", PlanOperation.Replace => "!", PlanOperation.Delete => "-", PlanOperation.Upload => "^", PlanOperation.Unchanged => "=", _ => "." })} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
+            if ((showDiff || item.Operation is PlanOperation.Replace or PlanOperation.Delete) && item.Changes is { Count: > 0 })
+                foreach (var line in ReconciliationEngine.FormatFieldDiffLines(item.Changes)) Console.WriteLine(line);
+        }
+        if (plan.HasDestructiveChanges)
+            Console.WriteLine($"Note: Plan includes destructive changes (!{plan.ReplaceCount} replace, -{plan.DeleteCount} delete). Live apply requires --yes or --plan-in.");
         Console.WriteLine($"Summary: +{plan.CreateCount} create, ~{plan.UpdateCount} update, !{plan.ReplaceCount} replace, -{plan.DeleteCount} delete, ^{plan.UploadCount} upload, ={plan.UnchangedCount} unchanged | Validation: {plan.Validation.ErrorCount} error(s), {plan.Validation.WarningCount} warning(s)");
         return plan.Validation.IsValid ? 0 : 2;
     }
 
     private static async Task<int> RunApplyAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0) return Err("Usage: drover apply <drover.yaml> [--dry-run] [--force] [--prune] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4]");
+        if (args.Length == 0) return Err("Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--force] [--prune] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4] [--json]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["dry-run", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "cloud", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
+        var opts = ParseOptions(args[1..], ["dry-run", "yes", "auto-approve", "diff", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "cloud", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         if (!TryParseConcurrency(opts, manifest.Defaults.MaxConcurrency, out var conc)) return 1;
         int? maxChanges = null;
@@ -293,7 +343,8 @@ public static partial class Program
         if (kind is "threat-intel" or "ti" or "indicators") return await RunImportThreatIntelAsync(specs, args[idx..], ct);
         if (kind is "watchlists" or "watchlist" or "wl") return await RunImportWatchlistsAsync(specs, args[idx..], ct);
 
-        var opts = ParseOptions(args[idx..], ["enable", "disable", "dry-run", "force", "skip-validation", "check-rbac", "ado", "skip-existing-enabled"], [.. WsOpts, "junit", "html", "summary", "concurrency", "schema"]);
+        var opts = ParseOptions(args[idx..], ["enable", "disable", "dry-run", "yes", "auto-approve", "force", "skip-validation", "check-rbac", "ado", "skip-existing-enabled", "json"], [.. WsOpts, "junit", "html", "summary", "concurrency", "schema"]);
+        var json = opts.ContainsKey("json");
         if (opts.ContainsKey("enable") && opts.ContainsKey("disable")) return Err("Specify either --enable or --disable, not both.");
         if (!TryParseConcurrency(opts, 4, out var conc)) return 1;
 
@@ -306,7 +357,7 @@ public static partial class Program
         foreach (var spec in specs)
         {
             var files = BundleOrchestrator.ResolveFiles(cwd, spec, exts);
-            Console.WriteLine($"Path '{spec}' matched {files.Count} file(s).");
+            if (!json) Console.WriteLine($"Path '{spec}' matched {files.Count} file(s).");
             if (files.Count == 0) Console.Error.WriteLine($"  warning: no {string.Join("/", exts)} files matched '{spec}' (relative to '{cwd}').");
             foreach (var f in files)
             {
@@ -317,17 +368,17 @@ public static partial class Program
                 {
                     var rules = ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add);
                     foreach (var r in rules) { if (opts.ContainsKey("enable")) r.Enabled = true; else if (opts.ContainsKey("disable")) r.Enabled = false; bundle.AnalyticRules.Add(r); }
-                    Console.WriteLine($"  {rel}: {rules.Count} analytic rule(s){(rules.Count == 1 ? $" - {rules[0].DisplayName}" : "")}");
+                    if (!json) Console.WriteLine($"  {rel}: {rules.Count} analytic rule(s){(rules.Count == 1 ? $" - {rules[0].DisplayName}" : "")}");
                 }
                 else
                 {
                     var hunts = ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add);
                     bundle.HuntingQueries.AddRange(hunts);
-                    Console.WriteLine($"  {rel}: {hunts.Count} hunting query(s){(hunts.Count == 1 ? $" - {hunts[0].DisplayName}" : "")}");
+                    if (!json) Console.WriteLine($"  {rel}: {hunts.Count} hunting query(s){(hunts.Count == 1 ? $" - {hunts[0].DisplayName}" : "")}");
                 }
             }
         }
-        Console.WriteLine($"Loaded {bundle.AnalyticRules.Count} analytic rule(s) and {bundle.HuntingQueries.Count} hunting query(s) from {fileCount} file(s); {bundle.LoadWarnings.Count} skipped/warning(s).");
+        if (!json) Console.WriteLine($"Loaded {bundle.AnalyticRules.Count} analytic rule(s) and {bundle.HuntingQueries.Count} hunting query(s) from {fileCount} file(s); {bundle.LoadWarnings.Count} skipped/warning(s).");
         if (bundle.AnalyticRules.Count + bundle.HuntingQueries.Count == 0) return Err($"No {kind} matched path(s): {string.Join(", ", specs)}");
 
         return await ExecuteDeployPipelineAsync(bundle, null, string.Join(", ", specs), opts, new() { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled") }, ct);
@@ -335,45 +386,113 @@ public static partial class Program
 
     private static async Task<int> ExecuteDeployPipelineAsync(DroverBundle bundle, ManifestWorkspaceConfig? wsCfg, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, ManifestExchangeConfig? exCfg = null)
     {
+        var target = BuildTarget(wsCfg, opts);
+        if (!deployOpts.DryRun && !target.IsConfigured) return Err("Workspace target is not configured. Provide --subscription, --rg, and --workspace (or configure workspace in drover.yaml).");
+        using var client = CreateClient(target, opts);
+        ExchangeOnlineRestClient? ownedExClient = null;
+        if (bundle.ExchangeBlockedDomains.Count > 0)
+        {
+            var exTarget = BuildExchangeTarget(exCfg, opts);
+            if (exTarget.IsConfigured) ownedExClient = CreateExchangeClient(exTarget, opts);
+        }
+        try { return await ExecuteDeployWithClientAsync(bundle, client, label, opts, deployOpts, ct, ownedExClient); }
+        finally { ownedExClient?.Dispose(); }
+    }
+
+    internal static async Task<int> ExecuteDeployWithClientAsync(DroverBundle bundle, ISentinelClient client, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, IExchangeOnlineClient? exchangeClient = null)
+    {
         var adoMode = AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines || opts.ContainsKey("ado");
+        var json = opts.ContainsKey("json");
         var report = new ContentValidator { SchemaCache = opts.TryGetValue("schema", out var sp) ? KustoSchemaValidator.LoadSchemaCache(sp) : null }.ValidateBundle(bundle);
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), "JUnit validation report");
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit validation report");
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
             if (adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
-            Console.Error.WriteLine($"Validation failed with {report.ErrorCount} error(s):");
-            foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}");
+            if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
+            else
+            {
+                Console.Error.WriteLine($"Validation failed with {report.ErrorCount} error(s):");
+                foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}");
+            }
             return 2;
         }
         if (report.IsValid && adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
         var warnings = report.Issues.Where(x => x.Severity == ValidationSeverity.Warning).ToList();
-        if (warnings.Count > 0) { Console.Error.WriteLine($"{warnings.Count} warning(s):"); foreach (var i in warnings) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"); }
-        var target = BuildTarget(wsCfg, opts);
-        if (!deployOpts.DryRun && !target.IsConfigured) return Err("Workspace target is not configured. Provide --subscription, --rg, and --workspace (or configure workspace in drover.yaml).");
-        if (opts.TryGetValue("plan-in", out var pi)) { var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(target) : null); deployOpts.ReviewedPlan = art.Plan; Console.WriteLine($"Verified signed plan artifact '{pi}' (SHA-256: {art.PayloadSha256[..12]}...)."); }
-        using var client = CreateClient(target, opts);
-        if (!deployOpts.DryRun && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, false, ct)) return 3;
-        if (deployOpts.DryRun && !target.IsConfigured) deployOpts.Force = true;
-        var summary = await new BundleOrchestrator().DeployBundleAsync(bundle, client, deployOpts, ct);
+        if (warnings.Count > 0 && !json) { Console.Error.WriteLine($"{warnings.Count} warning(s):"); foreach (var i in warnings) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"); }
+        if (opts.TryGetValue("plan-in", out var pi))
+        {
+            var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null);
+            deployOpts.ReviewedPlan = art.Plan;
+            if (!json) Console.WriteLine($"Verified signed plan artifact '{pi}' (SHA-256: {art.PayloadSha256[..12]}...).");
+        }
+        if (!deployOpts.DryRun && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
+        if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
+
+        var orch = new BundleOrchestrator();
+        // Safe dry-run preview by default when destructive changes (Delete / Replace) are detected without --yes or a verified --plan-in.
+        var confirmed = opts.ContainsKey("yes") || opts.ContainsKey("auto-approve") || deployOpts.ReviewedPlan is not null;
+        if (!deployOpts.DryRun && !confirmed && client.Target.IsConfigured)
+        {
+            var state = !string.IsNullOrWhiteSpace(deployOpts.StatePath) ? ReconciliationEngine.LoadState(deployOpts.StatePath) : null;
+            var preview = await orch.BuildPlanAsync(bundle, client, state, deployOpts.Prune, deployOpts.SkipExistingEnabledAnalyticRules, ct);
+            if (bundle.ExchangeBlockedDomains.Count > 0 && exchangeClient is not null)
+            {
+                var exPreview = await ExchangeBlockService.BuildPlanAsync(bundle.ExchangeBlockedDomains, exchangeClient, state, new() { Prune = deployOpts.Prune }, ct);
+                preview.Items.AddRange(exPreview.Items);
+            }
+            if (preview.HasDestructiveChanges)
+            {
+                var destructive = preview.Items.Where(i => i.Operation is PlanOperation.Delete or PlanOperation.Replace).ToList();
+                if (json)
+                {
+                    PrintJson(new
+                    {
+                        dryRun = true,
+                        confirmationRequired = true,
+                        deleteCount = preview.DeleteCount,
+                        replaceCount = preview.ReplaceCount,
+                        message = $"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)). Defaulting to safe dry-run preview; pass --yes to confirm or --plan-in <plan.json>.",
+                        destructiveItems = destructive.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, changes = i.Changes })
+                    });
+                }
+                else
+                {
+                    Console.Error.WriteLine($"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)). Defaulting to safe dry-run preview (no workspace changes made):");
+                    foreach (var item in destructive)
+                    {
+                        Console.Error.WriteLine($"  {(item.Operation == PlanOperation.Replace ? "!" : "-")} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
+                        if (item.Changes is { Count: > 0 })
+                            foreach (var line in ReconciliationEngine.FormatFieldDiffLines(item.Changes)) Console.Error.WriteLine(line);
+                    }
+                    Console.Error.WriteLine("Re-run with --yes to confirm destructive changes, or apply a reviewed plan with --plan-in <plan.json>.");
+                }
+                return ExitConfirmationRequired;
+            }
+            if (!deployOpts.Force) deployOpts.ReviewedPlan = preview;
+        }
+
+        var summary = await orch.DeployBundleAsync(bundle, client, deployOpts, ct);
         if (bundle.ExchangeBlockedDomains.Count > 0)
         {
-            var exTarget = BuildExchangeTarget(exCfg, opts);
-            if (!deployOpts.DryRun && !exTarget.IsConfigured)
+            if (!deployOpts.DryRun && exchangeClient is null)
                 summary.Results.Add(new("ExchangeBlockDomain", "exchange-sync", $"{bundle.ExchangeBlockedDomains.Count} domain(s)", false, "Failed", "Exchange tenant is not configured. Provide --tenant / EXCHANGE_TENANT_ID / AZURE_TENANT_ID or exchange.tenantId in drover.yaml."));
             else
             {
-                using var exClient = exTarget.IsConfigured ? CreateExchangeClient(exTarget, opts) : null;
-                var exSummary = await ExchangeBlockService.ApplyAsync(bundle.ExchangeBlockedDomains, exClient, new() { DryRun = deployOpts.DryRun, Force = deployOpts.Force, Prune = deployOpts.Prune, StatePath = deployOpts.StatePath }, ct);
+                var exSummary = await ExchangeBlockService.ApplyAsync(bundle.ExchangeBlockedDomains, exchangeClient, new() { DryRun = deployOpts.DryRun, Force = deployOpts.Force, Prune = deployOpts.Prune, StatePath = deployOpts.StatePath }, ct);
                 summary.Results.AddRange(exSummary.Results);
                 summary.CompletedAt = DateTimeOffset.UtcNow;
             }
         }
-        foreach (var r in summary.Results) Console.WriteLine($"  [{(r.Succeeded ? "OK" : "FAIL"),-4}] {r.ResourceType,-18} {r.DisplayName} -> {r.Action}{(r.Message is null ? "" : $" ({r.Message})")}");
-        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), "HTML deployment report");
+        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), json ? null : "HTML deployment report");
         var summaryPath = opts.GetValueOrDefault("summary");
         if (adoMode) AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderDeploymentMarkdown(summary));
-        Console.WriteLine($"Completed ({(deployOpts.DryRun ? "DRY-RUN" : "LIVE")}): {summary.SucceededCount} succeeded, {summary.FailedCount} failed.");
+        if (json) PrintResults(summary.Results, true, deployOpts.DryRun);
+        else
+        {
+            foreach (var r in summary.Results) Console.WriteLine($"  [{(r.Succeeded ? "OK" : "FAIL"),-4}] {r.ResourceType,-18} {r.DisplayName} -> {r.Action}{(r.Message is null ? "" : $" ({r.Message})")}");
+            Console.WriteLine($"Completed ({(deployOpts.DryRun ? "DRY-RUN" : "LIVE")}): {summary.SucceededCount} succeeded, {summary.FailedCount} failed.");
+        }
         return summary.AllSucceeded ? 0 : 1;
     }
 

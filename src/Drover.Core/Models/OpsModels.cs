@@ -26,7 +26,7 @@ public sealed record BlobItemInfo(string Name, long Size, DateTimeOffset? LastMo
 
 public enum DriftKind { Modified, Missing, Replaced, Unmanaged, TemplateUpdate }
 
-public sealed record DriftItem(string ResourceType, string ResourceId, string DisplayName, DriftKind Kind, string Detail, string? SourcePath = null, string? AbsorbedTo = null);
+public sealed record DriftItem(string ResourceType, string ResourceId, string DisplayName, DriftKind Kind, string Detail, string? SourcePath = null, string? AbsorbedTo = null, List<FieldDiff>? Changes = null);
 
 public sealed class DriftReport
 {

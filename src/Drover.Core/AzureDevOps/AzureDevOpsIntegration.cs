@@ -160,6 +160,24 @@ public static class AzureDevOpsReporter
             .AppendLine("| Action | Resource Type | Name | Details |").AppendLine("| :--- | :--- | :--- | :--- |");
         foreach (var item in plan.Items)
             sb.AppendLine($"| {(item.Operation switch { PlanOperation.Create => "`+ Create`", PlanOperation.Update => "`~ Update`", PlanOperation.Replace => "`! Replace`", PlanOperation.Delete => "`- Delete`", PlanOperation.Upload => "`^ Upload`", PlanOperation.Unchanged => "`= Unchanged`", _ => "`- Skip`" })} | {item.ResourceType} | {EscapeMd(item.DisplayName)} | {EscapeMd(item.Reason)} |");
+        var withDiffs = plan.Items.Where(i => i.Changes is { Count: > 0 }).ToList();
+        if (withDiffs.Count > 0)
+        {
+            sb.AppendLine().AppendLine($"<details><summary>Field and KQL diffs ({withDiffs.Count} item(s))</summary>").AppendLine();
+            foreach (var item in withDiffs)
+            {
+                sb.AppendLine($"#### {item.ResourceType}: {EscapeMd(item.DisplayName)}").AppendLine();
+                foreach (var ch in item.Changes!)
+                {
+                    if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
+                        sb.AppendLine($"- **{EscapeMd(ch.Field)}**:").AppendLine("```diff").AppendLine(ch.UnifiedDiff).AppendLine("```");
+                    else
+                        sb.AppendLine($"- **{EscapeMd(ch.Field)}**: `{EscapeMd(ch.Before ?? "(none)")}` -> `{EscapeMd(ch.After ?? "(none)")}`");
+                }
+                sb.AppendLine();
+            }
+            sb.AppendLine("</details>");
+        }
         if (plan.Validation.Issues.Count > 0)
         {
             sb.AppendLine().AppendLine("### Validation Notes");

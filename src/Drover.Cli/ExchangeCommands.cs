@@ -230,7 +230,7 @@ public static partial class Program
         {
             var isPlan = sub == "plan";
             var opts = ParseOptions(optArgs,
-                ["dry-run", "force", "prune", "prune-unmanaged", "offline", "skip-validation", "no-expiration", "ado", "pr-comment", "json"],
+                ["dry-run", "yes", "auto-approve", "force", "prune", "prune-unmanaged", "offline", "skip-validation", "no-expiration", "ado", "pr-comment", "json"],
                 [.. ExOpts, "domain", "list-type", "notes", "expires-days", "protect", "state", "max-changes", "junit", "html", "summary"]);
             if (!TryBuildExchangeEntries(Directory.GetCurrentDirectory(), specs, opts, out var entries, out var syncOpts, out var err))
                 return Err(err!);
@@ -426,6 +426,34 @@ public static partial class Program
             return 2;
         }
         if (validation.IsValid && adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(validation, Console.Out);
+
+        if (!syncOpts.DryRun && syncOpts.Prune && syncOpts.PruneUnmanaged && !opts.ContainsKey("yes") && !opts.ContainsKey("auto-approve") && client is not null)
+        {
+            var state = !string.IsNullOrWhiteSpace(syncOpts.StatePath) ? ReconciliationEngine.LoadState(syncOpts.StatePath) : null;
+            var preview = await ExchangeBlockService.BuildPlanAsync(entries, client, state, syncOpts, ct);
+            if (preview.DeleteCount > 0)
+            {
+                var removals = preview.Items.Where(i => i.Operation == PlanOperation.Delete).ToList();
+                if (json)
+                {
+                    PrintJson(new
+                    {
+                        dryRun = true,
+                        confirmationRequired = true,
+                        deleteCount = preview.DeleteCount,
+                        message = $"Destructive --prune-unmanaged would remove {preview.DeleteCount} Exchange block entry/entries. Defaulting to safe dry-run preview; pass --yes to confirm.",
+                        destructiveItems = removals.Select(i => new { resourceType = i.ResourceType, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason })
+                    });
+                }
+                else
+                {
+                    Console.Error.WriteLine($"Destructive --prune-unmanaged would remove {preview.DeleteCount} Exchange block entry/entries. Defaulting to safe dry-run preview (no tenant changes made):");
+                    foreach (var r in removals) Console.Error.WriteLine($"  - [{r.ResourceType,-19}] {r.DisplayName} -- {r.Reason}");
+                    Console.Error.WriteLine("Re-run with --yes to confirm removal of unmanaged Exchange entries.");
+                }
+                return ExitConfirmationRequired;
+            }
+        }
 
         var summary = await ExchangeBlockService.ApplyAsync(entries, client, syncOpts, ct);
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), json ? null : "HTML deployment report");

@@ -276,6 +276,151 @@ public sealed class ReconciliationTests
         }
     }
 
+    [Fact]
+    public async Task RichFieldAndKqlDiffsPopulatePlansDriftMarkdownAndRedactedHtml()
+    {
+        var live = new AnalyticRuleDefinition
+        {
+            Id = "33333333-3333-3333-3333-333333333333",
+            DisplayName = "Brute Force Rule",
+            Severity = "Medium",
+            QueryFrequency = "PT1H",
+            QueryPeriod = "PT1H",
+            Tactics = ["InitialAccess"],
+            Query = "SecurityEvent\n| where EventID == 4625\n| summarize count() by Account"
+        };
+        var desired = new AnalyticRuleDefinition
+        {
+            Id = live.Id,
+            DisplayName = "Brute Force Rule",
+            Severity = "High",
+            QueryFrequency = "PT15M",
+            QueryPeriod = "PT1H",
+            Tactics = ["InitialAccess", "CredentialAccess"],
+            Query = "SecurityEvent\n| where EventID in (4625, 4624)\n| summarize count() by Account"
+        };
+
+        var diff = ReconciliationEngine.DiffAnalyticRule(live, desired);
+        Assert.Equal(PlanOperation.Update, diff.Operation);
+        Assert.NotNull(diff.Changes);
+        Assert.Contains(diff.Changes!, c => c.Field == "severity" && c.Before == "Medium" && c.After == "High");
+        Assert.Contains(diff.Changes!, c => c.Field == "queryFrequency" && c.Before == "PT1H" && c.After == "PT15M");
+        Assert.Contains(diff.Changes!, c => c.Field == "tactics" && c.After!.Contains("CredentialAccess"));
+        var qDiff = Assert.Single(diff.Changes!, c => c.Field == "query");
+        Assert.NotNull(qDiff.UnifiedDiff);
+        Assert.Contains("- | where EventID == 4625", qDiff.UnifiedDiff);
+        Assert.Contains("+ | where EventID in (4625, 4624)", qDiff.UnifiedDiff);
+
+        // Verify drift, markdown, HTML (including RedactKql), and signed-plan round-trip
+        var client = new InMemorySentinelClient();
+        client.AnalyticRules.Add(live);
+        var bundle = new DroverBundle { Name = "diff-pack", AnalyticRules = [desired] };
+        var plan = await new BundleOrchestrator().BuildPlanAsync(bundle, client);
+        var planItem = Assert.Single(plan.Items);
+        Assert.NotNull(planItem.Changes);
+        Assert.Equal(4, planItem.Changes!.Count);
+
+        var md = Drover.Core.AzureDevOps.AzureDevOpsReporter.RenderPlanMarkdown(plan);
+        Assert.Contains("Field and KQL diffs", md);
+        Assert.Contains("```diff", md);
+        Assert.Contains("- | where EventID == 4625", md);
+
+        var html = Drover.Core.Reporting.HtmlReportRenderer.RenderPlanReport(bundle, plan, "drover.yaml", new() { RedactKql = true });
+        Assert.Contains("[REDACTED KQL diff]", html);
+        Assert.DoesNotContain("4625", html);
+
+        var drift = await DriftService.DetectAsync(bundle, client, new DriftOptions());
+        var driftItem = Assert.Single(drift.Items);
+        Assert.NotNull(driftItem.Changes);
+        Assert.Contains(driftItem.Changes!, c => c.Field == "query" && c.UnifiedDiff!.Contains("+ | where EventID in (4625, 4624)"));
+        Assert.Contains("Field and KQL diffs", DriftService.RenderMarkdown(drift));
+
+        var planFile = Path.Combine(Path.GetTempPath(), $"drover-diff-plan-{Guid.NewGuid():N}.json");
+        try
+        {
+            ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, ReconciliationEngine.BuildWorkspaceKey(client.Target), planFile, hmacSecret: "k1");
+            var verified = ReconciliationEngine.LoadAndVerifySignedPlan(planFile, ReconciliationEngine.BuildWorkspaceKey(client.Target), hmacSecret: "k1");
+            Assert.Equal(4, verified.Plan.Items[0].Changes!.Count);
+        }
+        finally { if (File.Exists(planFile)) File.Delete(planFile); }
+    }
+
+    [Fact]
+    public async Task ApplyDefaultsToSafeDryRunOnDestructiveChangesUnlessConfirmedWithYesOrSignedPlan()
+    {
+        var ruleId = "44444444-4444-4444-4444-444444444444";
+        var client = new InMemorySentinelClient();
+        client.AnalyticRules.Add(new AnalyticRuleDefinition
+        {
+            Id = ruleId,
+            Kind = "Scheduled",
+            DisplayName = "Replaceable Rule",
+            Severity = "High",
+            Query = "SecurityEvent | take 1"
+        });
+
+        // Kind change Scheduled -> NRT is destructive (Replace = delete + create)
+        var bundle = new DroverBundle
+        {
+            Name = "safe-apply-test",
+            AnalyticRules =
+            [
+                new AnalyticRuleDefinition
+                {
+                    Id = ruleId,
+                    Kind = "NRT",
+                    DisplayName = "Replaceable Rule",
+                    Severity = "High",
+                    Query = "SecurityEvent | take 1"
+                }
+            ]
+        };
+
+        // 1. Live apply without --yes or --plan-in defaults to dry-run preview and returns exit code 6
+        var exitBlocked = await Drover.Cli.Program.ExecuteDeployWithClientAsync(
+            bundle, client, "drover.yaml", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+            new DeployOptions { DryRun = false }, default);
+        Assert.Equal(Drover.Cli.Program.ExitConfirmationRequired, exitBlocked);
+        Assert.Empty(client.WriteCalls);
+        Assert.Equal("Scheduled", client.AnalyticRules[0].Kind);
+
+        // 2. Live apply with a verified --plan-in proceeds without needing --yes
+        var planFile = Path.Combine(Path.GetTempPath(), $"drover-approved-{Guid.NewGuid():N}.json");
+        try
+        {
+            var plan = await new BundleOrchestrator().BuildPlanAsync(bundle, client);
+            Assert.True(plan.HasDestructiveChanges);
+            ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, ReconciliationEngine.BuildWorkspaceKey(client.Target), planFile);
+
+            var exitWithPlan = await Drover.Cli.Program.ExecuteDeployWithClientAsync(
+                bundle, client, "drover.yaml",
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["plan-in"] = planFile },
+                new DeployOptions { DryRun = false }, default);
+            Assert.Equal(0, exitWithPlan);
+            Assert.Equal("NRT", client.AnalyticRules[0].Kind);
+        }
+        finally { if (File.Exists(planFile)) File.Delete(planFile); }
+
+        // 3. Exchange --prune --prune-unmanaged without --yes is also blocked safely
+        var exClient = new InMemoryExchangeOnlineClient("contoso.onmicrosoft.com");
+        exClient.BlockedItems.Add(new() { Identity = "u-1", Value = "manual.example.org", ListType = "Sender" });
+        var exEntries = new List<ExchangeBlockEntry> { new() { Value = "managed.example.com", ListType = "Sender" } };
+        var exBlocked = await Drover.Cli.Program.RunExchangeApplyCoreAsync(
+            exEntries, exClient, "domains.txt",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+            new ExchangeSyncOptions { DryRun = false, Prune = true, PruneUnmanaged = true }, default);
+        Assert.Equal(Drover.Cli.Program.ExitConfirmationRequired, exBlocked);
+        Assert.Empty(exClient.WriteCalls);
+
+        // 4. With --yes it executes cleanly
+        var exApproved = await Drover.Cli.Program.RunExchangeApplyCoreAsync(
+            exEntries, exClient, "domains.txt",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["yes"] = "true" },
+            new ExchangeSyncOptions { DryRun = false, Prune = true, PruneUnmanaged = true }, default);
+        Assert.Equal(0, exApproved);
+        Assert.Contains("Remove:Sender:manual.example.org", exClient.WriteCalls);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

@@ -188,7 +188,7 @@ public sealed class BundleOrchestrator
             if (exRules.TryGetValue(id, out var cur))
             {
                 if (skipExistingEnabled && cur.Enabled) { plan.Items.Add(new("AnalyticRule", id, r.DisplayName, PlanOperation.Skip, "Already enabled in workspace (skipped via --skip-existing-enabled)", r.SourcePath)); continue; }
-                var d = ReconciliationEngine.DiffAnalyticRule(cur, r); plan.Items.Add(new("AnalyticRule", id, r.DisplayName, d.Operation, OverlayNote(r, d.Reason), r.SourcePath));
+                var d = ReconciliationEngine.DiffAnalyticRule(cur, r); plan.Items.Add(new("AnalyticRule", id, r.DisplayName, d.Operation, OverlayNote(r, d.Reason), r.SourcePath, d.Changes));
             }
             else if (skipExistingEnabled && !string.IsNullOrWhiteSpace(r.DisplayName) && enabledNames.Contains(r.DisplayName.Trim()))
                 plan.Items.Add(new("AnalyticRule", id, r.DisplayName, PlanOperation.Skip, "Matching rule name already enabled in workspace (skipped via --skip-existing-enabled)", r.SourcePath));
@@ -227,7 +227,7 @@ public sealed class BundleOrchestrator
         foreach (var item in items)
         {
             var id = idFn(item);
-            if (existing.TryGetValue(id, out var cur)) { var d = diffFn(cur, item); plan.Items.Add(new(type, id, nameFn(item), d.Operation, d.Reason, pathFn(item))); }
+            if (existing.TryGetValue(id, out var cur)) { var d = diffFn(cur, item); plan.Items.Add(new(type, id, nameFn(item), d.Operation, d.Reason, pathFn(item), d.Changes)); }
             else plan.Items.Add(new(type, id, nameFn(item), PlanOperation.Create, createReason(item), pathFn(item)));
         }
     }

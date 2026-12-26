@@ -97,7 +97,8 @@ public sealed class ValidationReport
 }
 
 public enum PlanOperation { Create, Update, Replace, Delete, Unchanged, Upload, Skip }
-public sealed record PlanItem(string ResourceType, string ResourceId, string DisplayName, PlanOperation Operation, string Reason, string? SourcePath = null);
+public sealed record FieldDiff(string Field, string? Before, string? After, string? UnifiedDiff = null);
+public sealed record PlanItem(string ResourceType, string ResourceId, string DisplayName, PlanOperation Operation, string Reason, string? SourcePath = null, List<FieldDiff>? Changes = null);
 public sealed class DeploymentPlan
 {
     public DateTimeOffset GeneratedAt { get; set; } = DateTimeOffset.UtcNow; public string? WorkspaceName { get; set; } public bool OfflineMode { get; set; }
@@ -109,6 +110,7 @@ public sealed class DeploymentPlan
     public int UploadCount => Items.Count(i => i.Operation == PlanOperation.Upload);
     public int UnchangedCount => Items.Count(i => i.Operation == PlanOperation.Unchanged);
     public int TotalChangeCount => Items.Count(i => i.Operation is PlanOperation.Create or PlanOperation.Update or PlanOperation.Replace or PlanOperation.Delete or PlanOperation.Upload);
+    public bool HasDestructiveChanges => DeleteCount > 0 || ReplaceCount > 0;
 }
 
 public sealed record ItemDeploymentResult(string ResourceType, string ResourceId, string DisplayName, bool Succeeded, string Action, string? Message = null, TimeSpan Duration = default);

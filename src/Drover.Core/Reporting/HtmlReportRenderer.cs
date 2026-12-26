@@ -120,8 +120,19 @@ if(qEl)qEl.addEventListener('input',go);
 for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(c.getAttribute('data-copy')||'');c.textContent='Copied';setTimeout(()=>c.textContent='Copy',1400);}catch{c.textContent='Select to copy';}});})();
 """;
 
+    private static string? BuildPlanSnippet(PlanItem item, Dictionary<(string, string), string> queryLookup, bool redactKql, out string detailLabel)
+    {
+        if (item.Changes is { Count: > 0 })
+        {
+            detailLabel = $"Inspect diff ({item.Changes.Count} field(s))";
+            return string.Join('\n', ReconciliationEngine.FormatFieldDiffLines(item.Changes, "", redactKql));
+        }
+        detailLabel = "Inspect payload / KQL";
+        return queryLookup.TryGetValue((item.ResourceType, item.DisplayName), out var snippet) ? snippet : null;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void RenderPlanChunk(int ch, int chunks, List<PlanItem> items, Dictionary<(string, string), string> queryLookup, char[]?[] bufs, int[] lens)
+    private static void RenderPlanChunk(int ch, int chunks, List<PlanItem> items, Dictionary<(string, string), string> queryLookup, bool redactKql, char[]?[] bufs, int[] lens)
     {
         var rStart = (int)((long)items.Count * ch / chunks);
         var rEnd = (int)((long)items.Count * (ch + 1) / chunks);
@@ -136,8 +147,8 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
                 PlanOperation.Upload => ("upload", "badge--upload", "^ Upload"), PlanOperation.Unchanged => ("unchanged", "badge--muted", "= In sync"),
                 _ => ("skip", "badge--muted", "- Skip")
             };
-            queryLookup.TryGetValue((item.ResourceType, item.DisplayName), out var snippet);
-            local.Row(opKey, badgeClass, opSymbol, item.ResourceType, item.DisplayName, string.IsNullOrWhiteSpace(item.SourcePath) ? null : ShortPath(item.SourcePath), snippet, "Inspect payload / KQL", item.Reason);
+            var snippet = BuildPlanSnippet(item, queryLookup, redactKql, out var detailLabel);
+            local.Row(opKey, badgeClass, opSymbol, item.ResourceType, item.DisplayName, string.IsNullOrWhiteSpace(item.SourcePath) ? null : ShortPath(item.SourcePath), snippet, detailLabel, item.Reason);
         }
         (bufs[ch], lens[ch]) = local.Detach();
     }
@@ -171,7 +182,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
             var bufs = new char[]?[chunks]; var lens = new int[chunks];
             try
             {
-                Parallel.For(0, chunks, ch => RenderPlanChunk(ch, chunks, plan.Items, queryLookup, bufs, lens));
+                Parallel.For(0, chunks, ch => RenderPlanChunk(ch, chunks, plan.Items, queryLookup, options.RedactKql, bufs, lens));
                 for (var ch = 0; ch < chunks; ch++) if (bufs[ch] is { } b) buf.Raw(b.AsSpan(0, lens[ch]));
             }
             finally { for (var ch = 0; ch < chunks; ch++) if (bufs[ch] is { } b) ArrayPool<char>.Shared.Return(b); }
@@ -187,8 +198,8 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
                     PlanOperation.Upload => ("upload", "badge--upload", "^ Upload"), PlanOperation.Unchanged => ("unchanged", "badge--muted", "= In sync"),
                     _ => ("skip", "badge--muted", "- Skip")
                 };
-                queryLookup.TryGetValue((item.ResourceType, item.DisplayName), out var snippet);
-                buf.Row(opKey, badgeClass, opSymbol, item.ResourceType, item.DisplayName, string.IsNullOrWhiteSpace(item.SourcePath) ? null : ShortPath(item.SourcePath), snippet, "Inspect payload / KQL", item.Reason);
+                var snippet = BuildPlanSnippet(item, queryLookup, options.RedactKql, out var detailLabel);
+                buf.Row(opKey, badgeClass, opSymbol, item.ResourceType, item.DisplayName, string.IsNullOrWhiteSpace(item.SourcePath) ? null : ShortPath(item.SourcePath), snippet, detailLabel, item.Reason);
             }
         }
 

@@ -31,15 +31,15 @@ public static class DriftService
             switch (i.Operation)
             {
                 case PlanOperation.Unchanged: report.InSyncCount++; break;
-                case PlanOperation.Update when i.ResourceType == "ContentHubTemplateDrift": report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.TemplateUpdate, i.Reason, i.SourcePath)); break;
-                case PlanOperation.Update when i.ResourceType == "ContentHubSolution": report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, i.Reason, i.SourcePath)); break;
+                case PlanOperation.Update when i.ResourceType == "ContentHubTemplateDrift": report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.TemplateUpdate, i.Reason, i.SourcePath, null, i.Changes)); break;
+                case PlanOperation.Update when i.ResourceType == "ContentHubSolution": report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, i.Reason, i.SourcePath, null, i.Changes)); break;
                 case PlanOperation.Update when i.ResourceType == "Watchlist":
                     var wl = bundle.Watchlists.FirstOrDefault(w => w.Alias.Equals(i.ResourceId, StringComparison.OrdinalIgnoreCase));
-                    var wlDiff = wl is null ? null : await DiffWatchlistItemsAsync(client, wl, ct);
-                    if (wlDiff is null) report.InSyncCount++; else report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, wlDiff, i.SourcePath));
+                    var (wlDiff, wlChanges) = wl is null ? (null, null) : await DiffWatchlistItemsDetailedAsync(client, wl, ct);
+                    if (wlDiff is null) report.InSyncCount++; else report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, wlDiff, i.SourcePath, null, wlChanges));
                     break;
-                case PlanOperation.Update: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, i.Reason, i.SourcePath)); break;
-                case PlanOperation.Replace: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Replaced, i.Reason, i.SourcePath)); break;
+                case PlanOperation.Update: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, i.Reason, i.SourcePath, null, i.Changes)); break;
+                case PlanOperation.Replace: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Replaced, i.Reason, i.SourcePath, null, i.Changes)); break;
                 case PlanOperation.Create: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Missing, "In the bundle but not in the workspace (deleted in the portal, or never deployed)", i.SourcePath)); break;
             }
         }
@@ -75,13 +75,23 @@ public static class DriftService
 
     /// <summary>The plan always schedules a watchlist delta sync; drift needs the real answer. Returns null when the items match.</summary>
     internal static async Task<string?> DiffWatchlistItemsAsync(ISentinelClient client, WatchlistDefinition desired, CancellationToken ct)
+        => (await DiffWatchlistItemsDetailedAsync(client, desired, ct)).Detail;
+
+    internal static async Task<(string? Detail, List<FieldDiff>? Changes)> DiffWatchlistItemsDetailedAsync(ISentinelClient client, WatchlistDefinition desired, CancellationToken ct)
     {
         static string Canon(Dictionary<string, object?> row) => string.Join("\u001f", row.Where(kv => !kv.Key.StartsWith('_')).OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key.ToLowerInvariant()}={kv.Value?.ToString()?.Trim()}"));
         var live = await client.ListWatchlistItemsAsync(desired.Alias, ct);
         var want = desired.Items.Select(Canon).ToHashSet(StringComparer.Ordinal); var have = live.Select(Canon).ToHashSet(StringComparer.Ordinal);
-        if (want.SetEquals(have)) return null;
-        var added = want.Except(have).Count(); var removed = have.Except(want).Count();
-        return $"Watchlist items differ: {added} row(s) in the repo but not live, {removed} live row(s) not in the repo";
+        if (want.SetEquals(have)) return (null, null);
+        var addedList = want.Except(have).OrderBy(x => x, StringComparer.Ordinal).ToList();
+        var removedList = have.Except(want).OrderBy(x => x, StringComparer.Ordinal).ToList();
+        var diffLines = new List<string>(Math.Min(addedList.Count, 10) + Math.Min(removedList.Count, 10) + 2);
+        foreach (var r in removedList.Take(10)) diffLines.Add("- " + r.Replace('\u001f', ','));
+        if (removedList.Count > 10) diffLines.Add($"- ... (+{removedList.Count - 10} more live row(s))");
+        foreach (var a in addedList.Take(10)) diffLines.Add("+ " + a.Replace('\u001f', ','));
+        if (addedList.Count > 10) diffLines.Add($"+ ... (+{addedList.Count - 10} more repo row(s))");
+        var changes = new List<FieldDiff> { new("items", $"{have.Count} live row(s)", $"{want.Count} repo row(s)", string.Join('\n', diffLines)) };
+        return ($"Watchlist items differ: {addedList.Count} row(s) in the repo but not live, {removedList.Count} live row(s) not in the repo", changes);
     }
 
     /// <summary>
@@ -198,6 +208,24 @@ public static class DriftService
                 sb.AppendLine($"| {i.Kind} | {i.ResourceType} | {Md(i.DisplayName)} | {Md(i.Detail)}{(i.AbsorbedTo is null ? "" : " (absorbed)")} |");
         }
         foreach (var w in r.Warnings) sb.AppendLine().Append("> warning: ").AppendLine(Md(w));
+        var withDiffs = r.Items.Where(i => i.Changes is { Count: > 0 }).ToList();
+        if (withDiffs.Count > 0)
+        {
+            sb.AppendLine().AppendLine($"<details><summary>Field and KQL diffs ({withDiffs.Count} item(s))</summary>").AppendLine();
+            foreach (var it in withDiffs)
+            {
+                sb.AppendLine($"#### {Md(it.ResourceType)}: {Md(it.DisplayName)}").AppendLine();
+                foreach (var ch in it.Changes!)
+                {
+                    if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
+                        sb.AppendLine($"- **{Md(ch.Field)}**:").AppendLine("```diff").AppendLine(ch.UnifiedDiff).AppendLine("```");
+                    else
+                        sb.AppendLine($"- **{Md(ch.Field)}**: `{Md(ch.Before ?? "(none)")}` -> `{Md(ch.After ?? "(none)")}`");
+                }
+                sb.AppendLine();
+            }
+            sb.AppendLine("</details>");
+        }
         return sb.ToString();
     }
 
