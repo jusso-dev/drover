@@ -38,7 +38,13 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
     public static Uri BuildContainerUri(string accountOrEndpoint, string container, string? managementEndpoint = null)
     {
         if (!ContainerNameRegex().IsMatch(container)) throw new ArgumentException($"Invalid blob container name '{container}' (3-63 lowercase letters, digits, hyphens).");
-        if (accountOrEndpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return new Uri($"{accountOrEndpoint.TrimEnd('/')}/{container}");
+        if (accountOrEndpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            var ep = new Uri(accountOrEndpoint);
+            if (!string.IsNullOrEmpty(ep.Query) || !string.IsNullOrEmpty(ep.Fragment))
+                throw new ArgumentException("Blob endpoint URL must not include a query string (SAS token) or fragment.", nameof(accountOrEndpoint));
+            return new Uri($"{ep.GetLeftPart(UriPartial.Path).TrimEnd('/')}/{container}");
+        }
         if (!AccountNameRegex().IsMatch(accountOrEndpoint)) throw new ArgumentException($"Invalid storage account name '{accountOrEndpoint}' (3-24 lowercase letters and digits).");
         var suffix = managementEndpoint?.Contains("usgov", StringComparison.OrdinalIgnoreCase) == true ? "core.usgovcloudapi.net" : managementEndpoint?.Contains("chinacloud", StringComparison.OrdinalIgnoreCase) == true ? "core.chinacloudapi.cn" : "core.windows.net";
         return new Uri($"https://{accountOrEndpoint}.blob.{suffix}/{container}");
@@ -48,6 +54,8 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
     public static (Uri Container, string BlobName) ParseBlobUrl(string url)
     {
         var u = new Uri(url);
+        if (!u.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Blob URL must use https.", nameof(url));
         var segs = u.AbsolutePath.Trim('/').Split('/', 2);
         if (segs.Length < 2 || string.IsNullOrWhiteSpace(segs[1])) throw new ArgumentException($"Blob URL '{url}' must include a container and blob name.");
         if (!string.IsNullOrEmpty(u.Query)) throw new ArgumentException("Blob URLs with query strings (SAS tokens) are not accepted; Drover authenticates with Entra ID.");
@@ -140,8 +148,14 @@ public sealed class LocalDirectoryBlobStore(string root) : IBlobStore
 {
     private string PathOf(string name)
     {
-        var full = Path.GetFullPath(Path.Combine(root, name.Replace('/', Path.DirectorySeparatorChar)));
-        if (!full.StartsWith(Path.GetFullPath(root), StringComparison.Ordinal)) throw new ArgumentException($"Blob name '{name}' escapes the store root.");
+        if (string.IsNullOrWhiteSpace(name) || name.Contains('\0') || name.Contains('\\') || name.StartsWith('/') || Path.IsPathRooted(name))
+            throw new ArgumentException($"Blob name '{name}' is invalid or escapes the store root.", nameof(name));
+        var rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var rootPrefix = rootFull + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(rootFull, name.Replace('/', Path.DirectorySeparatorChar)));
+        var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!full.StartsWith(rootPrefix, cmp))
+            throw new ArgumentException($"Blob name '{name}' escapes the store root.", nameof(name));
         return full;
     }
     public string Describe(string name) => PathOf(name);

@@ -149,25 +149,57 @@ function Invoke-DroverBackupRestore {
         [hashtable]$Rewrites = @{}
     )
 
+    $maxEntries = 20000
+    [long]$maxEntryBytes = 50L * 1024L * 1024L
+    [long]$maxTotalBytes = 256L * 1024L * 1024L
     $ms = [System.IO.MemoryStream]::new($ZipBytes)
     $zip = [System.IO.Compression.ZipArchive]::new($ms, [System.IO.Compression.ZipArchiveMode]::Read)
     $entries = @{}
+    [long]$totalBytes = 0
+    $chunk = New-Object byte[] 81920
     try {
+        if ($zip.Entries.Count -gt $maxEntries) {
+            throw "Backup archive contains $($zip.Entries.Count) entries, exceeding maximum allowed ($maxEntries)."
+        }
         foreach ($e in $zip.Entries) {
+            if ($e.FullName.EndsWith('/')) { continue }
+            if ($e.FullName.Contains('..') -or $e.FullName.Contains('\') -or $e.FullName.Contains([char]0) -or $e.FullName.StartsWith('/') -or [System.IO.Path]::IsPathRooted($e.FullName)) {
+                throw "Backup contains unsafe entry path '$($e.FullName)'."
+            }
+            if ($entries.ContainsKey($e.FullName)) {
+                throw "Backup contains duplicate entry '$($e.FullName)'."
+            }
             $es = $e.Open()
             $buf = [System.IO.MemoryStream]::new()
-            $es.CopyTo($buf); $es.Dispose()
-            $entries[$e.FullName] = $buf.ToArray()
+            [long]$entryBytes = 0
+            try {
+                while (($n = $es.Read($chunk, 0, $chunk.Length)) -gt 0) {
+                    $entryBytes += $n
+                    $totalBytes += $n
+                    if ($entryBytes -gt $maxEntryBytes) { throw "Backup entry '$($e.FullName)' exceeds maximum allowed uncompressed size (50 MB)." }
+                    if ($totalBytes -gt $maxTotalBytes) { throw "Backup archive exceeds maximum allowed total uncompressed size (256 MB)." }
+                    $buf.Write($chunk, 0, $n)
+                }
+                $entries[$e.FullName] = $buf.ToArray()
+            }
+            finally { $buf.Dispose(); $es.Dispose() }
         }
     }
     finally { $zip.Dispose(); $ms.Dispose() }
 
     if (-not $entries.ContainsKey('backup.json')) { throw 'Invalid backup archive: missing backup.json manifest.' }
     $manifest = ConvertFrom-DroverJson ([System.Text.Encoding]::UTF8.GetString($entries['backup.json']))
-    foreach ($fp in $manifest['Files'].Keys) {
+    $manifestFiles = $manifest['Files']
+    if (-not ($manifestFiles -is [System.Collections.IDictionary])) { throw 'Invalid backup archive: manifest Files table is missing.' }
+    foreach ($fp in $manifestFiles.Keys) {
         if (-not $entries.ContainsKey($fp)) { throw "Backup integrity failure: missing file '$fp'." }
         $actual = Get-DroverBytesSha256Hex $entries[$fp]
-        if ($actual -ine [string]$manifest['Files'][$fp]) { throw "Backup integrity failure: SHA-256 mismatch for '$fp'." }
+        if ($actual -ine [string]$manifestFiles[$fp]) { throw "Backup integrity failure: SHA-256 mismatch for '$fp'." }
+    }
+    foreach ($extra in $entries.Keys) {
+        if ($extra -ne 'backup.json' -and -not $manifestFiles.Contains($extra)) {
+            throw "Backup integrity failure: archive contains unlisted file '$extra'."
+        }
     }
 
     $restoreOrder = if ($Kinds.Count -gt 0) { $Kinds } else { @('contentPackages', 'savedSearches', 'watchlists', 'alertRules', 'automationRules', 'workbooks') }
@@ -214,6 +246,8 @@ function Invoke-DroverBlobRequest {
         [byte[]]$Content = $null,
         [string]$ContentType = 'application/zip'
     )
+    if ($StorageAccount -cnotmatch '^[a-z0-9]{3,24}$') { throw "Invalid storage account name '$StorageAccount' (3-24 lowercase letters and digits)." }
+    if ($Container -cnotmatch '^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$') { throw "Invalid blob container name '$Container' (3-63 lowercase letters, digits, hyphens)." }
     $suffix = if ($Client.Target.ManagementEndpoint -like '*usgov*') { 'blob.core.usgovcloudapi.net' } elseif ($Client.Target.ManagementEndpoint -like '*china*') { 'blob.core.chinacloudapi.cn' } else { 'blob.core.windows.net' }
     $url = "https://$StorageAccount.$suffix/$Container/$BlobName"
     $token = Get-DroverAccessToken -TokenCache $Client.TokenCache -Scope 'https://storage.azure.com/.default'

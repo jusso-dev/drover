@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json.Nodes;
+using Drover.Core.AzureDevOps;
 using Drover.Core.Client;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
@@ -449,6 +450,65 @@ public sealed class ServiceHardeningTests
         var single = Assert.Single(drift);
         Assert.Equal("Rule A", single.DisplayName);
         Assert.Contains("2.1.0", single.Reason);
+    }
+
+    [Fact]
+    public void BlobStore_BlocksSiblingPrefixPathTraversalAndNonHttpsUrls()
+    {
+        var baseDir = Directory.CreateTempSubdirectory("drover-blob-sec-").FullName;
+        try
+        {
+            var storeRoot = Path.Combine(baseDir, "backups");
+            Directory.CreateDirectory(storeRoot);
+            var store = new LocalDirectoryBlobStore(storeRoot);
+
+            // Classic sibling-prefix bypass: ../backups-evil/pwn.zip starts with ".../backups" if trailing separator is omitted!
+            Assert.Throws<ArgumentException>(() => store.Describe("../backups-evil/pwn.zip"));
+            Assert.Throws<ArgumentException>(() => store.Describe("..\\backups-evil\\pwn.zip"));
+            Assert.Throws<ArgumentException>(() => store.Describe("/etc/passwd"));
+            Assert.StartsWith(storeRoot + Path.DirectorySeparatorChar, store.Describe("sub/rg/ws/snap.zip"));
+
+            // ParseBlobUrl & BuildContainerUri reject http:// and query strings (SAS tokens)
+            Assert.Throws<ArgumentException>(() => AzureBlobStore.ParseBlobUrl("http://acct.blob.core.windows.net/c/b.zip"));
+            Assert.Throws<ArgumentException>(() => AzureBlobStore.BuildContainerUri("https://acct.blob.core.windows.net/?sig=sas", "backups"));
+        }
+        finally { Directory.Delete(baseDir, true); }
+    }
+
+    [Fact]
+    public async Task TaxiiClient_RejectsRemoteHttpAndDoesNotLeakSecretOnMalformedAuthHeader()
+    {
+        using var taxii = new TaxiiClient();
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            taxii.PullCollectionAsync(new ThreatIntelSourceConfig { CollectionUrl = "http://taxii.example.org/collections/1" }, new ThreatIntelParseOptions()));
+
+        var envName = "DROVER_TEST_BAD_TAXII_KEY_" + Guid.NewGuid().ToString("N")[..8];
+        var fakeSecret = "Bad Scheme\r\nInjectedSecretValue12345";
+        Environment.SetEnvironmentVariable(envName, fakeSecret);
+        try
+        {
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                taxii.PullCollectionAsync(new ThreatIntelSourceConfig { CollectionUrl = "https://taxii.example.org/collections/1", ApiKeyEnv = envName }, new ThreatIntelParseOptions()));
+            Assert.Contains(envName, ex.Message);
+            Assert.DoesNotContain("InjectedSecretValue12345", ex.Message);
+        }
+        finally { Environment.SetEnvironmentVariable(envName, null); }
+    }
+
+    [Fact]
+    public void AzureDevOpsReporter_UsesFourBacktickFenceWhenDiffContainsTripleBackticks()
+    {
+        var plan = new DeploymentPlan
+        {
+            WorkspaceName = "ws-ado",
+            Items =
+            [
+                new PlanItem("AnalyticRule", "r1", "Fence Rule", PlanOperation.Update, "Changed: query", null,
+                    [new FieldDiff("query", "a", "b", "- old\n+ print '```'")])
+            ]
+        };
+        var md = AzureDevOpsReporter.RenderPlanMarkdown(plan);
+        Assert.Contains("````diff", md);
     }
 
     private sealed class ThrowingPlaybookSentinelClient : ISentinelClient

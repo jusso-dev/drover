@@ -59,7 +59,7 @@ public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = n
             return r;
         }, ct);
         var oidcBody = await oidcResp.Content.ReadAsStringAsync(ct);
-        if (!oidcResp.IsSuccessStatusCode) throw new InvalidOperationException($"Azure DevOps OIDC token request failed ({(int)oidcResp.StatusCode}): {oidcBody}");
+        if (!oidcResp.IsSuccessStatusCode) throw new InvalidOperationException($"Azure DevOps OIDC token request failed ({(int)oidcResp.StatusCode}): {TruncateError(oidcBody)}");
         using var oidcDoc = JsonDocument.Parse(oidcBody);
         var oidcToken = oidcDoc.RootElement.GetProperty("oidcToken").GetString() ?? throw new InvalidOperationException("Azure DevOps OIDC response did not contain 'oidcToken'.");
 
@@ -69,7 +69,7 @@ public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = n
             Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["client_id"] = _env.ClientId!, ["grant_type"] = "client_credentials", ["scope"] = scope, ["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", ["client_assertion"] = oidcToken })
         }, ct);
         var tokenBody = await tokenResp.Content.ReadAsStringAsync(ct);
-        if (!tokenResp.IsSuccessStatusCode) throw new InvalidOperationException($"Entra ID OIDC token exchange failed ({(int)tokenResp.StatusCode}): {tokenBody}");
+        if (!tokenResp.IsSuccessStatusCode) throw new InvalidOperationException($"Entra ID OIDC token exchange failed ({(int)tokenResp.StatusCode}): {TruncateError(tokenBody)}");
         using var tokenDoc = JsonDocument.Parse(tokenBody);
         var accessToken = tokenDoc.RootElement.GetProperty("access_token").GetString() ?? throw new InvalidOperationException("Entra ID response did not contain 'access_token'.");
         var secs = tokenDoc.RootElement.TryGetProperty("expires_in", out var exp) && exp.TryGetInt32(out var s) ? s : 3600;
@@ -99,6 +99,12 @@ public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = n
             }
             return resp;
         }
+    }
+
+    private static string TruncateError(string body)
+    {
+        var single = body.Replace("\r", " ").Replace("\n", " ").Trim();
+        return single.Length > 500 ? single[..500] + "..." : single;
     }
 
     public void Dispose() { if (_ownsHttp) _http.Dispose(); }
@@ -170,7 +176,10 @@ public static class AzureDevOpsReporter
                 foreach (var ch in item.Changes!)
                 {
                     if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
-                        sb.AppendLine($"- **{EscapeMd(ch.Field)}**:").AppendLine("```diff").AppendLine(ch.UnifiedDiff).AppendLine("```");
+                    {
+                        var fence = ch.UnifiedDiff.Contains("```", StringComparison.Ordinal) ? "````" : "```";
+                        sb.AppendLine($"- **{EscapeMd(ch.Field)}**:").Append(fence).AppendLine("diff").AppendLine(ch.UnifiedDiff).AppendLine(fence);
+                    }
                     else
                         sb.AppendLine($"- **{EscapeMd(ch.Field)}**: `{EscapeMd(ch.Before ?? "(none)")}` -> `{EscapeMd(ch.After ?? "(none)")}`");
                 }

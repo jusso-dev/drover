@@ -19,8 +19,12 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
     {
         if (string.IsNullOrWhiteSpace(config.CollectionUrl))
             throw new ArgumentException("TAXII 2.1 collectionUrl is required.", nameof(config));
+        if (!Uri.TryCreate(config.CollectionUrl.Trim(), UriKind.Absolute, out var parsedUri) ||
+            (!parsedUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+             !(parsedUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && parsedUri.IsLoopback)))
+            throw new ArgumentException($"TAXII 2.1 collectionUrl must use https (got '{config.CollectionUrl}').", nameof(config));
 
-        var baseUri = config.CollectionUrl.TrimEnd('/');
+        var baseUri = config.CollectionUrl.Trim().TrimEnd('/');
         if (!baseUri.EndsWith("/objects", StringComparison.OrdinalIgnoreCase)) baseUri += "/objects/";
 
         var results = new List<ThreatIntelIndicator>();
@@ -88,7 +92,15 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
         {
             var header = string.IsNullOrWhiteSpace(config.ApiKeyHeader) ? "Authorization" : config.ApiKeyHeader;
             if (header.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
-                req.Headers.Authorization = apiKey.Contains(' ') ? AuthenticationHeaderValue.Parse(apiKey) : new AuthenticationHeaderValue("Bearer", apiKey);
+            {
+                if (apiKey.Contains(' '))
+                {
+                    if (!AuthenticationHeaderValue.TryParse(apiKey, out var parsedAuth))
+                        throw new InvalidOperationException($"TAXII Authorization value in environment variable '{config.ApiKeyEnv}' is not a valid HTTP Authorization header.");
+                    req.Headers.Authorization = parsedAuth;
+                }
+                else req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            }
             else req.Headers.TryAddWithoutValidation(header, apiKey);
         }
         else if (!string.IsNullOrWhiteSpace(config.UsernameEnv) && !string.IsNullOrWhiteSpace(config.PasswordEnv) &&

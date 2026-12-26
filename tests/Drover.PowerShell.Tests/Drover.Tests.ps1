@@ -817,4 +817,36 @@ entityMappings:
             $item.Changes[0].After | Should -Be 'NRT'
         }
     }
+
+    It 'Rejects path traversal and unlisted files in native PowerShell backup restore' {
+        $mock = New-DroverMockClient -WorkspaceName 'ws-bk-sec'
+        # Build a zip containing a valid backup.json AND an unlisted injected alert rule file
+        $ms = [System.IO.MemoryStream]::new()
+        $zip = [System.IO.Compression.ZipArchive]::new($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+        try {
+            $e1 = $zip.CreateEntry('backup.json')
+            $w1 = [System.IO.StreamWriter]::new($e1.Open())
+            $w1.Write('{"ApiVersion":"drover-backup/v1","Files":{}}')
+            $w1.Dispose()
+            $e2 = $zip.CreateEntry('raw/alertRules/injected.json')
+            $w2 = [System.IO.StreamWriter]::new($e2.Open())
+            $w2.Write('{"name":"evil"}')
+            $w2.Dispose()
+        } finally { $zip.Dispose() }
+        $unlistedBytes = $ms.ToArray(); $ms.Dispose()
+
+        $ms2 = [System.IO.MemoryStream]::new()
+        $zip2 = [System.IO.Compression.ZipArchive]::new($ms2, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+        try {
+            $e = $zip2.CreateEntry('raw\alertRules\evil.json')
+            $w = [System.IO.StreamWriter]::new($e.Open())
+            $w.Write('{}'); $w.Dispose()
+        } finally { $zip2.Dispose() }
+        $travBytes = $ms2.ToArray(); $ms2.Dispose()
+
+        InModuleScope Drover -Parameters @{ m = $mock; b1 = $unlistedBytes; b2 = $travBytes } {
+            { Invoke-DroverBackupRestore -ZipBytes $b1 -Client $m -DryRun $true } | Should -Throw '*unlisted file*'
+            { Invoke-DroverBackupRestore -ZipBytes $b2 -Client $m -DryRun $true } | Should -Throw '*unsafe entry path*'
+        }
+    }
 }
