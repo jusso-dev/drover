@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Getting Started — Drover Documentation</title>
+  <title>Getting Started - Drover Documentation</title>
   <meta name="description" content="5-minute quickstart for Drover on Windows, macOS, and Linux: install prerequisites, build or download Drover, run an offline plan with zero Azure credentials, and deploy safely." />
   <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
   <script>
@@ -141,7 +141,7 @@
     <article class="doc-article">
       <section class="doc-block" id="choose-surface">
         <h2>PowerShell Module, Standalone CLI, or Azure DevOps?</h2>
-        <p>All three surfaces run the exact same compiled C# engine under the hood—pick whichever fits your workflow best.</p>
+        <p>All three surfaces run the same core logic, so pick whichever fits your workflow best.</p>
 
         <table class="spec-table">
           <thead>
@@ -323,7 +323,7 @@ dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml \
 
 <span class="tok-c"># Preview deployment without making any writes (-WhatIf)</span>
 <span class="tok-k">Import-DroverBundle</span> -ManifestPath ./examples/drover.yaml -SkipExistingEnabled -WhatIf</code></pre>
-<pre class="code-panel__body is-hidden" data-panel-group="live" data-panel="azcli"><code><span class="tok-c"># No Az PowerShell module needed — uses az login / DefaultAzureCredential</span>
+<pre class="code-panel__body is-hidden" data-panel-group="live" data-panel="azcli"><code><span class="tok-c"># No Az PowerShell module needed: uses az login / DefaultAzureCredential</span>
 az login
 <span class="tok-k">Connect-DroverSentinel</span> `
   -SubscriptionId '00000000-0000-0000-0000-000000000000' `

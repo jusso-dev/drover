@@ -84,7 +84,7 @@
   --color-nav-bg: oklch(98.5% 0.004 250 / 0.90);
 }
 
-/* Dark Mode — Cobalt Dark Graphite (high contrast, zero pure #000/#fff) */
+/* Dark Mode: Cobalt Dark Graphite (high contrast, zero pure #000/#fff) */
 :root[data-theme-mode="dark"] {
   --color-paper: oklch(17.5% 0.016 260);
   --color-paper-2: oklch(21.5% 0.018 260);

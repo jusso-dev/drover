@@ -168,7 +168,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
 
         var buf = new HtmlBuf(ThemeCss.Length + ScriptJs.Length + plan.Items.Count * 280 + plan.Validation.Issues.Count * 180 + 4096);
-        WriteHeader(ref buf, $"Drover Plan — {bundle.Name}", options.RedactThreatIntel ? $"{modeLabel} · TLP Redacted" : modeLabel,
+        WriteHeader(ref buf, $"Drover Plan - {bundle.Name}", options.RedactThreatIntel ? $"{modeLabel} · TLP Redacted" : modeLabel,
             totalChanges.ToString(), isValid ? "READY" : "BLOCKED", isValid ? "ok" : "err",
             totalChanges == 1 ? $"1 planned change for {bundle.Name}." : $"{totalChanges} planned changes for {bundle.Name}.",
             isValid ? $"Pre-flight validation passed with {warnCount} warning(s). Ready to apply." : $"Pre-flight validation found {errCount} blocking error(s) and {warnCount} warning(s).",
@@ -231,7 +231,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         }
 
         foreach (var r in bundle.AnalyticRules) Emit(ref rowBuf, issuesByKey, ref passCount, "AnalyticRule", r.DisplayName, r.DisplayName, $"{r.Severity} · {r.Kind} · {r.SourceFormat ?? "Native"}", options.RedactKql ? "// [REDACTED KQL payload]" : r.Query);
-        foreach (var h in bundle.HuntingQueries) Emit(ref rowBuf, issuesByKey, ref passCount, "HuntingQuery", h.DisplayName, h.DisplayName, $"Tactics: {(h.Tactics.Count > 0 ? string.Join(", ", h.Tactics) : "—")}", options.RedactKql ? "// [REDACTED KQL payload]" : h.Query);
+        foreach (var h in bundle.HuntingQueries) Emit(ref rowBuf, issuesByKey, ref passCount, "HuntingQuery", h.DisplayName, h.DisplayName, $"Tactics: {(h.Tactics.Count > 0 ? string.Join(", ", h.Tactics) : "-")}", options.RedactKql ? "// [REDACTED KQL payload]" : h.Query);
         foreach (var p in bundle.Parsers) Emit(ref rowBuf, issuesByKey, ref passCount, "KqlParser", p.FunctionAlias, p.FunctionAlias, p.DisplayName, options.RedactKql ? "// [REDACTED KQL payload]" : p.Query);
         foreach (var wl in bundle.Watchlists) Emit(ref rowBuf, issuesByKey, ref passCount, "Watchlist", wl.Alias, wl.Alias, $"{wl.Items.Count} row(s) · key: {wl.ItemsSearchKey}", null);
         foreach (var a in bundle.AutomationRules) Emit(ref rowBuf, issuesByKey, ref passCount, "AutomationRule", a.DisplayName, a.DisplayName, $"Order {a.Order} · {a.Actions.Count} action(s)", null);
@@ -241,13 +241,13 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         {
             var rawName = string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name;
             var redact = options.RedactThreatIntel && DroverInternal.IsSensitiveTlp(ti.TlpLevel);
-            Emit(ref rowBuf, issuesByKey, ref passCount, "ThreatIntel", rawName, redact ? $"[REDACTED — {ti.TlpLevel}] ({ti.IndicatorKind})" : rawName, $"{ti.IndicatorKind} · confidence {ti.Confidence} · {ti.TlpLevel}", redact ? $"[REDACTED STIX pattern — {ti.TlpLevel}]" : ti.Pattern, redact);
+            Emit(ref rowBuf, issuesByKey, ref passCount, "ThreatIntel", rawName, redact ? $"[REDACTED - {ti.TlpLevel}] ({ti.IndicatorKind})" : rawName, $"{ti.IndicatorKind} · confidence {ti.Confidence} · {ti.TlpLevel}", redact ? $"[REDACTED STIX pattern - {ti.TlpLevel}]" : ti.Pattern, redact);
         }
         var rowsHtml = rowBuf.Finish();
         var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
 
         var buf = new HtmlBuf(ThemeCss.Length + ScriptJs.Length + rowsHtml.Length + report.Issues.Count * 180 + 4096);
-        WriteHeader(ref buf, $"Drover Validation — {bundle.Name}", options.RedactThreatIntel ? "Static Validation & KQL Lint · TLP Redacted" : "Static Validation & KQL Lint",
+        WriteHeader(ref buf, $"Drover Validation - {bundle.Name}", options.RedactThreatIntel ? "Static Validation & KQL Lint · TLP Redacted" : "Static Validation & KQL Lint",
             isValid ? totalAssets.ToString() : errCount.ToString(), isValid ? "VALID" : "FAILED", isValid ? "ok" : "err",
             isValid ? $"{totalAssets} assets validated in {bundle.Name}." : $"{errCount} blocking error(s) found in {bundle.Name}.",
             isValid ? $"All Sentinel API constraints, ISO-8601 windows, entity mappings, and KQL syntax checks passed ({warnCount} warning(s))." : "Resolve each error below before deploying to Microsoft Sentinel.",
@@ -267,7 +267,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         foreach (var r in summary.Results) if (r.Succeeded) ok++; else fail++;
         var allOk = fail == 0; var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
         var buf = new HtmlBuf(ThemeCss.Length + ScriptJs.Length + summary.Results.Count * 240 + 4096);
-        WriteHeader(ref buf, $"Drover Deployment — {bundleName}", summary.DryRun ? "Dry-Run Apply" : "Live Sentinel Apply",
+        WriteHeader(ref buf, $"Drover Deployment - {bundleName}", summary.DryRun ? "Dry-Run Apply" : "Live Sentinel Apply",
             ok.ToString(), allOk ? (summary.DryRun ? "DRY-RUN OK" : "DEPLOYED") : "ERRORS", allOk ? "ok" : "err",
             allOk ? $"{ok} items {(summary.DryRun ? "simulated" : "deployed")} for {bundleName}." : $"{fail} deployment failure(s) in {bundleName}.",
             $"Completed in {dur:F2} s ({ok} succeeded, {fail} failed).",
@@ -276,7 +276,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
             ["Result", "Resource", "Item", "Details"]);
         foreach (var r in summary.Results)
         {
-            var timing = r.Duration > TimeSpan.Zero ? $"{r.Duration.TotalMilliseconds:F0} ms" : "—";
+            var timing = r.Duration > TimeSpan.Zero ? $"{r.Duration.TotalMilliseconds:F0} ms" : "-";
             buf.Row(r.Succeeded ? "ok" : "failed", r.Succeeded ? "badge--ok" : "badge--err", r.Succeeded ? r.Action : "Failed", r.ResourceType, r.DisplayName, r.ResourceId, null, "", string.IsNullOrWhiteSpace(r.Message) ? timing : $"{r.Message} ({timing})");
         }
         buf.Raw("</tbody></table></div>");
@@ -290,7 +290,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         foreach (var o in outcomes) { if (o.Succeeded) ok++; changes += o.ChangeCount; if (o.IsCanary) canaries++; skipped += o.SkippedCount; }
         var fail = outcomes.Count - ok; var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
         var buf = new HtmlBuf(ThemeCss.Length + ScriptJs.Length + outcomes.Count * 240 + 4096);
-        WriteHeader(ref buf, $"Drover Fleet Rollout — {bundleName}", isPlanOnly ? "Multi-Workspace Fleet Plan" : "Multi-Workspace Fleet Apply",
+        WriteHeader(ref buf, $"Drover Fleet Rollout - {bundleName}", isPlanOnly ? "Multi-Workspace Fleet Plan" : "Multi-Workspace Fleet Apply",
             outcomes.Count.ToString(), fail == 0 ? "HEALTHY" : "DEGRADED", fail == 0 ? "ok" : "err",
             fail == 0 ? $"{outcomes.Count} Sentinel workspace(s) {(isPlanOnly ? "planned" : "deployed")} for {bundleName}." : $"{fail} of {outcomes.Count} workspace(s) failed during {bundleName} rollout.",
             $"{ok} succeeded, {fail} failed · {changes} total resource change(s) across fleet.",
@@ -325,7 +325,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
             var cls = issue.Severity switch { ValidationSeverity.Error => "badge--err", ValidationSeverity.Warning => "badge--warn", _ => "badge--muted" };
             var redactTi = options.RedactThreatIntel && issue.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && (sensitiveTi is null || sensitiveTi.Contains(issue.ResourceName));
             buf.Raw("<li class=\"issue-row\"><span class=\"badge "); buf.Raw(cls); buf.Raw("\">"); buf.Enc(issue.Code);
-            buf.Raw("</span><div class=\"issue-body\"><strong>"); buf.Enc(issue.ResourceType); buf.Raw(" / "); buf.Enc(redactTi ? "[REDACTED — sensitive TLP]" : issue.ResourceName); buf.Raw("</strong>");
+            buf.Raw("</span><div class=\"issue-body\"><strong>"); buf.Enc(issue.ResourceType); buf.Raw(" / "); buf.Enc(redactTi ? "[REDACTED - sensitive TLP]" : issue.ResourceName); buf.Raw("</strong>");
             if (!string.IsNullOrWhiteSpace(issue.SourcePath)) { buf.Raw(" <span class=\"mono-sub\">"); buf.Enc(ShortPath(issue.SourcePath)); buf.Raw("</span>"); }
             buf.Raw("<p>"); buf.Enc(redactTi ? $"[REDACTED sensitive indicator finding ({issue.Code})]" : issue.Message); buf.Raw("</p></div></li>");
         }
@@ -341,7 +341,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         foreach (var p in bundle.Parsers) if (!string.IsNullOrWhiteSpace(p.Query)) map[("KqlParser", p.FunctionAlias)] = options.RedactKql ? "// [REDACTED KQL payload]" : p.Query;
         if (bundle.ThreatIntelIndicators.Count > 0)
         {
-            var sample = string.Join("\n", bundle.ThreatIntelIndicators.Take(10).Select(i => options.RedactThreatIntel && DroverInternal.IsSensitiveTlp(i.TlpLevel) ? $"[REDACTED — {i.TlpLevel}]  // kind={i.IndicatorKind}, confidence={i.Confidence}" : $"{i.Pattern}  // {i.TlpLevel}, confidence={i.Confidence}"));
+            var sample = string.Join("\n", bundle.ThreatIntelIndicators.Take(10).Select(i => options.RedactThreatIntel && DroverInternal.IsSensitiveTlp(i.TlpLevel) ? $"[REDACTED - {i.TlpLevel}]  // kind={i.IndicatorKind}, confidence={i.Confidence}" : $"{i.Pattern}  // {i.TlpLevel}, confidence={i.Confidence}"));
             if (bundle.ThreatIntelIndicators.Count > 10) sample += $"\n// … and {bundle.ThreatIntelIndicators.Count - 10} more STIX 2.1 indicator(s)";
             map[("ThreatIntel", $"{bundle.ThreatIntelIndicators.Count} STIX 2.1 indicator(s)")] = sample;
         }

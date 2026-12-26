@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>PowerShell Guide — Drover Documentation</title>
+  <title>PowerShell Guide - Drover Documentation</title>
   <meta name="description" content="Complete getting-started guide for the Drover PowerShell 7.6+ module: installation, Az.Accounts and az login authentication, offline testing, everyday Sentinel recipes, safety switches, and troubleshooting." />
   <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
   <script>
@@ -260,7 +260,7 @@ Expand-Archive -Path ./Drover-PowerShell-Module.zip -DestinationPath $dest -Forc
 
 <span class="tok-c"># Verify the active Drover connection</span>
 <span class="tok-k">Get-DroverContext</span></code></pre>
-<pre class="code-panel__body is-hidden" data-panel-group="ps-auth" data-panel="azcli"><code><span class="tok-c"># Zero Az PowerShell modules required — uses Azure CLI / DefaultAzureCredential</span>
+<pre class="code-panel__body is-hidden" data-panel-group="ps-auth" data-panel="azcli"><code><span class="tok-c"># Zero Az PowerShell modules required: uses Azure CLI / DefaultAzureCredential</span>
 az login
 az account set --subscription '00000000-0000-0000-0000-000000000000'
 
@@ -446,7 +446,7 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
             </tr>
             <tr>
               <td data-label="Switch"><span class="cmd-name">-PlanOut / -PlanIn</span></td>
-              <td data-label="Protection">Binds <code>Import-DroverBundle</code> to the exact reviewed SHA-256 plan and workspace target—aborts if anything drifted.</td>
+              <td data-label="Protection">Binds <code>Import-DroverBundle</code> to the exact reviewed SHA-256 plan and workspace target, aborting if anything drifted.</td>
             </tr>
             <tr>
               <td data-label="Switch"><span class="cmd-name">-MaxChanges &lt;N&gt;</span></td>
@@ -506,7 +506,7 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
           <details class="faq-item">
             <summary>“403 Forbidden” when creating or enabling analytic rules</summary>
             <div class="faq-item__body">
-              <p>The <code>Microsoft Sentinel Responder</code> role only covers incidents—it cannot create, update, or enable analytic rules.</p>
+              <p>The <code>Microsoft Sentinel Responder</code> role only covers incidents; it cannot create, update, or enable analytic rules.</p>
               <p><strong>Fix:</strong> Assign <code>Microsoft Sentinel Contributor</code> (or the least-privilege custom role on the <a href="./azure-devops.html#permissions">Azure DevOps &amp; RBAC page</a>) on the workspace or resource group.</p>
             </div>
           </details>

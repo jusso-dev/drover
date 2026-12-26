@@ -1,4 +1,4 @@
-# Drover — Implicit Invariants, Counterexamples, and Formal Proofs
+# Drover - Implicit Invariants, Counterexamples, and Formal Proofs
 
 This document records the complete formal analysis of **Drover** (`src/Drover.Core`, `src/Drover.Cli`, `src/Drover.PowerShell`), audited against baseline commit `34da2fb` and verified by the shrinking property-based test suite in [`tests/Drover.Core.Tests/`](../tests/Drover.Core.Tests/).
 
@@ -7,7 +7,7 @@ This document records the complete formal analysis of **Drover** (`src/Drover.Co
 
 ---
 
-## Part 1 — Refuted Implicit Invariants & Minimal Counterexamples (38 Total — All Fixed)
+## Part 1: Refuted Implicit Invariants & Minimal Counterexamples (38 Total, All Fixed)
 
 | # | Subsystem | Implicit Invariant | Minimal Counterexample | Baseline Failure Mode | Fix & Guarding Property Test |
 |---:|---|---|---|---|---|
@@ -52,9 +52,9 @@ This document records the complete formal analysis of **Drover** (`src/Drover.Co
 
 ---
 
-## Part 2 — Formal Proofs of Core System Invariants
+## Part 2: Formal Proofs of Core System Invariants
 
-### Theorem 1 — RFC 4122 UUIDv5 Bit-Layout & Determinism (`DeterministicGuid.FromString`)
+### Theorem 1: RFC 4122 UUIDv5 Bit-Layout & Determinism (`DeterministicGuid.FromString`)
 
 **Statement.** For every string $x \in \Sigma^*$ and fixed namespace UUID $N$ (in network/big-endian byte order $N_{\text{BE}} \in \{0,\dots,255\}^{16}$), let $g = \text{FromString}(x)$. Then:
 1. *(Determinism)* $\text{FromString}(x) = \text{FromString}(x)$ across processes, architectures, and endianness.
@@ -70,7 +70,7 @@ This document records the complete formal analysis of **Drover** (`src/Drover.Co
 
 ---
 
-### Theorem 2 — Soundness of the Linear KQL Fast Verifier (`KustoSchemaValidator.TryVerifySimpleLinearKql`)
+### Theorem 2: Soundness of the Linear KQL Fast Verifier (`KustoSchemaValidator.TryVerifySimpleLinearKql`)
 
 **Statement.** Let $\mathcal{S}$ be a workspace schema cache, $E$ a set of entity mappings, and $q \in \Sigma^*$ a KQL query. Define the reference oracle $\text{RefValid}(q, \mathcal{S}, E)$ to hold iff `KustoCode.ParseAndAnalyze(q, BuildGlobalState(S))` yields zero syntax diagnostics, zero semantic diagnostics, zero numeric-vs-string `==`/`!=` mismatches, zero RE2 errors, zero `search *` warnings, and all `EntityMappings` column names appear in the output `TableSymbol`. Then:
 $$\text{TryVerifySimpleLinearKql}(q, \mathcal{S}, E) = \text{true} \implies \text{RefValid}(q, \mathcal{S}, E).$$
@@ -91,7 +91,7 @@ Thus $L(G_{\text{fast}}) \subseteq \{q : \text{RefValid}(q, \mathcal{S}, E)\}$, 
 
 ---
 
-### Theorem 3 — Base64 3-Alignment Containment (`SigmaToSentinelConverter.EncodeBase64Offsets`)
+### Theorem 3: Base64 3-Alignment Containment (`SigmaToSentinelConverter.EncodeBase64Offsets`)
 
 **Statement.** Let $B \in \{0,\dots,255\}^m$ be any UTF-8 byte sequence ($m \ge 3$) and let $P \in \{0,\dots,255\}^p$, $S \in \{0,\dots,255\}^s$ be arbitrary prefix and suffix byte sequences. Let $O(B) = \text{EncodeBase64Offsets}(B)$. Then there exists $u \in O(B)$ such that $u$ is a contiguous substring of $\text{Base64}(P \parallel B \parallel S)$.
 
@@ -115,7 +115,7 @@ Every character in the slice $u_r = \text{Base64}(A_r)[\text{start}(r) .. |\text
 
 ---
 
-### Theorem 4 — Termination & Structural Correctness of Condition ASTs and ARM Evaluation
+### Theorem 4: Termination & Structural Correctness of Condition ASTs and ARM Evaluation
 
 **Statement.**
 1. `SigmaConditionCompiler.Compile` and `YaraToSentinelConverter.CompileConditionAst` terminate on all inputs of length $n$ in $O(n)$ parser steps.
@@ -127,7 +127,7 @@ Every character in the slice $u_r = \text{Base64}(A_r)[\text{start}(r) .. |\text
 
 ---
 
-### Theorem 5 — RE2 Scanner Escape-Parity & Character-Class Invariant (`CheckRe2Compatibility`)
+### Theorem 5: RE2 Scanner Escape-Parity & Character-Class Invariant (`CheckRe2Compatibility`)
 
 **Statement.** During the single-pass scan of regex pattern $P$ in `KustoSchemaValidator.CheckRe2Compatibility`, at index $i$:
 1. `inClass == true` iff $i$ lies inside an unescaped `[...]` character class (correctly handling POSIX/RE2 leading `]` as in `[]a]` and `[^]a]`).
@@ -143,7 +143,7 @@ Every character in the slice $u_r = \text{Base64}(A_r)[\text{start}(r) .. |\text
 
 ---
 
-### Theorem 6 — Reconciliation Idempotency (`DiffAnalyticRule(Parse(Build(r)), r) = Unchanged`)
+### Theorem 6: Reconciliation Idempotency (`DiffAnalyticRule(Parse(Build(r)), r) = Unchanged`)
 
 **Statement.** For any valid `AnalyticRuleDefinition` $r$ whose fields are representable in ARM JSON (canonical kind, severity, normalized durations, tactics, techniques), let $p = \text{BuildAnalyticRulePayload}(r)$ with `p["name"] = r.ResolveRuleId()` and $r' = \text{ParseAnalyticRuleFromArm}(p)$. Then:
 $$\text{DiffAnalyticRule}(r', r).\text{Operation} = \text{PlanOperation.Unchanged}.$$
@@ -161,7 +161,7 @@ Verified over 60 randomized analytic rules in `Bug27` and `Bug38`. $\square$
 
 ---
 
-### Theorem 7 — Azure RBAC Per-Role Union Monotonicity (`CheckRbacPermissionsAsync`)
+### Theorem 7: Azure RBAC Per-Role Union Monotonicity (`CheckRbacPermissionsAsync`)
 
 **Statement.** Under Azure ARM authorization semantics, a principal holding a set of role permission grants $G = \{(A_k, N_k)\}_{k=1}^m$ (where $A_k$ are wildcard `actions` and $N_k$ are wildcard `notActions`) is permitted action $a$ iff:
 $$\text{Allowed}(G, a) \iff \exists k \in \{1,\dots,m\}:\; \Big(\exists p \in A_k: \text{Match}(p, a)\Big) \land \Big(\forall q \in N_k: \neg\text{Match}(q, a)\Big).$$
@@ -171,7 +171,7 @@ Moreover, $\text{Allowed}$ is monotone under adding role grants: $G_1 \subseteq 
 
 ---
 
-### Theorem 8 — TLP Sensitivity Lattice & HTML Redaction Non-Interference
+### Theorem 8: TLP Sensitivity Lattice & HTML Redaction Non-Interference
 
 **Statement.**
 1. *(Lattice Supremum)* Define the total order $\text{TLP:CLEAR} \prec \text{TLP:GREEN} \prec \text{TLP:AMBER} \prec \text{TLP:AMBER+STRICT} \prec \text{TLP:RED}$ with ranks $0 < 1 < 2 < 3 < 4$. For any non-empty multiset of STIX TLP 1.0/2.0 marking refs $M$, `ResolveTlpFromMarkings(M)` computes $\bigvee_{m \in M} \text{level}(m)$, which is associative, commutative, and idempotent.
@@ -182,11 +182,11 @@ Moreover, $\text{Allowed}$ is monotone under adding role grants: $G_1 \subseteq 
 
 **Proof.**
 1. `ResolveTlpFromMarkings` folds `max` over integer ranks $r \in \{0,1,2,3,4\}$ via `hit.Rank > bestRank`. Since $(\{0,1,2,3,4\}, \max)$ is a finite join-semilattice, the result depends only on the underlying set of recognized markings, never their order or multiplicity (verified in `Inv06`).
-2. When `RedactThreatIntel = true`, every sensitive indicator's table row replaces `displayName` with `"[REDACTED — {TlpLevel}] ({IndicatorKind})"`, `codeSnippet` with `"[REDACTED STIX pattern — {TlpLevel}]"`, and any matched issue message with `"[REDACTED sensitive indicator finding ({Code})]"`. Likewise `WriteIssues` replaces both `issue.ResourceName` and `issue.Message` for every `ThreatIntel` issue matching `sensitiveTi`. When `RedactKql = true`, every KQL snippet is replaced by the constant `"// [REDACTED KQL payload]"`. Because no code path reads the redacted fields into any other output slot, the HTML output is functionally independent of the redacted secrets (verified in `Bug30` and `Inv07_08_09_10`). $\square$
+2. When `RedactThreatIntel = true`, every sensitive indicator's table row replaces `displayName` with `"[REDACTED - {TlpLevel}] ({IndicatorKind})"`, `codeSnippet` with `"[REDACTED STIX pattern - {TlpLevel}]"`, and any matched issue message with `"[REDACTED sensitive indicator finding ({Code})]"`. Likewise `WriteIssues` replaces both `issue.ResourceName` and `issue.Message` for every `ThreatIntel` issue matching `sensitiveTi`. When `RedactKql = true`, every KQL snippet is replaced by the constant `"// [REDACTED KQL payload]"`. Because no code path reads the redacted fields into any other output slot, the HTML output is functionally independent of the redacted secrets (verified in `Bug30` and `Inv07_08_09_10`). $\square$
 
 ---
 
-### Theorem 9 — Signed Plan Cryptographic Binding (`CreateSignedPlan` / `LoadAndVerifySignedPlan`)
+### Theorem 9: Signed Plan Cryptographic Binding (`CreateSignedPlan` / `LoadAndVerifySignedPlan`)
 
 **Statement.** Under collision resistance of SHA-256 and EUF-CMA security of HMAC-SHA256 with key $K$:
 1. Any modification to `BundleName`, `WorkspaceKey`, or any serialized field of `Plan` (including `Validation.Issues`) is detected with overwhelming probability ($1 - 2^{-256}$).
@@ -197,7 +197,7 @@ Moreover, $\text{Allowed}$ is monotone under adding role grants: $G_1 \subseteq 
 
 ---
 
-### Theorem 10 — Accounting & Partition Conservation Laws
+### Theorem 10: Accounting & Partition Conservation Laws
 
 **Statement.**
 1. *(JUnit Conservation)* For every bundle $B$ and validation report $R$, letting $C$ be the `<testcase>` elements of `BuildJUnitXml(B, R)`:
@@ -214,7 +214,7 @@ Moreover, $\text{Allowed}$ is monotone under adding role grants: $G_1 \subseteq 
 
 ---
 
-### Theorem 11 — Hash/Equality Congruence & FNV-1a Prefix Homomorphism (`FastAsciiIgnoreCaseComparer`)
+### Theorem 11: Hash/Equality Congruence & FNV-1a Prefix Homomorphism (`FastAsciiIgnoreCaseComparer`)
 
 **Statement.** Let $C = \texttt{FastAsciiIgnoreCaseComparer.Instance}$. Then:
 1. *(Congruence)* For all UTF-16 strings $x, y$: $C.\text{Equals}(x, y) \implies C.\text{GetHashCode}(x) = C.\text{GetHashCode}(y)$.

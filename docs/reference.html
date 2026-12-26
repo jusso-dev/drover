@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Cmdlets &amp; CLI Reference — Drover Documentation</title>
+  <title>Cmdlets &amp; CLI Reference - Drover Documentation</title>
   <meta name="description" content="Complete searchable reference for all 43 Drover PowerShell cmdlets and functions, C# CLI commands, and Azure DevOps task inputs." />
   <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
   <script>
@@ -289,7 +289,7 @@
             <tr data-surface="ps" data-search="show-droverplan format display colorized plan">
               <td data-label="Command"><span class="cmd-name">Show-DroverPlan</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
-              <td data-label="Purpose">Render a colorized Terraform-style summary of a <code>DeploymentPlan</code> from the pipeline.</td>
+              <td data-label="Purpose">Render a colourised Terraform-style summary of a <code>DeploymentPlan</code> from the pipeline.</td>
               <td data-label="Key flags"><code>-Plan</code> (pipeline input)</td>
             </tr>
             <tr data-surface="ps" data-search="import-droverbundle apply deploy gitops planin maxchanges prune whatif">
@@ -426,26 +426,26 @@
             <tr data-surface="cli" data-search="drover validate kql lint html junit">
               <td data-label="Command"><span class="cmd-name">drover validate</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Offline (or <code>--test-query</code> live) Kusto KQL, schema, and MITRE ATT&amp;CK validation for a bundle.</td>
-              <td data-label="Key flags"><code>--schema --test-query --html --junit --ado</code></td>
+              <td data-label="Purpose">Offline (or <code>--test-query</code> live) Kusto KQL, schema, STIX 2.1, watchlist, and MITRE ATT&amp;CK validation for a bundle.</td>
+              <td data-label="Key flags"><code>--schema --test-query --html --junit --ado --json</code></td>
             </tr>
-            <tr data-surface="cli" data-search="drover plan drift diff offline plan-out check-rbac">
+            <tr data-surface="cli" data-search="drover plan drift diff offline plan-out check-rbac json">
               <td data-label="Command"><span class="cmd-name">drover plan</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Compute Terraform-style drift plan against Sentinel or offline, with optional signed plan artifact and RBAC preflight.</td>
-              <td data-label="Key flags"><code>--offline --skip-existing-enabled --check-rbac --plan-out --redact-ti --html</code></td>
+              <td data-label="Purpose">Compute Terraform-style drift plan with field-level and unified KQL diffs against Sentinel or offline, with optional signed plan artefact and RBAC preflight.</td>
+              <td data-label="Key flags"><code>--offline --diff --skip-existing-enabled --check-rbac --plan-out --redact-ti --html --json</code></td>
             </tr>
-            <tr data-surface="cli" data-search="drover apply deploy gitops targets-file canary concurrency">
+            <tr data-surface="cli" data-search="drover apply deploy gitops targets-file canary concurrency yes json">
               <td data-label="Command"><span class="cmd-name">drover apply</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Deploy a <code>drover.yaml</code> bundle to one workspace or fan out across multiple MSSP targets with canary gating.</td>
-              <td data-label="Key flags"><code>--skip-existing-enabled --plan-in --targets-file --canary --concurrency --max-changes</code></td>
+              <td data-label="Purpose">Deploy a <code>drover.yaml</code> bundle to one workspace or fan out across multiple targets with canary gating. Destructive <code>Delete</code>/<code>Replace</code> changes default safely to dry-run preview (exit 6) unless <code>--yes</code> or <code>--plan-in</code> is passed.</td>
+              <td data-label="Key flags"><code>--dry-run --yes --diff --skip-existing-enabled --plan-in --targets-file --canary --concurrency --max-changes --json</code></td>
             </tr>
-            <tr data-surface="cli" data-search="drover import analytic-rules hunting-queries glob arm enable skip">
+            <tr data-surface="cli" data-search="drover import analytic-rules hunting-queries glob arm enable skip json">
               <td data-label="Command"><span class="cmd-name">drover import analytic-rules</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
               <td data-label="Purpose">Manifest-free bulk import of YAML globs, ARM JSON templates, or Content Hub <code>mainTemplate.json</code> into Sentinel.</td>
-              <td data-label="Key flags"><code>--enable --disable --skip-existing-enabled --check-rbac --dry-run --ado</code></td>
+              <td data-label="Key flags"><code>--enable --disable --skip-existing-enabled --check-rbac --dry-run --ado --json</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover export enabled-only analytic-rules-only pull baseline">
               <td data-label="Command"><span class="cmd-name">drover export</span></td>

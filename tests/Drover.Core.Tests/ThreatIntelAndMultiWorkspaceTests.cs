@@ -154,7 +154,7 @@ public sealed class ThreatIntelAndMultiWorkspaceTests
             bundle, report, "drover.yaml", new HtmlReportOptions { RedactThreatIntel = true, RedactKql = true });
 
         Assert.DoesNotContain("198.51.100.1", redactedHtml);
-        Assert.Contains("[REDACTED — TLP:RED]", redactedHtml);
+        Assert.Contains("[REDACTED - TLP:RED]", redactedHtml);
         Assert.Contains("clear.example.com", redactedHtml);
     }
 

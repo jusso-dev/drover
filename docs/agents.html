@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>AI Agents &amp; Rapid Response — Drover Documentation</title>
+  <title>AI Agents &amp; Rapid Response - Drover Documentation</title>
   <meta name="description" content="Let AI agents drive the Drover CLI: agent skills, JSON output, exit codes, and fast reversible incident response - add, disable, or delete Sentinel analytic rules and push or revoke IOCs." />
   <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
   <script>
@@ -288,15 +288,17 @@ mkdir -p ~/.agents/skills &amp;&amp; cp -R skills/drover-* ~/.agents/skills/</co
 
       <section class="doc-block" id="contract">
         <h2>JSON output and exit codes</h2>
-        <p><code>drover rules</code> and <code>drover ti</code> print structured results with <code>--json</code>. Warnings go to stderr; results go to stdout.</p>
+        <p><code>drover validate</code>, <code>plan</code>, <code>apply</code>, <code>import</code>, <code>convert</code>, <code>rules</code>, <code>ti</code>, and <code>exchange</code> print structured results with <code>--json</code>. Warnings go to stderr; results go to stdout.</p>
         <table class="spec-table">
           <thead><tr><th scope="col">Exit code</th><th scope="col">Meaning</th></tr></thead>
           <tbody>
             <tr><td data-label="Code"><span class="cmd-name">0</span></td><td data-label="Meaning">Success (including dry runs)</td></tr>
             <tr><td data-label="Code"><span class="cmd-name">1</span></td><td data-label="Meaning">An item failed, or bad arguments</td></tr>
-            <tr><td data-label="Code"><span class="cmd-name">2</span></td><td data-label="Meaning">Validation failed; nothing was written</td></tr>
+            <tr><td data-label="Code"><span class="cmd-name">2</span></td><td data-label="Meaning">Validation, YAML/JSON parse, lint, health, or <code>--strict</code> conversion check failed; nothing was written</td></tr>
             <tr><td data-label="Code"><span class="cmd-name">3</span></td><td data-label="Meaning">RBAC preflight failed (<code>--check-rbac</code>)</td></tr>
             <tr><td data-label="Code"><span class="cmd-name">4</span></td><td data-label="Meaning">Rule selector matched nothing or was ambiguous; nothing was changed</td></tr>
+            <tr><td data-label="Code"><span class="cmd-name">5</span></td><td data-label="Meaning">Drift detected (<code>drover drift</code>)</td></tr>
+            <tr><td data-label="Code"><span class="cmd-name">6</span></td><td data-label="Meaning">Destructive changes (<code>Delete</code> / <code>Replace</code>) require <code>--yes</code> or <code>--plan-in</code>; defaulted safely to dry-run preview</td></tr>
           </tbody>
         </table>
         <div class="code-panel">

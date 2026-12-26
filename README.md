@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/drover-banner-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/drover-banner-light.svg" />
-    <img src="assets/drover-banner.svg" alt="Drover — Bulk Microsoft Sentinel content management in C# and PowerShell" width="100%" />
+    <img src="assets/drover-banner.svg" alt="Drover - Bulk Microsoft Sentinel content management in C# and PowerShell" width="100%" />
   </picture>
 </p>
 
@@ -20,7 +20,7 @@
 
 **Bulk Microsoft Sentinel content management in PowerShell & C#.**
 
-*Drover* brings declarative, GitOps-friendly bulk content management to Microsoft Sentinel — combining a pure native **PowerShell script module** (`Drover`, zero `.NET` build required on Windows PowerShell 5.1 & PowerShell 7+), a fast compiled **.NET 10 / C# core engine & CLI** (`drover`), and a native **Azure DevOps** extension (`DroverSentinel@1`).
+*Drover* brings declarative, GitOps-friendly bulk content management to Microsoft Sentinel, combining a pure native **PowerShell script module** (`Drover`, zero `.NET` build required on Windows PowerShell 5.1 & PowerShell 7+), a fast compiled **.NET 10 / C# core engine & CLI** (`drover`), and a native **Azure DevOps** extension (`DroverSentinel@1`).
 
 Move entire detection packs (like `Azure/Azure-Sentinel` or `ThreatDefence/agentic-attack-detections`), Content Hub solutions, Scheduled / NRT / MSIC analytic rules, Sigma & YARA rules, custom threat hunting queries, STIX 2.1 Threat Intelligence feeds, watchlists, automation rules, workbooks, and KQL parsers into Sentinel cleanly, idempotently, and with `-WhatIf` / `--dry-run` drift planning.
 
@@ -34,10 +34,10 @@ Move entire detection packs (like `Azure/Azure-Sentinel` or `ThreatDefence/agent
 |---|---|
 | **Analytic rules (all kinds and formats)** | Bulk upsert Scheduled, NRT, Microsoft incident-creation and Fusion rules from native YAML, ARM templates (parameters and variables resolved), portal exports and Content Hub `mainTemplate.json`. Keeps portal-only fields with read-merge-write, supports recursive globs, and can pull enabled rules (`--enabled-only`) or leave rules that are already enabled alone (`--skip-existing-enabled`). |
 | **Everything else Sentinel holds** | Hunting queries (YAML, JSON, ARM, `.kql`), watchlists with key-based row sync, automation rules, workbooks, KQL/ASIM parsers, and Content Hub solution installs. |
-| **Sigma and YARA** | Built-in compilers to KQL (Sentinel, Defender XDR and ASIM profiles) that fail closed on anything they can't translate. YARA hashes can feed threat intel. |
-| **Threat intelligence** | STIX 2.1, TAXII 2.1, MISP, CSV and plain-text IOC feeds, with defanged-indicator handling, feed-diff revocation and resumable uploads. |
-| **Validation** | Static KQL/schema checks (and `Microsoft.Azure.Kusto.Language` in the C# engine), plus entity-mapping, RE2 regex and MITRE ATT&CK checks. `--test-query` / `-TestQuery` runs them live. |
-| **Plan and apply** | Terraform-style `plan` / `apply` with signed plan files, opt-in `--prune`, blast-radius limits (`--max-changes`), RBAC preflight, and multi-workspace roll-out with a canary. |
+| **Sigma and YARA** | Built-in compilers to KQL (Sentinel, Defender XDR and ASIM profiles) that emit explicit conversion warnings (`--strict` exits `2` on warnings) and fail closed on constructs they cannot translate safely (including Sigma 2.0 `correlation:` rules and binary-only YARA conditions). YARA hashes can feed threat intel. |
+| **Threat intelligence** | STIX 2.1, TAXII 2.1, MISP, CSV and plain-text IOC feeds, with linear-time STIX 2.1 pattern validation, defanged-indicator handling, feed-diff revocation and resumable uploads. |
+| **Validation** | Static KQL/schema checks (and `Microsoft.Azure.Kusto.Language` in the C# engine), plus analytic rule (`DR-AR-*`), watchlist (`DR-WL-*`), STIX 2.1 threat intel (`DR-TI-*`), automation rule (`DR-AU-*`), entity-mapping, RE2 regex and MITRE ATT&CK checks. `--test-query` / `-TestQuery` runs them live. |
+| **Plan and apply** | Terraform-style `plan` / `apply` with field-level and unified KQL diffs (`--diff`), safe dry-run previews by default on destructive `Delete`/`Replace` changes (exit `6` until confirmed with `--yes` or a signed `--plan-in`), opt-in `--prune`, blast-radius limits (`--max-changes`), RBAC preflight, `--json` output, and multi-workspace roll-out with a canary. |
 | **Reports and pipelines** | Accessible Hallmark HTML reports with TLP redaction, JUnit output, Azure DevOps templates and the `DroverSentinel@1` task with workload identity federation. No step fetches or prints an access token. |
 
 ### Operate and keep it healthy
@@ -89,7 +89,7 @@ Get-Command -Module Drover
 git clone https://github.com/jusso-dev/drover.git
 cd drover
 
-# Import directly — no dotnet build or Visual Studio required
+# Import directly (no dotnet build or Visual Studio required)
 Import-Module ./module/Drover/Drover.psd1 -Force
 Get-Command -Module Drover
 
@@ -184,10 +184,11 @@ dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll export ./enabled-baseline \
   --enabled-only --analytic-rules-only \
   --subscription "$SUB" --rg rg-secops --workspace law-sentinel
 
-# Validate, drift-plan, and apply a full drover.yaml bundle
+# Validate, drift-plan (with field & KQL diffs), and apply a full drover.yaml bundle
 dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll validate examples/drover.yaml --junit validation.xml --html report.html
-dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml --skip-existing-enabled --html plan.html
+dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml --diff --skip-existing-enabled --html plan.html
 dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll apply examples/drover.yaml --skip-existing-enabled --concurrency 4
+# Per-command usage and flags: drover help <command> or drover <command> --help
 ```
 
 ### Rapid response (targeted live changes)
@@ -239,7 +240,7 @@ rules:
     reason: TICKET-1234
 ```
 
-Exit codes: `0` ok, `1` failure, `2` validation/lint/health check failed, `3` RBAC preflight failed, `4` rule selector not found/ambiguous, `5` drift found.
+Exit codes: `0` ok, `1` failure, `2` validation/lint/health/parse check failed (or `--strict` warnings), `3` RBAC preflight failed, `4` rule selector not found/ambiguous, `5` drift found, `6` destructive changes require `--yes` or `--plan-in` (defaulted safely to dry-run preview).
 
 ---
 
@@ -256,7 +257,7 @@ roll back) and `drover-rule-authoring` (rule YAML that validates first time). In
 
 Drover runs in **Azure DevOps** on Linux and Windows agents. Fastest start: copy
 [`azure-pipelines/examples/sentinel-content.yml`](azure-pipelines/examples/sentinel-content.yml) into your rules repo and
-change the values marked `<-` — PRs get validated with the plan posted as a comment, merges to `main` deploy after
+change the values marked `<-`: PRs get validated with the plan posted as a comment, and merges to `main` deploy after
 approval. The jobs come from [`azure-pipelines/templates/`](azure-pipelines/templates/) (`drover-validate-plan.yml`,
 `drover-deploy.yml`, `drover-install.yml`); the `DroverSentinel@1` extension task is the alternative.
 
@@ -280,10 +281,10 @@ equivalent using OIDC is in [`examples/github-actions/sentinel-operations.yml`](
 | **Rule health / drift attribution** | **Log Analytics Reader** | `Microsoft.OperationalInsights/workspaces/query/read` (SentinelHealth, SecurityAlert, SecurityIncident, AzureActivity) | Log Analytics Workspace |
 | **Azure Repos PR Plan Comments** | `<Project> Build Service` → **Contribute to pull requests: Allow** | Azure DevOps Git PR Thread API (leave `Contribute` / `Force push` **Denied**) | Repository |
 
-> **Important:** `Microsoft Sentinel Responder` is **not** sufficient to deploy or edit analytic rules — it only covers incidents. For strict least-privilege DevOps pipelines, use **two WIF OIDC service connections** (`Microsoft Sentinel Reader` for PR drift plans and `Microsoft Sentinel Contributor` or the custom analytic-rules-only role gated behind an Azure DevOps Environment approval) and enable `--check-rbac`. Full role JSON, CLI commands, and pipeline YAML recipes are in [docs/azure-devops-setup.md](docs/azure-devops-setup.md).
+> **Important:** `Microsoft Sentinel Responder` is **not** sufficient to deploy or edit analytic rules; it only covers incidents. For strict least-privilege DevOps pipelines, use **two WIF OIDC service connections** (`Microsoft Sentinel Reader` for PR drift plans and `Microsoft Sentinel Contributor` or the custom analytic-rules-only role gated behind an Azure DevOps Environment approval) and enable `--check-rbac`. Full role JSON, CLI commands, and pipeline YAML recipes are in [docs/azure-devops-setup.md](docs/azure-devops-setup.md).
 
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

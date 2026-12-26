@@ -84,7 +84,16 @@ Fix every error, rerun until it prints `WouldUpsert`. Common codes:
 | DR-AR-014 | warning: unknown tactic name (see list above) - fix it, Sentinel may reject it |
 | DR-AR-015..017 | too many entity mappings / unknown entityType / 1-3 fieldMappings |
 | DR-AR-018 | more than 20 customDetails |
+| DR-AR-021..023 | Scheduled `triggerOperator` invalid, negative `triggerThreshold`, or invalid `suppressionDuration` (must be `PT5M`..`P1D`) |
+| DR-AR-024..026 | invalid `groupingConfiguration.lookbackDuration`, `reopenClosedIncident` / `matchingMethod` mismatch, or invalid `eventGroupingSettings` |
+| DR-AR-027..029 | invalid `alertDetailsOverride` column reference, invalid `techniques`/`subTechniques` format (`T1234` / `T1234.001`), or unknown `fieldMapping` identifier / duplicate mapping column |
+| DR-WL-005..009 | watchlist blank/duplicate search key values, inconsistent row columns, or invalid `defaultDuration` / alias format |
+| DR-TI-004..008 | invalid STIX 2.1 `pattern` syntax, unsupported observable/property, bad hash length/hex, invalid IP/CIDR/URL/email/domain, or `valid_until <= valid_from` |
+| DR-AU-004..007 | automation rule missing actions, invalid `triggersOn`/`triggersWhen`, missing playbook `logicAppResourceId`, or out-of-range `order` |
 | DR-LD-001 | warning only - file skipped (e.g. retired placeholder with no query) |
+
+For bundle-level validation in CI or automation, run `drover validate drover.yaml --json` (exits `0` when valid, `2` on blocking errors or malformed YAML/JSON).
+When converting Sigma or YARA rules, pass `--strict` to `drover convert sigma|yara` to fail with exit `2` if any fallback or unsupported-construct warnings occur.
 
 With a workspace schema snapshot you can also catch unknown tables/columns offline:
 `drover schema export schema.json` once, then `drover validate drover.yaml --schema schema.json`.

@@ -44,10 +44,12 @@ Never print or echo tokens.
 
 ## Output and exit codes (for agents)
 
-- Add `--json` to `rules` and `ti` commands for machine-readable output. Parse it; do not scrape the text table.
+- Add `--json` to `validate`, `plan`, `apply`, `import`, `convert`, `rules`, `ti`, `exchange`, and operational commands for machine-readable output. Parse it; do not scrape the text table.
+- Run `drover help <command>` or `drover <command> --help` for exact per-command flags.
 - Add `--dry-run` to preview any write. Always dry-run first, show the user the result, then run live.
-- Exit codes: `0` ok, `1` failure (some item failed / bad args), `2` validation, lint or health check failed, `3` RBAC preflight failed,
-  `4` rule selector matched nothing or was ambiguous (nothing was changed), `5` drift found (`drover drift`).
+- Add `--diff` to `plan` or `apply` to inspect field-level and unified KQL diffs (destructive `Replace`/`Delete` diffs are always printed).
+- Exit codes: `0` ok, `1` failure (some item failed / bad args), `2` validation, parse, lint, health, or `--strict` conversion check failed, `3` RBAC preflight failed,
+  `4` rule selector matched nothing or was ambiguous (nothing was changed), `5` drift found (`drover drift`), `6` destructive changes (`Delete`/`Replace`) detected without `--yes` or `--plan-in` (defaulted safely to dry-run preview; nothing was written).
 - Warnings go to stderr (`warning:` / `[DR-..]` codes); results go to stdout.
 
 ## Command reference
@@ -88,7 +90,7 @@ drover import watchlists ./watchlists/**/* --dry-run --json
 drover import exchange-domains ./exchange/blocked-domains.* --tenant <tenant-id> --protect contoso.com --dry-run --json
 ```
 
-Accepts native Sentinel YAML, ARM JSON, Content Hub `mainTemplate.json` for analytic rules; CSV, TXT, STIX JSON, MISP JSON for threat intel; CSV, JSON, or YAML descriptors (plus optional sibling `<name>.meta.yaml` sidecars — alias and `itemsSearchKey` auto-infer when omitted) for watchlists; and TXT, CSV, YAML, JSON, or STIX for Exchange Online blocked domains. Globs: `*.yaml`, `dir/*/x/*.yaml`, `**/*.yaml`
+Accepts native Sentinel YAML, ARM JSON, Content Hub `mainTemplate.json` for analytic rules; CSV, TXT, STIX JSON, MISP JSON for threat intel; CSV, JSON, or YAML descriptors (plus optional sibling `<name>.meta.yaml` sidecars, with alias and `itemsSearchKey` auto-inferred when omitted) for watchlists; and TXT, CSV, YAML, JSON, or STIX for Exchange Online blocked domains. Globs: `*.yaml`, `dir/*/x/*.yaml`, `**/*.yaml`
 (quote them). Upsert is keyed by rule `id` - re-importing the same file updates the rule in place.
 Retired placeholder files (no `query`) are skipped with a `DR-LD-001` warning. Validation runs before any write;
 `--skip-validation` bypasses it (only if the user insists).
@@ -123,11 +125,11 @@ Targets Exchange Online Tenant Allow/Block List (`New/Get/Remove-TenantAllowBloc
 drover discover [dir] [--manifest drover.yaml] [--json]               # read-only scan for analytic YAML rule subfolders
 drover discover [dir] --add [--manifest drover.yaml] [--dry-run] [--json]  # WRITES drover.yaml: adds uncovered rule subfolders
 drover init [dir] [--discover] [--dry-run] [--json]                   # scaffold drover.yaml (auto-discovers existing rule subfolders)
-drover validate drover.yaml
-drover plan drover.yaml [--offline]        # diff vs workspace (+ create ~ update - delete)
-drover apply drover.yaml --dry-run
-drover apply drover.yaml [--prune]         # --prune deletes managed content removed from the repo - confirm first
-drover export ./snapshot                   # dump the live workspace to files + drover.yaml
+drover validate drover.yaml [--json]
+drover plan drover.yaml [--offline] [--diff] [--json]  # diff vs workspace (+ create ~ update ! replace - delete)
+drover apply drover.yaml --dry-run [--json]
+drover apply drover.yaml [--prune] [--yes]             # destructive Delete/Replace defaults to dry-run (exit 6) unless --yes or --plan-in
+drover export ./snapshot                               # dump the live workspace to files + drover.yaml
 ```
 
 ### Content Hub and conversion
@@ -135,8 +137,8 @@ drover export ./snapshot                   # dump the live workspace to files + 
 ```bash
 drover hub list --filter "Microsoft Entra"
 drover hub install <content-id> --deploy-rules [--enable-rules]
-drover convert sigma ./sigma --profile DefenderXDR --out ./converted     # Sigma -> Sentinel YAML
-drover convert yara  ./yara --out ./converted
+drover convert sigma ./sigma --profile DefenderXDR --out ./converted [--strict] [--json]  # Sigma -> Sentinel YAML
+drover convert yara  ./yara --out ./converted [--strict] [--json]
 ```
 
 ### Operations

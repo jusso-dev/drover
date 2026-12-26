@@ -72,7 +72,7 @@ function Render-DroverHtmlReport {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Drover Hallmark Report — $(Escape-DroverHtml $bundleName)</title>
+<title>Drover Hallmark Report - $(Escape-DroverHtml $bundleName)</title>
 <style>
 :root { --bg: #0b1220; --card: #111a2e; --text: #e6edf7; --muted: #9fb0cc; --accent: #3b82f6; --border: #22304d; }
 @media (prefers-color-scheme: light) { :root { --bg: #f6f8fc; --card: #ffffff; --text: #10203a; --muted: #4a5d7c; --accent: #1d4ed8; --border: #d8e1f0; } }
@@ -93,7 +93,7 @@ code { background: rgba(148,163,184,0.15); padding: 0.15rem 0.35rem; border-radi
 <main>
 <header>
   <div>
-    <h1>Drover — $(Escape-DroverHtml $bundleName)</h1>
+    <h1>Drover - $(Escape-DroverHtml $bundleName)</h1>
     <div class="meta">Hallmark Cobalt Report · $(Escape-DroverHtml $modeLabel) · Generated $([DateTimeOffset]::UtcNow.ToString('u'))</div>
   </div>
   <div><span class="badge">v$script:DroverVersion</span>$tlpBadge</div>

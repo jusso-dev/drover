@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Drover — Bulk Microsoft Sentinel Content Manager</title>
+  <title>Drover - Bulk Microsoft Sentinel Content Manager</title>
   <meta name="description" content="Open-source C# and PowerShell tool for bulk Microsoft Sentinel content management: Scheduled, NRT, and MSIC Analytic Rules, Content Hub solutions, Sigma and YARA compilation, Hunting Queries, STIX 2.1 Threat Intel, Watchlists, and native Azure DevOps pipelines." />
   <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
   <script>
@@ -140,7 +140,7 @@
 <span class="tok-c"># Preview Terraform-style workspace drift and apply in dependency order</span>
 <span class="tok-k">drover</span> plan examples/drover.yaml --skip-existing-enabled --subscription $SUB --rg rg-secops --workspace law-sentinel
 <span class="tok-k">drover</span> apply examples/drover.yaml --skip-existing-enabled --concurrency 4 --html deploy.html</code></pre>
-<pre class="code-panel__body is-hidden" data-panel-group="hero" data-panel="ado"><code><span class="tok-c"># DroverSentinel@1 — OIDC WIF, recursive globs, RBAC preflight &amp; skip enabled rules</span>
+<pre class="code-panel__body is-hidden" data-panel-group="hero" data-panel="ado"><code><span class="tok-c"># DroverSentinel@1: OIDC WIF, recursive globs, RBAC preflight &amp; skip enabled rules</span>
 - <span class="tok-k">task</span>: DroverSentinel@1
   <span class="tok-k">inputs</span>:
     <span class="tok-k">connectedServiceNameARM</span>: 'sc-sentinel-deploy-wif'

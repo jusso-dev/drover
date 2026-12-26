@@ -1,12 +1,12 @@
-# Azure DevOps Setup & Permissions Guide — Drover Microsoft Sentinel
+# Azure DevOps Setup & Permissions Guide - Drover Microsoft Sentinel
 
 Three ways to run Drover in Azure Pipelines:
 
 | Option | Use it when |
 |---|---|
-| **Starter pipeline** — [`azure-pipelines/examples/sentinel-content.yml`](../azure-pipelines/examples/sentinel-content.yml) | You want PR validation + approval-gated deploys with no YAML to write. Copy it, change the values marked `<-`. |
-| **Templates** — [`azure-pipelines/templates/`](../azure-pipelines/templates/) | You have your own pipeline and want the Drover jobs/steps in it. |
-| **`DroverSentinel@1` task** — [`azure-devops-extension/`](../azure-devops-extension/) | You publish the Marketplace extension in your organisation. |
+| **Starter pipeline**: [`azure-pipelines/examples/sentinel-content.yml`](../azure-pipelines/examples/sentinel-content.yml) | You want PR validation + approval-gated deploys with no YAML to write. Copy it, change the values marked `<-`. |
+| **Templates**: [`azure-pipelines/templates/`](../azure-pipelines/templates/) | You have your own pipeline and want the Drover jobs/steps in it. |
+| **`DroverSentinel@1` task**: [`azure-devops-extension/`](../azure-devops-extension/) | You publish the Marketplace extension in your organisation. |
 
 | Template | Type | What it does |
 |---|---|---|
@@ -20,7 +20,7 @@ Three ways to run Drover in Azure Pipelines:
 
 **Tokens are never fetched or printed by the pipeline.** `AzureCLI@2` signs the Azure CLI in with the service
 connection and `drover` uses that login itself. Do not add `az account get-access-token` / `Write-Host $token` /
-`##vso[task.setsecret]$token` steps — masking only works after the value is already in the log, and
+`##vso[task.setsecret]$token` steps: masking only works after the value is already in the log, and
 a token in a variable can leak through `set -x`, debug logging or an error message.
 
 ---
@@ -40,7 +40,7 @@ Assign roles to the Entra ID Managed Identity or App Registration backing your A
 | **Automation Rules + Playbooks** | **Microsoft Sentinel Automation Contributor** (+ **Logic App Contributor** on playbook RG) | `Microsoft.SecurityInsights/automationRules/*` | Required only if deploying Automation Rules that invoke Logic Apps. |
 | **Exchange Online Blocked Domains (TABL)** | **Tenant AllowBlockList Manager** (Exchange RBAC) + **`Exchange.ManageAsApp`** API permission | `New/Get/Remove-TenantAllowBlockListItems` (`https://outlook.office365.com/.default`) | Grant **Office 365 Exchange Online → Application permissions → `Exchange.ManageAsApp`** with admin consent on the WIF service connection app, then assign the Exchange RBAC role `Tenant AllowBlockList Manager` (or `Security Administrator` / `Exchange Administrator`). |
 
-### Least-Privilege Custom Role (Analytic Rules Only — Strict DevOps)
+### Least-Privilege Custom Role (Analytic Rules Only, Strict DevOps)
 
 If your security policy forbids granting full `Microsoft Sentinel Contributor` to a CI/CD pipeline that only manages Analytic Rules, create a custom role with only the exact ARM actions Drover calls:
 
@@ -107,20 +107,20 @@ When onboarding an existing production Sentinel workspace into DevOps (or rollin
 ### Pull Out Existing Enabled Analytic Rules
 
 ```bash
-# C# CLI — exports ONLY enabled analytic rules + drover.yaml
+# C# CLI: exports ONLY enabled analytic rules + drover.yaml
 drover export ./enabled-baseline \
   --enabled-only --analytic-rules-only \
   --subscription "$SUB" --rg "$RG" --workspace "$WS"
 ```
 
 ```pwsh
-# PowerShell — inspect or export only enabled analytic rules
+# PowerShell: inspect or export only enabled analytic rules
 Get-DroverAnalyticRule -EnabledOnly | Format-Table DisplayName, Kind, Severity, Id
 Export-DroverBundle -OutputDirectory ./enabled-baseline -EnabledOnly -AnalyticRulesOnly
 ```
 
 ```yaml
-# Azure DevOps Task — scheduled backup of enabled analytic rules
+# Azure DevOps Task: scheduled backup of enabled analytic rules
 - task: DroverSentinel@1
   displayName: Export Enabled Analytic Rules Baseline
   inputs:
@@ -135,7 +135,7 @@ Export-DroverBundle -OutputDirectory ./enabled-baseline -EnabledOnly -AnalyticRu
 
 ### Skip Existing Enabled Analytic Rules During Rollout
 
-Set `skipExistingEnabled: true` (or `--skip-existing-enabled` / `-SkipExistingEnabled`). Drover checks live workspace rules by **both** rule GUID and `displayName` — any rule already enabled in Sentinel is safely skipped (`Action: Skipped`) even if the incoming YAML/ARM template has `enabled: false` or `--force` is set:
+Set `skipExistingEnabled: true` (or `--skip-existing-enabled` / `-SkipExistingEnabled`). Drover checks live workspace rules by **both** rule GUID and `displayName`: any rule already enabled in Sentinel is safely skipped (`Action: Skipped`) even if the incoming YAML/ARM template has `enabled: false` or `--force` is set:
 
 ```yaml
 # Option A: DroverSentinel@1 direct analytic rules import (skips existing enabled rules)
@@ -213,7 +213,7 @@ stages:
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `environmentName` | `sentinel-production` | Environment the deployment job targets — put an Approvals check on it. |
+| `environmentName` | `sentinel-production` | Environment the deployment job targets (put an Approvals check on it). |
 | `azureServiceConnection`, `subscriptionId`, `resourceGroupName`, `workspaceName` | required | Write connection and target workspace. |
 | `rulesPath` / `manifestPath` | `''` / `drover.yaml` | Same as above; runs `drover import analytic-rules` or `drover apply`. |
 | `enableRules` | `keep` | `rulesPath` only: keep the files' `enabled` value or force `true`/`false`. |
@@ -265,7 +265,7 @@ drover migrate --to-workspace law-sentinel-dr --to-rg rg-secops-dr --disable-rul
 Copy [`azure-pipelines/examples/threat-intel-watchlists-exchange.yml`](../azure-pipelines/examples/threat-intel-watchlists-exchange.yml) to validate on PRs and deploy on `main` from folders in your Azure Repos repository:
 
 - **`threat-intel/**/*`** (`drover import threat-intel` / `drover-threat-intel.yml` / `DroverSentinel@1` `command: import-ti`): parses CSV, TXT, STIX 2.1 JSON, and MISP JSON files, refangs defanged IOCs, deduplicates across files, and uploads in batches of 100 to the Sentinel Upload Indicators API. Pair `--state` with `--sync-revocations` to revoke indicators removed from Git.
-- **`watchlists/**/*`** (`drover import watchlists` / `drover-watchlists.yml` / `DroverSentinel@1` `command: import-watchlists`): loads CSV, JSON, or YAML descriptor files. Each CSV/JSON file automatically derives a valid Sentinel alias from its filename and infers `itemsSearchKey` from its first column — or reads explicit metadata from a sibling `<name>.meta.yaml` sidecar (see `examples/watchlists/vip-accounts.meta.yaml`). Existing watchlists are delta-synced row by row.
+- **`watchlists/**/*`** (`drover import watchlists` / `drover-watchlists.yml` / `DroverSentinel@1` `command: import-watchlists`): loads CSV, JSON, or YAML descriptor files. Each CSV/JSON file automatically derives a valid Sentinel alias from its filename and infers `itemsSearchKey` from its first column, or reads explicit metadata from a sibling `<name>.meta.yaml` sidecar (see `examples/watchlists/vip-accounts.meta.yaml`). Existing watchlists are delta-synced row by row.
 - **`exchange/**/*`** (`drover exchange block-domains` / `drover-exchange-block-domains.yml` / `DroverSentinel@1` `command: exchange-block-domains`): parses TXT (with `#` inline notes), CSV, YAML, JSON, or STIX files, validates domain/sender syntax, enforces `--protect` safelist guards, and syncs blocks to the Exchange Online Tenant Allow/Block List (`New/Get/Remove-TenantAllowBlockListItems`). Uses the same Workload Identity Federation (OIDC) service connection with zero client secrets and zero printed tokens.
 
 ### Granting Exchange Online TABL Permissions to Your WIF Service Connection

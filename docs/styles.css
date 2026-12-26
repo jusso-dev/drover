@@ -234,7 +234,7 @@ code {
   font-weight: 600;
 }
 
-/* Buttons — tight 6px Cobalt radius, never pills */
+/* Buttons: tight 6px Cobalt radius, never pills */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -322,7 +322,7 @@ code {
   letter-spacing: 0.03em;
 }
 
-/* Typographic Code Frame (no fake OS window dots — Gate 47 clean) */
+/* Typographic Code Frame (no fake OS window dots, Gate 47 clean) */
 .code-panel {
   background: var(--color-graphite);
   color: var(--color-graphite-ink);
@@ -617,7 +617,7 @@ code {
 .surface-tag--cli { background: var(--color-paper-2); color: var(--color-ink); }
 .surface-tag--ado { background: var(--color-upload-soft); color: var(--color-upload); }
 
-/* Asymmetric Feature Split (Azure DevOps + HTML Reports — no 3-equal-card AI grid!) */
+/* Asymmetric Feature Split (Azure DevOps + HTML Reports, no 3-equal-card AI grid!) */
 .asym-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1086,7 +1086,7 @@ code {
   gap: var(--space-xs);
 }
 
-/* Footer (Ft1 Mast-headed — distinct from Report's Ft2) */
+/* Footer (Ft1 Mast-headed, distinct from Report's Ft2) */
 .foot-mast {
   border-top: var(--rule-strong);
   padding-block: var(--space-2xl);
