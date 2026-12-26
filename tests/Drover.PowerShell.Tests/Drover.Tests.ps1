@@ -764,4 +764,29 @@ entityMappings:
         $LASTEXITCODE | Should -Be 0
         (($planOut -join "`n") | ConvertFrom-Json).OfflineMode | Should -BeTrue
     }
+
+    It 'Reports original FromVersion in Update-DroverRuleTemplate' {
+        $mock = New-DroverMockClient -WorkspaceName 'ws-tpl'
+        $mock.AnalyticRules.Add([PSCustomObject]@{
+            Id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+            DisplayName = 'Template Rule'
+            Kind = 'Scheduled'
+            Severity = 'High'
+            Query = 'SecurityEvent | take 5'
+            AlertRuleTemplateName = 'tpl-1'
+            TemplateVersion = '1.0.0'
+            Enabled = $true
+            Metadata = @{}
+        })
+        $mock.ContentTemplates.Add([PSCustomObject]@{
+            ContentId = 'tpl-1'
+            ContentKind = 'AnalyticsRule'
+            Version = '1.2.0'
+        })
+        Set-DroverTestClient -Client $mock
+        $res = @(Update-DroverRuleTemplate)
+        $res.Count | Should -Be 1
+        $res[0].FromVersion | Should -Be '1.0.0'
+        $res[0].ToVersion | Should -Be '1.2.0'
+    }
 }

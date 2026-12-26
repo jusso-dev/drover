@@ -22,6 +22,8 @@ public sealed class DeployOptions
     public int? MaxChanges { get; set; }
     public bool SyncThreatIntelRevocations { get; set; }
     public bool SkipExistingEnabledAnalyticRules { get; set; }
+    public bool SkipValidation { get; set; }
+    public bool RequireConfirmationForDestructive { get; set; }
 }
 
 public sealed class ExportOptions { public bool EnabledOnly { get; set; } public bool AnalyticRulesOnly { get; set; } }

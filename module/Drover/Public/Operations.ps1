@@ -144,12 +144,13 @@ function Update-DroverRuleTemplate {
         if (-not $tplById.ContainsKey($k)) { continue }
         $tpl = $tplById[$k]
         if (-not $tpl.Version -or $tpl.Version -eq $r.TemplateVersion) { continue }
-        if ($PSCmdlet.ShouldProcess($r.DisplayName, "Upgrade template v$($r.TemplateVersion) -> v$($tpl.Version)")) {
+        $oldVersion = $r.TemplateVersion
+        if ($PSCmdlet.ShouldProcess($r.DisplayName, "Upgrade template v$oldVersion -> v$($tpl.Version)")) {
             $r.TemplateVersion = $tpl.Version
             if ($overlays) { [void](Invoke-DroverApplyOverlays -Rules @($r) -OverlayMap $overlays) }
             Invoke-DroverClient -Client $client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $r }
         }
-        Write-Output ([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; FromVersion = $r.TemplateVersion; ToVersion = $tpl.Version; QueryConflict = $false })
+        Write-Output ([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; FromVersion = $oldVersion; ToVersion = $tpl.Version; QueryConflict = $false })
     }
 }
 

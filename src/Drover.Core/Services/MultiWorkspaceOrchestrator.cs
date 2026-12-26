@@ -1,13 +1,14 @@
 using System.Diagnostics;
 using Drover.Core.Client;
 using Drover.Core.Models;
+using Drover.Core.Validation;
 
 namespace Drover.Core.Services;
 
 public sealed class WorkspaceRolloutOutcome
 {
     public string TargetName { get; set; } = ""; public string SubscriptionId { get; set; } = ""; public string ResourceGroupName { get; set; } = ""; public string WorkspaceName { get; set; } = "";
-    public bool IsCanary { get; set; } public bool Succeeded { get; set; } public int ChangeCount { get; set; } public int SkippedCount { get; set; }
+    public bool IsCanary { get; set; } public bool Succeeded { get; set; } public bool ConfirmationRequired { get; set; } public int ChangeCount { get; set; } public int SkippedCount { get; set; }
     public string? ErrorMessage { get; set; } public TimeSpan Duration { get; set; } public DeploymentPlan? Plan { get; set; } public DeploymentSummary? Summary { get; set; } public RbacPreflightResult? RbacPreflight { get; set; }
 }
 
@@ -27,6 +28,7 @@ public sealed class MultiWorkspaceOrchestrator
     {
         var outcomes = new List<WorkspaceRolloutOutcome>(targets.Count);
         if (targets.Count == 0) return outcomes;
+        var dupWsNames = targets.GroupBy(t => t.WorkspaceName, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var canaries = targets.Where(t => IsCanaryTarget(t, canaryWorkspace)).ToList();
         var remaining = targets.Where(t => !IsCanaryTarget(t, canaryWorkspace)).ToList();
         if (!string.IsNullOrWhiteSpace(canaryWorkspace) && canaries.Count == 0)
@@ -35,7 +37,7 @@ public sealed class MultiWorkspaceOrchestrator
         foreach (var cfg in canaries)
         {
             ct.ThrowIfCancellationRequested();
-            var outcome = await ExecuteSingleWorkspaceAsync(manifest, baseDir, cfg, clientFactory, planOnly, deployOptions, true, checkRbac, ct);
+            var outcome = await ExecuteSingleWorkspaceAsync(manifest, baseDir, cfg, clientFactory, planOnly, deployOptions, true, checkRbac, dupWsNames.Contains(cfg.WorkspaceName), ct);
             outcomes.Add(outcome);
             if (!outcome.Succeeded)
             {
@@ -47,13 +49,13 @@ public sealed class MultiWorkspaceOrchestrator
         {
             var results = new WorkspaceRolloutOutcome[remaining.Count];
             var pOpts = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(deployOptions.MaxConcurrency, remaining.Count)), CancellationToken = ct };
-            await Parallel.ForEachAsync(Enumerable.Range(0, remaining.Count), pOpts, async (idx, token) => results[idx] = await ExecuteSingleWorkspaceAsync(manifest, baseDir, remaining[idx], clientFactory, planOnly, deployOptions, false, checkRbac, token));
+            await Parallel.ForEachAsync(Enumerable.Range(0, remaining.Count), pOpts, async (idx, token) => results[idx] = await ExecuteSingleWorkspaceAsync(manifest, baseDir, remaining[idx], clientFactory, planOnly, deployOptions, false, checkRbac, dupWsNames.Contains(remaining[idx].WorkspaceName), token));
             outcomes.AddRange(results);
         }
         return outcomes;
     }
 
-    private async Task<WorkspaceRolloutOutcome> ExecuteSingleWorkspaceAsync(DroverManifest manifest, string baseDir, WorkspaceTargetConfig cfg, Func<SentinelWorkspaceTarget, ISentinelClient> clientFactory, bool planOnly, DeployOptions baseOpts, bool isCanary, bool checkRbac, CancellationToken ct)
+    private async Task<WorkspaceRolloutOutcome> ExecuteSingleWorkspaceAsync(DroverManifest manifest, string baseDir, WorkspaceTargetConfig cfg, Func<SentinelWorkspaceTarget, ISentinelClient> clientFactory, bool planOnly, DeployOptions baseOpts, bool isCanary, bool checkRbac, bool disambiguateState, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         var outcome = new WorkspaceRolloutOutcome { TargetName = string.IsNullOrWhiteSpace(cfg.Name) ? cfg.WorkspaceName : cfg.Name, SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, IsCanary = isCanary };
@@ -66,9 +68,9 @@ public sealed class MultiWorkspaceOrchestrator
             if (checkRbac)
             {
                 var rbac = outcome.RbacPreflight = await client.CheckRbacPermissionsAsync(ct);
-                if (!rbac.AllAllowed) { outcome.Succeeded = false; outcome.ErrorMessage = $"RBAC preflight failed — missing permissions: {string.Join(", ", rbac.Checks.Where(c => !c.Allowed).Select(c => c.RequiredAction))}"; return outcome; }
+                if (!rbac.AllAllowed) { outcome.Succeeded = false; outcome.ErrorMessage = $"RBAC preflight failed: missing permissions: {string.Join(", ", rbac.Checks.Where(c => !c.Allowed).Select(c => c.RequiredAction))}"; return outcome; }
             }
-            var wsStatePath = string.IsNullOrWhiteSpace(baseOpts.StatePath) ? null : DeriveWorkspaceStatePath(baseOpts.StatePath, cfg.WorkspaceName);
+            var wsStatePath = string.IsNullOrWhiteSpace(baseOpts.StatePath) ? null : DeriveWorkspaceStatePath(baseOpts.StatePath, cfg, disambiguateState);
             if (planOnly)
             {
                 var plan = outcome.Plan = await _orchestrator.BuildPlanAsync(bundle, client, wsStatePath is not null ? ReconciliationEngine.LoadState(wsStatePath) : null, baseOpts.Prune, baseOpts.SkipExistingEnabledAnalyticRules, ct);
@@ -77,7 +79,33 @@ public sealed class MultiWorkspaceOrchestrator
             }
             else
             {
-                var perTargetOpts = new DeployOptions { DryRun = baseOpts.DryRun, MaxConcurrency = baseOpts.MaxConcurrency, Force = baseOpts.Force, Prune = baseOpts.Prune, MaxChanges = baseOpts.MaxChanges, SyncThreatIntelRevocations = baseOpts.SyncThreatIntelRevocations, SkipExistingEnabledAnalyticRules = baseOpts.SkipExistingEnabledAnalyticRules, StatePath = wsStatePath };
+                if (!baseOpts.SkipValidation)
+                {
+                    var validation = new ContentValidator().ValidateBundle(bundle);
+                    if (!validation.IsValid)
+                    {
+                        outcome.Succeeded = false;
+                        var firstErrs = string.Join("; ", validation.Issues.Where(i => i.Severity == ValidationSeverity.Error).Take(3).Select(i => $"[{i.Code}] {i.ResourceName}: {i.Message}"));
+                        outcome.ErrorMessage = $"Validation failed with {validation.ErrorCount} error(s): {firstErrs}";
+                        return outcome;
+                    }
+                }
+                DeploymentPlan? reviewedPlan = null;
+                if (!baseOpts.DryRun && baseOpts.RequireConfirmationForDestructive)
+                {
+                    var preview = outcome.Plan = await _orchestrator.BuildPlanAsync(bundle, client, wsStatePath is not null ? ReconciliationEngine.LoadState(wsStatePath) : null, baseOpts.Prune, baseOpts.SkipExistingEnabledAnalyticRules, ct);
+                    if (preview.HasDestructiveChanges)
+                    {
+                        outcome.ConfirmationRequired = true;
+                        outcome.Succeeded = false;
+                        outcome.ChangeCount = preview.TotalChangeCount;
+                        outcome.SkippedCount = preview.UnchangedCount;
+                        outcome.ErrorMessage = $"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)); defaulting to safe dry-run preview (pass --yes to confirm).";
+                        return outcome;
+                    }
+                    if (!baseOpts.Force) reviewedPlan = preview;
+                }
+                var perTargetOpts = new DeployOptions { DryRun = baseOpts.DryRun, MaxConcurrency = baseOpts.MaxConcurrency, Force = baseOpts.Force, Prune = baseOpts.Prune, MaxChanges = baseOpts.MaxChanges, SyncThreatIntelRevocations = baseOpts.SyncThreatIntelRevocations, SkipExistingEnabledAnalyticRules = baseOpts.SkipExistingEnabledAnalyticRules, StatePath = wsStatePath, ReviewedPlan = reviewedPlan, SkipValidation = baseOpts.SkipValidation };
                 var summary = outcome.Summary = await _orchestrator.DeployBundleAsync(bundle, client, perTargetOpts, ct);
                 outcome.Succeeded = summary.AllSucceeded; outcome.SkippedCount = summary.Results.Count(r => r.Action.Equals("Skipped", StringComparison.OrdinalIgnoreCase)); outcome.ChangeCount = summary.Results.Count - outcome.SkippedCount;
                 if (!summary.AllSucceeded) outcome.ErrorMessage = $"{summary.FailedCount} resource(s) failed: {string.Join("; ", summary.Results.Where(r => !r.Succeeded).Take(3).Select(r => $"{r.DisplayName}: {r.Message}"))}";
@@ -90,5 +118,10 @@ public sealed class MultiWorkspaceOrchestrator
 
     private static bool IsCanaryTarget(WorkspaceTargetConfig cfg, string? canary) => !string.IsNullOrWhiteSpace(canary) ? cfg.WorkspaceName.Equals(canary, StringComparison.OrdinalIgnoreCase) || cfg.Name.Equals(canary, StringComparison.OrdinalIgnoreCase) : cfg.Canary;
     private static string ResolveEndpoint(string? cloud) => (cloud?.Trim().ToLowerInvariant()) switch { "azureusgovernment" or "usgov" => "https://management.usgovcloudapi.net", "azurechina" or "china" => "https://management.chinacloudapi.cn", _ => "https://management.azure.com" };
-    private static string DeriveWorkspaceStatePath(string basePath, string wsName) => Path.Combine(Path.GetDirectoryName(basePath) ?? ".", $"{Path.GetFileNameWithoutExtension(basePath)}.{new string(wsName.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray())}{(string.IsNullOrWhiteSpace(Path.GetExtension(basePath)) ? ".json" : Path.GetExtension(basePath))}");
+    internal static string DeriveWorkspaceStatePath(string basePath, WorkspaceTargetConfig cfg, bool disambiguate)
+    {
+        var safeWs = new string(cfg.WorkspaceName.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());
+        var suffix = disambiguate ? $"{safeWs}-{DeterministicGuid.FromString($"{cfg.SubscriptionId}/{cfg.ResourceGroupName}/{cfg.WorkspaceName}".ToLowerInvariant()).ToString("N")[..8]}" : safeWs;
+        return Path.Combine(Path.GetDirectoryName(basePath) ?? ".", $"{Path.GetFileNameWithoutExtension(basePath)}.{suffix}{(string.IsNullOrWhiteSpace(Path.GetExtension(basePath)) ? ".json" : Path.GetExtension(basePath))}");
+    }
 }

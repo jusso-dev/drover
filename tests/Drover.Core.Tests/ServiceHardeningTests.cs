@@ -1,0 +1,273 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json.Nodes;
+using Drover.Core.Client;
+using Drover.Core.Loaders;
+using Drover.Core.Models;
+using Drover.Core.Services;
+using Xunit;
+
+namespace Drover.Core.Tests;
+
+public sealed class ServiceHardeningTests
+{
+    [Fact]
+    public void BackupOpen_RejectsBackslashTraversalAndDuplicateEntries()
+    {
+        // Backslash traversal
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var e = zip.CreateEntry(@"raw\alertRules\evil.json");
+                using var s = e.Open(); s.Write(Encoding.UTF8.GetBytes("{}"));
+            }
+            var ex = Assert.Throws<InvalidDataException>(() => BackupService.Open(ms.ToArray()));
+            Assert.Contains("unsafe entry path", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Duplicate entry shadowing
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (var body in new[] { "{}", "{\"tampered\":true}" })
+                {
+                    var e = zip.CreateEntry("raw/alertRules/dup.json");
+                    using var s = e.Open(); s.Write(Encoding.UTF8.GetBytes(body));
+                }
+            }
+            var ex = Assert.Throws<InvalidDataException>(() => BackupService.Open(ms.ToArray()));
+            Assert.Contains("duplicate entry", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public void BackupOpen_RejectsOversizedEntryDecompressionBomb()
+    {
+        // Compress > MaxEntryBytes of zeros (compresses to ~50 KB in zip, expands past 50 MB limit)
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var e = zip.CreateEntry("raw/alertRules/bomb.json", CompressionLevel.SmallestSize);
+            using var s = e.Open();
+            var chunk = new byte[1024 * 1024];
+            for (var i = 0; i < 52; i++) s.Write(chunk, 0, chunk.Length);
+        }
+        var ex = Assert.Throws<InvalidDataException>(() => BackupService.Open(ms.ToArray()));
+        Assert.Contains("exceeds maximum allowed uncompressed size", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task BackupRestore_RewritesWatchlistsAndHandlesPlaybookLookupExceptionGracefully()
+    {
+        var src = new InMemorySentinelClient("sub-old", "rg-old", "ws-old");
+        src.Watchlists.Add(new WatchlistMetadataInfo
+        {
+            Alias = "Owners",
+            DisplayName = "Owners for ws-old",
+            Description = "Resource /subscriptions/sub-old/resourceGroups/rg-old/providers/Microsoft.OperationalInsights/workspaces/ws-old",
+            ItemsSearchKey = "Key"
+        });
+        src.WatchlistItems["Owners"] = [new() { ["Key"] = "ws", ["ResourceId"] = src.Target.WorkspaceResourcePath }];
+        src.AutomationRules.Add(new AutomationRuleDefinition
+        {
+            Id = "11111111-1111-1111-1111-111111111111",
+            DisplayName = "RunPB",
+            Order = 1,
+            Actions = [new() { Order = 1, ActionType = "RunPlaybook", LogicAppResourceId = "/subscriptions/sub-old/resourceGroups/rg-pb/providers/Microsoft.Logic/workflows/pb-old" }]
+        });
+
+        var (zip, _) = await BackupService.CreateAsync(src, "1.0.0");
+
+        var dst = new ThrowingPlaybookSentinelClient("sub-new", "rg-new", "ws-new");
+        var results = await BackupService.RestoreAsync(zip, dst, new RestoreOptions
+        {
+            Rewrites = [new("/subscriptions/sub-old/resourceGroups/rg-pb/providers/Microsoft.Logic/workflows/pb-old", "/subscriptions/sub-new/resourceGroups/rg-pb/providers/Microsoft.Logic/workflows/pb-new")]
+        });
+
+        // Watchlist description and item received workspace resource path rewrite
+        Assert.Single(dst.UpsertedWatchlists);
+        Assert.Contains("/subscriptions/sub-new/resourceGroups/rg-new/providers/Microsoft.OperationalInsights/workspaces/ws-new", dst.UpsertedWatchlists[0].Description);
+        Assert.Equal(dst.Target.WorkspaceResourcePath, dst.UpsertedWatchlists[0].Items[0]["ResourceId"]);
+
+        // Rewritten playbook lookup threw 403/exception -> emitted Warning instead of crashing restore
+        var warn = Assert.Single(results, r => r.ResourceType == "Playbook" && r.Action == "Warning");
+        Assert.Contains("pb-new", warn.ResourceId);
+        Assert.Contains("Could not verify playbook reachability", warn.Message);
+    }
+
+    [Fact]
+    public async Task MultiWorkspaceOrchestrator_ValidatesBundleAndEnforcesDestructiveConfirmation()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-fleet-hard-").FullName;
+        try
+        {
+            // 1. Invalid rule (queryFrequency > queryPeriod -> DR-AR-013) caught during live fleet apply (before any write)
+            var badRulePath = Path.Combine(dir, "bad.yaml");
+            File.WriteAllText(badRulePath, """
+                id: 11111111-2222-3333-4444-555555555555
+                name: Broken Rule
+                severity: High
+                kind: Scheduled
+                queryFrequency: 2h
+                queryPeriod: 1h
+                query: "SecurityEvent | take 5"
+                """);
+            var manifest = new DroverManifest { Name = "fleet-val", AnalyticRules = [badRulePath] };
+            var targets = new List<WorkspaceTargetConfig>
+            {
+                new() { Name = "canary", SubscriptionId = "sub-1", ResourceGroupName = "rg-1", WorkspaceName = "ws-same", Canary = true },
+                new() { Name = "prod", SubscriptionId = "sub-2", ResourceGroupName = "rg-2", WorkspaceName = "ws-same" }
+            };
+            var clients = new Dictionary<string, InMemorySentinelClient>(StringComparer.OrdinalIgnoreCase);
+            ISentinelClient Factory(SentinelWorkspaceTarget t) =>
+                clients[$"{t.SubscriptionId}/{t.ResourceGroupName}/{t.WorkspaceName}"] = new InMemorySentinelClient(t.SubscriptionId, t.ResourceGroupName, t.WorkspaceName);
+
+            var orch = new MultiWorkspaceOrchestrator();
+            var badOutcomes = await orch.ExecuteFleetAsync(manifest, dir, targets, Factory, planOnly: false, new DeployOptions());
+            Assert.Equal(2, badOutcomes.Count);
+            Assert.False(badOutcomes[0].Succeeded);
+            Assert.Contains("Validation failed", badOutcomes[0].ErrorMessage);
+            Assert.Contains("Aborted: canary", badOutcomes[1].ErrorMessage);
+            Assert.Empty(clients["sub-1/rg-1/ws-same"].WriteCalls);
+
+            // 2. Duplicate workspace names get disambiguated state paths
+            var p1 = MultiWorkspaceOrchestrator.DeriveWorkspaceStatePath(Path.Combine(dir, "state.json"), targets[0], disambiguate: true);
+            var p2 = MultiWorkspaceOrchestrator.DeriveWorkspaceStatePath(Path.Combine(dir, "state.json"), targets[1], disambiguate: true);
+            Assert.NotEqual(p1, p2);
+
+            // 3. Destructive kind-change (Scheduled -> NRT Replace) stops with ConfirmationRequired when RequireConfirmationForDestructive = true
+            var goodRulePath = Path.Combine(dir, "good.yaml");
+            File.WriteAllText(goodRulePath, """
+                id: 22222222-2222-3333-4444-555555555555
+                name: Kind Swap Rule
+                severity: High
+                kind: NRT
+                query: "SecurityEvent | where EventID == 4625"
+                """);
+            var swapManifest = new DroverManifest { Name = "fleet-swap", AnalyticRules = [goodRulePath] };
+            var liveClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+            liveClient.AnalyticRules.Add(new AnalyticRuleDefinition
+            {
+                Id = "22222222-2222-3333-4444-555555555555",
+                DisplayName = "Kind Swap Rule",
+                Kind = "Scheduled",
+                Severity = "High",
+                Query = "SecurityEvent | where EventID == 4625"
+            });
+
+            var swapOutcomes = await orch.ExecuteFleetAsync(swapManifest, dir, [new() { Name = "ws-1", SubscriptionId = "sub-1", ResourceGroupName = "rg-1", WorkspaceName = "ws-1" }], _ => liveClient, planOnly: false, new DeployOptions { RequireConfirmationForDestructive = true });
+            var single = Assert.Single(swapOutcomes);
+            Assert.True(single.ConfirmationRequired);
+            Assert.False(single.Succeeded);
+            Assert.Empty(liveClient.WriteCalls);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void TemplateUpgrade_ParsesSemVerAndDetectsSubTechniqueChanges()
+    {
+        Assert.Equal(new Version(1, 2, 3), TemplateUpgradeService.ParseVersion("1.2.3-preview.1"));
+        Assert.Equal(new Version(2, 0, 1), TemplateUpgradeService.ParseVersion("v2.0.1+build.42"));
+        Assert.Equal(new Version(3, 0), TemplateUpgradeService.ParseVersion("3"));
+
+        var live = new AnalyticRuleDefinition { Id = "r1", DisplayName = "R", Severity = "High", Query = "SecurityEvent", Tactics = ["Execution"], Techniques = ["T1059"], SubTechniques = ["T1059.001"] };
+        var tpl = new AnalyticRuleDefinition { Id = "r1", DisplayName = "R", Severity = "High", Query = "SecurityEvent", Tactics = ["Execution"], Techniques = ["T1059"], SubTechniques = ["T1059.001", "T1059.003"] };
+        var item = TemplateUpgradeService.Merge(live, tpl, "1.1.0", null);
+        Assert.Contains("tactics/techniques", item.TemplateChanges);
+    }
+
+    [Fact]
+    public async Task DoctorService_ChecksBothAlertAndIncidentTriggerNamesWhenPlaybookIsShared()
+    {
+        var pbId = "/subscriptions/sub-1/resourceGroups/rg-1/providers/Microsoft.Logic/workflows/shared-pb";
+        var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        client.AutomationRules.Add(new AutomationRuleDefinition
+        {
+            Id = "a1", DisplayName = "AlertRule", Order = 1, TriggersOn = "Alerts",
+            Actions = [new() { Order = 1, ActionType = "RunPlaybook", LogicAppResourceId = pbId }]
+        });
+        client.AutomationRules.Add(new AutomationRuleDefinition
+        {
+            Id = "a2", DisplayName = "IncidentRule", Order = 2, TriggersOn = "Incidents",
+            Actions = [new() { Order = 1, ActionType = "RunPlaybook", LogicAppResourceId = pbId }]
+        });
+        client.ArmResources[pbId] = JsonNode.Parse("""
+            {
+              "properties": {
+                "state": "Enabled",
+                "definition": {
+                  "triggers": {
+                    "Microsoft_Sentinel_alert": {
+                      "inputs": { "host": { "connection": { "name": "azuresentinel" } } }
+                    }
+                  }
+                }
+              }
+            }
+            """)!.AsObject();
+        client.ArmCollections["/subscriptions/sub-1/resourceGroups/rg-1/providers/Microsoft.Authorization/roleAssignments"] =
+        [
+            JsonNode.Parse("""{"properties":{"roleDefinitionId":"/providers/Microsoft.Authorization/roleDefinitions/f4c81013-99ee-4d62-a7ee-b3f1f648599a"}}""")!.AsObject()
+        ];
+
+        var findings = await DoctorService.CheckUnifiedAsync(client);
+        Assert.Contains(findings, f => f.Code == "DR-DOC-012" && f.Message.Contains(DoctorService.IncidentTriggerName));
+    }
+
+    [Fact]
+    public void ExchangeDomainLoader_RevokedFalseStaysBlockAndUrlFragmentsPreserved()
+    {
+        var csv = "domain,revoked,notes\nevil.example.com,false,active phish\nold.example.com,true,expired\n";
+        var csvEntries = ExchangeDomainLoader.ParseContent(csv, "csv");
+        Assert.Equal(2, csvEntries.Count);
+        Assert.False(csvEntries.Single(e => e.Value == "evil.example.com").Remove);
+        Assert.True(csvEntries.Single(e => e.Value == "old.example.com").Remove);
+
+        var txt = "https://evil.example.com/login#section # active lure\n";
+        var urlEntries = ExchangeDomainLoader.ParseContent(txt, "txt", options: new ExchangeDomainParseOptions { ListType = "Url" });
+        var url = Assert.Single(urlEntries);
+        Assert.Equal("https://evil.example.com/login#section", url.Value);
+        Assert.Equal("active lure", url.Notes);
+    }
+
+    private sealed class ThrowingPlaybookSentinelClient : ISentinelClient
+    {
+        private readonly InMemorySentinelClient _inner;
+        public List<WatchlistDefinition> UpsertedWatchlists { get; } = [];
+        public ThrowingPlaybookSentinelClient(string sub, string rg, string ws) => _inner = new InMemorySentinelClient(sub, rg, ws);
+        public SentinelWorkspaceTarget Target => _inner.Target;
+        public Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) => _inner.ListAnalyticRulesAsync(ct);
+        public Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default) => _inner.UpsertAnalyticRuleAsync(rule, ct);
+        public Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default) => _inner.DeleteAnalyticRuleAsync(ruleId, ct);
+        public Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => _inner.ListHuntingQueriesAsync(ct);
+        public Task UpsertHuntingQueryAsync(HuntingQueryDefinition h, CancellationToken ct = default) => _inner.UpsertHuntingQueryAsync(h, ct);
+        public Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => _inner.ListParsersAsync(ct);
+        public Task UpsertParserAsync(KqlParserDefinition p, CancellationToken ct = default) => _inner.UpsertParserAsync(p, ct);
+        public Task<int> UploadThreatIntelIndicatorsAsync(IEnumerable<ThreatIntelIndicator> indicators, string? sourceSystem = null, CancellationToken ct = default) => _inner.UploadThreatIntelIndicatorsAsync(indicators, sourceSystem, ct);
+        public Task<List<string>> ListWatchlistAliasesAsync(CancellationToken ct = default) => _inner.ListWatchlistAliasesAsync(ct);
+        public Task<List<WatchlistMetadataInfo>> ListWatchlistsAsync(CancellationToken ct = default) => _inner.ListWatchlistsAsync(ct);
+        public Task UpsertWatchlistAsync(WatchlistDefinition wl, CancellationToken ct = default) { UpsertedWatchlists.Add(wl); return _inner.UpsertWatchlistAsync(wl, ct); }
+        public Task<List<AutomationRuleDefinition>> ListAutomationRulesAsync(CancellationToken ct = default) => _inner.ListAutomationRulesAsync(ct);
+        public Task UpsertAutomationRuleAsync(AutomationRuleDefinition r, CancellationToken ct = default) => _inner.UpsertAutomationRuleAsync(r, ct);
+        public Task<List<WorkbookDefinition>> ListWorkbooksAsync(CancellationToken ct = default) => _inner.ListWorkbooksAsync(ct);
+        public Task UpsertWorkbookAsync(WorkbookDefinition wb, CancellationToken ct = default) => _inner.UpsertWorkbookAsync(wb, ct);
+        public Task<List<ContentHubPackageInfo>> ListContentHubCatalogAsync(string? filter = null, CancellationToken ct = default) => _inner.ListContentHubCatalogAsync(filter, ct);
+        public Task<List<ContentHubPackageInfo>> ListInstalledContentHubPackagesAsync(CancellationToken ct = default) => _inner.ListInstalledContentHubPackagesAsync(ct);
+        public Task<List<ContentTemplateInfo>> ListContentTemplatesAsync(string? packageId = null, CancellationToken ct = default) => _inner.ListContentTemplatesAsync(packageId, ct);
+        public Task InstallContentHubSolutionAsync(string contentId, string? version = null, CancellationToken ct = default) => _inner.InstallContentHubSolutionAsync(contentId, version, ct);
+        public Task<WorkspaceSchemaCache> ExportWorkspaceSchemaAsync(CancellationToken ct = default) => _inner.ExportWorkspaceSchemaAsync(ct);
+        public Task<KqlQueryResult> QueryLogsAsync(string kql, TimeSpan? timespan = null, CancellationToken ct = default) => _inner.QueryLogsAsync(kql, timespan, ct);
+        public Task<KqlQueryResult> QueryLogsRangeAsync(string kql, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default) => _inner.QueryLogsRangeAsync(kql, from, to, ct);
+        public Task<List<TableInfo>> ListTablesAsync(CancellationToken ct = default) => _inner.ListTablesAsync(ct);
+        public Task<List<JsonObject>> ListArmCollectionAsync(string path, string apiVersion, string? extraQuery = null, CancellationToken ct = default) => _inner.ListArmCollectionAsync(path, apiVersion, extraQuery, ct);
+        public Task<JsonObject?> GetContentProductPackageAsync(string contentId, CancellationToken ct = default) => _inner.GetContentProductPackageAsync(contentId, ct);
+        public Task<List<Dictionary<string, object?>>> ListWatchlistItemsAsync(string alias, CancellationToken ct = default) => _inner.ListWatchlistItemsAsync(alias, ct);
+        public Task<List<JsonObject>> ListRawResourcesAsync(string kind, CancellationToken ct = default) => _inner.ListRawResourcesAsync(kind, ct);
+        public Task PutRawResourceAsync(string kind, string name, JsonObject body, CancellationToken ct = default) => _inner.PutRawResourceAsync(kind, name, body, ct);
+        public Task<JsonObject?> GetArmResourceAsync(string resourceId, string apiVersion, CancellationToken ct = default) =>
+            throw new InvalidOperationException("403 Forbidden reading playbook in other subscription");
+    }
+}

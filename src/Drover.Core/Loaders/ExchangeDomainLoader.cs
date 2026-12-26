@@ -182,8 +182,15 @@ public static partial class ExchangeDomainLoader
         {
             var line = rawLine.Trim();
             if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("//") || line.StartsWith(';')) continue;
-            // Strip inline comments (`evil.com # phishing campaign`)
-            var hash = line.IndexOf('#');
+            // Strip inline comments (`evil.com # phishing campaign`). For URLs, only strip `#` preceded by whitespace so fragments survive.
+            var isUrlList = NormalizeListType(options.ListType).Equals("Url", StringComparison.OrdinalIgnoreCase);
+            var hash = -1;
+            if (isUrlList)
+            {
+                for (var hi = 1; hi < line.Length; hi++)
+                    if (line[hi] == '#' && char.IsWhiteSpace(line[hi - 1])) { hash = hi; break; }
+            }
+            else hash = line.IndexOf('#');
             string? inlineNote = null;
             if (hash > 0)
             {
@@ -271,7 +278,10 @@ public static partial class ExchangeDomainLoader
             else if (int.TryParse(Cell(row, daysCol), out var d) && d > 0) exp = DateTimeOffset.UtcNow.AddDays(d);
 
             var action = Cell(row, actionCol);
-            var remove = !string.IsNullOrWhiteSpace(action) && (RemoveActions.Contains(action) || (actionCol >= 0 && header[actionCol].Trim().Equals("revoked", StringComparison.OrdinalIgnoreCase) && action.Equals("true", StringComparison.OrdinalIgnoreCase)));
+            var isRevokedCol = actionCol >= 0 && header[actionCol].Trim().Trim('\uFEFF').Equals("revoked", StringComparison.OrdinalIgnoreCase);
+            var remove = !string.IsNullOrWhiteSpace(action) && (isRevokedCol
+                ? action.Equals("true", StringComparison.OrdinalIgnoreCase) || action == "1"
+                : RemoveActions.Contains(action));
 
             var entry = BuildEntry(rawVal, effList, notes, exp, remove, sourcePath, options);
             if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);

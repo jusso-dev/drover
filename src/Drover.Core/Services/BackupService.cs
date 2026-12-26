@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -28,6 +29,9 @@ public sealed class RestoreOptions
 public static class BackupService
 {
     public const string ManifestName = "backup.json";
+    public const int MaxEntries = 20_000;
+    public const long MaxEntryBytes = 50L * 1024 * 1024;
+    public const long MaxTotalUncompressedBytes = 256L * 1024 * 1024;
     public static readonly string[] DefaultRestoreKinds = [RawResourceKinds.ContentPackages, RawResourceKinds.SavedSearches, RawResourceKinds.Watchlists, RawResourceKinds.AlertRules, RawResourceKinds.AutomationRules, RawResourceKinds.Workbooks];
 
     // Server-owned fields that must not be sent back on PUT.
@@ -112,16 +116,37 @@ public static class BackupService
 
     private static string FirstLine(string s) { var i = s.IndexOfAny(['\r', '\n']); var l = i < 0 ? s : s[..i]; return l.Length > 240 ? l[..240] + "..." : l; }
 
-    /// <summary>Opens a backup zip and verifies every file against the manifest. Throws on tampering or truncation.</summary>
+    /// <summary>Opens a backup zip and verifies every file against the manifest. Throws on tampering, truncation, unsafe paths, or decompression-bomb limits.</summary>
     public static (BackupManifest Manifest, Dictionary<string, byte[]> Files) Open(byte[] zipBytes)
     {
         using var zip = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read);
+        if (zip.Entries.Count > MaxEntries)
+            throw new InvalidDataException($"Backup archive contains {zip.Entries.Count} entries, exceeding the maximum allowed ({MaxEntries}).");
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        long totalBytes = 0;
+        var buffer = new byte[81920];
         foreach (var e in zip.Entries)
         {
             if (e.FullName.EndsWith('/')) continue;
-            if (e.FullName.Contains("..", StringComparison.Ordinal) || Path.IsPathRooted(e.FullName)) throw new InvalidDataException($"Backup contains unsafe entry path '{e.FullName}'.");
-            using var s = e.Open(); using var ms = new MemoryStream(); s.CopyTo(ms); files[e.FullName] = ms.ToArray();
+            if (e.FullName.Contains("..", StringComparison.Ordinal) || e.FullName.Contains('\\') || e.FullName.Contains('\0') || e.FullName.StartsWith('/') || Path.IsPathRooted(e.FullName))
+                throw new InvalidDataException($"Backup contains unsafe entry path '{e.FullName}'.");
+            if (files.ContainsKey(e.FullName))
+                throw new InvalidDataException($"Backup contains duplicate entry '{e.FullName}'.");
+            using var s = e.Open();
+            using var ms = new MemoryStream();
+            long entryBytes = 0;
+            int read;
+            while ((read = s.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                entryBytes += read;
+                totalBytes += read;
+                if (entryBytes > MaxEntryBytes)
+                    throw new InvalidDataException($"Backup entry '{e.FullName}' exceeds maximum allowed uncompressed size ({MaxEntryBytes / (1024 * 1024)} MB).");
+                if (totalBytes > MaxTotalUncompressedBytes)
+                    throw new InvalidDataException($"Backup archive exceeds maximum allowed total uncompressed size ({MaxTotalUncompressedBytes / (1024 * 1024)} MB).");
+                ms.Write(buffer, 0, read);
+            }
+            files[e.FullName] = ms.ToArray();
         }
         if (!files.Remove(ManifestName, out var mBytes)) throw new InvalidDataException($"Not a Drover backup: '{ManifestName}' is missing.");
         var manifest = JsonSerializer.Deserialize<BackupManifest>(mBytes, DroverInternal.JsonCamel) ?? throw new InvalidDataException("Backup manifest is empty.");
@@ -129,7 +154,10 @@ public static class BackupService
         foreach (var (path, hash) in manifest.Files)
         {
             if (!files.TryGetValue(path, out var data)) throw new InvalidDataException($"Backup is incomplete: '{path}' is listed in the manifest but missing from the archive.");
-            if (!string.Equals(Sha256(data), hash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException($"Backup integrity check failed for '{path}' (SHA-256 mismatch).");
+            var actualHash = Encoding.ASCII.GetBytes(Sha256(data));
+            var expectedHash = Encoding.ASCII.GetBytes((hash ?? "").Trim().ToLowerInvariant());
+            if (actualHash.Length != expectedHash.Length || !CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
+                throw new InvalidDataException($"Backup integrity check failed for '{path}' (SHA-256 mismatch).");
         }
         foreach (var extra in files.Keys.Where(k => !manifest.Files.ContainsKey(k))) throw new InvalidDataException($"Backup contains unlisted file '{extra}'.");
         return (manifest, files);
@@ -215,7 +243,7 @@ public static class BackupService
             {
                 foreach (var (name, body) in items)
                 {
-                    var wl = ToWatchlist(body, files);
+                    var wl = ToWatchlist(body, files, rewrites);
                     if (existing.Contains(wl.Alias) && !options.Overwrite) { results.Add(new("Watchlist", wl.Alias, wl.DisplayName, true, "Skipped", "Exists (pass --overwrite to replace)")); continue; }
                     await RunAsync(results, "Watchlist", wl.Alias, wl.DisplayName, $"{(options.DryRun ? "Would" : "")}{(existing.Contains(wl.Alias) ? "Sync" : "Create")} ({wl.Items.Count} items)", options.DryRun, () => client.UpsertWatchlistAsync(wl, ct));
                 }
@@ -242,7 +270,7 @@ public static class BackupService
             }
         }
 
-        if (crossWorkspace) await WarnOnUnresolvedReferencesAsync(files, manifest, client, results, ct);
+        if (crossWorkspace) await WarnOnUnresolvedReferencesAsync(files, manifest, client, results, rewrites, ct);
         return results;
     }
 
@@ -253,39 +281,56 @@ public static class BackupService
         catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new(type, id, name, false, "Failed", FirstLine(ex.Message))); }
     }
 
-    private static WatchlistDefinition ToWatchlist(JsonObject body, Dictionary<string, byte[]> files)
+    private static WatchlistDefinition ToWatchlist(JsonObject rawBody, Dictionary<string, byte[]> files, IReadOnlyList<KeyValuePair<string, string>> rewrites)
     {
+        var body = (JsonObject)rawBody.DeepClone();
+        var origAlias = (rawBody["properties"] as JsonObject)?["watchlistAlias"]?.GetValue<string>() ?? rawBody["name"]?.GetValue<string>() ?? "";
+        Rewrite(body, rewrites);
         var p = body["properties"] as JsonObject;
         string? S(string k) => p?[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-        var alias = S("watchlistAlias") ?? body["name"]?.GetValue<string>() ?? "";
+        var alias = S("watchlistAlias") ?? body["name"]?.GetValue<string>() ?? origAlias;
         var wl = new WatchlistDefinition
         {
             Alias = alias, DisplayName = S("displayName") ?? alias, Description = S("description") ?? "", Provider = S("provider") ?? "Drover",
             Source = S("source") ?? "Local file", ItemsSearchKey = S("itemsSearchKey") ?? "", DefaultDuration = S("defaultDuration") ?? "P14D",
             Labels = p?["labels"] is JsonArray la ? la.Select(x => x?.ToString()).OfType<string>().ToList() : []
         };
-        if (files.TryGetValue($"raw/watchlistItems/{SafeSegment(alias)}.json", out var bytes) && JsonNode.Parse(bytes)?["items"] is JsonArray rows)
-            foreach (var r in rows.OfType<JsonObject>())
-                if ((r["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
-                    wl.Items.Add(kvp.ToDictionary(k => k.Key, v => (object?)(v.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : v.Value?.ToJsonString()), StringComparer.OrdinalIgnoreCase));
+        if (files.TryGetValue($"raw/watchlistItems/{SafeSegment(origAlias)}.json", out var bytes) && JsonNode.Parse(bytes) is JsonObject doc)
+        {
+            Rewrite(doc, rewrites);
+            if (doc["items"] is JsonArray rows)
+                foreach (var r in rows.OfType<JsonObject>())
+                    if ((r["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
+                        wl.Items.Add(kvp.ToDictionary(k => k.Key, v => (object?)(v.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : v.Value?.ToJsonString()), StringComparer.OrdinalIgnoreCase));
+        }
         return wl;
     }
 
     /// <summary>Cross-workspace only: flags playbooks the target cannot see and KQL that still names the source workspace.</summary>
-    private static async Task WarnOnUnresolvedReferencesAsync(Dictionary<string, byte[]> files, BackupManifest manifest, ISentinelClient client, List<ItemDeploymentResult> results, CancellationToken ct)
+    private static async Task WarnOnUnresolvedReferencesAsync(Dictionary<string, byte[]> files, BackupManifest manifest, ISentinelClient client, List<ItemDeploymentResult> results, IReadOnlyList<KeyValuePair<string, string>> rewrites, CancellationToken ct)
     {
         var playbooks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/automationRules/", StringComparison.Ordinal)))
             if (JsonNode.Parse(data)?["properties"]?["actions"] is JsonArray acts)
                 foreach (var a in acts.OfType<JsonObject>())
-                    if (a["actionConfiguration"]?["logicAppResourceId"]?.GetValue<string>() is { Length: > 0 } la) playbooks.Add(la);
+                    if (a["actionConfiguration"]?["logicAppResourceId"]?.GetValue<string>() is { Length: > 0 } la)
+                        playbooks.Add(ApplyRewrites(la, rewrites));
         foreach (var pb in playbooks)
-            if (await client.GetArmResourceAsync(pb, "2019-05-01", ct) is null)
-                results.Add(new("Playbook", pb, pb.Split('/')[^1], true, "Warning", "Referenced by an automation rule but not reachable from the target; deploy the Logic App and grant Sentinel permissions, or pass --rewrite old=new."));
+        {
+            try
+            {
+                if (await client.GetArmResourceAsync(pb, "2019-05-01", ct) is null)
+                    results.Add(new("Playbook", pb, pb.Split('/')[^1], true, "Warning", "Referenced by an automation rule but not reachable from the target; deploy the Logic App and grant Sentinel permissions, or pass --rewrite old=new."));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                results.Add(new("Playbook", pb, pb.Split('/')[^1], true, "Warning", $"Could not verify playbook reachability ({FirstLine(ex.Message)}); confirm Logic App access or pass --rewrite old=new."));
+            }
+        }
         foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/alertRules/", StringComparison.Ordinal) || f.Key.StartsWith("raw/savedSearches/", StringComparison.Ordinal)))
         {
             var q = JsonNode.Parse(data)?["properties"]?["query"]?.GetValue<string>();
-            if (q is not null && q.Contains($"workspace(\"{manifest.WorkspaceName}\")", StringComparison.OrdinalIgnoreCase) || q is not null && q.Contains($"workspace('{manifest.WorkspaceName}')", StringComparison.OrdinalIgnoreCase))
+            if (q is not null && (q.Contains($"workspace(\"{manifest.WorkspaceName}\")", StringComparison.OrdinalIgnoreCase) || q.Contains($"workspace('{manifest.WorkspaceName}')", StringComparison.OrdinalIgnoreCase)))
                 results.Add(new("Query", path, path, true, "Warning", $"KQL still references source workspace('{manifest.WorkspaceName}'); review cross-workspace queries."));
         }
     }

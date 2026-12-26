@@ -70,7 +70,7 @@ public static class TemplateUpgradeService
 
         Changed("query", Norm(live.Query) != Norm(template.Query));
         Changed("description", Norm(live.Description) != Norm(template.Description));
-        Changed("tactics/techniques", !SetEq(live.Tactics, template.Tactics) || !SetEq(live.Techniques, template.Techniques));
+        Changed("tactics/techniques", !SetEq(live.Tactics, template.Tactics) || !SetEq(live.Techniques, template.Techniques) || !SetEq(live.SubTechniques, template.SubTechniques));
         Changed("entityMappings", DroverInternal.YamlCamelSerializer.Serialize(live.EntityMappings) != DroverInternal.YamlCamelSerializer.Serialize(template.EntityMappings));
         Changed("customDetails", DroverInternal.YamlCamelSerializer.Serialize(live.CustomDetails) != DroverInternal.YamlCamelSerializer.Serialize(template.CustomDetails));
 
@@ -114,7 +114,14 @@ public static class TemplateUpgradeService
 
     private static string Norm(string? s) => string.Join('\n', (s ?? "").Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd())).Trim();
     private static bool SetEq(List<string> a, List<string> b) => a.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(b);
-    internal static Version ParseVersion(string? v) => Version.TryParse((v ?? "").Trim().TrimStart('v', 'V'), out var p) ? p : new Version(0, 0);
+    internal static Version ParseVersion(string? v)
+    {
+        var s = (v ?? "").Trim().TrimStart('v', 'V');
+        var cut = s.IndexOfAny(['-', '+']);
+        if (cut >= 0) s = s[..cut];
+        if (Version.TryParse(s, out var p)) return p;
+        return int.TryParse(s, out var major) && major >= 0 ? new Version(major, 0) : new Version(0, 0);
+    }
 
     public static RuleOverlayFile LoadOverlays(string path) => OverlayService.LoadFiles([path]);
 

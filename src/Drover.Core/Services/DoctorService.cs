@@ -59,13 +59,18 @@ public static class DoctorService
             }
             var triggers = (wf["properties"]?["definition"]?["triggers"] as JsonObject)?.Select(t => (t.Key, Node: t.Value as JsonObject)).ToList() ?? [];
             var sentinelTriggers = triggers.Where(t => t.Node?["inputs"]?["host"]?.ToJsonString().Contains("azuresentinel", StringComparison.OrdinalIgnoreCase) == true).ToList();
-            var expected = g.Any(x => x.Rule.TriggersOn.Equals("Alerts", StringComparison.OrdinalIgnoreCase)) ? AlertTriggerName : IncidentTriggerName;
+            var expectedTriggers = g.Select(x => x.Rule.TriggersOn.Equals("Alerts", StringComparison.OrdinalIgnoreCase) ? AlertTriggerName : IncidentTriggerName)
+                .Distinct(StringComparer.Ordinal).ToList();
             if (sentinelTriggers.Count == 0)
-                findings.Add(new("Error", "DR-DOC-011", "Playbook", name, $"Has no Microsoft Sentinel trigger, so automation rule(s) {users} cannot run it.", $"Add the Microsoft Sentinel {(expected == AlertTriggerName ? "alert" : "incident")} trigger."));
-            else if (!sentinelTriggers.Any(t => t.Key.Equals(expected, StringComparison.Ordinal)))
-                findings.Add(new("Warning", "DR-DOC-012", "Playbook", name,
-                    $"Sentinel trigger is named '{sentinelTriggers[0].Key}', not '{expected}'. Playbooks whose trigger was localised (for example 'Incident_dans_Microsoft_Sentinel') do not appear in the automation-rule picker.",
-                    $"Rename the trigger key to '{expected}' in the Logic App code view (no other change needed)."));
+                findings.Add(new("Error", "DR-DOC-011", "Playbook", name, $"Has no Microsoft Sentinel trigger, so automation rule(s) {users} cannot run it.", $"Add the Microsoft Sentinel {(expectedTriggers.Contains(AlertTriggerName) ? "alert" : "incident")} trigger."));
+            else
+            {
+                foreach (var expected in expectedTriggers)
+                    if (!sentinelTriggers.Any(t => t.Key.Equals(expected, StringComparison.Ordinal)))
+                        findings.Add(new("Warning", "DR-DOC-012", "Playbook", name,
+                            $"Sentinel trigger is named '{sentinelTriggers[0].Key}', not '{expected}'. Playbooks whose trigger was localised (for example 'Incident_dans_Microsoft_Sentinel') do not appear in the automation-rule picker.",
+                            $"Rename the trigger key to '{expected}' in the Logic App code view (no other change needed)."));
+            }
             if (wf["properties"]?["state"]?.GetValue<string>() is { } state && !state.Equals("Enabled", StringComparison.OrdinalIgnoreCase))
                 findings.Add(new("Error", "DR-DOC-013", "Playbook", name, $"Logic App state is '{state}'; automation rule(s) {users} will fail to run it.", "Enable the Logic App."));
 

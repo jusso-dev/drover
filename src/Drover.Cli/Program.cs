@@ -353,7 +353,7 @@ public static partial class Program
         if (!TryParseConcurrency(opts, manifest.Defaults.MaxConcurrency, out var conc)) return 1;
         int? maxChanges = null;
         if (opts.TryGetValue("max-changes", out var rawMax)) { if (!int.TryParse(rawMax, out var mc) || mc < 0) return Err($"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."); maxChanges = mc; }
-        var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled") };
+        var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) };
         var fleet = ResolveFleetTargets(manifest, opts);
         return fleet.Count > 0 ? await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, false, deployOpts, ct) : await ExecuteDeployPipelineAsync(orch.LoadBundle(manifest, baseDir), manifest.Workspace, manifestPath, opts, deployOpts, ct, manifest.Exchange);
     }
@@ -525,9 +525,15 @@ public static partial class Program
 
     private static async Task<int> RunFleetAsync(DroverManifest manifest, string manifestPath, string baseDir, List<WorkspaceTargetConfig> targets, Dictionary<string, string> opts, bool planOnly, DeployOptions deployOpts, CancellationToken ct)
     {
+        var json = opts.ContainsKey("json");
         var outcomes = await new MultiWorkspaceOrchestrator().ExecuteFleetAsync(manifest, baseDir, targets, ws => CreateClient(ws, opts), planOnly, deployOpts, opts.GetValueOrDefault("canary"), opts.ContainsKey("check-rbac"), ct);
-        foreach (var o in outcomes) Console.WriteLine($"  [{(o.Succeeded ? "OK" : "FAIL")}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} {(planOnly ? "unchanged" : "skipped")}{(o.ErrorMessage is null ? "" : $" - {o.ErrorMessage}")}");
-        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderMultiWorkspaceReport(manifest.Name, outcomes, planOnly, manifestPath), $"multi-workspace HTML {(planOnly ? "plan" : "deployment")} report");
+        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderMultiWorkspaceReport(manifest.Name, outcomes, planOnly, manifestPath), json ? null : $"multi-workspace HTML {(planOnly ? "plan" : "deployment")} report");
+        var needsConfirm = outcomes.Any(o => o.ConfirmationRequired);
+        if (json)
+            PrintJson(new { bundleName = manifest.Name, planOnly, confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, errorMessage = o.ErrorMessage }) });
+        else
+            foreach (var o in outcomes) Console.WriteLine($"  [{(o.Succeeded ? "OK" : (o.ConfirmationRequired ? "CONFIRM" : "FAIL"))}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} {(planOnly ? "unchanged" : "skipped")}{(o.ErrorMessage is null ? "" : $" - {o.ErrorMessage}")}");
+        if (needsConfirm) return ExitConfirmationRequired;
         return outcomes.All(o => o.Succeeded) ? 0 : (planOnly ? 2 : 1);
     }
 
