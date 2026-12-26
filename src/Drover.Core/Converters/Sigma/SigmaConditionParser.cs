@@ -1,9 +1,10 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 namespace Drover.Core.Converters.Sigma;
 
-public sealed record SigmaAggregation(string Function, string? TargetField, string? GroupByField, string ComparisonOperator, int Threshold);
+public sealed record SigmaAggregation(string Function, string? TargetField, string? GroupByField, string ComparisonOperator, double Threshold);
 public sealed record SigmaConditionResult(string WhereExpression, SigmaAggregation? Aggregation);
 
 public static partial class SigmaConditionCompiler
@@ -48,7 +49,7 @@ public static partial class SigmaConditionCompiler
         return new(m.Groups["func"].Value.ToLowerInvariant(),
             m.Groups["target"].Success && !string.IsNullOrWhiteSpace(m.Groups["target"].Value) ? m.Groups["target"].Value.Trim() : null,
             m.Groups["groupby"].Success && !string.IsNullOrWhiteSpace(m.Groups["groupby"].Value) ? m.Groups["groupby"].Value.Trim() : null,
-            op == "=" ? "==" : op, int.Parse(m.Groups["num"].Value));
+            op == "=" ? "==" : op, double.Parse(m.Groups["num"].Value, CultureInfo.InvariantCulture));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -171,6 +172,6 @@ public static partial class SigmaConditionCompiler
         return res;
     }
 
-    [GeneratedRegex(@"^(?<func>count|min|max|avg|sum)\s*\(\s*(?<target>[^)]*)\s*\)\s*(?:by\s+(?<groupby>[A-Za-z0-9_.\-]+)\s*)?(?<op>>=|<=|==|!=|=|>|<)\s*(?<num>\d+)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?<func>count|min|max|avg|sum)\s*\(\s*(?<target>[^)]*)\s*\)\s*(?:by\s+(?<groupby>[A-Za-z0-9_.\-]+)\s*)?(?<op>>=|<=|==|!=|=|>|<)\s*(?<num>\d+(?:\.\d+)?)$", RegexOptions.IgnoreCase)]
     private static partial Regex AggregationRegex();
 }

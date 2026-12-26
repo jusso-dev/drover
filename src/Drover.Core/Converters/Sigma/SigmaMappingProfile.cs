@@ -35,6 +35,9 @@ public sealed class SigmaMappingProfile
         _fallback = new() { Table = name.Equals("DefenderXDR", StringComparison.OrdinalIgnoreCase) ? "DeviceEvents" : "SecurityEvent", FieldMappings = _globalFields };
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public bool IsFallback(SigmaLogSourceMapping mapping) => ReferenceEquals(mapping, _fallback);
+
     [System.Runtime.CompilerServices.SkipLocalsInit]
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public SigmaLogSourceMapping Resolve(string? category, string? product, string? service) =>
@@ -127,6 +130,18 @@ public sealed class SigmaMappingProfile
             [("ScriptBlockText", "RenderedDescription"), ("Payload", "RenderedDescription"), ("HostApplication", "RenderedDescription"), ("EventID", "EventID")],
             [E("Host", "HostName", "Computer")]);
 
+        p.Add(["windows/ps_module", "ps_module"], "Event", "EventLog == 'Microsoft-Windows-PowerShell/Operational' and EventID == 4103",
+            [("Payload", "RenderedDescription"), ("ContextInfo", "RenderedDescription"), ("EventID", "EventID")],
+            [E("Host", "HostName", "Computer")]);
+
+        p.Add(["windows/ps_classic_start", "ps_classic_start", "windows/ps_classic_provider_start"], "Event", "EventLog == 'Windows PowerShell'",
+            [("Data", "RenderedDescription"), ("EventID", "EventID")],
+            [E("Host", "HostName", "Computer")]);
+
+        p.Add(["windows/sysmon"], "Event", "Source == 'Microsoft-Windows-Sysmon'",
+            [("EventID", "EventID"), ("Image", "RenderedDescription"), ("CommandLine", "RenderedDescription"), ("TargetFilename", "RenderedDescription")],
+            [E("Host", "HostName", "Computer")]);
+
         p.Add(["azure/signinlogs"], "SigninLogs", null,
             [("ResultType", "ResultType"), ("UserPrincipalName", "UserPrincipalName"), ("AppDisplayName", "AppDisplayName"), ("IPAddress", "IPAddress"), ("ConditionalAccessStatus", "ConditionalAccessStatus"), ("RiskLevelDuringSignIn", "RiskLevelDuringSignIn")],
             [E("Account", "FullName", "UserPrincipalName"), E("IP", "Address", "IPAddress")]);
@@ -134,11 +149,18 @@ public sealed class SigmaMappingProfile
         p.Add(["azure/auditlogs"], "AuditLogs", null,
             [("properties.message", "OperationName"), ("OperationName", "OperationName"), ("Category", "Category"), ("Result", "Result"), ("InitiatedBy", "InitiatedBy")]);
 
+        p.Add(["azure/pim"], "AuditLogs", "Category == 'RoleManagement'",
+            [("properties.message", "OperationName"), ("OperationName", "OperationName"), ("Result", "Result"), ("InitiatedBy", "InitiatedBy")]);
+
+        p.Add(["azure/riskdetection"], "AADUserRiskEvents", null,
+            [("riskEventType", "RiskEventType"), ("riskLevel", "RiskLevel"), ("userPrincipalName", "UserPrincipalName"), ("ipAddress", "IpAddress")],
+            [E("Account", "FullName", "UserPrincipalName"), E("IP", "Address", "IpAddress")]);
+
         p.Add(["azure/activitylogs"], "AzureActivity", null,
             [("operationName", "OperationNameValue"), ("OperationName", "OperationNameValue"), ("Caller", "Caller"), ("CallerIpAddress", "CallerIpAddress"), ("ActivityStatus", "ActivityStatusValue")],
             [E("Account", "FullName", "Caller"), E("IP", "Address", "CallerIpAddress")]);
 
-        p.Add(["office365/exchange", "m365/exchange"], "OfficeActivity", "OfficeWorkload == 'Exchange'",
+        p.Add(["office365/exchange", "m365/exchange", "m365/threat_detection", "office365/threat_detection"], "OfficeActivity", "OfficeWorkload == 'Exchange'",
             [("Operation", "Operation"), ("UserId", "UserId"), ("ClientIP", "ClientIP"), ("Parameters", "Parameters")],
             [E("Account", "FullName", "UserId"), E("IP", "Address", "ClientIP")]);
 
@@ -175,11 +197,15 @@ public sealed class SigmaMappingProfile
             [("Image", "FolderPath"), ("OriginalFileName", "ProcessVersionInfoOriginalFileName"), ("Product", "ProcessVersionInfoProductName"), ("Description", "ProcessVersionInfoFileDescription"), ("CommandLine", "ProcessCommandLine"), ("ParentImage", "InitiatingProcessFolderPath"), ("ParentCommandLine", "InitiatingProcessCommandLine"), ("User", "AccountName"), ("Hashes", "SHA256"), ("sha256", "SHA256"), ("md5", "MD5"), ("sha1", "SHA1"), ("IntegrityLevel", "ProcessIntegrityLevel"), ("CurrentDirectory", "FolderPath"), ("Computer", "DeviceName")],
             [E("Host", "HostName", "DeviceName"), E("Account", "Name", "AccountName"), E("Process", "CommandLine", "ProcessCommandLine")]);
 
-        x.Add(["windows/network_connection", "network_connection"], "DeviceNetworkEvents", null,
+        x.Add(["windows/network_connection", "linux/network_connection", "macos/network_connection", "network_connection"], "DeviceNetworkEvents", null,
             [("Image", "InitiatingProcessFolderPath"), ("DestinationIp", "RemoteIP"), ("DestinationPort", "RemotePort"), ("DestinationHostname", "RemoteUrl"), ("SourceIp", "LocalIP"), ("SourcePort", "LocalPort"), ("User", "InitiatingProcessAccountName")],
             [E("Host", "HostName", "DeviceName"), E("IP", "Address", "RemoteIP")]);
 
-        x.Add(["windows/file_event", "file_event"], "DeviceFileEvents", null,
+        x.Add(["windows/dns_query", "linux/dns_query", "macos/dns_query", "dns_query", "dns"], "DeviceNetworkEvents", "ActionType == 'DnsConnectionInspected'",
+            [("QueryName", "RemoteUrl"), ("query", "RemoteUrl"), ("Image", "InitiatingProcessFolderPath"), ("ClientIP", "LocalIP"), ("DestinationIp", "RemoteIP")],
+            [E("Host", "HostName", "DeviceName"), E("DNS", "DomainName", "RemoteUrl")]);
+
+        x.Add(["windows/file_event", "linux/file_event", "macos/file_event", "file_event"], "DeviceFileEvents", null,
             [("TargetFilename", "FolderPath"), ("Image", "InitiatingProcessFolderPath"), ("User", "InitiatingProcessAccountName"), ("Hashes", "SHA256")],
             [E("Host", "HostName", "DeviceName"), E("File", "Name", "FileName")]);
 
@@ -187,8 +213,9 @@ public sealed class SigmaMappingProfile
             [("TargetObject", "RegistryKey"), ("Details", "RegistryValueData"), ("Image", "InitiatingProcessFolderPath"), ("EventType", "ActionType")],
             [E("Host", "HostName", "DeviceName"), E("RegistryKey", "Key", "RegistryKey")]);
 
-        x.Add(["windows/image_load"], "DeviceImageLoadEvents", null,
-            [("ImageLoaded", "FolderPath"), ("Image", "InitiatingProcessFolderPath"), ("Signed", "IsSigned"), ("Hashes", "SHA256")]);
+        x.Add(["windows/image_load", "linux/image_load", "macos/image_load", "image_load"], "DeviceImageLoadEvents", null,
+            [("ImageLoaded", "FolderPath"), ("Image", "InitiatingProcessFolderPath"), ("Signed", "IsSigned"), ("Hashes", "SHA256")],
+            [E("Host", "HostName", "DeviceName"), E("File", "Name", "FileName")]);
         return x;
     }
 

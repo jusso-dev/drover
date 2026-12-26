@@ -168,10 +168,18 @@ public static partial class Program
         {
             var convOpts = new SigmaConversionOptions { Profile = opts.GetValueOrDefault("profile") ?? "SentinelNative", CustomMappingYaml = opts.TryGetValue("mapping", out var mf) ? File.ReadAllText(mf) : null, Enabled = !opts.ContainsKey("disabled"), QueryFrequency = opts.GetValueOrDefault("frequency") ?? "PT1H", QueryPeriod = opts.GetValueOrDefault("period") ?? "PT1H", NamePrefix = opts.GetValueOrDefault("prefix") };
             var rules = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".yaml", ".yml").SelectMany(f => new SigmaToSentinelConverter().ConvertFile(f, convOpts)).ToList();
-            var isJson = (opts.GetValueOrDefault("format") ?? "yaml").Equals("json", StringComparison.OrdinalIgnoreCase);
+            var isJson = opts.ContainsKey("json") || (opts.GetValueOrDefault("format") ?? "yaml").Equals("json", StringComparison.OrdinalIgnoreCase);
+            var strict = opts.ContainsKey("strict");
+            var warnCount = rules.Sum(r => r.Warnings.Count);
+            if (opts.ContainsKey("json") && !opts.ContainsKey("out"))
+            {
+                PrintJson(new { count = rules.Count, warningCount = warnCount, rules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings, sourcePath = r.SourcePath }) });
+                return strict && warnCount > 0 ? 2 : 0;
+            }
             if (opts.TryGetValue("out", out var outDir)) { Directory.CreateDirectory(outDir); foreach (var r in rules) File.WriteAllText(Path.Combine(outDir, $"{SafeName(r.DisplayName)}.{(isJson ? "json" : "yaml")}"), isJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r)); Console.WriteLine($"Converted {rules.Count} Sigma rule(s) -> {outDir}"); }
             else foreach (var r in rules) { Console.WriteLine($"--- # {r.DisplayName} ({r.Severity})"); Console.WriteLine(isJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r)); }
-            return 0;
+            foreach (var r in rules) foreach (var w in r.Warnings) Console.Error.WriteLine($"  warning ({r.DisplayName}): {w}");
+            return strict && warnCount > 0 ? 2 : 0;
         }
         if (sub == "yara")
         {
@@ -179,6 +187,13 @@ public static partial class Program
             var conv = new YaraToSentinelConverter();
             var resList = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".yar", ".yara").Select(f => conv.ConvertFile(f, convOpts)).ToList();
             var rules = resList.SelectMany(x => x.AnalyticRules).ToList(); var hunts = resList.SelectMany(x => x.HuntingQueries).ToList(); var tis = resList.SelectMany(x => x.ExtractedIndicators).ToList();
+            var strict = opts.ContainsKey("strict");
+            var warnCount = rules.Sum(r => r.Warnings.Count);
+            if (opts.ContainsKey("json") && !opts.ContainsKey("out"))
+            {
+                PrintJson(new { analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query }), extractedIndicators = tis.Count, warningCount = warnCount });
+                return strict && warnCount > 0 ? 2 : 0;
+            }
             if (opts.TryGetValue("out", out var outDir))
             {
                 Directory.CreateDirectory(outDir);
@@ -188,7 +203,8 @@ public static partial class Program
                 Console.WriteLine($"Converted YARA: {rules.Count} analytic rule(s), {hunts.Count} hunting quer(ies), {tis.Count} TI indicator(s) -> {outDir}");
             }
             else { foreach (var r in rules) Console.WriteLine(YamlSer.Serialize(r)); foreach (var h in hunts) Console.WriteLine(YamlSer.Serialize(h)); }
-            return 0;
+            foreach (var r in rules) foreach (var w in r.Warnings) Console.Error.WriteLine($"  warning ({r.DisplayName}): {w}");
+            return strict && warnCount > 0 ? 2 : 0;
         }
         if (sub == "ti")
         {

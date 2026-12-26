@@ -177,4 +177,78 @@ public sealed class SigmaConverterTests
 
         Assert.Throws<InvalidOperationException>(() => new SigmaToSentinelConverter().ConvertYaml(badAgg));
     }
+
+    [Fact]
+    public void SupportsBase64WideRegexFlagsFloatAggregationWeeksAndWarnsOnFallbackOrPcre()
+    {
+        var converter = new SigmaToSentinelConverter();
+
+        // 1. base64offset|wide encodes UTF-16LE PowerShell payloads; regex |re|i adds (?i); PCRE lookaround emits warning
+        var sigmaUtf16AndRe = """
+            title: Encoded Wide PowerShell and Regex Flags
+            logsource:
+              category: process_creation
+              product: windows
+            detection:
+              sel_b64:
+                CommandLine|base64offset|wide|contains:
+                  - 'IEX'
+              sel_re:
+                CommandLine|re|i: '(?<=foo)bar'
+              timeframe: 2w
+              condition: sel_b64 and sel_re | avg(EventID) >= 12.5
+            level: high
+            """;
+        var rule = Assert.Single(converter.ConvertYaml(sigmaUtf16AndRe, new SigmaConversionOptions { Profile = "DefenderXDR" }));
+        Assert.Equal("P14D", rule.QueryPeriod);
+        Assert.Contains("(?i)(?<=foo)bar", rule.Query);
+        Assert.Contains("| where AggValue >= 12.5", rule.Query);
+        Assert.Contains(rule.Warnings, w => w.Contains("RE2", StringComparison.OrdinalIgnoreCase));
+        // UTF-16LE base64 for "IEX" starts with "SQBFAFgA"
+        Assert.Contains("SQBFAFgA", rule.Query);
+
+        // 2. Unmapped logsource emits a clear fallback warning (and matches fast-path vs YamlDotNet)
+        var unmapped = """
+            title: Unknown Appliance Event
+            logsource:
+              product: custom_appliance
+              service: telemetry
+            detection:
+              sel:
+                Action: 'blocked'
+              condition: sel
+            level: low
+            """;
+        var fastFallback = Assert.Single(converter.ConvertYaml(unmapped));
+        var refFallback = Assert.Single(converter.ConvertYaml("---\n" + unmapped));
+        Assert.Contains(fastFallback.Warnings, w => w.Contains("did not match a built-in mapping", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(refFallback.Warnings, fastFallback.Warnings);
+
+        // 3. Sigma 2.0 correlation rules fail closed with an actionable message
+        var correlation = """
+            title: Multi-Stage Attack Correlation
+            correlation:
+              type: event_count
+              rules:
+                - 11111111-1111-1111-1111-111111111111
+              timespan: 5m
+              condition:
+                gte: 5
+            """;
+        var ex = Assert.Throws<InvalidOperationException>(() => converter.ConvertYaml(correlation));
+        Assert.Contains("correlation", ex.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 4. Regex flag without |re fails closed
+        var badFlag = """
+            title: Dangling Flag
+            logsource:
+              category: process_creation
+              product: windows
+            detection:
+              sel:
+                CommandLine|i: 'foo'
+              condition: sel
+            """;
+        Assert.Throws<InvalidOperationException>(() => converter.ConvertYaml(badFlag));
+    }
 }

@@ -5,6 +5,7 @@ using System.Text;
 using Drover.Core.Client;
 using Drover.Core.Converters.Sigma;
 using Drover.Core.Models;
+using Drover.Core.Validation;
 
 namespace Drover.Core.Converters.Yara;
 
@@ -29,8 +30,8 @@ public sealed class YaraConversionResult
 public sealed class YaraToSentinelConverter
 {
     private static readonly HashSet<string> ExplicitHashMetaKeys = new(StringComparer.OrdinalIgnoreCase) { "hash", "md5", "sha1", "sha256", "sample_hash", "file_hash", "md5_hash", "sha1_hash", "sha256_hash" };
-    private static readonly HashSet<string> BinaryKeywords = new(StringComparer.OrdinalIgnoreCase) { "at", "in", "filesize", "entrypoint", "for", "uint8", "uint16", "uint32", "int8", "int16", "int32" };
-    private static readonly string[] BinaryModulePrefixes = ["pe.", "elf.", "macho.", "math.", "hash.", "dotnet."];
+    private static readonly HashSet<string> BinaryKeywords = new(StringComparer.OrdinalIgnoreCase) { "at", "in", "filesize", "entrypoint", "for", "uint8", "uint16", "uint32", "int8", "int16", "int32", "uint16be", "uint32be", "int16be", "int32be" };
+    private static readonly string[] BinaryModulePrefixes = ["pe.", "elf.", "macho.", "math.", "hash.", "dotnet.", "magic.", "cuckoo.", "vt.", "console."];
     private static ReadOnlySpan<sbyte> HexLut =>
     [
         -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
@@ -87,6 +88,12 @@ public sealed class YaraToSentinelConverter
         var isXdr = targetMode.Equals("DefenderXDR", StringComparison.OrdinalIgnoreCase);
         var sb = new StringBuilder(512).Append("// Mapped from YARA rule: ").AppendLine(rule.Name);
         if (rule.Tags.Count > 0) sb.Append("// YARA tags: ").AppendLine(string.Join(", ", rule.Tags));
+        if (rule.Imports.Count > 0)
+            warnings.Add($"YARA file imports module(s) ({string.Join(", ", rule.Imports)}) which cannot be evaluated in Sentinel log telemetry.");
+        if (rule.Includes.Count > 0)
+            warnings.Add($"YARA file includes external file(s) ({string.Join(", ", rule.Includes)}) which are not resolved during KQL conversion.");
+        if (rule.IsPrivate)
+            warnings.Add($"YARA rule '{rule.Name}' is marked 'private' (helper rule in YARA); verify whether it should be deployed as a standalone Sentinel detection.");
 
         var preds = new Dictionary<string, (string Val, bool RawHexAscii)>(rule.Strings.Count, StringComparer.OrdinalIgnoreCase);
         var hexSkipped = new List<string>();
@@ -97,11 +104,18 @@ public sealed class YaraToSentinelConverter
 
             if (s.Kind == YaraStringKind.Text)
             {
+                if (s.Modifiers.Contains("wide") && !s.Modifiers.Contains("ascii"))
+                    warnings.Add($"YARA string '{s.Identifier}' uses 'wide' (UTF-16 binary encoding); Sentinel log telemetry matches decoded text strings.");
                 var nocase = s.Modifiers.Contains("nocase");
                 preds[s.Identifier] = ($"TelemetryText {(s.Modifiers.Contains("fullword") ? (nocase ? "has" : "has_cs") : (nocase ? "contains" : "contains_cs"))} {SigmaToSentinelConverter.QuoteKql(s.Value)}", false);
             }
             else if (s.Kind == YaraStringKind.Regex)
-                preds[s.Identifier] = ($"TelemetryText matches regex {SigmaToSentinelConverter.QuoteKql(s.Modifiers.Contains("nocase") ? $"(?i){s.Value}" : s.Value)}", false);
+            {
+                var effPattern = s.Modifiers.Contains("nocase") ? $"(?i){s.Value}" : s.Value;
+                if (KustoSchemaValidator.CheckRe2Compatibility(effPattern) is { } re2Err)
+                    warnings.Add($"YARA regex '{s.Identifier}' uses a PCRE construct unsupported by Sentinel's RE2 engine: {re2Err}");
+                preds[s.Identifier] = ($"TelemetryText matches regex {SigmaToSentinelConverter.QuoteKql(effPattern)}", false);
+            }
             else
             {
                 var hexSpan = s.RawLen > 0 ? cleanedSource.AsSpan(s.RawStart, s.RawLen) : s.Value.AsSpan();
@@ -110,6 +124,11 @@ public sealed class YaraToSentinelConverter
                 {
                     preds[s.Identifier] = (ascii, true);
                     warnings.Add(string.Concat("YARA hex pattern '", s.Identifier, "' approximated via embedded ASCII substring '", ascii, "'. Pair with MDE file scanning for binary-level fidelity."));
+                }
+                else if (TryExtractWideAsciiFromHex(hexSpan) is { Length: >= 5 } wideAscii)
+                {
+                    preds[s.Identifier] = (wideAscii, true);
+                    warnings.Add(string.Concat("YARA hex pattern '", s.Identifier, "' approximated via embedded UTF-16LE wide string '", wideAscii, "'. Pair with MDE file scanning for binary-level fidelity."));
                 }
                 else hexSkipped.Add(s.Identifier);
             }
@@ -120,6 +139,9 @@ public sealed class YaraToSentinelConverter
             warnings.Add($"YARA rule '{rule.Name}' contains binary-only hex pattern(s) ({string.Join(", ", hexSkipped)}) that cannot be matched purely in log telemetry; consider pairing with Defender AV / file-hash TI.");
             sb.Append("// Note: Binary hex pattern(s) omitted from log query: ").AppendLine(string.Join(", ", hexSkipped));
         }
+
+        if (preds.Count == 0 && !string.IsNullOrWhiteSpace(rule.Condition) && !rule.Condition.Equals("true", StringComparison.OrdinalIgnoreCase) && !rule.Condition.Equals("false", StringComparison.OrdinalIgnoreCase))
+            _ = TokenizeCondition(rule.Name, rule.Condition);
 
         var strCond = preds.Count > 0 ? CompileConditionAstCore(rule.Name, rule.Condition, preds, hexSkipped) : null;
         var hasHashes = hashes.Sha256.Count + hashes.Sha1.Count + hashes.Md5.Count > 0;
@@ -152,7 +174,7 @@ public sealed class YaraToSentinelConverter
             : "| project TimeGenerated, Computer, Account, EventID, CommandLine, TelemetryText").ToString();
     }
 
-    private enum CondTokKind : byte { LParen, RParen, Comma, And, Or, Not, Of, Them, Any, All, Number, StringRef, Eof }
+    private enum CondTokKind : byte { LParen, RParen, Comma, And, Or, Not, Of, Them, Any, All, None, Number, Percent, StringRef, Eof }
     private readonly record struct CondTok(CondTokKind Kind, string Text);
 
     public static string CompileConditionAst(string ruleName, string condition, Dictionary<string, string> stringPredicates, List<string> hexSkipped, List<string> warnings)
@@ -179,7 +201,7 @@ public sealed class YaraToSentinelConverter
             var tok = tokens[pos];
             if (tok.Kind == CondTokKind.Eof) throw new InvalidOperationException($"Unexpected end of YARA condition in rule '{ruleName}'.");
             if (tok.Kind == CondTokKind.LParen) { pos++; var expr = ParseOr(); if (tokens[pos].Kind != CondTokKind.RParen) throw new InvalidOperationException($"Missing closing ')' in YARA condition of rule '{ruleName}'."); pos++; return expr; }
-            if (tok.Kind is CondTokKind.Any or CondTokKind.All or CondTokKind.Number)
+            if (tok.Kind is CondTokKind.Any or CondTokKind.All or CondTokKind.None or CondTokKind.Number or CondTokKind.Percent)
             {
                 var quant = tok.Text.ToLowerInvariant(); pos++;
                 if (tokens[pos].Kind != CondTokKind.Of) throw new InvalidOperationException($"Unsupported YARA condition construct near '{tok.Text}' in rule '{ruleName}': expected 'of' quantifier.");
@@ -223,12 +245,28 @@ public sealed class YaraToSentinelConverter
             if (c is '(' or ')' or ',') { tokens.Add(new(c == '(' ? CondTokKind.LParen : c == ')' ? CondTokKind.RParen : CondTokKind.Comma, c.ToString())); i++; continue; }
             if (c is '#' or '@' or '!') { var s = i++; while (i < condition.Length && (char.IsLetterOrDigit(condition[i]) || condition[i] == '_')) i++; throw new InvalidOperationException($"Unsupported YARA binary-only condition operator '{condition[s..i]}' in rule '{ruleName}' (count/offset/length operators cannot be translated to log telemetry KQL)."); }
             if (c == '$') { var s = i++; while (i < condition.Length && (char.IsLetterOrDigit(condition[i]) || condition[i] is '_' or '*')) i++; tokens.Add(new(CondTokKind.StringRef, condition[s..i])); continue; }
-            if (char.IsDigit(c)) { var s = i; while (i < condition.Length && char.IsLetterOrDigit(condition[i])) i++; var num = condition[s..i]; if (!int.TryParse(num, out _)) throw new InvalidOperationException($"Unsupported numeric literal '{num}' in YARA condition of rule '{ruleName}'."); tokens.Add(new(CondTokKind.Number, num)); continue; }
+            if (char.IsDigit(c))
+            {
+                var s = i;
+                while (i < condition.Length && char.IsLetterOrDigit(condition[i])) i++;
+                var num = condition[s..i];
+                if (i < condition.Length && condition[i] == '%')
+                {
+                    i++;
+                    if (!int.TryParse(num, out var pct) || pct is < 0 or > 100)
+                        throw new InvalidOperationException($"Unsupported percentage quantifier '{num}%' in YARA condition of rule '{ruleName}'.");
+                    tokens.Add(new(CondTokKind.Percent, $"{pct}%"));
+                    continue;
+                }
+                if (!int.TryParse(num, out _)) throw new InvalidOperationException($"Unsupported numeric literal '{num}' in YARA condition of rule '{ruleName}'.");
+                tokens.Add(new(CondTokKind.Number, num));
+                continue;
+            }
             if (char.IsLetter(c) || c == '_')
             {
                 var s = i; while (i < condition.Length && (char.IsLetterOrDigit(condition[i]) || condition[i] is '_' or '.')) i++;
                 var w = condition[s..i]; var l = w.ToLowerInvariant();
-                CondTokKind? kw = l switch { "and" => CondTokKind.And, "or" => CondTokKind.Or, "not" => CondTokKind.Not, "of" => CondTokKind.Of, "them" => CondTokKind.Them, "any" => CondTokKind.Any, "all" => CondTokKind.All, _ => null };
+                CondTokKind? kw = l switch { "and" => CondTokKind.And, "or" => CondTokKind.Or, "not" => CondTokKind.Not, "of" => CondTokKind.Of, "them" => CondTokKind.Them, "any" => CondTokKind.Any, "all" => CondTokKind.All, "none" => CondTokKind.None, _ => null };
                 if (kw.HasValue) { tokens.Add(new(kw.Value, w)); continue; }
                 if (BinaryKeywords.Contains(l)) throw new InvalidOperationException($"Unsupported YARA binary/file-offset operator '{w}' in rule '{ruleName}' (fail-closed: cannot accurately map binary-only YARA conditions to KQL).");
                 if (BinaryModulePrefixes.Any(p => l.StartsWith(p, StringComparison.Ordinal))) throw new InvalidOperationException($"Unsupported YARA module operator '{w}' in rule '{ruleName}' (fail-closed: binary module inspection is not available in log telemetry).");
@@ -245,15 +283,21 @@ public sealed class YaraToSentinelConverter
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var matched = new List<string>(preds.Count);
         foreach (var pat in patterns)
         {
-            if (quant == "all" && hexSkipped.FirstOrDefault(h => pat == "*" || SigmaConditionCompiler.WildcardMatch(pat, h)) is { } badHex)
-                throw new InvalidOperationException($"YARA rule '{ruleName}' quantifier 'all of ({string.Join(", ", patterns)})' requires binary-only hex string '{badHex}' which cannot be evaluated in log telemetry.");
+            if ((quant == "all" || quant == "100%") && hexSkipped.FirstOrDefault(h => pat == "*" || SigmaConditionCompiler.WildcardMatch(pat, h)) is { } badHex)
+                throw new InvalidOperationException($"YARA rule '{ruleName}' quantifier '{quant} of ({string.Join(", ", patterns)})' requires binary-only hex string '{badHex}' which cannot be evaluated in log telemetry.");
             foreach (var (id, pred) in preds) if ((pat == "*" || SigmaConditionCompiler.WildcardMatch(pat, id)) && seenIds.Add(id)) matched.Add(ResolvePred(pred));
         }
         if (matched.Count == 0) throw new InvalidOperationException($"YARA quantifier '{quant} of ({string.Join(", ", patterns)})' matched zero telemetry-translatable strings.");
         static string JoinParen(List<string> m, string sep) { var b = new StringBuilder(m.Count * 48 + 4).Append('('); for (var i = 0; i < m.Count; i++) { if (i > 0) b.Append(sep); b.Append('(').Append(m[i]).Append(')'); } return b.Append(')').ToString(); }
-        if (quant == "all") return JoinParen(matched, " and ");
+        if (quant is "all" or "100%") return JoinParen(matched, " and ");
         if (quant is "any" or "1") return JoinParen(matched, " or ");
-        if (quant == "0") return string.Concat("not(", JoinParen(matched, " or "), ")");
+        if (quant is "0" or "none") return string.Concat("not(", JoinParen(matched, " or "), ")");
+        if (quant.EndsWith('%') && int.TryParse(quant[..^1], out var pct))
+        {
+            if (pct == 0) return "true";
+            var needed = Math.Max(1, (int)Math.Ceiling(matched.Count * pct / 100.0));
+            return needed == 1 ? JoinParen(matched, " or ") : $"(({string.Join(" + ", matched.Select(m => $"toint({m})"))}) >= {needed})";
+        }
         if (int.TryParse(quant, out var n) && n > 1) return $"(({string.Join(" + ", matched.Select(m => $"toint({m})"))}) >= {n})";
         throw new InvalidOperationException($"Unsupported YARA quantifier '{quant}'.");
     }
@@ -325,6 +369,42 @@ public sealed class YaraToSentinelConverter
             return bestCount < 5 ? null : new string(decoded.Slice(bestStart, bestCount));
         }
         finally { if (rented is not null) ArrayPool<char>.Shared.Return(rented); }
+    }
+
+    private static string? TryExtractWideAsciiFromHex(ReadOnlySpan<char> span)
+    {
+        var bytes = new List<int>(Math.Min(span.Length / 2 + 1, 256));
+        var lut = HexLut;
+        for (var i = 0; i < span.Length;)
+        {
+            if (span[i] <= ' ') { i++; continue; }
+            if (i + 1 < span.Length && (i + 2 == span.Length || span[i + 2] <= ' '))
+            {
+                var c0 = span[i]; var c1 = span[i + 1];
+                int hi = c0 < 128 ? lut[c0] : -1, lo = c1 < 128 ? lut[c1] : -1;
+                bytes.Add(hi >= 0 && lo >= 0 ? (hi << 4) | lo : -1);
+                i += 3;
+            }
+            else
+            {
+                bytes.Add(-1);
+                while (i < span.Length && span[i] > ' ') i++;
+            }
+        }
+        var best = "";
+        var cur = new StringBuilder(32);
+        for (var phase = 0; phase < 2; phase++)
+        {
+            cur.Clear();
+            for (var i = phase; i + 1 < bytes.Count; i += 2)
+            {
+                int b0 = bytes[i], b1 = bytes[i + 1];
+                if (b0 is >= 0x20 and <= 0x7E && b1 == 0x00) cur.Append((char)b0);
+                else { if (cur.Length > best.Length) best = cur.ToString(); cur.Clear(); }
+            }
+            if (cur.Length > best.Length) best = cur.ToString();
+        }
+        return best.Length >= 5 ? best : null;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

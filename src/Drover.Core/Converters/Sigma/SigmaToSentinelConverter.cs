@@ -23,11 +23,15 @@ public sealed class SigmaConversionOptions
 public sealed class SigmaToSentinelConverter
 {
     [Flags]
-    private enum Mod : ushort
+    private enum Mod : uint
     {
-        None = 0, Contains = 1 << 0, StartsWith = 1 << 1, EndsWith = 1 << 2, All = 1 << 3,
-        Re = 1 << 4, Cidr = 1 << 5, Windash = 1 << 6, Base64 = 1 << 7, Base64Offset = 1 << 8,
-        Exists = 1 << 9, Cased = 1 << 10, Gt = 1 << 11, Gte = 1 << 12, Lt = 1 << 13, Lte = 1 << 14,
+        None = 0, Contains = 1u << 0, StartsWith = 1u << 1, EndsWith = 1u << 2, All = 1u << 3,
+        Re = 1u << 4, Cidr = 1u << 5, Windash = 1u << 6, Base64 = 1u << 7, Base64Offset = 1u << 8,
+        Exists = 1u << 9, Cased = 1u << 10, Gt = 1u << 11, Gte = 1u << 12, Lt = 1u << 13, Lte = 1u << 14,
+        ReI = 1u << 15, ReM = 1u << 16, ReS = 1u << 17,
+        Wide = 1u << 18, Utf16Le = 1u << 19, Utf16Be = 1u << 20, Utf16 = 1u << 21,
+        ReFlags = ReI | ReM | ReS,
+        Utf16Mods = Wide | Utf16Le | Utf16Be | Utf16,
         Special = Contains | StartsWith | EndsWith | Re | Cidr | Gt | Gte | Lt | Lte
     }
 
@@ -53,6 +57,8 @@ public sealed class SigmaToSentinelConverter
             if (!yamlContent.Contains("\n---", StringComparison.Ordinal))
             {
                 var fast = DroverInternal.ParseYamlMap(yamlContent);
+                if (fast.ContainsKey("correlation") && !fast.ContainsKey("detection"))
+                    throw CreateCorrelationUnsupportedException(GetStr(fast, "title") ?? sourcePath ?? "unnamed");
                 return fast.ContainsKey("detection") ? [ConvertDocument(fast, profile, options, sourcePath)] : [];
             }
         }
@@ -64,11 +70,17 @@ public sealed class SigmaToSentinelConverter
         while (parser.Accept<DocumentStart>(out _))
         {
             var raw = DroverInternal.YamlRaw.Deserialize<object>(parser);
-            if (DroverInternal.NormalizeYamlObject(raw) is not Dictionary<string, object?> norm || !norm.ContainsKey("detection")) continue;
+            if (DroverInternal.NormalizeYamlObject(raw) is not Dictionary<string, object?> norm) continue;
+            if (norm.ContainsKey("correlation") && !norm.ContainsKey("detection"))
+                throw CreateCorrelationUnsupportedException(GetStr(norm, "title") ?? sourcePath ?? "unnamed");
+            if (!norm.ContainsKey("detection")) continue;
             results.Add(ConvertDocument(norm, profile, options, sourcePath));
         }
         return results;
     }
+
+    private static InvalidOperationException CreateCorrelationUnsupportedException(string title) =>
+        new($"Sigma 2.0 correlation rule '{title}' cannot be compiled into a single KQL analytic rule (multi-rule correlation blocks are not supported). Convert the referenced base rules separately or author a native KQL rule.");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     private static bool UnquoteSimpleSpan(ReadOnlySpan<char> s, out ReadOnlySpan<char> val)
@@ -113,7 +125,8 @@ public sealed class SigmaToSentinelConverter
         rule = null!;
         var span = yaml.AsSpan();
         string? title = null, id = null, desc = null, level = null, author = null, status = null, firstRef = null, conditionRaw = null, timeframeRaw = null;
-        List<string>? tactics = null, techs = null, subs = null;
+        string? lsCat = null, lsProd = null, lsSvc = null;
+        List<string>? tactics = null, techs = null, subs = null, warnings = null;
         SigmaLogSourceMapping? mapping = null;
         Dictionary<string, string>? selKql = null;
         List<string>? scratchVals = null; StringBuilder? scratchSb = null;
@@ -132,6 +145,8 @@ public sealed class SigmaToSentinelConverter
 
             switch (key[0] | 0x20)
             {
+                case 'c' when key.Equals("correlation", StringComparison.OrdinalIgnoreCase):
+                    return false;
                 case 'l' when key.Equals("logsource", StringComparison.OrdinalIgnoreCase):
                     if (!rest.IsEmpty) return false;
                     ReadOnlySpan<char> catSp = default, prodSp = default, svcSp = default;
@@ -147,6 +162,7 @@ public sealed class SigmaToSentinelConverter
                         else if (k2.Equals("service", StringComparison.OrdinalIgnoreCase)) svcSp = v2;
                     }
                     mapping = profile.ResolveSpan(catSp, prodSp, svcSp);
+                    if (profile.IsFallback(mapping)) { lsCat = catSp.IsEmpty ? null : catSp.ToString(); lsProd = prodSp.IsEmpty ? null : prodSp.ToString(); lsSvc = svcSp.IsEmpty ? null : svcSp.ToString(); }
                     continue;
                 case 'd' when key.Equals("detection", StringComparison.OrdinalIgnoreCase):
                     if (!rest.IsEmpty || mapping is null) return false;
@@ -192,7 +208,7 @@ public sealed class SigmaToSentinelConverter
                                 }
                                 if (scratchVals.Count == 0) return false;
                             }
-                            var compiledClause = CompileKeyedStringList(fkSpan, scratchVals, mapping, profile);
+                            var compiledClause = CompileKeyedStringList(fkSpan, scratchVals, mapping, profile, ref warnings);
                             if (predCount == 0) firstPred = compiledClause;
                             else { if (predCount == 1) scratchSb.Append('(').Append(firstPred); scratchSb.Append(" and ").Append(compiledClause); }
                             predCount++;
@@ -243,7 +259,7 @@ public sealed class SigmaToSentinelConverter
             }
         }
         if (selKql is null || mapping is null) return false;
-        rule = BuildFinalRule(title ?? Path.GetFileNameWithoutExtension(sourcePath ?? "Sigma Rule"), id ?? "", desc ?? "", level ?? "medium", author, status, firstRef, conditionRaw ?? "", timeframeRaw, selKql, mapping, profile, options, sourcePath, tactics ?? [], techs ?? [], subs ?? []);
+        rule = BuildFinalRule(title ?? Path.GetFileNameWithoutExtension(sourcePath ?? "Sigma Rule"), id ?? "", desc ?? "", level ?? "medium", author, status, firstRef, conditionRaw ?? "", timeframeRaw, selKql, mapping, profile, options, sourcePath, tactics ?? [], techs ?? [], subs ?? [], lsCat, lsProd, lsSvc, warnings);
         return true;
     }
 
@@ -251,16 +267,18 @@ public sealed class SigmaToSentinelConverter
     {
         var title = GetStr(doc, "title") ?? Path.GetFileNameWithoutExtension(sourcePath ?? "Sigma Rule");
         var ls = GetDict(doc, "logsource");
-        var mapping = profile.Resolve(GetStr(ls, "category"), GetStr(ls, "product"), GetStr(ls, "service"));
+        var lsCat = GetStr(ls, "category"); var lsProd = GetStr(ls, "product"); var lsSvc = GetStr(ls, "service");
+        var mapping = profile.Resolve(lsCat, lsProd, lsSvc);
         var detection = GetDict(doc, "detection") ?? throw new InvalidOperationException($"Sigma rule '{title}' has no detection block.");
         var selKql = new Dictionary<string, string>(detection.Count, StringComparer.OrdinalIgnoreCase);
+        List<string>? warnings = null;
         foreach (var (k, v) in detection)
             if (!k.Equals("condition", StringComparison.OrdinalIgnoreCase) && !k.Equals("timeframe", StringComparison.OrdinalIgnoreCase))
-                selKql[k] = CompileSelectionBlock(v, mapping, profile);
+                selKql[k] = CompileSelectionBlock(v, mapping, profile, ref warnings);
 
         string? firstRef = doc.TryGetValue("references", out var r) ? (r is List<object?> rl && rl.Count > 0 ? rl[0]?.ToString() : r as string) : null;
         var (tactics, techs, subs) = ParseMitreTags(doc);
-        return BuildFinalRule(title, GetStr(doc, "id") ?? "", GetStr(doc, "description") ?? "", GetStr(doc, "level") ?? "medium", GetStr(doc, "author"), GetStr(doc, "status"), firstRef, GetConditionString(detection), GetStr(detection, "timeframe"), selKql, mapping, profile, options, sourcePath, tactics, techs, subs);
+        return BuildFinalRule(title, GetStr(doc, "id") ?? "", GetStr(doc, "description") ?? "", GetStr(doc, "level") ?? "medium", GetStr(doc, "author"), GetStr(doc, "status"), firstRef, GetConditionString(detection), GetStr(detection, "timeframe"), selKql, mapping, profile, options, sourcePath, tactics, techs, subs, lsCat, lsProd, lsSvc, warnings);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
@@ -268,9 +286,18 @@ public sealed class SigmaToSentinelConverter
         string title, string id, string description, string level, string? author, string? status, string? firstRef,
         string conditionRaw, string? timeframeRaw, Dictionary<string, string> selKql, SigmaLogSourceMapping mapping,
         SigmaMappingProfile profile, SigmaConversionOptions options, string? sourcePath,
-        List<string> tactics, List<string> techs, List<string> subs)
+        List<string> tactics, List<string> techs, List<string> subs,
+        string? lsCat, string? lsProd, string? lsSvc, List<string>? warnings)
     {
-        List<string>? warnings = null;
+        if (profile.IsFallback(mapping))
+        {
+            var lsParts = new List<string>(3);
+            if (!string.IsNullOrWhiteSpace(lsProd)) lsParts.Add($"product='{lsProd}'");
+            if (!string.IsNullOrWhiteSpace(lsCat)) lsParts.Add($"category='{lsCat}'");
+            if (!string.IsNullOrWhiteSpace(lsSvc)) lsParts.Add($"service='{lsSvc}'");
+            var lsDesc = lsParts.Count == 0 ? "unspecified" : string.Join(", ", lsParts);
+            (warnings ??= []).Add($"Sigma logsource ({lsDesc}) did not match a built-in mapping in profile '{profile.Name}'; defaulted to table '{mapping.Table}'. Supply --mapping <file> for custom table/field mappings.");
+        }
         var compiled = SigmaConditionCompiler.Compile(conditionRaw, selKql);
         var kql = new StringBuilder(256).Append("// Converted from Sigma rule: ").AppendLine(StripLineBreaks(title));
         if (!string.IsNullOrWhiteSpace(id)) kql.Append("// Sigma ID: ").Append(StripLineBreaks(id)).Append(" | Profile: ").AppendLine(profile.Name);
@@ -285,7 +312,7 @@ public sealed class SigmaToSentinelConverter
             var aggCall = agg.Function switch { "count" when targetCol is not null => $"dcount({targetCol})", "min" or "max" or "avg" or "sum" when targetCol is not null => $"{agg.Function}({targetCol})", _ => "count()" };
             kql.AppendLine().Append("| summarize AggValue = ").Append(aggCall);
             if (groupCol is not null) kql.Append(" by ").Append(groupCol);
-            kql.AppendLine().Append("| where AggValue ").Append(agg.ComparisonOperator).Append(' ').Append(agg.Threshold);
+            kql.AppendLine().Append("| where AggValue ").Append(agg.ComparisonOperator).Append(' ').Append(agg.Threshold.ToString(CultureInfo.InvariantCulture));
         }
 
         var (queryPeriod, queryFrequency) = (options.QueryPeriod, options.QueryFrequency);
@@ -332,32 +359,32 @@ public sealed class SigmaToSentinelConverter
         var s = rawTimeframe.AsSpan().Trim();
         if (s.Length < 2) { warnings.Add($"Unrecognized Sigma timeframe '{rawTimeframe}'; falling back to default queryPeriod."); return null; }
         var u = char.ToLowerInvariant(s[^1]);
-        if (u is not ('s' or 'm' or 'h' or 'd') || !long.TryParse(s[..^1], NumberStyles.None, CultureInfo.InvariantCulture, out var n)) { warnings.Add($"Unrecognized Sigma timeframe '{rawTimeframe}'; falling back to default queryPeriod."); return null; }
-        if ((u == 'd' && n > 14) || (u == 'h' && n > 336) || (u == 'm' && n > 20160) || (u == 's' && n > 1209600)) { warnings.Add($"Sigma timeframe '{rawTimeframe}' exceeds Sentinel's 14-day maximum; clamped to P14D."); return "P14D"; }
-        var ts = u switch { 's' => TimeSpan.FromSeconds(n), 'm' => TimeSpan.FromMinutes(n), 'h' => TimeSpan.FromHours(n), _ => TimeSpan.FromDays(n) };
+        if (u is not ('s' or 'm' or 'h' or 'd' or 'w') || !long.TryParse(s[..^1], NumberStyles.None, CultureInfo.InvariantCulture, out var n)) { warnings.Add($"Unrecognized Sigma timeframe '{rawTimeframe}'; falling back to default queryPeriod."); return null; }
+        if ((u == 'w' && n > 2) || (u == 'd' && n > 14) || (u == 'h' && n > 336) || (u == 'm' && n > 20160) || (u == 's' && n > 1209600)) { warnings.Add($"Sigma timeframe '{rawTimeframe}' exceeds Sentinel's 14-day maximum; clamped to P14D."); return "P14D"; }
+        var ts = u switch { 's' => TimeSpan.FromSeconds(n), 'm' => TimeSpan.FromMinutes(n), 'h' => TimeSpan.FromHours(n), 'w' => TimeSpan.FromDays(n * 7), _ => TimeSpan.FromDays(n) };
         if (ts < TimeSpan.FromMinutes(5)) { warnings.Add($"Sigma timeframe '{rawTimeframe}' is shorter than Sentinel's 5-minute minimum; clamped to PT5M."); return "PT5M"; }
-        return u switch { 's' => $"PT{(int)Math.Ceiling(ts.TotalMinutes)}M", 'm' => $"PT{n}M", 'h' => $"PT{n}H", 'd' => $"P{n}D", _ => ContentLoaders.NormalizeDuration(rawTimeframe, "PT1H") };
+        return u switch { 's' => $"PT{(int)Math.Ceiling(ts.TotalMinutes)}M", 'm' => $"PT{n}M", 'h' => $"PT{n}H", 'w' => $"P{n * 7}D", 'd' => $"P{n}D", _ => ContentLoaders.NormalizeDuration(rawTimeframe, "PT1H") };
     }
 
-    private static string CompileSelectionBlock(object? block, SigmaLogSourceMapping mapping, SigmaMappingProfile profile)
+    private static string CompileSelectionBlock(object? block, SigmaLogSourceMapping mapping, SigmaMappingProfile profile, ref List<string>? warnings)
     {
         if (block is null) return "true";
         if (block is List<object?> list)
         {
             if (list.Count == 0) return "true";
-            if (list.Count == 1) return list[0] is Dictionary<string, object?> d0 ? CompileFieldDict(d0, mapping, profile) : $"* has {QuoteKql(list[0]?.ToString() ?? "")}";
+            if (list.Count == 1) return list[0] is Dictionary<string, object?> d0 ? CompileFieldDict(d0, mapping, profile, ref warnings) : $"* has {QuoteKql(list[0]?.ToString() ?? "")}";
             var sb = new StringBuilder(64).Append('(');
-            for (var i = 0; i < list.Count; i++) { if (i > 0) sb.Append(" or "); sb.Append(list[i] is Dictionary<string, object?> d ? CompileFieldDict(d, mapping, profile) : $"* has {QuoteKql(list[i]?.ToString() ?? "")}"); }
+            for (var i = 0; i < list.Count; i++) { if (i > 0) sb.Append(" or "); sb.Append(list[i] is Dictionary<string, object?> d ? CompileFieldDict(d, mapping, profile, ref warnings) : $"* has {QuoteKql(list[i]?.ToString() ?? "")}"); }
             return sb.Append(')').ToString();
         }
-        return block is Dictionary<string, object?> map ? CompileFieldDict(map, mapping, profile) : $"* has {QuoteKql(block.ToString() ?? "")}";
+        return block is Dictionary<string, object?> map ? CompileFieldDict(map, mapping, profile, ref warnings) : $"* has {QuoteKql(block.ToString() ?? "")}";
     }
 
-    private static string CompileFieldDict(Dictionary<string, object?> dict, SigmaLogSourceMapping mapping, SigmaMappingProfile profile)
+    private static string CompileFieldDict(Dictionary<string, object?> dict, SigmaLogSourceMapping mapping, SigmaMappingProfile profile, ref List<string>? warnings)
     {
-        if (dict.Count == 1) foreach (var (k, v) in dict) return CompileKeyedPredicate(k, v, mapping, profile);
+        if (dict.Count == 1) foreach (var (k, v) in dict) return CompileKeyedPredicate(k, v, mapping, profile, ref warnings);
         var sb = new StringBuilder(128).Append('('); var first = true;
-        foreach (var (k, v) in dict) { if (!first) sb.Append(" and "); first = false; sb.Append(CompileKeyedPredicate(k, v, mapping, profile)); }
+        foreach (var (k, v) in dict) { if (!first) sb.Append(" and "); first = false; sb.Append(CompileKeyedPredicate(k, v, mapping, profile, ref warnings)); }
         return sb.Append(')').ToString();
     }
 
@@ -375,22 +402,32 @@ public sealed class SigmaToSentinelConverter
                 var next = rest.IndexOf('|'); var seg = (next < 0 ? rest : rest[..next]).Trim(); rest = next < 0 ? default : rest[(next + 1)..];
                 if (seg.IsEmpty) continue;
                 var m = ParseMod(seg);
-                if (m == Mod.None) throw new InvalidOperationException($"Unsupported Sigma modifier '|{seg}' on field '{rawField}'. Supported modifiers: all, base64, base64offset, cased, cidr, contains, endswith, exists, gt, gte, lt, lte, re, startswith, windash.");
+                if (m == Mod.None) throw new InvalidOperationException($"Unsupported Sigma modifier '|{seg}' on field '{rawField}'. Supported modifiers: all, base64, base64offset, cased, cidr, contains, endswith, exists, gt, gte, lt, lte, re (with i/m/s), startswith, utf16/utf16le/utf16be/wide (with base64/base64offset), windash.");
                 mods |= m;
+            }
+            if ((mods & Mod.ReFlags) != 0 && (mods & Mod.Re) == 0)
+            {
+                var flagName = (mods & Mod.ReI) != 0 ? "i" : (mods & Mod.ReM) != 0 ? "m" : "s";
+                throw new InvalidOperationException($"Sigma regex flag modifier '|{flagName}' on field '{rawField}' requires '|re'.");
+            }
+            if ((mods & Mod.Utf16Mods) != 0 && (mods & (Mod.Base64 | Mod.Base64Offset)) == 0)
+            {
+                var encName = (mods & Mod.Wide) != 0 ? "wide" : (mods & Mod.Utf16Le) != 0 ? "utf16le" : (mods & Mod.Utf16Be) != 0 ? "utf16be" : "utf16";
+                throw new InvalidOperationException($"Sigma encoding modifier '|{encName}' on field '{rawField}' is only supported alongside '|base64' or '|base64offset'.");
             }
         }
         return (SanitizeKqlIdentifier(profile.MapFieldSpan(mapping, rawField)), mods);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static string CompileKeyedStringList(ReadOnlySpan<char> key, List<string> values, SigmaLogSourceMapping mapping, SigmaMappingProfile profile)
+    private static string CompileKeyedStringList(ReadOnlySpan<char> key, List<string> values, SigmaLogSourceMapping mapping, SigmaMappingProfile profile, ref List<string>? warnings)
     {
         var (col, mods) = ParseKeyAndMods(key, mapping, profile);
-        return (mods & Mod.Exists) != 0 ? (!values[0].Equals("false", StringComparison.OrdinalIgnoreCase) ? $"isnotempty({col})" : $"isempty({col})") : CompileKeyedStringListCore(col, mods, values);
+        return (mods & Mod.Exists) != 0 ? (!values[0].Equals("false", StringComparison.OrdinalIgnoreCase) ? $"isnotempty({col})" : $"isempty({col})") : CompileKeyedStringListCore(col, mods, values, ref warnings);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static string CompileKeyedStringListCore(string col, Mod mods, List<string> values)
+    private static string CompileKeyedStringListCore(string col, Mod mods, List<string> values, ref List<string>? warnings)
     {
         var requireAll = (mods & Mod.All) != 0; var cased = (mods & Mod.Cased) != 0;
         var useWindash = (mods & Mod.Windash) != 0; var useB64Off = (mods & Mod.Base64Offset) != 0; var useB64 = !useB64Off && (mods & Mod.Base64) != 0;
@@ -398,7 +435,7 @@ public sealed class SigmaToSentinelConverter
 
         if (!useWindash && !useB64 && !useB64Off)
         {
-            if (values.Count == 1) return CompileSingleValue(col, mods, values[0], cased);
+            if (values.Count == 1) return CompileSingleValue(col, mods, values[0], cased, ref warnings);
             if (!requireAll && (mods & Mod.Special) == 0)
             {
                 bool allPlain = true, allNum = true;
@@ -430,12 +467,12 @@ public sealed class SigmaToSentinelConverter
                 }
                 return written == 1 ? sb.ToString(1, sb.Length - 1) : sb.Append(')').ToString();
             }
-            return JoinUniqueStrings(col, mods, values, requireAll ? " and " : " or ", cased);
+            return JoinUniqueStrings(col, mods, values, requireAll ? " and " : " or ", cased, ref warnings);
         }
-        return CompileExpandedGroups(col, mods, values, requireAll, cased, useWindash, useB64, useB64Off);
+        return CompileExpandedGroups(col, mods, values, requireAll, cased, useWindash, useB64, useB64Off, ref warnings);
     }
 
-    private static string CompileKeyedPredicate(string key, object? val, SigmaLogSourceMapping mapping, SigmaMappingProfile profile)
+    private static string CompileKeyedPredicate(string key, object? val, SigmaLogSourceMapping mapping, SigmaMappingProfile profile, ref List<string>? warnings)
     {
         var (col, mods) = ParseKeyAndMods(key, mapping, profile);
         if ((mods & Mod.Exists) != 0) return (val is bool b ? b : !string.Equals(val?.ToString(), "false", StringComparison.OrdinalIgnoreCase)) ? $"isnotempty({col})" : $"isempty({col})";
@@ -446,16 +483,16 @@ public sealed class SigmaToSentinelConverter
         {
             var cased = (mods & Mod.Cased) != 0; var requireAll = (mods & Mod.All) != 0;
             var preds = new List<string>(list.Count);
-            for (var i = 0; i < list.Count; i++) { var p = CompileSingleValue(col, mods, list[i], cased); if (!preds.Contains(p, StringComparer.Ordinal)) preds.Add(p); }
+            for (var i = 0; i < list.Count; i++) { var p = CompileSingleValue(col, mods, list[i], cased, ref warnings); if (!preds.Contains(p, StringComparer.Ordinal)) preds.Add(p); }
             return preds.Count == 1 ? preds[0] : "(" + string.Join(requireAll ? " and " : " or ", preds) + ")";
         }
         var strList = new List<string>(list?.Count ?? 1);
         if (list is not null) { for (var i = 0; i < list.Count; i++) strList.Add(list[i]?.ToString() ?? ""); } else strList.Add(val.ToString() ?? "");
-        return CompileKeyedStringListCore(col, mods, strList);
+        return CompileKeyedStringListCore(col, mods, strList, ref warnings);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private static string CompileExpandedGroups(string col, Mod mods, List<string> values, bool requireAll, bool cased, bool useWindash, bool useB64, bool useB64Off)
+    private static string CompileExpandedGroups(string col, Mod mods, List<string> values, bool requireAll, bool cased, bool useWindash, bool useB64, bool useB64Off, ref List<string>? warnings)
     {
         // Fast path: pure windash without base64/all/special -> emit `col in~ (...)` directly into a single StringBuilder
         if (useWindash && !useB64 && !useB64Off && !requireAll && (mods & Mod.Special) == 0)
@@ -489,12 +526,13 @@ public sealed class SigmaToSentinelConverter
                 if (written > 1) return sb.Append(')').ToString();
             }
         }
+        var (b64Encoding, b64Bom) = ResolveBase64Encoding(mods);
         var groups = new List<List<string>>(values.Count);
         for (var i = 0; i < values.Count; i++)
         {
             var variants = useWindash ? ExpandWindash(values[i]) : [values[i]];
-            if (useB64Off) { var exp = new List<string>(variants.Count * 3); foreach (var v in variants) foreach (var o in EncodeBase64Offsets(v)) if (!exp.Contains(o, StringComparer.Ordinal)) exp.Add(o); variants = exp; }
-            else if (useB64) { var exp = new List<string>(variants.Count); foreach (var v in variants) { var b = Convert.ToBase64String(Encoding.UTF8.GetBytes(v)); if (!exp.Contains(b, StringComparer.Ordinal)) exp.Add(b); } variants = exp; }
+            if (useB64Off) { var exp = new List<string>(variants.Count * 3); foreach (var v in variants) foreach (var o in EncodeBase64Offsets(v, b64Encoding, b64Bom)) if (!exp.Contains(o, StringComparer.Ordinal)) exp.Add(o); variants = exp; }
+            else if (useB64) { var exp = new List<string>(variants.Count); foreach (var v in variants) { var b = Convert.ToBase64String(GetEncodedBytes(v, b64Encoding, b64Bom)); if (!exp.Contains(b, StringComparer.Ordinal)) exp.Add(b); } variants = exp; }
             groups.Add(variants);
         }
         if (!requireAll)
@@ -507,18 +545,36 @@ public sealed class SigmaToSentinelConverter
                 for (var i = 0; i < flat.Count; i++) { if (i > 0) sb.Append(", "); sb.Append(QuoteKql(UnescapeWildcards(flat[i]))); }
                 return sb.Append(')').ToString();
             }
-            return JoinUniqueStrings(col, mods, flat, " or ", cased);
+            return JoinUniqueStrings(col, mods, flat, " or ", cased, ref warnings);
         }
-        if (groups.Count == 1) return JoinUniqueStrings(col, mods, groups[0], " or ", cased);
+        if (groups.Count == 1) return JoinUniqueStrings(col, mods, groups[0], " or ", cased, ref warnings);
         var outer = new StringBuilder(128).Append('(');
-        for (var i = 0; i < groups.Count; i++) { if (i > 0) outer.Append(" and "); outer.Append(JoinUniqueStrings(col, mods, groups[i], " or ", cased)); }
+        for (var i = 0; i < groups.Count; i++) { if (i > 0) outer.Append(" and "); outer.Append(JoinUniqueStrings(col, mods, groups[i], " or ", cased, ref warnings)); }
         return outer.Append(')').ToString();
     }
 
-    private static string JoinUniqueStrings(string col, Mod mods, List<string> items, string sep, bool cased)
+    private static (Encoding Encoding, bool IncludeBom) ResolveBase64Encoding(Mod mods) =>
+        (mods & Mod.Utf16Be) != 0 ? (Encoding.BigEndianUnicode, false)
+        : (mods & Mod.Utf16) != 0 ? (Encoding.Unicode, true)
+        : (mods & (Mod.Wide | Mod.Utf16Le)) != 0 ? (Encoding.Unicode, false)
+        : (Encoding.UTF8, false);
+
+    private static byte[] GetEncodedBytes(string value, Encoding encoding, bool includeBom)
+    {
+        var bytes = encoding.GetBytes(value);
+        if (!includeBom) return bytes;
+        var bom = encoding.GetPreamble();
+        if (bom.Length == 0) return bytes;
+        var combined = new byte[bom.Length + bytes.Length];
+        Buffer.BlockCopy(bom, 0, combined, 0, bom.Length);
+        Buffer.BlockCopy(bytes, 0, combined, bom.Length, bytes.Length);
+        return combined;
+    }
+
+    private static string JoinUniqueStrings(string col, Mod mods, List<string> items, string sep, bool cased, ref List<string>? warnings)
     {
         var preds = new List<string>(items.Count);
-        for (var i = 0; i < items.Count; i++) { var p = CompileSingleValue(col, mods, items[i], cased); if (!preds.Contains(p, StringComparer.Ordinal)) preds.Add(p); }
+        for (var i = 0; i < items.Count; i++) { var p = CompileSingleValue(col, mods, items[i], cased, ref warnings); if (!preds.Contains(p, StringComparer.Ordinal)) preds.Add(p); }
         return preds.Count == 1 ? preds[0] : "(" + string.Join(sep, preds) + ")";
     }
 
@@ -531,7 +587,11 @@ public sealed class SigmaToSentinelConverter
         s.Equals("base64offset", StringComparison.OrdinalIgnoreCase) ? Mod.Base64Offset : s.Equals("exists", StringComparison.OrdinalIgnoreCase) ? Mod.Exists :
         s.Equals("cased", StringComparison.OrdinalIgnoreCase) ? Mod.Cased : s.Equals("gt", StringComparison.OrdinalIgnoreCase) ? Mod.Gt :
         s.Equals("gte", StringComparison.OrdinalIgnoreCase) ? Mod.Gte : s.Equals("lt", StringComparison.OrdinalIgnoreCase) ? Mod.Lt :
-        s.Equals("lte", StringComparison.OrdinalIgnoreCase) ? Mod.Lte : Mod.None;
+        s.Equals("lte", StringComparison.OrdinalIgnoreCase) ? Mod.Lte :
+        s.Equals("i", StringComparison.OrdinalIgnoreCase) ? Mod.ReI : s.Equals("m", StringComparison.OrdinalIgnoreCase) ? Mod.ReM :
+        s.Equals("s", StringComparison.OrdinalIgnoreCase) ? Mod.ReS : s.Equals("wide", StringComparison.OrdinalIgnoreCase) ? Mod.Wide :
+        s.Equals("utf16le", StringComparison.OrdinalIgnoreCase) ? Mod.Utf16Le : s.Equals("utf16be", StringComparison.OrdinalIgnoreCase) ? Mod.Utf16Be :
+        s.Equals("utf16", StringComparison.OrdinalIgnoreCase) ? Mod.Utf16 : Mod.None;
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static List<string> ExpandWindash(string value)
@@ -557,9 +617,11 @@ public sealed class SigmaToSentinelConverter
         return variants;
     }
 
-    public static List<string> EncodeBase64Offsets(string value)
+    public static List<string> EncodeBase64Offsets(string value) => EncodeBase64Offsets(value, Encoding.UTF8, includeBom: false);
+
+    public static List<string> EncodeBase64Offsets(string value, Encoding encoding, bool includeBom = false)
     {
-        var raw = Encoding.UTF8.GetBytes(value);
+        var raw = GetEncodedBytes(value, encoding, includeBom);
         if (raw.Length == 0) return [string.Empty];
         var results = new List<string>(3);
         for (var offset = 0; offset < 3; offset++)
@@ -574,11 +636,22 @@ public sealed class SigmaToSentinelConverter
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static string CompileSingleValue(string col, Mod mods, object? rawValue, bool cased)
+    private static string CompileSingleValue(string col, Mod mods, object? rawValue, bool cased, ref List<string>? warnings)
     {
         if (rawValue is null) return $"isempty({col})";
         var s = rawValue as string ?? rawValue.ToString() ?? string.Empty;
-        if ((mods & Mod.Re) != 0) return $"{col} matches regex {QuoteKql(s)}";
+        if ((mods & Mod.Re) != 0)
+        {
+            var pat = s;
+            if ((mods & Mod.ReFlags) != 0)
+            {
+                var f = string.Concat((mods & Mod.ReI) != 0 ? "i" : "", (mods & Mod.ReM) != 0 ? "m" : "", (mods & Mod.ReS) != 0 ? "s" : "");
+                pat = $"(?{f}){s}";
+            }
+            if (KustoSchemaValidator.CheckRe2Compatibility(pat) is { } re2Err)
+                (warnings ??= []).Add($"Sigma regex on '{col}' uses a PCRE construct unsupported by Sentinel's RE2 engine: {re2Err}");
+            return $"{col} matches regex {QuoteKql(pat)}";
+        }
         if ((mods & Mod.Cidr) != 0) return $"{(s.Contains(':') ? "ipv6_is_in_range" : "ipv4_is_in_range")}({col}, {QuoteKql(s)})";
         if ((mods & Mod.Gt) != 0) return $"{col} > {ParseNumericOperand(s, col)}";
         if ((mods & Mod.Gte) != 0) return $"{col} >= {ParseNumericOperand(s, col)}";

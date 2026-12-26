@@ -72,4 +72,38 @@ public sealed class YaraConverterTests
         Assert.Contains("EventID == 4104", hunt.Query);
         Assert.Empty(result.ExtractedIndicators);
     }
+
+    [Fact]
+    public void SupportsNoneOfPercentQuantifiersWideHexImportsAndPcreWarnings()
+    {
+        var yara = """
+            import "pe"
+            include "common.yar"
+
+            private rule Helper_Telemetry_Check : T1059
+            {
+                strings:
+                    $a = "alpha" nocase
+                    $b = "beta" nocase
+                    $c = "gamma" nocase
+                    $w = "wideonly" wide
+                    $rx = /(?<=cmd)test/i
+                    $widehex = { 63 00 6D 00 64 00 2E 00 65 00 78 00 65 00 }
+
+                condition:
+                    50% of ($a, $b, $c) and not none of ($w, $rx, $widehex)
+            }
+            """;
+
+        var res = new YaraToSentinelConverter().ConvertSource(yara);
+        var rule = Assert.Single(res.AnalyticRules);
+        Assert.Contains(">= 2", rule.Query); // ceil(3 * 50%) = 2
+        Assert.Contains("not(not((", rule.Query); // not none of (...)
+        Assert.Contains("TelemetryText contains 'cmd.exe'", rule.Query); // UTF-16LE wide hex extraction
+        Assert.Contains(rule.Warnings, w => w.Contains("imports module(s) (pe)", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(rule.Warnings, w => w.Contains("includes external file(s) (common.yar)", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(rule.Warnings, w => w.Contains("private", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(rule.Warnings, w => w.Contains("UTF-16LE wide", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(rule.Warnings, w => w.Contains("RE2", StringComparison.OrdinalIgnoreCase));
+    }
 }

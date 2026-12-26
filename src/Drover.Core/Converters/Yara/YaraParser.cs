@@ -19,6 +19,10 @@ public sealed class YaraStringDef
 public sealed class YaraRule
 {
     public string Name { get; set; } = string.Empty;
+    public bool IsPrivate { get; set; }
+    public bool IsGlobal { get; set; }
+    public List<string> Imports { get; set; } = [];
+    public List<string> Includes { get; set; } = [];
     public List<string> Tags { get; set; } = [];
     public Dictionary<string, string> Meta { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<YaraStringDef> Strings { get; set; } = [];
@@ -42,14 +46,15 @@ public static class YaraParser
             ? yaraSource
             : StripComments(yaraSource.Contains('\r') ? yaraSource.Replace("\r\n", "\n").Replace("\r", "\n") : yaraSource);
         var span = cleaned.AsSpan();
+        var (fileImports, fileIncludes) = ExtractTopLevelDirectives(span);
         var rules = new List<YaraRule>();
         for (var idx = 0; idx < span.Length;)
         {
-            if (!TryFindRuleHeader(span, ref idx, out var name, out var tagsSpan, out var openBrace)) break;
+            if (!TryFindRuleHeader(span, ref idx, out var name, out var isPrivate, out var isGlobal, out var tagsSpan, out var openBrace)) break;
             var closeBrace = FindMatchingBrace(span, openBrace);
             if (closeBrace < 0) throw new InvalidOperationException($"Unclosed YARA rule '{name}'.");
 
-            var rule = new YaraRule { Name = name };
+            var rule = new YaraRule { Name = name, IsPrivate = isPrivate, IsGlobal = isGlobal, Imports = [.. fileImports], Includes = [.. fileIncludes] };
             if (!tagsSpan.IsEmpty)
             {
                 var t = tagsSpan;
@@ -70,10 +75,48 @@ public static class YaraParser
         return (rules, cleaned);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static bool TryFindRuleHeader(ReadOnlySpan<char> s, ref int idx, out string name, out ReadOnlySpan<char> tags, out int openBrace)
+    private static (List<string> Imports, List<string> Includes) ExtractTopLevelDirectives(ReadOnlySpan<char> s)
     {
-        name = ""; tags = default; openBrace = -1;
+        var imports = new List<string>();
+        var includes = new List<string>();
+        var depth = 0;
+        for (var i = 0; i < s.Length;)
+        {
+            var c = s[i];
+            if (c == '"') { var e = SkipDelimited(s, i + 1, '"', false); i = e < 0 ? s.Length : e + 1; continue; }
+            if (c == '{') { depth++; i++; continue; }
+            if (c == '}') { if (depth > 0) depth--; i++; continue; }
+            if (depth == 0 && (c == 'i' || c == 'I') && (i == 0 || !char.IsLetterOrDigit(s[i - 1]) && s[i - 1] != '_'))
+            {
+                var isImp = s[i..].StartsWith("import", StringComparison.Ordinal) && i + 6 < s.Length && char.IsWhiteSpace(s[i + 6]);
+                var isInc = !isImp && s[i..].StartsWith("include", StringComparison.Ordinal) && i + 7 < s.Length && char.IsWhiteSpace(s[i + 7]);
+                if (isImp || isInc)
+                {
+                    var p = i + (isImp ? 6 : 7);
+                    while (p < s.Length && s[p] is ' ' or '\t') p++;
+                    if (p < s.Length && s[p] == '"')
+                    {
+                        var end = SkipDelimited(s, p + 1, '"', false);
+                        if (end > p)
+                        {
+                            var val = UnescapeYaraString(s[(p + 1)..end]);
+                            var target = isImp ? imports : includes;
+                            if (!string.IsNullOrWhiteSpace(val) && !target.Contains(val, StringComparer.OrdinalIgnoreCase)) target.Add(val);
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            i++;
+        }
+        return (imports, includes);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool TryFindRuleHeader(ReadOnlySpan<char> s, ref int idx, out string name, out bool isPrivate, out bool isGlobal, out ReadOnlySpan<char> tags, out int openBrace)
+    {
+        name = ""; isPrivate = false; isGlobal = false; tags = default; openBrace = -1;
         while (idx < s.Length)
         {
             var rel = s[idx..].IndexOf("rule", StringComparison.Ordinal);
@@ -82,6 +125,19 @@ public static class YaraParser
             if ((pos > 0 && (char.IsLetterOrDigit(s[pos - 1]) || s[pos - 1] == '_')) ||
                 pos + 4 >= s.Length || !char.IsWhiteSpace(s[pos + 4]))
             { idx = pos + 4; continue; }
+            // Check preceding line words for 'private' / 'global' rule modifiers
+            var lineStart = pos;
+            while (lineStart > 0 && s[lineStart - 1] != '\n') lineStart--;
+            var prefix = s[lineStart..pos].Trim();
+            var priv = false; var glob = false;
+            while (!prefix.IsEmpty)
+            {
+                var sp = prefix.IndexOfAny(" \t\r");
+                var word = sp < 0 ? prefix : prefix[..sp];
+                if (word.Equals("private", StringComparison.Ordinal)) priv = true;
+                else if (word.Equals("global", StringComparison.Ordinal)) glob = true;
+                prefix = sp < 0 ? default : prefix[(sp + 1)..].TrimStart();
+            }
             var p = pos + 4;
             while (p < s.Length && char.IsWhiteSpace(s[p])) p++;
             if (p >= s.Length || !(char.IsAsciiLetter(s[p]) || s[p] == '_')) { idx = p; continue; }
@@ -99,7 +155,7 @@ public static class YaraParser
                 tg = s.Slice(tStart, braceRel).Trim();
                 p += braceRel;
             }
-            if (p < s.Length && s[p] == '{') { name = s[nStart..nEnd].ToString(); tags = tg; openBrace = p; return true; }
+            if (p < s.Length && s[p] == '{') { name = s[nStart..nEnd].ToString(); isPrivate = priv; isGlobal = glob; tags = tg; openBrace = p; return true; }
             idx = p;
         }
         return false;
