@@ -184,26 +184,54 @@ function Compare-DroverAnalyticRule {
     param([object]$Current, [object]$Desired)
     $ck = if ($Current.Kind) { $Current.Kind } else { 'Scheduled' }
     $dk = if ($Desired.Kind) { $Desired.Kind } else { 'Scheduled' }
-    if ($ck -ine $dk) { return @{ Operation = 'Replace'; Reason = "Kind changed ($ck -> $dk); requires delete + create" } }
+    if ($ck -ine $dk) {
+        return @{
+            Operation = 'Replace'
+            Reason    = "Kind changed ($ck -> $dk); requires delete + create"
+            Changes   = @([PSCustomObject]@{ Field = 'kind'; Before = $ck; After = $dk })
+        }
+    }
 
     $changed = [System.Collections.Generic.List[string]]::new()
-    if ((Get-DroverCoalesce $Current.DisplayName '').Trim() -cne (Get-DroverCoalesce $Desired.DisplayName '').Trim()) { $changed.Add('displayName') }
-    if ((Get-DroverCoalesce $Current.Description '').Trim() -cne (Get-DroverCoalesce $Desired.Description '').Trim()) { $changed.Add('description') }
-    if ([bool]$Current.Enabled -ne [bool]$Desired.Enabled) { $changed.Add('enabled') }
+    $diffs   = [System.Collections.Generic.List[object]]::new()
+    function Add-Diff([string]$f, [string]$b, [string]$a) {
+        $changed.Add($f)
+        $diffs.Add([PSCustomObject]@{ Field = $f; Before = $b; After = $a })
+    }
+
+    $cName = (Get-DroverCoalesce $Current.DisplayName '').Trim()
+    $dName = (Get-DroverCoalesce $Desired.DisplayName '').Trim()
+    if ($cName -cne $dName) { Add-Diff 'displayName' $cName $dName }
+
+    $cDesc = (Get-DroverCoalesce $Current.Description '').Trim()
+    $dDesc = (Get-DroverCoalesce $Desired.Description '').Trim()
+    if ($cDesc -cne $dDesc) { Add-Diff 'description' $cDesc $dDesc }
+
+    if ([bool]$Current.Enabled -ne [bool]$Desired.Enabled) { Add-Diff 'enabled' ([string][bool]$Current.Enabled) ([string][bool]$Desired.Enabled) }
     if ($ck -ine 'MicrosoftSecurityIncidentCreation') {
-        if ((Normalize-DroverSeverity $Current.Severity) -cne (Normalize-DroverSeverity $Desired.Severity)) { $changed.Add('severity') }
+        $cSev = Normalize-DroverSeverity $Current.Severity
+        $dSev = Normalize-DroverSeverity $Desired.Severity
+        if ($cSev -cne $dSev) { Add-Diff 'severity' $cSev $dSev }
     }
     if ($ck -ieq 'Scheduled' -or $ck -ieq 'NRT') {
-        if ((Normalize-DroverQueryText $Current.Query) -cne (Normalize-DroverQueryText $Desired.Query)) { $changed.Add('query') }
+        $cQ = Normalize-DroverQueryText $Current.Query
+        $dQ = Normalize-DroverQueryText $Desired.Query
+        if ($cQ -cne $dQ) { Add-Diff 'query' $cQ $dQ }
     }
     if ($ck -ieq 'Scheduled') {
-        if ((ConvertTo-DroverIsoDuration $Current.QueryFrequency 'PT1H') -cne (ConvertTo-DroverIsoDuration $Desired.QueryFrequency 'PT1H')) { $changed.Add('queryFrequency') }
-        if ((ConvertTo-DroverIsoDuration $Current.QueryPeriod 'PT1H') -cne (ConvertTo-DroverIsoDuration $Desired.QueryPeriod 'PT1H')) { $changed.Add('queryPeriod') }
-        if ((Normalize-DroverTriggerOperator $Current.TriggerOperator) -cne (Normalize-DroverTriggerOperator $Desired.TriggerOperator)) { $changed.Add('triggerOperator') }
-        if ([int]$Current.TriggerThreshold -ne [int]$Desired.TriggerThreshold) { $changed.Add('triggerThreshold') }
+        $cFreq = ConvertTo-DroverIsoDuration $Current.QueryFrequency 'PT1H'
+        $dFreq = ConvertTo-DroverIsoDuration $Desired.QueryFrequency 'PT1H'
+        if ($cFreq -cne $dFreq) { Add-Diff 'queryFrequency' $cFreq $dFreq }
+        $cPer = ConvertTo-DroverIsoDuration $Current.QueryPeriod 'PT1H'
+        $dPer = ConvertTo-DroverIsoDuration $Desired.QueryPeriod 'PT1H'
+        if ($cPer -cne $dPer) { Add-Diff 'queryPeriod' $cPer $dPer }
+        $cOp = Normalize-DroverTriggerOperator $Current.TriggerOperator
+        $dOp = Normalize-DroverTriggerOperator $Desired.TriggerOperator
+        if ($cOp -cne $dOp) { Add-Diff 'triggerOperator' $cOp $dOp }
+        if ([int]$Current.TriggerThreshold -ne [int]$Desired.TriggerThreshold) { Add-Diff 'triggerThreshold' ([string][int]$Current.TriggerThreshold) ([string][int]$Desired.TriggerThreshold) }
     }
-    if ($changed.Count -eq 0) { return @{ Operation = 'Unchanged'; Reason = 'In sync' } }
-    return @{ Operation = 'Update'; Reason = "Changed: $($changed -join ', ')" }
+    if ($changed.Count -eq 0) { return @{ Operation = 'Unchanged'; Reason = 'In sync'; Changes = @() } }
+    return @{ Operation = 'Update'; Reason = "Changed: $($changed -join ', ')"; Changes = $diffs.ToArray() }
 }
 
 function Build-DroverWorkspaceKey {
@@ -463,10 +491,10 @@ function Build-DroverDeploymentPlan {
         foreach ($pk in (Invoke-DroverClient -Client $Client -Action 'ListInstalledPackages')) { $exPkgs[$pk.ContentId.ToLowerInvariant()] = $pk }
     }
 
-    function Add-PlanItem([string]$Type, [string]$Id, [string]$Name, [string]$Op, [string]$Reason, [string]$Src = $null) {
+    function Add-PlanItem([string]$Type, [string]$Id, [string]$Name, [string]$Op, [string]$Reason, [string]$Src = $null, [object[]]$Changes = @()) {
         $items.Add([PSCustomObject]@{
             PSTypeName   = 'Drover.PlanItem'
-            ResourceType = $Type; ResourceId = $Id; DisplayName = $Name; Operation = $Op; Reason = $Reason; SourcePath = $Src
+            ResourceType = $Type; ResourceId = $Id; DisplayName = $Name; Operation = $Op; Reason = $Reason; SourcePath = $Src; Changes = @($Changes)
         })
     }
 
@@ -495,7 +523,7 @@ function Build-DroverDeploymentPlan {
         if ($exWls.ContainsKey($k)) {
             $cur = $exWls[$k]
             if ($cur.ItemsSearchKey -and $cur.ItemsSearchKey -ine $wl.ItemsSearchKey) {
-                Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Replace' "Immutable itemsSearchKey changed ($($cur.ItemsSearchKey) -> $($wl.ItemsSearchKey))" $wl.SourcePath
+                Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Replace' "Immutable itemsSearchKey changed ($($cur.ItemsSearchKey) -> $($wl.ItemsSearchKey))" $wl.SourcePath @([PSCustomObject]@{ Field = 'itemsSearchKey'; Before = $cur.ItemsSearchKey; After = $wl.ItemsSearchKey })
             }
             elseif ($wl.Items.Count -eq 0) { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Unchanged' 'In sync' $wl.SourcePath }
             else { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Update' "Delta sync $($wl.Items.Count) item(s)" $wl.SourcePath }
@@ -510,7 +538,7 @@ function Build-DroverDeploymentPlan {
             $cur = $exRules[$k]
             if ($SkipExistingEnabled -and $cur.Enabled) { Add-PlanItem 'AnalyticRule' $id $r.DisplayName 'Skip' 'Already enabled in workspace' $r.SourcePath; continue }
             $diff = Compare-DroverAnalyticRule -Current $cur -Desired $r
-            Add-PlanItem 'AnalyticRule' $id $r.DisplayName $diff.Operation "$($diff.Reason)$ovTag" $r.SourcePath
+            Add-PlanItem 'AnalyticRule' $id $r.DisplayName $diff.Operation "$($diff.Reason)$ovTag" $r.SourcePath $diff.Changes
         }
         else { Add-PlanItem 'AnalyticRule' $id $r.DisplayName 'Create' "New $($r.Kind) analytic rule$ovTag" $r.SourcePath }
     }
@@ -565,7 +593,8 @@ function Build-DroverDeploymentPlan {
     $plan | Add-Member -MemberType ScriptProperty -Name DeleteCount      -Value { (@($this.Items | Where-Object Operation -eq 'Delete')).Count }
     $plan | Add-Member -MemberType ScriptProperty -Name UploadCount      -Value { (@($this.Items | Where-Object Operation -eq 'Upload')).Count }
     $plan | Add-Member -MemberType ScriptProperty -Name UnchangedCount   -Value { (@($this.Items | Where-Object Operation -eq 'Unchanged')).Count }
-    $plan | Add-Member -MemberType ScriptProperty -Name TotalChangeCount -Value { (@($this.Items | Where-Object { $_.Operation -in 'Create', 'Update', 'Replace', 'Delete', 'Upload' })).Count }
+    $plan | Add-Member -MemberType ScriptProperty -Name TotalChangeCount      -Value { (@($this.Items | Where-Object { $_.Operation -in 'Create', 'Update', 'Replace', 'Delete', 'Upload' })).Count }
+    $plan | Add-Member -MemberType ScriptProperty -Name HasDestructiveChanges -Value { ($this.DeleteCount + $this.ReplaceCount) -gt 0 }
     return $plan
 }
 

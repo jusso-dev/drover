@@ -30,7 +30,11 @@ public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
     {
         var rules = ParameterSetName == "Yaml" ? _converter.ConvertYaml(Yaml, _options) : ResolveInputFiles(Path, ".yaml", ".yml").SelectMany(f => _converter.ConvertFile(f, _options)).ToList();
         if (!string.IsNullOrWhiteSpace(OutputDirectory)) WriteAnalyticRuleFiles(rules, ResolvePsPath(OutputDirectory), OutputFormat);
-        foreach (var r in rules) WriteObject(r);
+        foreach (var r in rules)
+        {
+            foreach (var w in r.Warnings) WriteWarning($"{r.DisplayName}: {w}");
+            WriteObject(r);
+        }
     }
 
     internal static void WriteAnalyticRuleFiles(IEnumerable<AnalyticRuleDefinition> rules, string outDir, string format)
@@ -42,6 +46,23 @@ public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
             var isJson = format.Equals("ArmJson", StringComparison.OrdinalIgnoreCase);
             File.WriteAllText(System.IO.Path.Combine(outDir, $"{(string.IsNullOrWhiteSpace(safe) ? r.ResolveRuleId() : safe)}.{(isJson ? "json" : "yaml")}"), isJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
         }
+    }
+
+    internal static void WriteHuntingQueryFiles(IEnumerable<HuntingQueryDefinition> hunts, string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        foreach (var h in hunts)
+        {
+            var safe = new string(h.DisplayName.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-').ToArray()).Trim('-');
+            File.WriteAllText(System.IO.Path.Combine(outDir, $"{(string.IsNullOrWhiteSpace(safe) ? h.ResolveSearchId() : safe)}.yaml"), YamlSer.Serialize(h));
+        }
+    }
+
+    internal static void WriteThreatIntelFile(IReadOnlyCollection<ThreatIntelIndicator> indicators, string outDir, string source)
+    {
+        if (indicators.Count == 0) return;
+        Directory.CreateDirectory(outDir);
+        File.WriteAllText(System.IO.Path.Combine(outDir, "yara-extracted-ti.json"), SentinelPayloadBuilder.BuildThreatIntelUploadPayload(indicators, source).ToJsonString(IndentedJson));
     }
 }
 
@@ -61,11 +82,21 @@ public sealed class ConvertFromYaraRuleCmdlet : DroverCmdletBase
     {
         var opts = new YaraConversionOptions { TargetMode = TargetMode, OutputKind = OutputKind, ExtractThreatIntel = IncludeExtractedThreatIntel.IsPresent, Enabled = !Disabled.IsPresent, QueryFrequency = QueryFrequency, QueryPeriod = QueryPeriod, NamePrefix = NamePrefix };
         var results = ParameterSetName == "Source" ? [_converter.ConvertSource(Source, opts)] : ResolveInputFiles(Path, ".yar", ".yara").Select(f => _converter.ConvertFile(f, opts)).ToList();
-        if (!string.IsNullOrWhiteSpace(OutputDirectory)) ConvertFromSigmaRuleCmdlet.WriteAnalyticRuleFiles(results.SelectMany(r => r.AnalyticRules), ResolvePsPath(OutputDirectory), "Yaml");
+        if (!string.IsNullOrWhiteSpace(OutputDirectory))
+        {
+            var outDir = ResolvePsPath(OutputDirectory);
+            ConvertFromSigmaRuleCmdlet.WriteAnalyticRuleFiles(results.SelectMany(r => r.AnalyticRules), outDir, "Yaml");
+            ConvertFromSigmaRuleCmdlet.WriteHuntingQueryFiles(results.SelectMany(r => r.HuntingQueries), outDir);
+            ConvertFromSigmaRuleCmdlet.WriteThreatIntelFile(results.SelectMany(r => r.ExtractedIndicators).ToList(), outDir, "Drover-YARA");
+        }
         foreach (var res in results)
+        {
+            foreach (var a in res.AnalyticRules)
+                foreach (var w in a.Warnings) WriteWarning($"{a.DisplayName}: {w}");
             if (IncludeExtractedThreatIntel.IsPresent) WriteObject(res);
             else if (OutputKind.Equals("HuntingQuery", StringComparison.OrdinalIgnoreCase)) foreach (var h in res.HuntingQueries) WriteObject(h);
             else foreach (var a in res.AnalyticRules) WriteObject(a);
+        }
     }
 }
 

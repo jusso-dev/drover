@@ -115,7 +115,8 @@ switch ($command.ToLowerInvariant()) {
     }
     'export' {
         $exported = Export-DroverBundle -OutputDirectory $outputDirectory -EnabledOnly:$enabledOnly -AnalyticRulesOnly:$analyticRulesOnly
-        Write-Host "##vso[task.setvariable variable=DROVER_EXPORTED_MANIFEST;isOutput=true]$exported"
+        $safeExported = ([string]$exported) -replace '%', '%AZP25' -replace "`r", '%0D' -replace "`n", '%0A' -replace '\]', '%5D' -replace ';', '%3B'
+        Write-Host "##vso[task.setvariable variable=DROVER_EXPORTED_MANIFEST;isOutput=true]$safeExported"
     }
     default {
         throw "Unsupported Drover command '$command'."

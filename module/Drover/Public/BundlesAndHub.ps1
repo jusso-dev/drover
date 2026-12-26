@@ -288,14 +288,18 @@ parsers:
 
 function Show-DroverPlan {
     [CmdletBinding()]
-    param([Parameter(Mandatory, ValueFromPipeline)][object]$Plan)
+    param(
+        [Parameter(Mandatory, ValueFromPipeline)][object]$Plan,
+        [switch]$ShowDiff
+    )
     process {
         $mode = if ($Plan.OfflineMode) { 'OFFLINE' } else { "WORKSPACE: $($Plan.WorkspaceName)" }
         Write-Host ''
         Write-Host "Drover Deployment Plan ($mode)" -ForegroundColor Cyan
         Write-Host ('=' * 60) -ForegroundColor DarkGray
         foreach ($item in $Plan.Items) {
-            $symbol, $color = switch ($item.Operation.ToString()) {
+            $op = $item.Operation.ToString()
+            $symbol, $color = switch ($op) {
                 'Create'    { '+', 'Green' }
                 'Update'    { '~', 'Yellow' }
                 'Replace'   { '!', 'DarkYellow' }
@@ -305,6 +309,12 @@ function Show-DroverPlan {
                 default     { '.', 'Gray' }
             }
             Write-Host ("  {0} [{1,-18}] {2} -- {3}" -f $symbol, $item.ResourceType, $item.DisplayName, $item.Reason) -ForegroundColor $color
+            $changesProp = $item.PSObject.Properties['Changes']
+            if (($ShowDiff -or $op -in 'Replace', 'Delete') -and $changesProp -and $changesProp.Value) {
+                foreach ($ch in @($changesProp.Value)) {
+                    Write-Host ("      {0}: '{1}' -> '{2}'" -f $ch.Field, $ch.Before, $ch.After) -ForegroundColor DarkGray
+                }
+            }
         }
         Write-Host ('-' * 60) -ForegroundColor DarkGray
         Write-Host ("Summary: +{0} create, ~{1} update, !{2} replace, -{3} delete, ^{4} upload, ={5} unchanged | Validation: {6} error(s), {7} warning(s)" -f `

@@ -60,7 +60,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
     {
         try
         {
-            var rules = ContentLoaders.LoadAnalyticRules(f);
+            var rules = ContentLoaders.LoadDeployableAnalyticRules(f, WriteWarning);
             WriteVerbose($"Loaded {rules.Count} analytic rule(s) from '{f}'.");
             return rules;
         }
@@ -117,6 +117,7 @@ public sealed class ImportDroverThreatIntelCmdlet : DroverCmdletBase
     [Parameter, ValidateSet("Auto", "Stix", "Misp", "Csv", "Txt")] public string Format { get; set; } = "Auto";
     [Parameter] public string Source { get; set; } = "Drover"; [Parameter] public string TlpLevel { get; set; } = "TLP:AMBER";
     [Parameter, ValidateRange(0, 100)] public int Confidence { get; set; } = 75; [Parameter] public int ValidDays { get; set; } = 90; [Parameter] public string[] Labels { get; set; } = [];
+    [Parameter] public SwitchParameter SkipValidation { get; set; }
     private readonly List<ThreatIntelIndicator> _indicators = []; private readonly ThreatIntelParser _parser = new();
     protected override void ProcessRecord()
     {
@@ -124,7 +125,23 @@ public sealed class ImportDroverThreatIntelCmdlet : DroverCmdletBase
             foreach (var ind in InputObject) if (ind is null || string.IsNullOrWhiteSpace(ind.Pattern)) WriteError(new ErrorRecord(new ArgumentException("ThreatIntelIndicator input object is null or missing Pattern."), "MalformedThreatIntel", ErrorCategory.InvalidData, ind)); else _indicators.Add(ind);
         else { var opts = new ThreatIntelParseOptions { Format = Format, Source = Source, TlpLevel = TlpLevel, DefaultConfidence = Confidence, DefaultValidDays = ValidDays, DefaultLabels = [.. Labels] }; foreach (var f in ResolveInputFiles(Path, ".json", ".csv", ".txt", ".stix", ".ioc")) _indicators.AddRange(_parser.ParseFile(f, opts)); }
     }
-    protected override void EndProcessing() { if (_indicators.Count > 0) ExecuteUpsert("ThreatIntel", "stix-upload", $"{_indicators.Count} indicator(s)", $"{_indicators.Count} STIX 2.1 indicator(s)", "Upload Sentinel Threat Intelligence", "UploadThreatIntelFailed", _indicators, async () => { await DroverSession.RequireClient().UploadThreatIntelIndicatorsAsync(_indicators, Source, CancellationToken); return "Uploaded"; }); }
+    protected override void EndProcessing()
+    {
+        if (_indicators.Count == 0) return;
+        if (!SkipValidation.IsPresent)
+        {
+            var report = new ContentValidator().ValidateBundle(new DroverBundle { ThreatIntelIndicators = _indicators });
+            foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {w.ResourceName}: {w.Message}");
+            var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+            if (errs.Count > 0)
+            {
+                foreach (var e in errs) WriteError(new ErrorRecord(new InvalidOperationException($"[{e.Code}] {e.ResourceName}: {e.Message}"), e.Code, ErrorCategory.InvalidData, e));
+                WriteObject(new ItemDeploymentResult("ThreatIntel", "stix-upload", $"{_indicators.Count} indicator(s)", false, "Failed", $"Validation failed with {errs.Count} error(s)."));
+                return;
+            }
+        }
+        ExecuteUpsert("ThreatIntel", "stix-upload", $"{_indicators.Count} indicator(s)", $"{_indicators.Count} STIX 2.1 indicator(s)", "Upload Sentinel Threat Intelligence", "UploadThreatIntelFailed", _indicators, async () => { await DroverSession.RequireClient().UploadThreatIntelIndicatorsAsync(_indicators, Source, CancellationToken); return "Uploaded"; });
+    }
 }
 
 [Cmdlet(VerbsData.Import, "DroverWatchlist", SupportsShouldProcess = true), OutputType(typeof(ItemDeploymentResult))]
@@ -137,6 +154,7 @@ public sealed class ImportDroverWatchlistCmdlet : DroverCmdletBase
     [Parameter] public string? Description { get; set; }
     [Parameter] public string Provider { get; set; } = "Drover";
     [Parameter] public string[] Labels { get; set; } = [];
+    [Parameter] public SwitchParameter SkipValidation { get; set; }
 
     protected override void EndProcessing()
     {
@@ -151,8 +169,24 @@ public sealed class ImportDroverWatchlistCmdlet : DroverCmdletBase
             Labels = [.. Labels]
         };
         var watchlists = ContentLoaders.LoadWatchlistsFromFiles(files, defaults, WriteWarning);
+        var validator = new ContentValidator();
         foreach (var wl in watchlists)
+        {
+            if (!SkipValidation.IsPresent)
+            {
+                var report = validator.ValidateBundle(new DroverBundle { Watchlists = [wl] });
+                foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {wl.Alias}: {w.Message}");
+                var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+                if (errs.Count > 0)
+                {
+                    var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
+                    WriteError(new ErrorRecord(new InvalidOperationException($"Cannot import watchlist '{wl.Alias}': {reasons}"), "WatchlistValidationFailed", ErrorCategory.InvalidData, wl));
+                    WriteObject(new ItemDeploymentResult("Watchlist", wl.Alias, wl.DisplayName, false, "Failed", reasons));
+                    continue;
+                }
+            }
             ExecuteUpsert("Watchlist", wl.Alias, wl.DisplayName, $"{wl.Alias} ({wl.Items.Count} items)", "Upsert Sentinel Watchlist", "UpsertWatchlistFailed", wl, async () => { await DroverSession.RequireClient().UpsertWatchlistAsync(wl, CancellationToken); return $"Upserted ({wl.Items.Count} items)"; });
+        }
     }
 }
 
@@ -160,7 +194,30 @@ public sealed class ImportDroverWatchlistCmdlet : DroverCmdletBase
 public sealed class ImportDroverAutomationRuleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)] public string[] Path { get; set; } = [];
-    protected override void EndProcessing() { foreach (var f in ResolveInputFiles(Path, ".yaml", ".yml", ".json")) { var r = ContentLoaders.LoadAutomationRule(f); var id = r.ResolveRuleId(); ExecuteUpsert("AutomationRule", id, r.DisplayName, $"{r.DisplayName} ({id})", "Upsert Sentinel Automation Rule", "UpsertAutomationRuleFailed", r, async () => { await DroverSession.RequireClient().UpsertAutomationRuleAsync(r, CancellationToken); return "Upserted"; }); } }
+    [Parameter] public SwitchParameter SkipValidation { get; set; }
+    protected override void EndProcessing()
+    {
+        var validator = new ContentValidator();
+        foreach (var f in ResolveInputFiles(Path, ".yaml", ".yml", ".json"))
+        {
+            var r = ContentLoaders.LoadAutomationRule(f);
+            var id = r.ResolveRuleId();
+            if (!SkipValidation.IsPresent)
+            {
+                var report = validator.ValidateBundle(new DroverBundle { AutomationRules = [r] });
+                foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {r.DisplayName}: {w.Message}");
+                var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+                if (errs.Count > 0)
+                {
+                    var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
+                    WriteError(new ErrorRecord(new InvalidOperationException($"Cannot import automation rule '{r.DisplayName}': {reasons}"), "AutomationRuleValidationFailed", ErrorCategory.InvalidData, r));
+                    WriteObject(new ItemDeploymentResult("AutomationRule", id, r.DisplayName, false, "Failed", reasons));
+                    continue;
+                }
+            }
+            ExecuteUpsert("AutomationRule", id, r.DisplayName, $"{r.DisplayName} ({id})", "Upsert Sentinel Automation Rule", "UpsertAutomationRuleFailed", r, async () => { await DroverSession.RequireClient().UpsertAutomationRuleAsync(r, CancellationToken); return "Upserted"; });
+        }
+    }
 }
 
 [Cmdlet(VerbsData.Import, "DroverWorkbook", SupportsShouldProcess = true), OutputType(typeof(ItemDeploymentResult))]

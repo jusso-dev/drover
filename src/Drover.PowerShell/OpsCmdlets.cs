@@ -30,7 +30,8 @@ public sealed class BackupDroverWorkspaceCmdlet : DroverCmdletBase
     protected override void EndProcessing()
     {
         var client = DroverSession.RequireClient();
-        var (zip, manifest) = BackupService.CreateAsync(client, "0.3.0", m => WriteVerbose(m), CancellationToken).GetAwaiter().GetResult();
+        var version = typeof(BackupService).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
+        var (zip, manifest) = BackupService.CreateAsync(client, version, m => WriteVerbose(m), CancellationToken).GetAwaiter().GetResult();
         foreach (var w in manifest.Warnings) WriteWarning(w);
         if (ParameterSetName == "File") { var p = ResolvePsPath(OutputPath); Directory.CreateDirectory(Path.GetDirectoryName(p)!); File.WriteAllBytes(p, zip); WriteHostInfo($"Wrote backup -> {p}"); }
         else
@@ -122,6 +123,8 @@ public sealed class UpdateDroverRuleTemplateCmdlet : DroverCmdletBase
         var items = TemplateUpgradeService.PlanAsync(client, null, new() { Overlays = string.IsNullOrWhiteSpace(OverlayPath) ? null : TemplateUpgradeService.LoadOverlays(ResolvePsPath(OverlayPath)), AcceptTemplateQuery = AcceptTemplateQuery.IsPresent }, CancellationToken).GetAwaiter().GetResult();
         foreach (var it in items)
         {
+            if (it.Pinned) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} is held by solutions.lock; skipping upgrade."); WriteObject(it); continue; }
+            if (it.GateIssues is { Count: > 0 }) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} failed schema gate ({it.GateIssues.Count} error(s)); skipping upgrade."); WriteObject(it); continue; }
             if (it.QueryConflict && !AcceptTemplateQuery.IsPresent) { WriteWarning($"{it.Live.DisplayName}: live query differs from template v{it.ToVersion}; add an overlay queryAppend or pass -AcceptTemplateQuery."); WriteObject(it); continue; }
             if (ShouldProcess(it.Live.DisplayName, $"Upgrade template v{it.FromVersion} -> v{it.ToVersion}")) client.UpsertAnalyticRuleAsync(it.Merged, CancellationToken).GetAwaiter().GetResult();
             WriteObject(it);

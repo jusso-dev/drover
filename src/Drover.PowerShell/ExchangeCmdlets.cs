@@ -77,7 +77,7 @@ public sealed class ImportDroverExchangeBlockedDomainCmdlet : DroverCmdletBase
             DryRun = isWhatIf,
             Force = Force.IsPresent,
             Prune = Prune.IsPresent,
-            StatePath = StatePath,
+            StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath),
             ListType = ListType,
             ProtectedDomains = new HashSet<string>(ProtectedDomain.Select(d => ExchangeDomainLoader.NormalizeEntry(d, ListType).NormalizedValue), StringComparer.OrdinalIgnoreCase)
         };

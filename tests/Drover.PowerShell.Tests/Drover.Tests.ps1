@@ -789,4 +789,32 @@ entityMappings:
         $res[0].FromVersion | Should -Be '1.0.0'
         $res[0].ToVersion | Should -Be '1.2.0'
     }
+
+    It 'Emits field-level Changes and HasDestructiveChanges in native PowerShell plans' {
+        $mock = New-DroverMockClient -WorkspaceName 'ws-diff'
+        $mock.AnalyticRules.Add((New-DroverAnalyticRule -Id '12121212-3434-5656-7878-909090909090' -DisplayName 'Diff Test Rule' -Description 'Old desc' -Kind 'Scheduled' -Severity 'Low' -Enabled $true -Query 'SecurityEvent | take 5' -QueryFrequency 'PT1H' -QueryPeriod 'PT1H'))
+        $desiredRule = New-DroverAnalyticRule -Id '12121212-3434-5656-7878-909090909090' -DisplayName 'Diff Test Rule' -Description 'Old desc' -Kind 'NRT' -Severity 'High' -Enabled $true -Query 'SecurityEvent | take 5'
+        InModuleScope Drover -Parameters @{ m = $mock; r = $desiredRule } {
+            $bundle = [PSCustomObject]@{
+                Name = 'diff-bundle'
+                ContentHubSolutions = @()
+                AnalyticRules = @($r)
+                HuntingQueries = @()
+                ThreatIntelIndicators = @()
+                Watchlists = @()
+                AutomationRules = @()
+                Workbooks = @()
+                Parsers = @()
+                LoadWarnings = @()
+            }
+            $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $m
+            $plan.HasDestructiveChanges | Should -BeTrue
+            $item = $plan.Items | Where-Object ResourceType -eq 'AnalyticRule' | Select-Object -First 1
+            $item.Operation | Should -Be 'Replace'
+            $item.Changes.Count | Should -Be 1
+            $item.Changes[0].Field | Should -Be 'kind'
+            $item.Changes[0].Before | Should -Be 'Scheduled'
+            $item.Changes[0].After | Should -Be 'NRT'
+        }
+    }
 }

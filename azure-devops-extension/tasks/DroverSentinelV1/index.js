@@ -86,7 +86,7 @@ async function exchangeAzureTokenIfConfigured(endpointId, scope = 'https://manag
 
   const clientId = auth.parameters?.serviceprincipalid;
 
-  // Scheme 1: Workload Identity Federation (OIDC — zero client secrets, recommended)
+  // Scheme 1: Workload Identity Federation (OIDC: zero client secrets, recommended)
   if (auth.scheme === 'WorkloadIdentityFederation') {
     const oidcUri = process.env.SYSTEM_OIDCREQUESTURI;
     const systemToken = process.env.SYSTEM_ACCESSTOKEN;
@@ -265,7 +265,7 @@ async function main() {
       break;
 
     case 'plan':
-      cliArgs.push('plan', manifestPath, '--ado', '--summary', summaryPath, `--redact-ti=${redactTi}`);
+      cliArgs.push('plan', manifestPath, '--diff', '--ado', '--summary', summaryPath, `--redact-ti=${redactTi}`);
       if (targetsFile) {
         cliArgs.push('--targets-file', targetsFile);
         if (canary) cliArgs.push('--canary', canary);
@@ -415,8 +415,18 @@ async function main() {
   process.exit(result.status ?? 1);
 }
 
+function escapeVso(value) {
+  return String(value ?? '')
+    .replace(/%/g, '%AZP25')
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A')
+    .replace(/]/g, '%5D')
+    .replace(/;/g, '%3B');
+}
+
 main().catch((err) => {
-  console.error(`##vso[task.logissue type=error]${err.message}`);
-  console.error(`##vso[task.complete result=Failed;]${err.message}`);
+  const safeMsg = escapeVso(err && err.message ? err.message : err);
+  console.error(`##vso[task.logissue type=error]${safeMsg}`);
+  console.error(`##vso[task.complete result=Failed;]${safeMsg}`);
   process.exit(1);
 });
