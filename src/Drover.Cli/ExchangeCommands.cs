@@ -176,7 +176,7 @@ public static partial class Program
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit validation report");
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
-            if (adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+            if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
             if (json) PrintJson(new { valid = false, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
             else
             {
@@ -185,13 +185,13 @@ public static partial class Program
             }
             return 2;
         }
-        if (report.IsValid && adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+        if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
         if (!deployOpts.DryRun && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
         if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
         var summary = await new BundleOrchestrator().DeployBundleAsync(bundle, client, deployOpts, ct);
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), json ? null : "HTML deployment report");
         var summaryPath = opts.GetValueOrDefault("summary");
-        if (adoMode) AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
+        if (adoMode && !json) AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderDeploymentMarkdown(summary));
         PrintResults(summary.Results, json, deployOpts.DryRun);
         return summary.AllSucceeded ? 0 : 1;
@@ -267,6 +267,11 @@ public static partial class Program
             maxChanges = mc;
         }
 
+        if (opts.TryGetValue("list-type", out var rawListType) && !rawListType.Equals("Sender", StringComparison.OrdinalIgnoreCase) && !rawListType.Equals("Url", StringComparison.OrdinalIgnoreCase))
+        {
+            error = $"Invalid --list-type value '{rawListType}'. Expected: Sender or Url.";
+            return false;
+        }
         var listType = ExchangeDomainLoader.NormalizeListType(opts.GetValueOrDefault("list-type"));
         var parseOpts = new ExchangeDomainParseOptions
         {
@@ -326,6 +331,11 @@ public static partial class Program
     internal static List<ExchangeBlockEntry> LoadExchangeUnblockEntries(string baseDir, List<string> values, Dictionary<string, string> opts, out string? error)
     {
         error = null;
+        if (opts.TryGetValue("list-type", out var rawListType) && !rawListType.Equals("Sender", StringComparison.OrdinalIgnoreCase) && !rawListType.Equals("Url", StringComparison.OrdinalIgnoreCase))
+        {
+            error = $"Invalid --list-type value '{rawListType}'. Expected: Sender or Url.";
+            return [];
+        }
         var listType = ExchangeDomainLoader.NormalizeListType(opts.GetValueOrDefault("list-type"));
         var parseOpts = new ExchangeDomainParseOptions { ListType = listType };
         var raw = new List<ExchangeBlockEntry>();
@@ -345,12 +355,14 @@ public static partial class Program
 
     internal static async Task<int> RunExchangeListCoreAsync(IExchangeOnlineClient client, Dictionary<string, string> opts, CancellationToken ct)
     {
+        if (opts.TryGetValue("list-type", out var rawListType) && !rawListType.Equals("Sender", StringComparison.OrdinalIgnoreCase) && !rawListType.Equals("Url", StringComparison.OrdinalIgnoreCase))
+            return Err($"Invalid --list-type value '{rawListType}'. Expected: Sender or Url.");
         var listType = ExchangeDomainLoader.NormalizeListType(opts.GetValueOrDefault("list-type"));
         var items = await client.ListBlockedSendersAsync(listType, ct);
         if (opts.TryGetValue("filter", out var filter) && !string.IsNullOrWhiteSpace(filter))
         {
             var pat = filter.IndexOfAny(['*', '?']) < 0 ? $"*{filter}*" : filter;
-            var rx = new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(pat).Replace("\\*", ".*").Replace("\\?", ".") + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var rx = new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(pat).Replace("\\*", ".*").Replace("\\?", ".") + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
             items = items.Where(i => rx.IsMatch(i.Value) || (!string.IsNullOrWhiteSpace(i.Notes) && rx.IsMatch(i.Notes))).ToList();
         }
         items = items.OrderBy(i => i.Value, StringComparer.OrdinalIgnoreCase).ToList();
@@ -377,10 +389,13 @@ public static partial class Program
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, label, HtmlOpts(opts, adoMode)), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
-        if (adoMode) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
+        if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan));
         if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
-            Console.WriteLine($"Azure DevOps PR: {await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan), ct: ct)}");
+        {
+            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan), ct: ct);
+            if (!json) Console.WriteLine($"Azure DevOps PR: {prRes}");
+        }
 
         if (json)
         {
@@ -416,7 +431,7 @@ public static partial class Program
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, validation), json ? null : "JUnit validation report");
         if (!validation.IsValid && !opts.ContainsKey("skip-validation"))
         {
-            if (adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(validation, Console.Out);
+            if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(validation, Console.Out);
             if (json) PrintJson(new { valid = false, errors = validation.Issues.Where(i => i.Severity == ValidationSeverity.Error) });
             else
             {
@@ -425,7 +440,7 @@ public static partial class Program
             }
             return 2;
         }
-        if (validation.IsValid && adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(validation, Console.Out);
+        if (validation.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(validation, Console.Out);
 
         if (!syncOpts.DryRun && syncOpts.Prune && syncOpts.PruneUnmanaged && !opts.ContainsKey("yes") && !opts.ContainsKey("auto-approve") && client is not null)
         {
@@ -458,7 +473,7 @@ public static partial class Program
         var summary = await ExchangeBlockService.ApplyAsync(entries, client, syncOpts, ct);
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), json ? null : "HTML deployment report");
         var summaryPath = opts.GetValueOrDefault("summary");
-        if (adoMode) AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
+        if (adoMode && !json) AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderDeploymentMarkdown(summary));
         PrintResults(summary.Results, json, syncOpts.DryRun);
         return summary.AllSucceeded ? 0 : 1;

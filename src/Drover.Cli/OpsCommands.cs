@@ -207,7 +207,7 @@ public static partial class Program
             foreach (var w in report.Warnings) Console.Error.WriteLine($"  warning: {w}");
             Console.WriteLine($"Drift: {report.DriftCount} drifted, {report.UnmanagedCount} unmanaged, {report.InSyncCount} in sync ({report.WorkspaceName}).");
         }
-        if (opts.ContainsKey("ado") || Core.AzureDevOps.AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines)
+        if (!json && (opts.ContainsKey("ado") || Core.AzureDevOps.AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines))
             foreach (var i in report.Items.Where(i => i.Kind is DriftKind.Modified or DriftKind.Missing or DriftKind.Replaced))
                 Console.WriteLine($"##vso[task.logissue type=warning]{Core.AzureDevOps.AzureDevOpsReporter.EscapeVsoData($"Drift ({i.Kind}) {i.ResourceType}/{i.DisplayName}: {i.Detail}")}");
         var drifted = report.DriftCount > 0 || (opts.ContainsKey("fail-on-unmanaged") && report.UnmanagedCount > 0);
@@ -224,8 +224,9 @@ public static partial class Program
         if (opts.TryGetValue("flag", out var flag)) rows = rows.Where(r => r.Flags.Contains(flag, StringComparer.OrdinalIgnoreCase));
         else if (!opts.ContainsKey("all")) rows = rows.Where(r => r.Flags.Count > 0);
         var list = rows.ToList();
-        if (opts.TryGetValue("csv", out var csv)) WriteFile(csv, HealthCsv(report.Rules), "rule health CSV");
-        if (opts.ContainsKey("json")) { PrintJson(new { report.WorkspaceName, report.LookbackDays, flagCounts = report.FlagCounts, warnings = report.Warnings, rules = list }); return 0; }
+        var json = opts.ContainsKey("json");
+        if (opts.TryGetValue("csv", out var csv)) WriteFile(csv, HealthCsv(report.Rules), json ? null : "rule health CSV");
+        if (json) { PrintJson(new { report.WorkspaceName, report.LookbackDays, flagCounts = report.FlagCounts, warnings = report.Warnings, rules = list }); return 0; }
         foreach (var r in list)
             Console.WriteLine($"  {(r.Enabled ? "ON " : "off")} {Trunc(r.DisplayName, 60),-60} alerts={r.Alerts,-5} fails={r.Failures,-4} fp={(r.FalsePositiveRate is { } fp ? $"{fp:P0}" : "-"),-5} {string.Join(",", r.Flags)}{(r.TablesWithoutData.Count > 0 ? $" (no data: {string.Join(",", r.TablesWithoutData)})" : "")}{(r.MissingTables.Count + r.MissingFunctions.Count + r.MissingWatchlists.Count > 0 ? $" (missing: {string.Join(",", r.MissingTables.Concat(r.MissingFunctions).Concat(r.MissingWatchlists))})" : "")}");
         foreach (var w in report.Warnings) Console.Error.WriteLine($"  warning: {w}");
@@ -247,17 +248,34 @@ public static partial class Program
         error = null;
         var f = new RuleFilter { Severity = opts.GetValueOrDefault("where-severity"), Kind = opts.GetValueOrDefault("where-kind"), Tactic = opts.GetValueOrDefault("where-tactic"), Technique = opts.GetValueOrDefault("where-technique"), Source = opts.GetValueOrDefault("where-source"), QueryContains = opts.GetValueOrDefault("where-query") };
         if (opts.ContainsKey("enabled-only")) f.Enabled = true; else if (opts.ContainsKey("disabled-only")) f.Enabled = false;
-        if (f.Source is not null and not ("contenthub" or "custom")) error = "--where-source must be 'contenthub' or 'custom'.";
+        if (f.Source is not null && !f.Source.Equals("contenthub", StringComparison.OrdinalIgnoreCase) && !f.Source.Equals("custom", StringComparison.OrdinalIgnoreCase))
+            error = "--where-source must be 'contenthub' or 'custom'.";
         return f;
     }
 
     internal static RuleEdit BuildRuleEdit(Dictionary<string, string> opts, out string? error)
     {
         error = null; var e = new RuleEdit();
-        if (opts.TryGetValue("severity", out var s)) { if (s is not ("High" or "Medium" or "Low" or "Informational") && !new[] { "high", "medium", "low", "informational" }.Contains(s.ToLowerInvariant())) { error = "--severity must be High, Medium, Low or Informational."; return e; } e.Severity = s; }
+        if (opts.TryGetValue("severity", out var s))
+        {
+            var canonical = s.Trim().ToLowerInvariant() switch { "high" => "High", "medium" => "Medium", "low" => "Low", "informational" => "Informational", _ => null };
+            if (canonical is null) { error = "--severity must be High, Medium, Low or Informational."; return e; }
+            e.Severity = canonical;
+        }
         foreach (var (k, apply) in new (string, Action<string>)[] { ("frequency", v => e.QueryFrequency = v), ("period", v => e.QueryPeriod = v), ("suppression-duration", v => e.SuppressionDuration = v) })
-            if (opts.TryGetValue(k, out var v)) { if (!ContentValidator.TryParseIsoDuration(v, out _)) { error = $"--{k} must be an ISO-8601 duration like PT1H or P1D."; return e; } apply(v.ToUpperInvariant()); }
-        if (opts.TryGetValue("suppression", out var sup)) { if (sup is not ("on" or "off")) { error = "--suppression must be on or off."; return e; } e.SuppressionEnabled = sup == "on"; }
+            if (opts.TryGetValue(k, out var v))
+            {
+                var norm = ContentLoaders.NormalizeDuration(v, v);
+                if (!ContentValidator.TryParseIsoDuration(norm, out _)) { error = $"--{k} must be an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."; return e; }
+                apply(norm.ToUpperInvariant());
+            }
+        if (opts.TryGetValue("suppression", out var sup))
+        {
+            var supNorm = sup.Trim().ToLowerInvariant();
+            if (supNorm is "on" or "true") e.SuppressionEnabled = true;
+            else if (supNorm is "off" or "false") e.SuppressionEnabled = false;
+            else { error = "--suppression must be on or off."; return e; }
+        }
         if (opts.TryGetValue("create-incident", out var ci)) { if (!bool.TryParse(ci, out var b)) { error = "--create-incident must be true or false."; return e; } e.CreateIncident = b; }
         if (opts.TryGetValue("add-tactic", out var at)) e.AddTactics = [.. at.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
         if (opts.TryGetValue("remove-tactic", out var rt)) e.RemoveTactics = [.. rt.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
@@ -365,10 +383,11 @@ public static partial class Program
             using var client = CreateClient(target, opts); rules = await client.ListAnalyticRulesAsync(ct); title = target.WorkspaceName;
         }
         if (opts.ContainsKey("enabled-only")) rules = rules.Where(r => r.Enabled).ToList();
-        if (opts.TryGetValue("navigator", out var nav)) WriteFile(nav, CoverageReporter.BuildNavigatorLayer(rules, $"Sentinel coverage - {title}"), "ATT&CK Navigator layer");
+        var json = opts.ContainsKey("json");
+        if (opts.TryGetValue("navigator", out var nav)) WriteFile(nav, CoverageReporter.BuildNavigatorLayer(rules, $"Sentinel coverage - {title}"), json ? null : "ATT&CK Navigator layer");
         var md = CoverageReporter.RenderMarkdown(rules, title);
-        if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, md, "coverage summary");
-        if (opts.ContainsKey("json")) PrintJson(new { title, rules = rules.Count, tactics = CoverageReporter.ByTactic(rules).Select(kv => new { tactic = kv.Key, enabled = kv.Value.Enabled, disabled = kv.Value.Disabled }), techniques = CoverageReporter.ByTechnique(rules) });
+        if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, md, json ? null : "coverage summary");
+        if (json) PrintJson(new { title, rules = rules.Count, tactics = CoverageReporter.ByTactic(rules).Select(kv => new { tactic = kv.Key, enabled = kv.Value.Enabled, disabled = kv.Value.Disabled }), techniques = CoverageReporter.ByTechnique(rules) });
         else Console.WriteLine(md);
         return 0;
     }
@@ -413,8 +432,9 @@ public static partial class Program
 
     private static int PrintLintReport(ValidationReport report, DroverBundle bundle, Dictionary<string, string> opts, string scope)
     {
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(bundle, report), "JUnit lint report");
-        if (opts.ContainsKey("json")) PrintJson(new { errors = report.ErrorCount, warnings = report.WarningCount, issues = report.Issues });
+        var json = opts.ContainsKey("json");
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit lint report");
+        if (json) PrintJson(new { errors = report.ErrorCount, warnings = report.WarningCount, issues = report.Issues });
         else
         {
             foreach (var i in report.Issues.OrderByDescending(i => i.Severity)) Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{i.ResourceName}): {i.Message}");
@@ -456,12 +476,13 @@ public static partial class Program
         finally { owned?.Dispose(); }
         if (rules.Count == 0) return Err($"No analytic rules found in '{source}'.");
         var verdicts = UpstreamContentChecker.Check(rules, schema, new() { Gcc = opts.ContainsKey("gcc"), StrictTables = opts.ContainsKey("strict-tables"), Functions = functions });
-        if (opts.TryGetValue("skip-list", out var skipPath)) WriteFile(skipPath, UpstreamContentChecker.RenderSkipList(verdicts), "upstream skip list");
+        var json = opts.ContainsKey("json");
+        if (opts.TryGetValue("skip-list", out var skipPath)) WriteFile(skipPath, UpstreamContentChecker.RenderSkipList(verdicts), json ? null : "upstream skip list");
         var report = new ValidationReport { Issues = verdicts.SelectMany(v => v.Issues).ToList() };
         foreach (var w in warnings) report.Issues.Add(new(ValidationSeverity.Warning, "DR-LD-001", "Upstream", source, w));
-        if (opts.ContainsKey("json"))
+        if (json)
         {
-            if (opts.TryGetValue("junit", out var junitPath)) WriteFile(junitPath, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(new DroverBundle { Name = "upstream", AnalyticRules = rules }, report), "JUnit lint report");
+            if (opts.TryGetValue("junit", out var junitPath)) WriteFile(junitPath, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(new DroverBundle { Name = "upstream", AnalyticRules = rules }, report));
             PrintJson(new { rules = verdicts.Count, blocking = verdicts.Count(v => v.Blocking), notIngested = verdicts.Count(v => !v.Blocking && v.Issues.Any(i => i.Code == "DR-UP-001")), verdicts = verdicts.Where(v => v.Issues.Count > 0).Select(v => new { v.RuleId, v.DisplayName, v.SourcePath, v.Blocking, issues = v.Issues.Select(i => new { severity = i.Severity.ToString(), i.Code, i.Message }) }) });
             return report.IsValid ? 0 : 2;
         }

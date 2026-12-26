@@ -174,55 +174,87 @@ public static partial class Program
     private static int RunConvert(string[] args)
     {
         if (args.Length < 2) return Err("Usage: drover convert <sigma|yara|ti> <path> [options]");
-        var (sub, inputPath, opts, cwd) = (args[0].ToLowerInvariant(), args[1], ParseOptions(args[2..]), Directory.GetCurrentDirectory());
+        var (sub, inputPath, cwd) = (args[0].ToLowerInvariant(), args[1], Directory.GetCurrentDirectory());
         if (sub == "sigma")
         {
-            var convOpts = new SigmaConversionOptions { Profile = opts.GetValueOrDefault("profile") ?? "SentinelNative", CustomMappingYaml = opts.TryGetValue("mapping", out var mf) ? File.ReadAllText(mf) : null, Enabled = !opts.ContainsKey("disabled"), QueryFrequency = opts.GetValueOrDefault("frequency") ?? "PT1H", QueryPeriod = opts.GetValueOrDefault("period") ?? "PT1H", NamePrefix = opts.GetValueOrDefault("prefix") };
+            var opts = ParseOptions(args[2..], ["disabled", "strict", "json"], ["profile", "mapping", "frequency", "period", "prefix", "out", "format"]);
+            var freq = ContentLoaders.NormalizeDuration(opts.GetValueOrDefault("frequency"), "PT1H");
+            var period = ContentLoaders.NormalizeDuration(opts.GetValueOrDefault("period"), "PT1H");
+            var convOpts = new SigmaConversionOptions { Profile = opts.GetValueOrDefault("profile") ?? "SentinelNative", CustomMappingYaml = opts.TryGetValue("mapping", out var mf) ? File.ReadAllText(mf) : null, Enabled = !opts.ContainsKey("disabled"), QueryFrequency = freq, QueryPeriod = period, NamePrefix = opts.GetValueOrDefault("prefix") };
             var rules = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".yaml", ".yml").SelectMany(f => new SigmaToSentinelConverter().ConvertFile(f, convOpts)).ToList();
-            var isJson = opts.ContainsKey("json") || (opts.GetValueOrDefault("format") ?? "yaml").Equals("json", StringComparison.OrdinalIgnoreCase);
+            var json = opts.ContainsKey("json");
+            var fmt = opts.GetValueOrDefault("format") ?? "yaml";
+            if (!fmt.Equals("yaml", StringComparison.OrdinalIgnoreCase) && !fmt.Equals("json", StringComparison.OrdinalIgnoreCase))
+                return Err($"Invalid --format value '{fmt}'. Expected: yaml or json.");
+            var fileFormatIsJson = fmt.Equals("json", StringComparison.OrdinalIgnoreCase);
             var strict = opts.ContainsKey("strict");
             var warnCount = rules.Sum(r => r.Warnings.Count);
-            if (opts.ContainsKey("json") && !opts.ContainsKey("out"))
+            if (opts.TryGetValue("out", out var outDir))
+            {
+                Directory.CreateDirectory(outDir);
+                foreach (var r in rules) File.WriteAllText(Path.Combine(outDir, $"{SafeName(r.DisplayName)}.{(fileFormatIsJson ? "json" : "yaml")}"), fileFormatIsJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
+                if (json)
+                    PrintJson(new { count = rules.Count, warningCount = warnCount, outputDirectory = Path.GetFullPath(outDir), rules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings, sourcePath = r.SourcePath }) });
+                else
+                    Console.WriteLine($"Converted {rules.Count} Sigma rule(s) -> {outDir}");
+            }
+            else if (json)
             {
                 PrintJson(new { count = rules.Count, warningCount = warnCount, rules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings, sourcePath = r.SourcePath }) });
-                return strict && warnCount > 0 ? 2 : 0;
             }
-            if (opts.TryGetValue("out", out var outDir)) { Directory.CreateDirectory(outDir); foreach (var r in rules) File.WriteAllText(Path.Combine(outDir, $"{SafeName(r.DisplayName)}.{(isJson ? "json" : "yaml")}"), isJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r)); Console.WriteLine($"Converted {rules.Count} Sigma rule(s) -> {outDir}"); }
-            else foreach (var r in rules) { Console.WriteLine($"--- # {r.DisplayName} ({r.Severity})"); Console.WriteLine(isJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r)); }
-            foreach (var r in rules) foreach (var w in r.Warnings) Console.Error.WriteLine($"  warning ({r.DisplayName}): {w}");
+            else
+            {
+                foreach (var r in rules) { Console.WriteLine($"--- # {r.DisplayName} ({r.Severity})"); Console.WriteLine(fileFormatIsJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r)); }
+            }
+            if (!json) foreach (var r in rules) foreach (var w in r.Warnings) Console.Error.WriteLine($"  warning ({r.DisplayName}): {w}");
             return strict && warnCount > 0 ? 2 : 0;
         }
         if (sub == "yara")
         {
+            var opts = ParseOptions(args[2..], ["extract-ti", "disabled", "strict", "json"], ["mode", "kind", "prefix", "out"]);
             var convOpts = new YaraConversionOptions { TargetMode = opts.GetValueOrDefault("mode") ?? "DefenderXDR", OutputKind = opts.GetValueOrDefault("kind") ?? "AnalyticRule", ExtractThreatIntel = opts.ContainsKey("extract-ti"), Enabled = !opts.ContainsKey("disabled"), NamePrefix = opts.GetValueOrDefault("prefix") };
             var conv = new YaraToSentinelConverter();
             var resList = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".yar", ".yara").Select(f => conv.ConvertFile(f, convOpts)).ToList();
             var rules = resList.SelectMany(x => x.AnalyticRules).ToList(); var hunts = resList.SelectMany(x => x.HuntingQueries).ToList(); var tis = resList.SelectMany(x => x.ExtractedIndicators).ToList();
+            var json = opts.ContainsKey("json");
             var strict = opts.ContainsKey("strict");
             var warnCount = rules.Sum(r => r.Warnings.Count);
-            if (opts.ContainsKey("json") && !opts.ContainsKey("out"))
-            {
-                PrintJson(new { analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query }), extractedIndicators = tis.Count, warningCount = warnCount });
-                return strict && warnCount > 0 ? 2 : 0;
-            }
             if (opts.TryGetValue("out", out var outDir))
             {
                 Directory.CreateDirectory(outDir);
                 foreach (var r in rules) File.WriteAllText(Path.Combine(outDir, $"{SafeName(r.DisplayName)}.yaml"), YamlSer.Serialize(r));
                 foreach (var h in hunts) File.WriteAllText(Path.Combine(outDir, $"{SafeName(h.DisplayName)}.yaml"), YamlSer.Serialize(h));
                 if (tis.Count > 0) File.WriteAllText(Path.Combine(outDir, "yara-extracted-ti.json"), SentinelPayloadBuilder.BuildThreatIntelUploadPayload(tis, "Drover-YARA").ToJsonString(IndentedJson));
-                Console.WriteLine($"Converted YARA: {rules.Count} analytic rule(s), {hunts.Count} hunting quer(ies), {tis.Count} TI indicator(s) -> {outDir}");
+                if (json)
+                    PrintJson(new { outputDirectory = Path.GetFullPath(outDir), analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query }), extractedIndicators = tis.Count, warningCount = warnCount });
+                else
+                    Console.WriteLine($"Converted YARA: {rules.Count} analytic rule(s), {hunts.Count} hunting quer(ies), {tis.Count} TI indicator(s) -> {outDir}");
             }
-            else { foreach (var r in rules) Console.WriteLine(YamlSer.Serialize(r)); foreach (var h in hunts) Console.WriteLine(YamlSer.Serialize(h)); }
-            foreach (var r in rules) foreach (var w in r.Warnings) Console.Error.WriteLine($"  warning ({r.DisplayName}): {w}");
+            else if (json)
+            {
+                PrintJson(new { analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query }), extractedIndicators = tis.Count, warningCount = warnCount });
+            }
+            else
+            {
+                foreach (var r in rules) Console.WriteLine(YamlSer.Serialize(r));
+                foreach (var h in hunts) Console.WriteLine(YamlSer.Serialize(h));
+            }
+            if (!json) foreach (var r in rules) foreach (var w in r.Warnings) Console.Error.WriteLine($"  warning ({r.DisplayName}): {w}");
             return strict && warnCount > 0 ? 2 : 0;
         }
         if (sub == "ti")
         {
+            var opts = ParseOptions(args[2..], ["json"], ["format", "source", "tlp", "out"]);
             var pOpts = new ThreatIntelParseOptions { Format = opts.GetValueOrDefault("format") ?? "Auto", Source = opts.GetValueOrDefault("source") ?? "Drover", TlpLevel = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER" };
             var inds = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".json", ".csv", ".txt", ".stix", ".ioc").SelectMany(f => new ThreatIntelParser().ParseFile(f, pOpts)).ToList();
-            var json = SentinelPayloadBuilder.BuildThreatIntelUploadPayload(inds, pOpts.Source).ToJsonString(IndentedJson);
-            if (opts.TryGetValue("out", out var outFile)) { File.WriteAllText(outFile, json); Console.WriteLine($"Wrote {inds.Count} STIX 2.1 indicator(s) -> {outFile}"); } else Console.WriteLine(json);
+            var payload = SentinelPayloadBuilder.BuildThreatIntelUploadPayload(inds, pOpts.Source).ToJsonString(IndentedJson);
+            if (opts.TryGetValue("out", out var outFile))
+            {
+                WriteFile(outFile, payload);
+                if (opts.ContainsKey("json")) PrintJson(new { count = inds.Count, outputFile = Path.GetFullPath(outFile) });
+                else Console.WriteLine($"Wrote {inds.Count} STIX 2.1 indicator(s) -> {Path.GetFullPath(outFile)}");
+            }
+            else Console.WriteLine(payload);
             return 0;
         }
         return Err($"Unknown convert target '{sub}'. Expected: sigma, yara, ti.");
@@ -248,7 +280,7 @@ public static partial class Program
 
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderValidationReport(bundle, report, args[0], HtmlOpts(opts, adoMode)), json ? null : "HTML validation report");
-        if (adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+        if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
         if (json)
         {
             PrintJson(new
@@ -309,7 +341,7 @@ public static partial class Program
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, HtmlOpts(opts, adoMode)), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
-        if (adoMode) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
+        if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan));
         if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
         {
@@ -434,7 +466,7 @@ public static partial class Program
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit validation report");
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
-            if (adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+            if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
             if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
             else
             {
@@ -443,7 +475,7 @@ public static partial class Program
             }
             return 2;
         }
-        if (report.IsValid && adoMode) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+        if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
         var warnings = report.Issues.Where(x => x.Severity == ValidationSeverity.Warning).ToList();
         if (warnings.Count > 0 && !json) { Console.Error.WriteLine($"{warnings.Count} warning(s):"); foreach (var i in warnings) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"); }
         if (opts.TryGetValue("plan-in", out var pi))
@@ -512,7 +544,7 @@ public static partial class Program
         }
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), json ? null : "HTML deployment report");
         var summaryPath = opts.GetValueOrDefault("summary");
-        if (adoMode) AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
+        if (adoMode && !json) AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderDeploymentMarkdown(summary));
         if (json) PrintResults(summary.Results, true, deployOpts.DryRun);
         else
@@ -772,7 +804,7 @@ public static partial class Program
         }
         if (sub == "install" && args.Length >= 2)
         {
-            var opts = ParseOptions(args[2..]); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
+            var opts = ParseOptions(args[2..], ["deploy-rules", "enable-rules"], [.. WsOpts, "version"]); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
             using var client = CreateClient(target, opts);
             await client.InstallContentHubSolutionAsync(args[1], opts.GetValueOrDefault("version"), ct); Console.WriteLine($"Installed Content Hub solution '{args[1]}'.");
             if (opts.ContainsKey("deploy-rules"))
@@ -810,7 +842,7 @@ public static partial class Program
         return !string.IsNullOrWhiteSpace(token) ? new StaticAccessTokenProvider(token) : new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(target?.ManagementEndpoint), subscriptionId: string.IsNullOrWhiteSpace(target?.SubscriptionId) ? null : target.SubscriptionId);
     }
 
-    private static Dictionary<string, string> ParseOptions(string[] args, string[]? allowedFlags = null, string[]? allowedValueOptions = null)
+    internal static Dictionary<string, string> ParseOptions(string[] args, string[]? allowedFlags = null, string[]? allowedValueOptions = null)
     {
         var flagSet = allowedFlags is null ? null : new HashSet<string>(allowedFlags, StringComparer.OrdinalIgnoreCase);
         var valSet = allowedValueOptions is null ? null : new HashSet<string>(allowedValueOptions, StringComparer.OrdinalIgnoreCase);
@@ -822,7 +854,18 @@ public static partial class Program
             var eq = tok.IndexOf('='); var key = eq > 2 ? tok[2..eq] : tok[2..]; var inline = eq > 2 ? tok[(eq + 1)..] : null;
             if (flagSet is not null && valSet is not null)
             {
-                if (flagSet.Contains(key)) { if (inline is not null) { if (!bool.TryParse(inline, out var b)) throw new ArgumentException($"Flag '--{key}' expects true/false or no value, got '{inline}'."); dict[key] = b ? "true" : "false"; } else dict[key] = "true"; }
+                if (flagSet.Contains(key))
+                {
+                    if (inline is not null)
+                    {
+                        if (!bool.TryParse(inline, out var b)) throw new ArgumentException($"Flag '--{key}' expects true/false or no value, got '{inline}'.");
+                        if (b || key.Equals("redact-ti", StringComparison.OrdinalIgnoreCase) || key.Equals("redact-kql", StringComparison.OrdinalIgnoreCase))
+                            dict[key] = b ? "true" : "false";
+                        else
+                            dict.Remove(key);
+                    }
+                    else dict[key] = "true";
+                }
                 else if (valSet.Contains(key)) { if (inline is not null) dict[key] = inline; else if (i + 1 < args.Length && !args[i + 1].StartsWith("--")) dict[key] = args[++i]; else throw new ArgumentException($"Option '--{key}' requires a value."); }
                 else throw new ArgumentException($"Unknown option '--{key}'. Run 'drover --help' for valid options.");
             }

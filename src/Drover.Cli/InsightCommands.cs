@@ -85,15 +85,16 @@ public static partial class Program
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var shown = opts.ContainsKey("all") ? report.Sources : report.Sources.Where(s => s.Flags.Count > 0 || s.IsNew).ToList();
         var failing = report.Sources.SelectMany(s => s.Flags.Select(f => (s.Table, f))).Concat(report.Connectors.SelectMany(c => c.Flags.Select(f => (c.Name, f)))).Where(x => failOn.Contains(x.f)).ToList();
+        var json = opts.ContainsKey("json");
         var md = RenderSourcesMarkdown(report, shown);
-        if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, md, "source health summary");
+        if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, md, json ? null : "source health summary");
         if (opts.TryGetValue("junit", out var jp))
         {
             var vr = new ValidationReport();
             foreach (var (name, flag) in failing) vr.Issues.Add(new(ValidationSeverity.Error, $"DR-SRC-{flag}", "LogSource", name, $"{name}: {flag}"));
-            WriteFile(jp, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(new DroverBundle { Name = "source-health" }, vr), "JUnit source health report");
+            WriteFile(jp, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(new DroverBundle { Name = "source-health" }, vr), json ? null : "JUnit source health report");
         }
-        if (opts.ContainsKey("json")) PrintJson(new { report.WorkspaceName, failing = failing.Select(f => new { source = f.Item1, flag = f.f }), sources = shown, connectors = report.Connectors, report.Warnings });
+        if (json) PrintJson(new { report.WorkspaceName, failing = failing.Select(f => new { source = f.Item1, flag = f.f }), sources = shown, connectors = report.Connectors, report.Warnings });
         else
         {
             foreach (var s in shown)
@@ -114,7 +115,7 @@ public static partial class Program
     private static string RenderSourcesMarkdown(SourceHealthReport r, List<SourceHealthEntry> shown)
     {
         var sb = new System.Text.StringBuilder($"## Log source health: `{r.WorkspaceName}`\n\n| Source | New | MB/day | Last data | Lag p95 (min) | Empty columns | Enabled rules | Flags |\n|---|---|---:|---|---:|---:|---:|---|\n");
-        foreach (var s in shown) sb.AppendLine($"| {s.Table} | {(s.IsNew ? "yes" : "")} | {s.MbPerDay:0.###} | {s.LastSeen:u} | {s.LagP95Minutes} | {(s.ColumnsSampled is null ? "" : $"{s.EmptyColumns.Count}/{s.ColumnsSampled}")} | {s.EnabledRules.Count} | {string.Join(", ", s.Flags)} |");
+        foreach (var s in shown) sb.AppendLine(FormattableString.Invariant($"| {s.Table} | {(s.IsNew ? "yes" : "")} | {s.MbPerDay:0.###} | {s.LastSeen:u} | {s.LagP95Minutes} | {(s.ColumnsSampled is null ? "" : $"{s.EmptyColumns.Count}/{s.ColumnsSampled}")} | {s.EnabledRules.Count} | {string.Join(", ", s.Flags)} |"));
         if (r.Connectors.Any(c => c.Flags.Count > 0))
         {
             sb.AppendLine().AppendLine("| Connector | Status | Destination | Flags |").AppendLine("|---|---|---|---|");
@@ -136,13 +137,21 @@ public static partial class Program
         if (args.Length == 0 || args[0] != "usage") return Err(usage);
         var opts = ParseOptions(args[1..], ["json", "no-workbooks"], [.. WsOpts, "table", "days", "csv"]);
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
-        var days = opts.TryGetValue("days", out var d) && int.TryParse(d, out var dd) && dd is >= 1 and <= 90 ? dd : 30;
+        var days = 30;
+        if (opts.TryGetValue("days", out var d))
+        {
+            if (!int.TryParse(d, out days) || days is < 1 or > 90) return Err("--days must be 1-90.");
+        }
         using var client = CreateClient(target, opts);
         var index = await DependencyIndex.BuildAsync(client, days, !opts.ContainsKey("no-workbooks"), ct);
         if (opts.TryGetValue("table", out var only)) index = index.Where(u => u.Table.Equals(only, StringComparison.OrdinalIgnoreCase)).ToList();
+        var json = opts.ContainsKey("json");
         if (opts.TryGetValue("csv", out var csv))
-            WriteFile(csv, "table,plan,mbPerDay,exists,legacyIngestion,enabledRules,references,advice\n" + string.Concat(index.Select(u => $"{u.Table},{u.Plan},{u.MbPerDay},{u.Exists},{u.LegacyIngestion},{u.EnabledRuleCount},{u.References.Count},\"{u.Advice.Replace("\"", "\"\"")}\"\n")), "table usage CSV");
-        if (opts.ContainsKey("json")) { PrintJson(index.Select(u => new { u.Table, u.Plan, u.SubType, u.Exists, u.MbPerDay, u.LastSeen, u.LegacyIngestion, u.EnabledRuleCount, u.Advice, u.References })); return 0; }
+        {
+            static string CsvQ(string? s) => s is null ? "" : s.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
+            WriteFile(csv, "table,plan,mbPerDay,exists,legacyIngestion,enabledRules,references,advice\n" + string.Concat(index.Select(u => string.Join(',', CsvQ(u.Table), CsvQ(u.Plan), u.MbPerDay?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", u.Exists, u.LegacyIngestion, u.EnabledRuleCount, u.References.Count, CsvQ(u.Advice)) + "\n")), json ? null : "table usage CSV");
+        }
+        if (json) { PrintJson(index.Select(u => new { u.Table, u.Plan, u.SubType, u.Exists, u.MbPerDay, u.LastSeen, u.LegacyIngestion, u.EnabledRuleCount, u.Advice, u.References })); return 0; }
         foreach (var u in index)
         {
             Console.WriteLine($"  {u.Table,-45} {u.Plan ?? "?",-10} {u.MbPerDay,10:0.##} MB/d  rules={u.EnabledRuleCount,-3} refs={u.References.Count,-3}{(u.LegacyIngestion ? " [Data Collector API]" : "")} {u.Advice}");
@@ -155,15 +164,6 @@ public static partial class Program
     // ---------------- migrate-tables ----------------
     private static async Task<int> RunMigrateTablesAsync(string[] args, CancellationToken ct)
     {
-        const string usage = """
-            Usage:
-              drover migrate-tables [--catalog <extra.yaml>]... [--playbook-rg <rg>[,<rg>]] [--out <dir>] [--json]
-                Finds analytic rules, hunting queries, parsers and workbooks that read retired tables (built-in catalogue: legacy
-                ThreatIntelligenceIndicator, Salesforce Service Cloud, Qualys VM; plus every Classic Data-Collector-API _CL table) and
-                Logic Apps in --playbook-rg that still post through the HTTP Data Collector API. For catalogued tables with a documented
-                column mapping it writes a compiled rewrite per rule to --out for review. Nothing is changed in the workspace.
-              drover migrate-tables catalog [--json]       List the built-in catalogue with sources.
-            """;
         if (args.Length > 0 && args[0] == "catalog")
         {
             var cat = TableMigrationService.LoadBuiltInCatalog();
@@ -171,10 +171,19 @@ public static partial class Program
             return 0;
         }
         var catalogs = new List<string>(); var rest = new List<string>();
-        for (var i = 0; i < args.Length; i++) { if (args[i] == "--catalog" && i + 1 < args.Length) catalogs.Add(args[++i]); else rest.Add(args[i]); }
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i].StartsWith("--catalog=", StringComparison.OrdinalIgnoreCase)) { catalogs.Add(args[i]["--catalog=".Length..]); continue; }
+            if (args[i].Equals("--catalog", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--")) return Err("Option '--catalog' requires a value.");
+                catalogs.Add(args[++i]);
+                continue;
+            }
+            rest.Add(args[i]);
+        }
         var opts = ParseOptions([.. rest], ["json"], [.. WsOpts, "playbook-rg", "out"]);
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
-        if (opts.Count == 0 && args.Length > 0 && args[0] is "-h" or "--help") return Err(usage);
         using var client = CreateClient(target, opts);
         var catalog = TableMigrationService.LoadCatalog(catalogs);
         var findings = await TableMigrationService.ScanWorkspaceAsync(client, catalog, ct);
@@ -252,7 +261,7 @@ public static partial class Program
         var live = await client.ListAnalyticRulesAsync(ct);
         var byTemplate = live.Where(r => !string.IsNullOrWhiteSpace(r.AlertRuleTemplateName)).GroupBy(r => r.AlertRuleTemplateName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var candidates = templates.Where(t => !byTemplate.TryGetValue(t.AlertRuleTemplateName!, out var l) || !l.Enabled).ToList();
-        var profile = opts.GetValueOrDefault("profile") ?? "baseline";
+        var profile = (opts.GetValueOrDefault("profile") ?? "baseline").Trim().ToLowerInvariant();
         var days = 7;
         if (opts.TryGetValue("days", out var dRaw) && (!int.TryParse(dRaw, out days) || days is < 1 or > 30)) return Err("--days must be 1-30.");
         if (profile is not ("baseline" or "all")) return Err("--profile must be 'baseline' (High/Medium, only tables with data, backtest-clean) or 'all'.");
@@ -306,11 +315,11 @@ public static partial class Program
             var opts = ParseOptions(args[2..], ["json", "full"], []);
             var bundle = new BundleOrchestrator().LoadBundleFromManifest(args[1]);
             var rows = bundle.OverlayResults;
-            if (opts.ContainsKey("json")) { PrintJson(rows.Select(r => new { r.RuleId, r.DisplayName, r.OverlayKey, r.Changes, r.Problem, query = bundle.AnalyticRules.FirstOrDefault(a => a.ResolveRuleId() == r.RuleId)?.Query })); return rows.Any(r => r.Problem is not null) ? 2 : 0; }
+            if (opts.ContainsKey("json")) { PrintJson(rows.Select(r => new { r.RuleId, r.DisplayName, r.OverlayKey, r.Changes, r.Problem, query = bundle.AnalyticRules.FirstOrDefault(a => string.Equals(a.ResolveRuleId(), r.RuleId, StringComparison.OrdinalIgnoreCase))?.Query })); return rows.Any(r => r.Problem is not null) ? 2 : 0; }
             foreach (var r in rows)
             {
                 Console.WriteLine($"  [{(r.Problem is null ? "applied" : "PROBLEM")}] {r.DisplayName} (overlay '{r.OverlayKey}'): {(r.Changes.Count == 0 ? "no change" : string.Join(", ", r.Changes))}{(r.Problem is null ? "" : $" -- {r.Problem}")}");
-                if (opts.ContainsKey("full") && bundle.AnalyticRules.FirstOrDefault(a => a.ResolveRuleId() == r.RuleId) is { } rule) Console.WriteLine(string.Join('\n', rule.Query.Split('\n').Select(l => $"      {l}")));
+                if (opts.ContainsKey("full") && bundle.AnalyticRules.FirstOrDefault(a => string.Equals(a.ResolveRuleId(), r.RuleId, StringComparison.OrdinalIgnoreCase)) is { } rule) Console.WriteLine(string.Join('\n', rule.Query.Split('\n').Select(l => $"      {l}")));
             }
             Console.WriteLine($"{rows.Count(r => r.Problem is null)} overlay(s) applied, {rows.Count(r => r.Problem is not null)} problem(s).");
             return rows.Any(r => r.Problem is not null) ? 2 : 0;
@@ -376,7 +385,10 @@ public static partial class Program
         var into = opts.GetValueOrDefault("into") ?? manifest.AnalyticRules.FirstOrDefault(p => !p.Contains('*')) ?? "./analytic-rules";
         var intoFull = Path.GetFullPath(Path.IsPathRooted(into) ? into : Path.Combine(baseDir, into));
         var managed = bundle.AnalyticRules.Select(r => r.ResolveRuleId()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var filter = opts.GetValueOrDefault("where-source") is { } src ? new RuleFilter { Source = src } : null;
+        var srcOpt = opts.GetValueOrDefault("where-source");
+        if (srcOpt is not null && !srcOpt.Equals("contenthub", StringComparison.OrdinalIgnoreCase) && !srcOpt.Equals("custom", StringComparison.OrdinalIgnoreCase))
+            return Err("--where-source must be 'contenthub' or 'custom'.");
+        var filter = srcOpt is not null ? new RuleFilter { Source = srcOpt } : null;
         var adopt = (await client.ListAnalyticRulesAsync(ct)).Where(r => !managed.Contains(r.ResolveRuleId()) && (filter?.Matches(r) ?? true)).OrderBy(r => r.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
         var results = new List<ItemDeploymentResult>();
         foreach (var r in adopt)
@@ -387,7 +399,14 @@ public static partial class Program
             if (!opts.ContainsKey("dry-run")) { Directory.CreateDirectory(intoFull); await File.WriteAllTextAsync(file, DriftService.SerializeRuleForRepo(vendor), ct); }
             results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, opts.ContainsKey("dry-run") ? "WouldAdopt" : "Adopted", Path.GetRelativePath(baseDir, file)));
         }
-        var covered = manifest.AnalyticRules.Any(p => { var full = Path.GetFullPath(Path.IsPathRooted(p) ? p : Path.Combine(baseDir, p)); return intoFull.StartsWith(full.TrimEnd('/', '*'), StringComparison.Ordinal) || p.Contains('*'); });
+        static bool IsSameOrSubPath(string candidate, string root)
+        {
+            var normRoot = Path.TrimEndingDirectorySeparator(root);
+            var normCandidate = Path.TrimEndingDirectorySeparator(candidate);
+            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return normCandidate.Equals(normRoot, cmp) || normCandidate.StartsWith(normRoot + Path.DirectorySeparatorChar, cmp);
+        }
+        var covered = manifest.AnalyticRules.Any(p => { if (p.Contains('*')) return true; var full = Path.GetFullPath(Path.IsPathRooted(p) ? p : Path.Combine(baseDir, p)); return IsSameOrSubPath(intoFull, full); });
         if (!covered && adopt.Count > 0) Console.Error.WriteLine($"  note: add '{Path.GetRelativePath(baseDir, intoFull)}' to analyticRules in {Path.GetFileName(manifestPath)} so plan/apply manage the adopted rules.");
         PrintResults(results, opts.ContainsKey("json"), opts.ContainsKey("dry-run"));
         return 0;
@@ -421,7 +440,9 @@ public static partial class Program
         if (opts.ContainsKey("disabled")) foreach (var r in rules) r.Enabled = false;
         WorkspaceSchemaCache? schema = null;
         try { schema = await dst.ExportWorkspaceSchemaAsync(ct); if (schema.Tables.Count == 0) schema = null; } catch (Exception ex) when (ex is not OperationCanceledException) { }
-        var verdicts = UpstreamContentChecker.Check(rules, schema, new() { Functions = await UpstreamContentChecker.ListFunctionsAsync(dst, ct) }).ToDictionary(v => v.RuleId, StringComparer.OrdinalIgnoreCase);
+        var verdicts = new Dictionary<string, UpstreamRuleVerdict>(StringComparer.OrdinalIgnoreCase);
+        foreach (var v in UpstreamContentChecker.Check(rules, schema, new() { Functions = await UpstreamContentChecker.ListFunctionsAsync(dst, ct) }))
+            verdicts[v.RuleId] = v;
         var results = new List<ItemDeploymentResult>();
         foreach (var r in rules)
         {
