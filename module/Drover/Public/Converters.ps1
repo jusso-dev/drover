@@ -58,7 +58,12 @@ function ConvertFrom-SigmaRule {
             }
         }
 
-        foreach ($r in $rules) { Write-Output $r }
+        foreach ($r in $rules) {
+            if ($r.PSObject.Properties['Warnings'] -and $r.Warnings) {
+                foreach ($w in @($r.Warnings)) { Write-Warning "$($r.DisplayName): $w" }
+            }
+            Write-Output $r
+        }
     }
 }
 
@@ -104,10 +109,23 @@ function ConvertFrom-YaraRule {
                     $safe = ($r.DisplayName.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
                     Write-DroverFileEnsuringDir -Path (Join-Path $outDir "$safe.yaml") -Content (ConvertTo-DroverYaml $r) | Out-Null
                 }
+                foreach ($h in $res.HuntingQueries) {
+                    $safe = ($h.DisplayName.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
+                    Write-DroverFileEnsuringDir -Path (Join-Path $outDir "$safe.yaml") -Content (ConvertTo-DroverYaml $h) | Out-Null
+                }
+                if ($res.ExtractedIndicators -and $res.ExtractedIndicators.Count -gt 0) {
+                    $tiPayload = Build-DroverThreatIntelUploadPayload -Indicators $res.ExtractedIndicators -SourceSystem 'Drover-YARA'
+                    Write-DroverFileEnsuringDir -Path (Join-Path $outDir 'yara-extracted-ti.json') -Content ($tiPayload | ConvertTo-Json -Depth 20) | Out-Null
+                }
             }
         }
 
         foreach ($res in $results) {
+            foreach ($a in $res.AnalyticRules) {
+                if ($a.PSObject.Properties['Warnings'] -and $a.Warnings) {
+                    foreach ($w in @($a.Warnings)) { Write-Warning "$($a.DisplayName): $w" }
+                }
+            }
             if ($IncludeExtractedThreatIntel) { Write-Output $res }
             elseif ($OutputKind -ieq 'HuntingQuery') { foreach ($h in $res.HuntingQueries) { Write-Output $h } }
             else { foreach ($a in $res.AnalyticRules) { Write-Output $a } }

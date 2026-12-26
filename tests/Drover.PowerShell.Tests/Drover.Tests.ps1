@@ -849,4 +849,71 @@ entityMappings:
             { Invoke-DroverBackupRestore -ZipBytes $b2 -Client $m -DryRun $true } | Should -Throw '*unsafe entry path*'
         }
     }
+
+    It 'Brings native PowerShell Sigma and YARA converters to parity with warnings and condition logic' {
+        # Sigma 2.0 correlation fails closed
+        $corrYaml = @"
+title: Correlated Attack
+correlation:
+  type: event_count
+  rules:
+    - r1
+  timespan: 5m
+"@
+        { ConvertFrom-SigmaRule -Yaml $corrYaml } | Should -Throw '*correlation*'
+
+        # Standalone |wide fails closed
+        $badWide = @"
+title: Bad Wide
+logsource:
+  category: process_creation
+detection:
+  sel:
+    CommandLine|wide: 'mimikatz'
+  condition: sel
+"@
+        { ConvertFrom-SigmaRule -Yaml $badWide } | Should -Throw '*base64*'
+
+        # |wide|base64 + fallback logsource + RE2 lookaround + single-pass substitution
+        $sigma = @"
+title: Complex Sigma
+logsource:
+  product: custom_vendor
+  service: custom_svc
+detection:
+  sel1:
+    CommandLine|wide|base64: 'test'
+    Image|contains: 'sel2'
+  sel2:
+    CommandLine|re|i: '(?=foo)bar'
+  timeframe: 1w
+  condition: sel1 and sel2
+"@
+        $r = ConvertFrom-SigmaRule -Yaml $sigma -WarningAction SilentlyContinue
+        $r.QueryPeriod | Should -Be 'P7D'
+        $r.Query | Should -Match 'dABlAHMAdAA='
+        $r.Query | Should -Match "contains 'sel2'"
+        $r.Query | Should -Match '\(\?i\)\(\?=foo\)bar'
+        $r.Warnings.Count | Should -BeGreaterOrEqual 2
+
+        # YARA all of them, import warning, private modifier, hex skip warning
+        $yaraSrc = @'
+import "pe"
+private rule TestYaraParity {
+  meta:
+    description = "Parity test"
+  strings:
+    $a = "alpha" nocase
+    $b = "beta"
+    $h = { 4D 5A 90 00 }
+  condition:
+    $a and $b
+}
+'@
+        $yr = ConvertFrom-YaraRule -Source $yaraSrc -WarningAction SilentlyContinue
+        $yr.Query | Should -Match "contains 'alpha' and .*contains_cs 'beta'"
+        ($yr.Warnings -join "`n") | Should -Match 'import'
+        ($yr.Warnings -join "`n") | Should -Match 'private'
+        ($yr.Warnings -join "`n") | Should -Match 'hex'
+    }
 }

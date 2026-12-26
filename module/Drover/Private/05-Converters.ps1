@@ -47,8 +47,8 @@ function Escape-DroverKqlString {
 }
 
 function Encode-DroverBase64Offsets {
-    param([string]$Text)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+    param([string]$Text, [bool]$Wide = $false)
+    $bytes = if ($Wide) { [System.Text.Encoding]::Unicode.GetBytes($Text) } else { [System.Text.Encoding]::UTF8.GetBytes($Text) }
     $out = [System.Collections.Generic.List[string]]::new()
     for ($offset = 0; $offset -lt 3; $offset++) {
         $buf = [byte[]]::new($offset + $bytes.Length)
@@ -66,6 +66,14 @@ function Encode-DroverBase64Offsets {
     return ,$out.ToArray()
 }
 
+function Test-DroverRe2Incompatibility {
+    param([string]$Pattern)
+    if ([string]::IsNullOrEmpty($Pattern)) { return $null }
+    if ($Pattern -match '\(\?[=!<]') { return 'lookahead/lookbehind (?= / (?! / (?<= / (?<!) is unsupported in KQL RE2' }
+    if ($Pattern -match '(?<!\\)\\[1-9]') { return 'backreference (\1..\9) is unsupported in KQL RE2' }
+    return $null
+}
+
 function Expand-DroverWindash {
     param([string]$Value)
     if (-not $Value.StartsWith('-')) { return ,@($Value) }
@@ -77,7 +85,8 @@ function Build-DroverSigmaFieldPredicate {
     param(
         [string]$FieldSpec,
         [object]$RawValue,
-        [hashtable]$FieldMap
+        [hashtable]$FieldMap,
+        [System.Collections.Generic.List[string]]$Warnings = $null
     )
 
     $parts = $FieldSpec.Split('|')
@@ -89,12 +98,22 @@ function Build-DroverSigmaFieldPredicate {
     $useWindash = $mods -contains 'windash'
     $useB64 = $mods -contains 'base64'
     $useB64Off = $mods -contains 'base64offset'
+    $useWide = $mods -contains 'wide'
     $useRe = $mods -contains 're'
     $useCidr = $mods -contains 'cidr'
     $useContains = $mods -contains 'contains'
     $useStarts = $mods -contains 'startswith'
     $useEnds = $mods -contains 'endswith'
     $useCs = $mods -contains 'cased'
+    $reFlags = ''
+    foreach ($m in $mods) {
+        if ($m -in 'all', 'windash', 'base64', 'base64offset', 'wide', 're', 'cidr', 'contains', 'startswith', 'endswith', 'cased') { continue }
+        if ($useRe -and $m -in 'i', 'm', 's') { $reFlags += $m; continue }
+        throw "Unsupported Sigma modifier '|$m' on field '$rawField' cannot be safely translated to KQL."
+    }
+    if ($useWide -and -not ($useB64 -or $useB64Off)) {
+        throw "Sigma modifier '|wide' on field '$rawField' requires '|base64' or '|base64offset' for KQL translation."
+    }
 
     $values = if ($RawValue -is [System.Collections.IEnumerable] -and -not ($RawValue -is [string])) { @($RawValue) } else { @($RawValue) }
     $groups = [System.Collections.Generic.List[string]]::new()
@@ -107,8 +126,11 @@ function Build-DroverSigmaFieldPredicate {
         $sv = [string]$v
         $variants = [System.Collections.Generic.List[string]]::new()
         if ($useWindash) { foreach ($w in (Expand-DroverWindash $sv)) { $variants.Add($w) } }
-        elseif ($useB64Off) { foreach ($b in (Encode-DroverBase64Offsets $sv)) { $variants.Add($b) } }
-        elseif ($useB64) { $variants.Add([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($sv))) }
+        elseif ($useB64Off) { foreach ($b in (Encode-DroverBase64Offsets -Text $sv -Wide $useWide)) { $variants.Add($b) } }
+        elseif ($useB64) {
+            $bBytes = if ($useWide) { [System.Text.Encoding]::Unicode.GetBytes($sv) } else { [System.Text.Encoding]::UTF8.GetBytes($sv) }
+            $variants.Add([Convert]::ToBase64String($bBytes))
+        }
         else { $variants.Add($sv) }
 
         $vPreds = [System.Collections.Generic.List[string]]::new()
@@ -117,7 +139,10 @@ function Build-DroverSigmaFieldPredicate {
                 $vPreds.Add("ipv4_is_in_range($col, $(Escape-DroverKqlString $item))")
             }
             elseif ($useRe) {
-                $vPreds.Add("$col matches regex $(Escape-DroverKqlString $item)")
+                $reWarn = Test-DroverRe2Incompatibility $item
+                if ($reWarn -and $null -ne $Warnings) { $Warnings.Add("Field '$rawField' regex may fail in Sentinel RE2: $reWarn.") }
+                $pat = if ($reFlags) { "(?$reFlags)$item" } else { $item }
+                $vPreds.Add("$col matches regex $(Escape-DroverKqlString $pat)")
             }
             elseif ($useContains -or $useB64Off -or ($useB64 -and -not $useStarts -and -not $useEnds)) {
                 $op = if ($useCs) { 'contains_cs' } else { 'contains' }
@@ -147,11 +172,11 @@ function Build-DroverSigmaFieldPredicate {
 }
 
 function Compile-DroverSigmaSelection {
-    param([object]$Selection, [hashtable]$FieldMap)
+    param([object]$Selection, [hashtable]$FieldMap, [System.Collections.Generic.List[string]]$Warnings = $null)
     if ($Selection -is [System.Collections.IDictionary]) {
         $preds = [System.Collections.Generic.List[string]]::new()
         foreach ($k in $Selection.Keys) {
-            $preds.Add((Build-DroverSigmaFieldPredicate -FieldSpec ([string]$k) -RawValue $Selection[$k] -FieldMap $FieldMap))
+            $preds.Add((Build-DroverSigmaFieldPredicate -FieldSpec ([string]$k) -RawValue $Selection[$k] -FieldMap $FieldMap -Warnings $Warnings))
         }
         if ($preds.Count -eq 1) { return $preds[0] }
         return '(' + ($preds -join ' and ') + ')'
@@ -160,7 +185,7 @@ function Compile-DroverSigmaSelection {
         $orParts = [System.Collections.Generic.List[string]]::new()
         foreach ($item in $Selection) {
             if ($item -is [System.Collections.IDictionary]) {
-                $orParts.Add((Compile-DroverSigmaSelection -Selection $item -FieldMap $FieldMap))
+                $orParts.Add((Compile-DroverSigmaSelection -Selection $item -FieldMap $FieldMap -Warnings $Warnings))
             }
             else {
                 $orParts.Add("CommandLine contains $(Escape-DroverKqlString ([string]$item))")
@@ -193,12 +218,12 @@ function Compile-DroverSigmaCondition {
         return '(' + ($preds -join ' or ') + ')'
     }, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
 
-    # Replace standalone selection identifiers with their compiled KQL predicates (longest key first)
-    $sortedKeys = @($CompiledSelections.Keys | Sort-Object Length -Descending)
-    foreach ($k in $sortedKeys) {
-        $rx = [Regex]::new("(?<![A-Za-z0-9_])$([Regex]::Escape($k))(?![A-Za-z0-9_])")
-        $pred = $CompiledSelections[$k]
-        $expr = $rx.Replace($expr, { param($m) $pred })
+    # Single-pass replacement of standalone selection identifiers so substituted KQL text is never re-matched
+    if ($CompiledSelections.Count -gt 0) {
+        $sortedKeys = @($CompiledSelections.Keys | Sort-Object Length -Descending)
+        $alt = ($sortedKeys | ForEach-Object { [Regex]::Escape($_) }) -join '|'
+        $rx = [Regex]::new("(?<![A-Za-z0-9_])($alt)(?![A-Za-z0-9_])")
+        $expr = $rx.Replace($expr, { param($m) $CompiledSelections[$m.Groups[1].Value] })
     }
 
     # Normalize Sigma "not (...)" or "not X" to KQL "not(...)"
@@ -220,30 +245,50 @@ function Convert-DroverSigmaYaml {
     )
 
     $doc = ConvertFrom-DroverYaml $YamlText
-    if (-not ($doc -is [System.Collections.IDictionary]) -or -not $doc.Contains('detection')) {
+    if (-not ($doc -is [System.Collections.IDictionary])) {
+        throw 'Invalid Sigma rule (document must be a YAML mapping).'
+    }
+    if ($doc.Contains('correlation') -and -not $doc.Contains('detection')) {
+        $cTitle = [string](Get-DroverDictValue $doc @('title') 'Untitled')
+        throw "Sigma 2.0 correlation rule '$cTitle' cannot be translated to a single KQL analytic rule; author a multi-stage Sentinel rule instead."
+    }
+    if (-not $doc.Contains('detection')) {
         throw "Invalid Sigma rule (missing 'detection' block)."
     }
 
+    $warnings = [System.Collections.Generic.List[string]]::new()
     $title = ([string](Get-DroverDictValue $doc @('title') 'Untitled Sigma Rule')) -replace '[\r\n]+', ' '
     $id = ([string](Get-DroverDictValue $doc @('id') '')) -replace '[\r\n]+', ''
     $desc = [string](Get-DroverDictValue $doc @('description') '')
     $level = [string](Get-DroverDictValue $doc @('level') 'medium')
     $logsource = Get-DroverDictValue $doc @('logsource') @{}
-    $category = [string](Get-DroverDictValue $logsource @('category') 'default')
+    $category = [string](Get-DroverDictValue $logsource @('category') '')
 
     $profMap = if ($script:DroverSigmaProfiles.ContainsKey($Profile)) { $script:DroverSigmaProfiles[$Profile] } else { $script:DroverSigmaProfiles['SentinelNative'] }
-    $catMap = if ($profMap.ContainsKey($category)) { $profMap[$category] } else { $profMap['default'] }
+    $usedFallback = $false
+    if (-not [string]::IsNullOrWhiteSpace($category) -and $profMap.ContainsKey($category)) {
+        $catMap = $profMap[$category]
+    } else {
+        $catMap = $profMap['default']
+        $usedFallback = $true
+    }
     $table = $catMap.Table
     $baseFilter = $catMap.Filter
     $fieldMap = @{}
     foreach ($fk in $catMap.Fields.Keys) { $fieldMap[$fk] = $catMap.Fields[$fk] }
 
+    $customTableSet = $false
     if (-not [string]::IsNullOrWhiteSpace($CustomMappingYaml)) {
         $cm = ConvertFrom-DroverYaml $CustomMappingYaml
-        if ($cm['table']) { $table = [string]$cm['table'] }
+        if ($cm['table']) { $table = [string]$cm['table']; $customTableSet = $true }
         if ($cm['fields'] -is [System.Collections.IDictionary]) {
             foreach ($fk in $cm['fields'].Keys) { $fieldMap[$fk] = [string]$cm['fields'][$fk] }
         }
+    }
+    if ($usedFallback -and -not $customTableSet) {
+        $prod = [string](Get-DroverDictValue $logsource @('product') '')
+        $svc = [string](Get-DroverDictValue $logsource @('service') '')
+        $warnings.Add("No exact logsource mapping for category='$category' product='$prod' service='$svc' in profile '$Profile'; fell back to table '$table'.")
     }
 
     $detection = $doc['detection']
@@ -255,10 +300,11 @@ function Convert-DroverSigmaYaml {
 
     $timeframe = [string](Get-DroverDictValue $detection @('timeframe') '')
     $effPeriod = $QueryPeriod
-    if ($timeframe -match '^(\d+)([smhd])$') {
+    if ($timeframe -match '^(\d+)([smhdw])$') {
         $n = [long]$Matches[1]
         $u = $Matches[2]
-        if ($u -eq 'd') { $effPeriod = "P$([Math]::Min(14, [Math]::Max(1, $n)))D" }
+        if ($u -eq 'w') { $effPeriod = "P$([Math]::Min(14, [Math]::Max(1, $n * 7)))D" }
+        elseif ($u -eq 'd') { $effPeriod = "P$([Math]::Min(14, [Math]::Max(1, $n)))D" }
         elseif ($u -eq 'h') { $effPeriod = "PT$([Math]::Min(336, [Math]::Max(1, $n)))H" }
         elseif ($u -eq 'm') { $effPeriod = "PT$([Math]::Min(20160, [Math]::Max(5, $n)))M" }
     }
@@ -266,7 +312,7 @@ function Convert-DroverSigmaYaml {
     $compiled = [ordered]@{}
     foreach ($dk in $detection.Keys) {
         if ([string]$dk -in 'condition', 'timeframe') { continue }
-        $compiled[[string]$dk] = Compile-DroverSigmaSelection -Selection $detection[$dk] -FieldMap $fieldMap
+        $compiled[[string]$dk] = Compile-DroverSigmaSelection -Selection $detection[$dk] -FieldMap $fieldMap -Warnings $warnings
     }
 
     $whereClause = Compile-DroverSigmaCondition -Condition $condition -CompiledSelections $compiled
@@ -307,6 +353,7 @@ function Convert-DroverSigmaYaml {
         -Techniques $techs.ToArray() `
         -SourceFormat 'Sigma' `
         -SourcePath $SourcePath
+    $rule.Warnings = $warnings.ToArray()
 
     return ,@($rule)
 }
@@ -324,16 +371,26 @@ function Convert-DroverYaraSource {
         [string]$SourcePath = $null
     )
 
-    # Strip C-style /* ... */ and // comments (outside quotes)
+    # Strip C-style /* ... */ comments and inspect imports/includes
     $cleaned = [Regex]::Replace($Source, '/\*[\s\S]*?\*/', '')
+    $fileWarnings = [System.Collections.Generic.List[string]]::new()
+    foreach ($im in [Regex]::Matches($cleaned, '(?m)^\s*import\s+"([^"]+)"')) {
+        $fileWarnings.Add("YARA module import '$($im.Groups[1].Value)' is not available in KQL telemetry.")
+    }
+    foreach ($inc in [Regex]::Matches($cleaned, '(?m)^\s*include\s+"([^"]+)"')) {
+        $fileWarnings.Add("YARA include '$($inc.Groups[1].Value)' is not resolved during KQL conversion.")
+    }
     $analyticRules = [System.Collections.Generic.List[object]]::new()
     $huntingQueries = [System.Collections.Generic.List[object]]::new()
     $extractedTi = [System.Collections.Generic.List[object]]::new()
 
-    $ruleMatches = [Regex]::Matches($cleaned, '(?s)rule\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([^{]+))?\s*\{(.*?)\n\}|\brule\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([^}]+)\}')
+    $ruleMatches = [Regex]::Matches($cleaned, '(?s)(?:(private|global)\s+)*rule\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([^{]+))?\s*\{(.*?)\n\}|(?:(private|global)\s+)*\brule\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([^}]+)\}')
     foreach ($rm in $ruleMatches) {
-        $ruleName = if ($rm.Groups[1].Success) { $rm.Groups[1].Value } else { $rm.Groups[4].Value }
-        $body = if ($rm.Groups[3].Success) { $rm.Groups[3].Value } else { $rm.Groups[5].Value }
+        $ruleMod  = if ($rm.Groups[1].Success) { $rm.Groups[1].Value } elseif ($rm.Groups[5].Success) { $rm.Groups[5].Value } else { '' }
+        $ruleName = if ($rm.Groups[2].Success) { $rm.Groups[2].Value } else { $rm.Groups[6].Value }
+        $body     = if ($rm.Groups[4].Success) { $rm.Groups[4].Value } else { $rm.Groups[7].Value }
+        $ruleWarnings = [System.Collections.Generic.List[string]]::new($fileWarnings)
+        if ($ruleMod) { $ruleWarnings.Add("YARA '$ruleMod' rule modifier has no KQL equivalent.") }
 
         $meta = @{}
         if ($body -match '(?s)meta\s*:(.*?)(?=strings\s*:|condition\s*:|$)') {
@@ -356,12 +413,13 @@ function Convert-DroverYaraSource {
             }
             foreach ($hm in [Regex]::Matches($strSec, '(\$[A-Za-z0-9_]+)\s*=\s*\{[^}]+\}')) {
                 [void]$hexSkipped.Add($hm.Groups[1].Value)
+                $ruleWarnings.Add("Skipped raw byte/hex pattern '$($hm.Groups[1].Value)' (binary byte scans are not supported in KQL).")
             }
         }
 
         $cond = ''
         if ($body -match '(?s)condition\s*:(.*)$') { $cond = $Matches[1].Trim() }
-        if ($cond -match '\b(filesize|pe\.|elf\.|uint\d+|int\d+)\b') {
+        if ($cond -match '\b(filesize|pe\.|elf\.|dotnet\.|math\.|uint\d+|int\d+)\b') {
             throw "YARA rule '$ruleName' uses binary-only operator '$($Matches[1])' that cannot be faithfully translated to KQL."
         }
 
@@ -375,11 +433,50 @@ function Convert-DroverYaraSource {
         }
         foreach ($k in $regexStrings.Keys) {
             $p = $regexStrings[$k].Pattern
+            $reWarn = Test-DroverRe2Incompatibility $p
+            if ($reWarn) { $ruleWarnings.Add("YARA regex '$k' may fail in Sentinel RE2: $reWarn.") }
             $prefix = if ($regexStrings[$k].Flags -like '*i*') { '(?i)' } else { '' }
             $predMap[$k] = "$col matches regex $(Escape-DroverKqlString ($prefix + $p))"
         }
 
-        $whereExpr = if ($predMap.Count -gt 0) { '(' + (($predMap.Values) -join ' or ') + ')' } else { 'false' }
+        # Compile YARA condition accurately when strings exist
+        $whereExpr = 'false'
+        if ($predMap.Count -gt 0) {
+            if ([string]::IsNullOrWhiteSpace($cond) -or $cond -imatch '^(any|1)\s+of\s+them$') {
+                $whereExpr = '(' + (($predMap.Values) -join ' or ') + ')'
+            }
+            elseif ($cond -imatch '^all\s+of\s+them$') {
+                $whereExpr = '(' + (($predMap.Values) -join ' and ') + ')'
+            }
+            elseif ($cond -imatch '^none\s+of\s+them$') {
+                $whereExpr = 'not(' + (($predMap.Values) -join ' or ') + ')'
+            }
+            else {
+                $expr = $cond
+                $expr = [Regex]::Replace($expr, '\b(none|any|all|\d+)\s+of\s+\(([^)]+)\)', {
+                    param($m)
+                    $q = $m.Groups[1].Value.ToLowerInvariant()
+                    $targets = @($m.Groups[2].Value.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                    $matched = [System.Collections.Generic.List[string]]::new()
+                    foreach ($t in $targets) {
+                        $wc = [System.Management.Automation.WildcardPattern]::new($t, [System.Management.Automation.WildcardOptions]::IgnoreCase)
+                        foreach ($pk in $predMap.Keys) { if ($wc.IsMatch($pk) -and -not $matched.Contains($pk)) { $matched.Add($pk) } }
+                    }
+                    if ($matched.Count -eq 0) { return 'false' }
+                    $ps = @($matched | ForEach-Object { $predMap[$_] })
+                    if ($q -eq 'none' -or $q -eq '0') { return 'not(' + ($ps -join ' or ') + ')' }
+                    if ($q -eq 'all') { return '(' + ($ps -join ' and ') + ')' }
+                    return '(' + ($ps -join ' or ') + ')'
+                }, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+
+                $sortedKeys = @($predMap.Keys | Sort-Object Length -Descending)
+                $alt = ($sortedKeys | ForEach-Object { [Regex]::Escape($_) }) -join '|'
+                $rx = [Regex]::new("($alt)(?![A-Za-z0-9_])")
+                $expr = $rx.Replace($expr, { param($m) $predMap[$m.Groups[1].Value] })
+                $expr = [Regex]::Replace($expr, '\bnot\s+\(', 'not(')
+                $whereExpr = $expr
+            }
+        }
         $kql = "// Converted from YARA rule: $ruleName`n$table`n| where $whereExpr"
 
         $tactics = if ($meta['tactics']) { @($meta['tactics'].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } else { @() }
@@ -400,7 +497,7 @@ function Convert-DroverYaraSource {
             })
         }
         else {
-            $analyticRules.Add((New-DroverAnalyticRuleObject `
+            $ar = New-DroverAnalyticRuleObject `
                 -DisplayName $disp `
                 -Description (Get-DroverCoalesce $meta['description'] "YARA detection $ruleName") `
                 -Severity (Get-DroverCoalesce $meta['severity'] 'High') `
@@ -411,7 +508,9 @@ function Convert-DroverYaraSource {
                 -Tactics $tactics `
                 -Techniques $techs `
                 -SourceFormat 'Yara' `
-                -SourcePath $SourcePath))
+                -SourcePath $SourcePath
+            $ar.Warnings = $ruleWarnings.ToArray()
+            $analyticRules.Add($ar)
         }
 
         if ($ExtractThreatIntel) {

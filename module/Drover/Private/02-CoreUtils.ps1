@@ -460,6 +460,7 @@ function New-DroverAnalyticRuleObject {
         TemplateVersion              = $TemplateVersion
         SourceFormat                 = $SourceFormat
         SourcePath                   = $SourcePath
+        Warnings                     = @()
         Metadata                     = @{}
     }
     return $obj
