@@ -1,5 +1,8 @@
+using System.Globalization;
 using System.IO.Compression;
+using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Drover.Core.AzureDevOps;
 using Drover.Core.Client;
@@ -617,6 +620,179 @@ public sealed class ServiceHardeningTests
             [new AnalyticRuleDefinition { DisplayName = "SubTech Only", Enabled = true, SubTechniques = ["T1059.001"] }],
             "test");
         Assert.Contains("0 enabled rule(s) have no MITRE mapping", covMd);
+    }
+
+    [Fact]
+    public async Task BundleOrchestrator_ExportHandlesShortIdsGlobSkipsGitAndDuplicateStateEntries()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-bundle-hard-").FullName;
+        try
+        {
+            // 1. Export workspace with short / non-GUID IDs
+            var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+            await client.UpsertAnalyticRuleAsync(new AnalyticRuleDefinition { Id = "r1", DisplayName = "Short Rule", Severity = "High", Query = "SigninLogs | take 1" });
+            await client.UpsertAutomationRuleAsync(new AutomationRuleDefinition { Id = "a/2", DisplayName = "Short Auto", Order = 1, Actions = [new() { Order = 1, ActionType = "ModifyProperties", Severity = "High" }] });
+            await client.UpsertWorkbookAsync(new WorkbookDefinition { Id = "wb3", DisplayName = "Short WB", SerializedData = "{\"version\":\"Notebook/1.0\"}" });
+
+            var exportDir = Path.Combine(dir, "export");
+            var orchestrator = new BundleOrchestrator();
+            var manifestPath = await orchestrator.ExportWorkspaceBundleAsync(client, exportDir);
+            Assert.True(File.Exists(manifestPath));
+            Assert.Single(Directory.GetFiles(Path.Combine(exportDir, "analytic-rules"), "short-rule-*.yaml"));
+            Assert.Single(Directory.GetFiles(Path.Combine(exportDir, "automation-rules"), "short-auto-*.yaml"));
+            Assert.Single(Directory.GetFiles(Path.Combine(exportDir, "workbooks"), "short-wb-*.json"));
+
+            // 2. Glob skips .git directory
+            var gitDir = Path.Combine(dir, "repo", ".git", "hooks");
+            var rulesDir = Path.Combine(dir, "repo", "rules");
+            Directory.CreateDirectory(gitDir);
+            Directory.CreateDirectory(rulesDir);
+            await File.WriteAllTextAsync(Path.Combine(gitDir, "secret.yaml"), "displayName: Ignored");
+            await File.WriteAllTextAsync(Path.Combine(rulesDir, "real.yaml"), "displayName: Real");
+            var matched = BundleOrchestrator.ResolveFiles(Path.Combine(dir, "repo"), "**/*.yaml");
+            Assert.Single(matched);
+            Assert.EndsWith("real.yaml", matched[0]);
+
+            // 3. Duplicate tracked entries in previous state manifest do not crash deploy or duplicate orphan deletes
+            var statePath = Path.Combine(dir, ".drover-state.json");
+            var orphanId = Guid.NewGuid().ToString();
+            var dupState = new DroverStateManifest
+            {
+                WorkspaceKey = ReconciliationEngine.BuildWorkspaceKey(client.Target),
+                Resources =
+                [
+                    new TrackedResourceEntry { ResourceType = "AnalyticRule", ResourceId = "r1", DisplayName = "Short Rule" },
+                    new TrackedResourceEntry { ResourceType = "AnalyticRule", ResourceId = "r1", DisplayName = "Short Rule Dup" },
+                    new TrackedResourceEntry { ResourceType = "AnalyticRule", ResourceId = orphanId, DisplayName = "Orphan Rule" },
+                    new TrackedResourceEntry { ResourceType = "AnalyticRule", ResourceId = orphanId, DisplayName = "Orphan Rule Dup" }
+                ]
+            };
+            await File.WriteAllTextAsync(statePath, JsonSerializer.Serialize(dupState));
+            var bundle = new DroverBundle { AnalyticRules = [new AnalyticRuleDefinition { Id = "r1", DisplayName = "Short Rule", Severity = "High", Query = "SigninLogs | take 1" }] };
+            var plan = await orchestrator.BuildPlanAsync(bundle, client, dupState, includeOrphans: true);
+            Assert.Single(plan.Items, i => i.Operation == PlanOperation.Delete && i.ResourceId == orphanId);
+            var summary = await orchestrator.DeployBundleAsync(bundle, client, new DeployOptions { StatePath = statePath, Force = true });
+            Assert.Equal(0, summary.FailedCount);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task SentinelRestClient_HandlesObjectWorkbooksCaseCollidingWatchlistItemsAndCyclicNextLinks()
+    {
+        var seenUrls = new List<string>();
+        var pageHits = 0;
+        var handler = new StubHttpHandler(req =>
+        {
+            var url = req.RequestUri!.AbsoluteUri;
+            seenUrls.Add($"{req.Method} {url}");
+            if (req.Method == HttpMethod.Get && url.Contains("/alertRules?", StringComparison.Ordinal))
+            {
+                pageHits++;
+                var body = JsonSerializer.Serialize(new { value = Array.Empty<object>(), nextLink = url });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            }
+            if (req.Method == HttpMethod.Get && url.Contains("/workbooks?", StringComparison.Ordinal))
+            {
+                const string wbJson = """
+                    {"value":[{"name":"wb-1","location":"australiaeast","tags":{"env":"prod","tier":1},"properties":{"displayName":"Obj WB","serializedData":{"version":"Notebook/1.0","items":[]}}}]}
+                    """;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(wbJson, Encoding.UTF8, "application/json") };
+            }
+            if (req.Method == HttpMethod.Get && url.Contains("/watchlistItems?", StringComparison.Ordinal))
+            {
+                const string wlJson = """
+                    {"value":[{"name":"item-1","properties":{"itemsKeyValue":{"Host":"srv01","host":"srv01-dup","Port":443}}}]}
+                    """;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(wlJson, Encoding.UTF8, "application/json") };
+            }
+            if (req.Method == HttpMethod.Get && url.Contains("/automationRules?", StringComparison.Ordinal))
+            {
+                const string autoJson = """
+                    {"value":[{"name":"11111111-1111-1111-1111-111111111111","properties":{"displayName":"Auto 1","order":1,"triggeringLogic":{"isEnabled":true,"expirationTimeUtc":"2027-01-15T12:00:00Z"},"actions":[]}}]}
+                    """;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(autoJson, Encoding.UTF8, "application/json") };
+            }
+            if (req.Method == HttpMethod.Get)
+                return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+        });
+
+        using var http = new HttpClient(handler);
+        var target = new SentinelWorkspaceTarget { SubscriptionId = "sub-1", ResourceGroupName = "rg-1", WorkspaceName = "ws-1" };
+        using var client = new SentinelRestClient(target, new StaticAccessTokenProvider("fake-token"), http, maxRetries: 0);
+
+        // Escapes special characters in IDs on DELETE
+        await client.DeleteAnalyticRuleAsync("rule id#1");
+        await client.DeleteAutomationRuleAsync("auto id#2");
+        await client.DeleteWorkbookAsync("wb id#3");
+        Assert.Contains(seenUrls, u => u.StartsWith("DELETE ", StringComparison.Ordinal) && u.Contains("alertRules/rule%20id%231?", StringComparison.Ordinal));
+        Assert.Contains(seenUrls, u => u.StartsWith("DELETE ", StringComparison.Ordinal) && u.Contains("automationRules/auto%20id%232?", StringComparison.Ordinal));
+        Assert.Contains(seenUrls, u => u.StartsWith("DELETE ", StringComparison.Ordinal) && u.Contains("workbooks/wb%20id%233?", StringComparison.Ordinal));
+
+        // Object serializedData & non-string tag values in ListWorkbooksAsync
+        var wbs = await client.ListWorkbooksAsync();
+        var wb = Assert.Single(wbs);
+        Assert.Contains("Notebook/1.0", wb.SerializedData);
+        Assert.Equal("1", wb.Tags["tier"]);
+
+        // Case-colliding keys in watchlistItems do not crash ToDictionary
+        var wlItems = await client.ListWatchlistItemsAsync("hosts");
+        var wlRow = Assert.Single(wlItems);
+        Assert.Equal("443", wlRow["Port"]?.ToString());
+
+        // Automation rule invariant expiration timestamp parsing
+        var autos = await client.ListAutomationRulesAsync();
+        var auto = Assert.Single(autos);
+        Assert.Equal(new DateTimeOffset(2027, 1, 15, 12, 0, 0, TimeSpan.Zero), auto.ExpirationTimeUtc);
+
+        // Cyclic nextLink breaks after first visit
+        await client.ListAnalyticRulesAsync();
+        Assert.Equal(1, pageHits);
+    }
+
+    [Fact]
+    public void SentinelPayloadBuilder_SerializeWatchlistCsvUsesInvariantCultureForSmallAndParallelPaths()
+    {
+        var prevCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            var ts = new DateTimeOffset(2026, 6, 15, 8, 30, 0, TimeSpan.Zero);
+
+            // Small path (< 512 rows)
+            var small = new WatchlistDefinition
+            {
+                Alias = "scores",
+                ItemsSearchKey = "Host",
+                Items = [new Dictionary<string, object?> { ["Host"] = "srv01", ["Score"] = 3.14, ["Seen"] = ts }]
+            };
+            var smallCsv = SentinelPayloadBuilder.SerializeWatchlistToCsv(small);
+            Assert.Contains("srv01,3.14,2026-06-15T08:30:00.0000000Z", smallCsv);
+
+            // Parallel path (>= 512 rows)
+            var big = new WatchlistDefinition
+            {
+                Alias = "scores_big",
+                ItemsSearchKey = "Host",
+                Items = Enumerable.Range(0, 600).Select(i => new Dictionary<string, object?>
+                {
+                    ["Host"] = $"srv{i:D3}",
+                    ["Score"] = 12.5,
+                    ["Seen"] = ts
+                }).ToList()
+            };
+            var bigCsv = SentinelPayloadBuilder.SerializeWatchlistToCsv(big);
+            Assert.Contains("srv000,12.5,2026-06-15T08:30:00.0000000Z", bigCsv);
+            Assert.Contains("srv599,12.5,2026-06-15T08:30:00.0000000Z", bigCsv);
+        }
+        finally { CultureInfo.CurrentCulture = prevCulture; }
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
     }
 
     private sealed class ThrowingPlaybookSentinelClient : ISentinelClient

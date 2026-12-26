@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -153,8 +154,10 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     private string SiUrl(string rel, bool preview = false, string extra = "") => BuildUrl($"{Target.SecurityInsightsBasePath}/{rel}", preview ? Target.SecurityInsightsPreviewApiVersion : Target.SecurityInsightsApiVersion, extra);
     private string WsUrl(string rel, string? ver = null) => BuildUrl($"{Target.WorkspaceResourcePath}/{rel}", ver ?? Target.OperationalInsightsApiVersion);
     private string WbUrl(string suffix = "", string extra = "") => BuildUrl($"/subscriptions/{Target.SubscriptionId}/resourceGroups/{Target.ResourceGroupName}/providers/Microsoft.Insights/workbooks{suffix}", Target.WorkbooksApiVersion, extra);
-    private static string? Str(JsonObject? o, string k) => o?[k]?.GetValue<string>();
-    private static List<string> StrArr(JsonNode? n) => n is JsonArray a ? a.Select(x => x?.GetValue<string>()).OfType<string>().Where(x => !string.IsNullOrWhiteSpace(x)).ToList() : [];
+    private static string? Str(JsonObject? o, string k) => o?[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+    private static int? Int(JsonObject? o, string k) => o?[k] is JsonValue v && v.TryGetValue<int>(out var i) ? i : null;
+    private static bool? Bool(JsonObject? o, string k) => o?[k] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+    private static List<string> StrArr(JsonNode? n) => n is JsonArray a ? a.Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).OfType<string>().Where(x => !string.IsNullOrWhiteSpace(x)).ToList() : [];
 
     // --- Analytic Rules ---
     public async Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) =>
@@ -166,10 +169,11 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     public async Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default)
     {
         var ruleId = rule.ResolveRuleId();
+        var escapedId = Uri.EscapeDataString(ruleId);
         var desiredKind = string.IsNullOrWhiteSpace(rule.Kind) ? "Scheduled" : rule.Kind;
         var isNrt = desiredKind.Equals("NRT", StringComparison.OrdinalIgnoreCase);
-        var url = SiUrl($"alertRules/{ruleId}", preview: isNrt);
-        var previewUrl = SiUrl($"alertRules/{ruleId}", preview: true);
+        var url = SiUrl($"alertRules/{escapedId}", preview: isNrt);
+        var previewUrl = SiUrl($"alertRules/{escapedId}", preview: true);
 
         var existing = await TryGetJsonObjectAsync(previewUrl, ct);
         if (existing is not null && Str(existing, "kind") is { Length: > 0 } ek && !ek.Equals(desiredKind, StringComparison.OrdinalIgnoreCase))
@@ -381,9 +385,9 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             var logic = p["triggeringLogic"] as JsonObject;
             var rule = new AutomationRuleDefinition
             {
-                Id = Str(obj, "name") ?? "", Etag = Str(obj, "etag"), DisplayName = Str(p, "displayName") ?? "", Order = p["order"]?.GetValue<int>() ?? 1,
-                Enabled = logic?["isEnabled"]?.GetValue<bool>() ?? true, TriggersOn = Str(logic, "triggersOn") ?? "Incidents", TriggersWhen = Str(logic, "triggersWhen") ?? "Created",
-                ExpirationTimeUtc = Str(logic, "expirationTimeUtc") is { } s && DateTimeOffset.TryParse(s, out var dt) ? dt : null
+                Id = Str(obj, "name") ?? "", Etag = Str(obj, "etag"), DisplayName = Str(p, "displayName") ?? "", Order = Int(p, "order") ?? 1,
+                Enabled = Bool(logic, "isEnabled") ?? true, TriggersOn = Str(logic, "triggersOn") ?? "Incidents", TriggersWhen = Str(logic, "triggersWhen") ?? "Created",
+                ExpirationTimeUtc = Str(logic, "expirationTimeUtc") is { } s && DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt) ? dt : null
             };
             if (logic?["conditions"] is JsonArray conds) foreach (var c in conds.OfType<JsonObject>()) rule.Conditions.Add(ParseAutomationCondition(c));
             if (p["actions"] is JsonArray acts)
@@ -392,7 +396,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
                     var cfg = a["actionConfiguration"] as JsonObject;
                     rule.Actions.Add(new()
                     {
-                        Order = a["order"]?.GetValue<int>() ?? 1, ActionType = Str(a, "actionType") ?? "ModifyProperties",
+                        Order = Int(a, "order") ?? 1, ActionType = Str(a, "actionType") ?? "ModifyProperties",
                         Severity = Str(cfg, "severity"), Status = Str(cfg, "status"), Classification = Str(cfg, "classification"),
                         ClassificationReason = Str(cfg, "classificationReason"), ClassificationComment = Str(cfg, "classificationComment"),
                         OwnerObjectId = Str(cfg?["owner"] as JsonObject, "objectId"), LogicAppResourceId = Str(cfg, "logicAppResourceId"),
@@ -416,7 +420,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 
     public async Task UpsertAutomationRuleAsync(AutomationRuleDefinition rule, CancellationToken ct = default)
     {
-        var url = SiUrl($"automationRules/{rule.ResolveRuleId()}");
+        var url = SiUrl($"automationRules/{Uri.EscapeDataString(rule.ResolveRuleId())}");
         await SendJsonAsync(HttpMethod.Put, url, SentinelPayloadBuilder.MergeExistingArmResource(await TryGetJsonObjectAsync(url, ct), SentinelPayloadBuilder.BuildAutomationRulePayload(rule)), ct);
     }
 
@@ -428,8 +432,9 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         foreach (var obj in (await GetPagedArrayAsync(WbUrl("", $"&category=sentinel&canFetchContent=true&sourceId={Uri.EscapeDataString(Target.WorkspaceResourcePath)}"), ct)).OfType<JsonObject>())
         {
             if (obj["properties"] is not JsonObject p) continue;
-            var wb = new WorkbookDefinition { Id = Str(obj, "name") ?? "", Etag = Str(obj, "etag"), DisplayName = Str(p, "displayName") ?? "", Category = Str(p, "category") ?? "sentinel", Location = Str(obj, "location") ?? "", Version = Str(p, "version") ?? "Notebook/1.0", SerializedData = Str(p, "serializedData") ?? "{}" };
-            if (obj["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (v?.GetValue<string>() is { } tv) wb.Tags[k] = tv;
+            var serializedData = Str(p, "serializedData") ?? p["serializedData"]?.ToJsonString() ?? "{}";
+            var wb = new WorkbookDefinition { Id = Str(obj, "name") ?? "", Etag = Str(obj, "etag"), DisplayName = Str(p, "displayName") ?? "", Category = Str(p, "category") ?? "sentinel", Location = Str(obj, "location") ?? "", Version = Str(p, "version") ?? "Notebook/1.0", SerializedData = serializedData };
+            if (obj["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (v is JsonValue jv && jv.TryGetValue<string>(out var tv)) wb.Tags[k] = tv; else if (v is not null) wb.Tags[k] = v.ToJsonString();
             wbs.Add(wb);
         }
         return wbs;
@@ -437,7 +442,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 
     public async Task UpsertWorkbookAsync(WorkbookDefinition wb, CancellationToken ct = default)
     {
-        var url = WbUrl($"/{wb.ResolveWorkbookId()}");
+        var url = WbUrl($"/{Uri.EscapeDataString(wb.ResolveWorkbookId())}");
         await SendJsonAsync(HttpMethod.Put, url, SentinelPayloadBuilder.MergeExistingArmResource(await TryGetJsonObjectAsync(url, ct), SentinelPayloadBuilder.BuildWorkbookPayload(wb, Target)), ct);
     }
 
@@ -580,7 +585,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         {
             if (Str(obj, "name") is not { Length: > 0 } name || obj["properties"] is not JsonObject p) continue;
             var schema = p["schema"] as JsonObject;
-            var t = new TableInfo { Name = name, Plan = Str(p, "plan") ?? "Analytics", SubType = Str(schema, "tableSubType") ?? "", TableType = Str(schema, "tableType") ?? "", RetentionInDays = p["retentionInDays"]?.GetValue<int>(), TotalRetentionInDays = p["totalRetentionInDays"]?.GetValue<int>() };
+            var t = new TableInfo { Name = name, Plan = Str(p, "plan") ?? "Analytics", SubType = Str(schema, "tableSubType") ?? "", TableType = Str(schema, "tableType") ?? "", RetentionInDays = Int(p, "retentionInDays"), TotalRetentionInDays = Int(p, "totalRetentionInDays") };
             foreach (var arr in new[] { "standardColumns", "columns" })
                 if (schema?[arr] is JsonArray cols) foreach (var c in cols.OfType<JsonObject>()) if (Str(c, "name") is { Length: > 0 } cn && !t.Columns.Contains(cn, StringComparer.OrdinalIgnoreCase)) t.Columns.Add(cn);
             list.Add(t);
@@ -654,7 +659,11 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         var items = new List<Dictionary<string, object?>>();
         foreach (var obj in await ListRawResourcesAsync(RawResourceKinds.WatchlistItems(alias), ct))
             if ((obj["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
-                items.Add(kvp.ToDictionary(k => k.Key, v => (object?)(v.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : v.Value?.ToJsonString()), StringComparer.OrdinalIgnoreCase));
+            {
+                var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (k, v) in kvp) row[k] = v is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : v?.ToJsonString();
+                items.Add(row);
+            }
         return items;
     }
 
@@ -691,7 +700,8 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     private async Task<List<JsonNode?>> GetPagedArrayAsync(string initialUrl, CancellationToken ct)
     {
         var results = new List<JsonNode?>(); string? nextUrl = initialUrl;
-        for (var page = 0; !string.IsNullOrWhiteSpace(nextUrl) && page < 200; page++)
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        for (var page = 0; !string.IsNullOrWhiteSpace(nextUrl) && page < 200 && visited.Add(nextUrl); page++)
         {
             DroverInternal.EnsureAllowedEndpoint(_managementUri, nextUrl, "nextLink");
             if (await SendJsonAsync(HttpMethod.Get, nextUrl, null, ct) is not JsonObject obj) break;
@@ -729,7 +739,12 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         var consecutive401 = 0;
         while (DateTimeOffset.UtcNow < deadline)
         {
-            if (nextDelay > TimeSpan.Zero) await Task.Delay(nextDelay, ct);
+            if (nextDelay > TimeSpan.Zero)
+            {
+                var remaining = deadline - DateTimeOffset.UtcNow;
+                if (remaining <= TimeSpan.Zero) break;
+                await Task.Delay(nextDelay > remaining ? remaining : nextDelay, ct);
+            }
             var token = await _tokenProvider.GetAccessTokenAsync(scope, ct);
             using var resp = await _retryPipeline.ExecuteAsync(async tct => { using var req = CreateRequest(HttpMethod.Get, pollUrl, token, null); return await _http.SendAsync(req, tct); }, ct);
             if (resp.StatusCode == HttpStatusCode.Unauthorized && consecutive401 == 0) { consecutive401++; _tokenProvider.InvalidateToken(scope); nextDelay = TimeSpan.Zero; continue; }
@@ -759,7 +774,13 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     private static bool IsInProgressState(JsonNode? n) => ExtractLroStatus(n) is { Length: > 0 } s && (s.Equals("Accepted", StringComparison.OrdinalIgnoreCase) || s.Equals("Running", StringComparison.OrdinalIgnoreCase) || s.Equals("InProgress", StringComparison.OrdinalIgnoreCase) || s.Equals("Creating", StringComparison.OrdinalIgnoreCase) || s.Equals("Updating", StringComparison.OrdinalIgnoreCase));
     private static string? TryGetJsonCI(JsonObject obj, string key) { foreach (var (k, v) in obj) if (k.Equals(key, StringComparison.OrdinalIgnoreCase)) return v?.ToString(); return null; }
     private static string? TryGetDictCI(Dictionary<string, object?> d, string key) { if (d.TryGetValue(key, out var v)) return v?.ToString(); foreach (var (k, val) in d) if (k.Equals(key, StringComparison.OrdinalIgnoreCase)) return val?.ToString(); return null; }
-    private static string CanonicalizeFlat(JsonObject? obj) => obj is null ? "{}" : JsonSerializer.Serialize(new SortedDictionary<string, string>(obj.ToDictionary(k => k.Key, v => v.Value?.ToString()?.Trim() ?? ""), StringComparer.OrdinalIgnoreCase));
+    private static string CanonicalizeFlat(JsonObject? obj)
+    {
+        if (obj is null) return "{}";
+        var sorted = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in obj) sorted[k] = v?.ToString()?.Trim() ?? "";
+        return JsonSerializer.Serialize(sorted);
+    }
 
     public void Dispose() { _armWriteLimiter.Dispose(); _tiRateLimiter.Dispose(); if (_ownsHttp) _http.Dispose(); }
 

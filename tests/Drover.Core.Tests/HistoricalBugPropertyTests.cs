@@ -395,19 +395,33 @@ public sealed class HistoricalBugPropertyTests
             Assert.Throws<InvalidOperationException>(() => DroverInternal.EnsureAllowedEndpoint(trusted, badUrl, "nextLink"));
         }, trials: 60);
 
-        // 200-page termination bound on cyclic nextLink
+        // 200-page termination bound on endless distinct nextLinks + immediate break on cyclic nextLink
         var calls = 0;
         using var handler = new StubHttpHandler((req, _) =>
         {
             calls++;
+            var next = $"https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000001/page?skiptoken={calls}";
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent($"{{\"value\":[],\"nextLink\":\"{req.RequestUri}\"}}")
+                Content = new StringContent($"{{\"value\":[],\"nextLink\":\"{next}\"}}")
             };
         });
         using var client = new SentinelRestClient(MakeTarget(), new StaticAccessTokenProvider("tok"), new HttpClient(handler), maxRetries: 0);
         await client.ListAnalyticRulesAsync();
         Assert.Equal(200, calls);
+
+        var cyclicCalls = 0;
+        using var cyclicHandler = new StubHttpHandler((req, _) =>
+        {
+            cyclicCalls++;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($"{{\"value\":[],\"nextLink\":\"{req.RequestUri}\"}}")
+            };
+        });
+        using var cyclicClient = new SentinelRestClient(MakeTarget(), new StaticAccessTokenProvider("tok"), new HttpClient(cyclicHandler), maxRetries: 0);
+        await cyclicClient.ListAnalyticRulesAsync();
+        Assert.Equal(1, cyclicCalls);
     }
 
     // Bug 14 (commit 8a8aa35): Sigma condition fail-closed + _-prefixed keys excluded from 'them'

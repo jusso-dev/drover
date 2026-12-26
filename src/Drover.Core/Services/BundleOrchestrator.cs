@@ -210,9 +210,11 @@ public sealed class BundleOrchestrator
         {
             var desiredKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var desiredPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var e in EnumerateTracked(bundle)) { desiredKeys.Add($"{e.ResourceType}:{e.ResourceId}"); if (!string.IsNullOrWhiteSpace(e.SourcePath)) desiredPaths.Add($"{e.ResourceType}:{e.SourcePath}"); }
+            var seenOrphans = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var t in state.Resources)
             {
-                if (desiredKeys.Contains($"{t.ResourceType}:{t.ResourceId}")) continue;
+                var key = $"{t.ResourceType}:{t.ResourceId}";
+                if (desiredKeys.Contains(key) || !seenOrphans.Add(key)) continue;
                 var reason = !string.IsNullOrWhiteSpace(t.SourcePath) && desiredPaths.Contains($"{t.ResourceType}:{t.SourcePath}") ? "Renamed resource (old ID replaced by new ID in bundle)" : "Orphaned resource (removed from bundle)";
                 plan.Items.Add(new(t.ResourceType, t.ResourceId, t.DisplayName, includeOrphans ? PlanOperation.Delete : PlanOperation.Skip, includeOrphans ? $"{reason} [will prune]" : $"{reason} [pass --prune to remove]", t.SourcePath));
             }
@@ -376,7 +378,8 @@ public sealed class BundleOrchestrator
         state.WorkspaceKey = ReconciliationEngine.BuildWorkspaceKey(target); state.UpdatedAt = DateTimeOffset.UtcNow;
         var failedUpserts = summary.Results.Where(r => !r.Succeeded && r.Action == "Failed").Select(r => $"{r.ResourceType}:{r.ResourceId}").ToHashSet(StringComparer.OrdinalIgnoreCase);
         var failedDeletes = summary.Results.Where(r => !r.Succeeded && r.Action == "DeleteFailed").Select(r => $"{r.ResourceType}:{r.ResourceId}").ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var prevMap = state.Resources.ToDictionary(r => $"{r.ResourceType}:{r.ResourceId}", StringComparer.OrdinalIgnoreCase);
+        var prevMap = new Dictionary<string, TrackedResourceEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in state.Resources) prevMap[$"{r.ResourceType}:{r.ResourceId}"] = r;
         var next = new List<TrackedResourceEntry>(); var nextKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in EnumerateTracked(bundle)) { var k = $"{e.ResourceType}:{e.ResourceId}"; if (failedUpserts.Contains(k) && !prevMap.ContainsKey(k)) continue; if (nextKeys.Add(k)) next.Add(e); }
         foreach (var (k, old) in prevMap) if (failedDeletes.Contains(k) && nextKeys.Add(k)) next.Add(old);
@@ -397,7 +400,7 @@ public sealed class BundleOrchestrator
         Directory.CreateDirectory(outputDirectory);
         var rules = await client.ListAnalyticRulesAsync(ct);
         if (options.EnabledOnly) rules = rules.Where(r => r.Enabled).ToList();
-        await ExportItemsAsync(Path.Combine(outputDirectory, "analytic-rules"), rules, r => $"{SanitizeFileName(r.DisplayName)}-{r.ResolveRuleId()[..8]}.yaml", r => DroverInternal.YamlCamelSerializer.Serialize(r), ct);
+        await ExportItemsAsync(Path.Combine(outputDirectory, "analytic-rules"), rules, r => $"{SanitizeFileName(r.DisplayName)}-{ShortId(r.ResolveRuleId())}.yaml", r => DroverInternal.YamlCamelSerializer.Serialize(r), ct);
 
         List<HuntingQueryDefinition> hunts = []; List<KqlParserDefinition> parsers = []; List<AutomationRuleDefinition> autos = []; List<WorkbookDefinition> wbs = []; List<ContentHubPackageInfo> installed = [];
         var watchlistSources = new List<WatchlistSourceConfig>();
@@ -409,7 +412,7 @@ public sealed class BundleOrchestrator
             (hunts, parsers) = ssT.Result; autos = options.EnabledOnly ? autoT.Result.Where(a => a.Enabled).ToList() : autoT.Result; wbs = wbT.Result; installed = pkgT.Result;
             await ExportItemsAsync(Path.Combine(outputDirectory, "hunting-queries"), hunts, h => $"{SanitizeFileName(h.DisplayName)}-{DeterministicGuid.FromString(h.ResolveSearchId()).ToString("N")[..8]}.yaml", h => DroverInternal.YamlCamelSerializer.Serialize(h), ct);
             await ExportItemsAsync(Path.Combine(outputDirectory, "parsers"), parsers, p => $"{SanitizeFileName(p.FunctionAlias)}-{DeterministicGuid.FromString(p.ResolveSearchId()).ToString("N")[..8]}.yaml", p => DroverInternal.YamlCamelSerializer.Serialize(p), ct);
-            await ExportItemsAsync(Path.Combine(outputDirectory, "automation-rules"), autos, a => $"{SanitizeFileName(a.DisplayName)}-{a.ResolveRuleId()[..8]}.yaml", a => DroverInternal.YamlCamelSerializer.Serialize(a), ct);
+            await ExportItemsAsync(Path.Combine(outputDirectory, "automation-rules"), autos, a => $"{SanitizeFileName(a.DisplayName)}-{ShortId(a.ResolveRuleId())}.yaml", a => DroverInternal.YamlCamelSerializer.Serialize(a), ct);
             var wlDir = Path.Combine(outputDirectory, "watchlists");
             foreach (var wl in await client.ListWatchlistsAsync(ct))
             {
@@ -421,7 +424,7 @@ public sealed class BundleOrchestrator
                 await File.WriteAllTextAsync(Path.Combine(wlDir, file), SentinelPayloadBuilder.SerializeWatchlistToCsv(def), ct);
                 watchlistSources.Add(new() { Path = $"./watchlists/{file}", Alias = wl.Alias, DisplayName = wl.DisplayName, Description = string.IsNullOrWhiteSpace(wl.Description) ? null : wl.Description, ItemsSearchKey = wl.ItemsSearchKey, Provider = string.IsNullOrWhiteSpace(wl.Provider) ? null : wl.Provider, Labels = wl.Labels });
             }
-            await ExportItemsAsync(Path.Combine(outputDirectory, "workbooks"), wbs, wb => $"{SanitizeFileName(wb.DisplayName)}-{wb.ResolveWorkbookId()[..8]}.json", wb => { var env = SentinelPayloadBuilder.BuildWorkbookPayload(wb, client.Target); env["name"] = wb.ResolveWorkbookId(); return env.ToJsonString(DroverInternal.JsonIndented); }, ct);
+            await ExportItemsAsync(Path.Combine(outputDirectory, "workbooks"), wbs, wb => $"{SanitizeFileName(wb.DisplayName)}-{ShortId(wb.ResolveWorkbookId())}.json", wb => { var env = SentinelPayloadBuilder.BuildWorkbookPayload(wb, client.Target); env["name"] = wb.ResolveWorkbookId(); return env.ToJsonString(DroverInternal.JsonIndented); }, ct);
         }
 
         var manifestPath = Path.Combine(outputDirectory, "drover.yaml");
@@ -471,7 +474,7 @@ public sealed class BundleOrchestrator
         var regex = GlobToRegex(relGlob);
         var results = new List<string>();
         foreach (var file in Directory.EnumerateFiles(searchRoot, "*", EnumOpts(!(isSingleSeg && !relGlob.Contains("**", StringComparison.Ordinal)))))
-            if (regex.IsMatch(isSingleSeg ? Path.GetFileName(file) : Path.GetRelativePath(searchRoot, file).Replace('\\', '/'))) results.Add(Path.GetFullPath(file));
+            if (!IsInsideGitDir(searchRoot, file) && regex.IsMatch(isSingleSeg ? Path.GetFileName(file) : Path.GetRelativePath(searchRoot, file).Replace('\\', '/'))) results.Add(Path.GetFullPath(file));
         return results.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
@@ -490,7 +493,13 @@ public sealed class BundleOrchestrator
             else if (glob[i] == '?') sb.Append("[^/]");
             else sb.Append(Regex.Escape(glob[i].ToString()));
         }
-        return new Regex(sb.Append('$').ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return new Regex(sb.Append('$').ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+    }
+
+    private static string ShortId(string id)
+    {
+        var safe = SanitizeFileName(id);
+        return safe.Length <= 8 ? safe : safe[..8];
     }
 
     public static string SafeFileName(string name) => SanitizeFileName(name);

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -132,28 +133,37 @@ public static class SentinelPayloadBuilder
         var rEnd = (int)((long)items.Count * (ch + 1) / chunks);
         var local = ArrayPool<char>.Shared.Rent(Math.Max(512, (rEnd - rStart) * colCount * 16));
         var lp = 0;
-        for (var r = rStart; r < rEnd; r++)
+        var committed = false;
+        try
         {
-            if (Volatile.Read(ref allUniform) == 0) { ArrayPool<char>.Shared.Return(local); return; }
-            var row = items[r];
-            if (row.Count != colCount) { Volatile.Write(ref allUniform, 0); ArrayPool<char>.Shared.Return(local); return; }
-            var c = 0;
-                    foreach (var kv in row)
+            for (var r = rStart; r < rEnd; r++)
+            {
+                if (Volatile.Read(ref allUniform) == 0) return;
+                var row = items[r];
+                if (row.Count != colCount) { Volatile.Write(ref allUniform, 0); return; }
+                var c = 0;
+                foreach (var kv in row)
+                {
+                    if (!ReferenceEquals(kv.Key, keyArr[c]) && !string.Equals(kv.Key, keyArr[c], StringComparison.Ordinal)) { Volatile.Write(ref allUniform, 0); return; }
+                    if (c > 0) { if (lp >= local.Length) Grow(ref local, lp, 1); local[lp++] = ','; }
+                    if (kv.Value is string sv)
                     {
-                        if (!ReferenceEquals(kv.Key, keyArr[c]) && !string.Equals(kv.Key, keyArr[c], StringComparison.Ordinal)) { Volatile.Write(ref allUniform, 0); ArrayPool<char>.Shared.Return(local); return; }
-                        if (c > 0) { if (lp >= local.Length) Grow(ref local, lp, 1); local[lp++] = ','; }
-                        if (kv.Value is string sv)
-                        {
-                            var sp = sv.AsSpan();
-                            if (sp.IndexOfAny(CsvSpecialChars) < 0) { if (lp + sp.Length > local.Length) Grow(ref local, lp, sp.Length); sp.CopyTo(local.AsSpan(lp)); lp += sp.Length; }
-                            else WriteCsvField(ref local, ref lp, sv);
-                        }
-                        else if (kv.Value is not null) WriteCsvField(ref local, ref lp, kv.Value.ToString() ?? "");
-                        c++;
+                        var sp = sv.AsSpan();
+                        if (sp.IndexOfAny(CsvSpecialChars) < 0) { if (lp + sp.Length > local.Length) Grow(ref local, lp, sp.Length); sp.CopyTo(local.AsSpan(lp)); lp += sp.Length; }
+                        else WriteCsvField(ref local, ref lp, sv);
                     }
-            WriteSpan(ref local, ref lp, nl);
+                    else if (kv.Value is not null) WriteCsvField(ref local, ref lp, FormatCsvValue(kv.Value));
+                    c++;
+                }
+                WriteSpan(ref local, ref lp, nl);
+            }
+            chunkBufs[ch] = local; chunkLens[ch] = lp;
+            committed = true;
         }
-        chunkBufs[ch] = local; chunkLens[ch] = lp;
+        finally
+        {
+            if (!committed) ArrayPool<char>.Shared.Return(local);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -187,24 +197,29 @@ public static class SentinelPayloadBuilder
             var chunkLens = new int[chunks];
             var allUniform = 1;
             var keyArr = actualKeys.ToArray();
-            Parallel.For(0, chunks, ch => SerializeWatchlistChunk(ch, chunks, items, keyArr, colCount, nl, chunkBufs, chunkLens, ref allUniform));
-            if (allUniform == 1)
+            char[]? hdrBuf = null;
+            try
             {
-                var hdrBuf = ArrayPool<char>.Shared.Rent(colCount * 24 + 16);
-                var hp = 0;
-                for (var c = 0; c < colCount; c++) { if (c > 0) WriteChar(ref hdrBuf, ref hp, ','); WriteCsvField(ref hdrBuf, ref hp, columns[c]); }
-                WriteSpan(ref hdrBuf, ref hp, nl);
-                var totalLen = hp; for (var ch = 0; ch < chunks; ch++) totalLen += chunkLens[ch];
-                var result = string.Create(totalLen, (hdrBuf, hp, chunkBufs, chunkLens), static (dst, st) =>
+                Parallel.For(0, chunks, ch => SerializeWatchlistChunk(ch, chunks, items, keyArr, colCount, nl, chunkBufs, chunkLens, ref allUniform));
+                if (allUniform == 1)
                 {
-                    st.hdrBuf.AsSpan(0, st.hp).CopyTo(dst); var off = st.hp;
-                    for (var ch = 0; ch < st.chunkBufs.Length; ch++) { var b = st.chunkBufs[ch]!; b.AsSpan(0, st.chunkLens[ch]).CopyTo(dst[off..]); off += st.chunkLens[ch]; }
-                });
-                ArrayPool<char>.Shared.Return(hdrBuf);
-                for (var ch = 0; ch < chunks; ch++) if (chunkBufs[ch] is { } b) ArrayPool<char>.Shared.Return(b);
-                return result;
+                    hdrBuf = ArrayPool<char>.Shared.Rent(colCount * 24 + 16);
+                    var hp = 0;
+                    for (var c = 0; c < colCount; c++) { if (c > 0) WriteChar(ref hdrBuf, ref hp, ','); WriteCsvField(ref hdrBuf, ref hp, columns[c]); }
+                    WriteSpan(ref hdrBuf, ref hp, nl);
+                    var totalLen = hp; for (var ch = 0; ch < chunks; ch++) totalLen += chunkLens[ch];
+                    return string.Create(totalLen, (hdrBuf, hp, chunkBufs, chunkLens), static (dst, st) =>
+                    {
+                        st.hdrBuf.AsSpan(0, st.hp).CopyTo(dst); var off = st.hp;
+                        for (var ch = 0; ch < st.chunkBufs.Length; ch++) { var b = st.chunkBufs[ch]!; b.AsSpan(0, st.chunkLens[ch]).CopyTo(dst[off..]); off += st.chunkLens[ch]; }
+                    });
+                }
             }
-            for (var ch = 0; ch < chunks; ch++) if (chunkBufs[ch] is { } b) ArrayPool<char>.Shared.Return(b);
+            finally
+            {
+                if (hdrBuf is not null) ArrayPool<char>.Shared.Return(hdrBuf);
+                for (var ch = 0; ch < chunks; ch++) if (chunkBufs[ch] is { } b) ArrayPool<char>.Shared.Return(b);
+            }
             uniformSchema = false;
         }
 
@@ -230,7 +245,7 @@ public static class SentinelPayloadBuilder
                         if (!ReferenceEquals(kv.Key, actualKeys[c]) && !string.Equals(kv.Key, actualKeys[c], StringComparison.Ordinal)) { failedAt = r; break; }
                         if (c > 0) WriteChar(ref buf, ref pos, ',');
                         if (kv.Value is string sv) WriteCsvField(ref buf, ref pos, sv);
-                        else if (kv.Value is not null) WriteCsvField(ref buf, ref pos, kv.Value.ToString() ?? "");
+                        else if (kv.Value is not null) WriteCsvField(ref buf, ref pos, FormatCsvValue(kv.Value));
                         c++;
                     }
                     if (failedAt >= 0) break;
@@ -266,7 +281,7 @@ public static class SentinelPayloadBuilder
                     if (!row.TryGetValue(actualKeys[c], out var val) && !row.TryGetValue(columns[c], out val))
                         foreach (var (k, v) in row) if (k.Equals(columns[c], StringComparison.OrdinalIgnoreCase)) { val = v; break; }
                     if (val is string sv) WriteCsvField(ref buf, ref pos, sv);
-                    else if (val is not null) WriteCsvField(ref buf, ref pos, val.ToString() ?? "");
+                    else if (val is not null) WriteCsvField(ref buf, ref pos, FormatCsvValue(val));
                 }
                 WriteSpan(ref buf, ref pos, nl);
             }
@@ -274,6 +289,14 @@ public static class SentinelPayloadBuilder
         }
         finally { ArrayPool<char>.Shared.Return(buf); }
     }
+
+    private static string FormatCsvValue(object value) => value switch
+    {
+        DateTimeOffset dto => dto.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+        DateTime dt => dt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+        IFormattable fmt => fmt.ToString(null, CultureInfo.InvariantCulture) ?? "",
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? ""
+    };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Grow(ref char[] buf, int pos, int need)
