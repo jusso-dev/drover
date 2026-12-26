@@ -54,7 +54,9 @@ public static class BacktestService
             var id = r.ResolveRuleId();
             var scheduled = r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase); var nrt = r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase);
             if ((!scheduled && !nrt) || string.IsNullOrWhiteSpace(r.Query)) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, true, VerdictSkipped, $"{r.Kind} rules have no query to replay.", null)); continue; }
-            var deps = KqlDependencyExtractor.Extract(r.Query).Tables;
+            var extracted = KqlDependencyExtractor.Extract(r.Query);
+            var remoteOnly = extracted.RemoteOnlyTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var deps = extracted.Tables.Where(t => !remoteOnly.Contains(t) && !t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase)).ToList();
             var hasData = tablesWithData is null || deps.Count == 0 || deps.Any(tablesWithData.Contains);
             if (!hasData) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, false, VerdictNoData, $"No data in the last {o.Days}d for: {string.Join(", ", deps)}.", null)); continue; }
 
@@ -101,9 +103,12 @@ public static class BacktestService
         return results;
     }
 
-    internal static bool Fires(int n, string op, int threshold) => op switch
+    internal static bool Fires(int n, string op, int threshold) => (op ?? "").Trim().ToLowerInvariant() switch
     {
-        "LessThan" => n < threshold, "Equal" => n == threshold, "NotEqual" => n != threshold, _ => n > threshold
+        "lessthan" or "lt" => n < threshold,
+        "equal" or "eq" => n == threshold,
+        "notequal" or "ne" => n != threshold,
+        _ => n > threshold
     };
 
     private static TimeSpan Parse(string? iso, TimeSpan fallback) => ContentValidator.TryParseIsoDuration(iso, out var t) && t > TimeSpan.Zero ? t : fallback;

@@ -233,6 +233,141 @@ public sealed class ServiceHardeningTests
         Assert.Equal("active lure", url.Notes);
     }
 
+    [Fact]
+    public async Task ExchangeBlockService_RejectsProtectedDomainsAndPreservesUnprunedAndOtherListTypeState()
+    {
+        var client = new InMemoryExchangeOnlineClient("contoso-tenant");
+        var protectedRes = await ExchangeBlockService.ApplyAsync(
+            [new ExchangeBlockEntry { Value = "contoso.com", EntryType = "Domain", ListType = "Sender" }],
+            client,
+            new ExchangeSyncOptions { ProtectedDomains = new HashSet<string>(["contoso.com"], StringComparer.OrdinalIgnoreCase) });
+        Assert.False(protectedRes.AllSucceeded);
+        Assert.Empty(client.WriteCalls);
+
+        var dir = Directory.CreateTempSubdirectory("drover-ex-state-").FullName;
+        try
+        {
+            var statePath = Path.Combine(dir, "state.json");
+            // Seed both Sender (2 domains) and Url (1 URL) in state and live Exchange
+            await ExchangeBlockService.ApplyAsync(
+                [
+                    new ExchangeBlockEntry { Value = "a.example.com", EntryType = "Domain", ListType = "Sender" },
+                    new ExchangeBlockEntry { Value = "b.example.com", EntryType = "Domain", ListType = "Sender" },
+                    new ExchangeBlockEntry { Value = "https://bad.example.com/p", EntryType = "Url", ListType = "Url" }
+                ],
+                client,
+                new ExchangeSyncOptions { StatePath = statePath });
+
+            // Now apply ONLY a.example.com for Sender WITHOUT --prune:
+            // - b.example.com was NOT unblocked, so it MUST stay tracked in state for future --prune
+            // - Url entries MUST NOT be wiped when syncing Sender
+            await ExchangeBlockService.ApplyAsync(
+                [new ExchangeBlockEntry { Value = "a.example.com", EntryType = "Domain", ListType = "Sender" }],
+                client,
+                new ExchangeSyncOptions { StatePath = statePath, Prune = false, ListType = "Sender" });
+
+            var saved = ReconciliationEngine.LoadState(statePath)!;
+            Assert.Contains("b.example.com", saved.ExchangeBlockedEntries["Sender"]);
+            Assert.Contains("https://bad.example.com/p", saved.ExchangeBlockedEntries["Url"]);
+
+            // Subsequent run WITH --prune actually prunes b.example.com
+            var pruneRes = await ExchangeBlockService.ApplyAsync(
+                [new ExchangeBlockEntry { Value = "a.example.com", EntryType = "Domain", ListType = "Sender" }],
+                client,
+                new ExchangeSyncOptions { StatePath = statePath, Prune = true, ListType = "Sender" });
+            Assert.Contains(pruneRes.Results, r => r.DisplayName == "b.example.com" && r.Action == "Unblocked");
+            var afterPrune = ReconciliationEngine.LoadState(statePath)!;
+            Assert.DoesNotContain("b.example.com", afterPrune.ExchangeBlockedEntries["Sender"]);
+            Assert.Contains("https://bad.example.com/p", afterPrune.ExchangeBlockedEntries["Url"]);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task DriftService_AttributionHandlesDuplicateLeafRowsAndSafeMarkdownFences()
+    {
+        var ruleId = "11111111-2222-3333-4444-555555555555";
+        var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        client.AnalyticRules.Add(new AnalyticRuleDefinition
+        {
+            Id = ruleId, DisplayName = "Fence Rule", Severity = "High", Kind = "Scheduled",
+            Query = "SecurityEvent\n| where Message contains '```code```'"
+        });
+        client.QueryResponder = kql => kql.Contains("AzureActivity")
+            ? new KqlQueryResult
+            {
+                Rows =
+                [
+                    new() { ["Leaf"] = ruleId, ["Caller"] = "alice@contoso.com", ["OperationNameValue"] = "MICROSOFT.SECURITYINSIGHTS/ALERTRULES/WRITE", ["TimeGenerated"] = "2026-12-01T00:00:00Z" },
+                    new() { ["Leaf"] = ruleId.ToUpperInvariant(), ["Caller"] = "bob@contoso.com", ["OperationNameValue"] = "MICROSOFT.SECURITYINSIGHTS/ALERTRULES/WRITE", ["TimeGenerated"] = "2026-12-02T00:00:00Z" }
+                ]
+            }
+            : new KqlQueryResult();
+
+        var bundle = new DroverBundle
+        {
+            AnalyticRules =
+            [
+                new AnalyticRuleDefinition { Id = ruleId, DisplayName = "Fence Rule", Severity = "Medium", Kind = "Scheduled", Query = "SecurityEvent | take 1" }
+            ]
+        };
+
+        var report = await DriftService.DetectAsync(bundle, client, new DriftOptions { Attribute = true });
+        var item = Assert.Single(report.Items);
+        Assert.Contains("bob@contoso.com", item.Detail);
+        var md = DriftService.RenderMarkdown(report);
+        Assert.Contains("````diff", md);
+    }
+
+    [Fact]
+    public void OverlayService_NormalizesShorthandDurationsAndBacktestFiresHandlesShorthand()
+    {
+        var rule = new AnalyticRuleDefinition { Id = "r1", DisplayName = "R1", Severity = "Low", Kind = "Scheduled", Query = "SecurityEvent | take 5" };
+        var ov = new RuleOverlayFile
+        {
+            Rules = { ["r1"] = new RuleOverlay { QueryFrequency = "15m", QueryPeriod = "2h", SuppressionDuration = "1d" } }
+        };
+        OverlayService.Apply([rule], ov);
+        Assert.Equal("PT15M", rule.QueryFrequency);
+        Assert.Equal("PT2H", rule.QueryPeriod);
+        Assert.Equal("P1D", rule.SuppressionDuration);
+
+        Assert.True(BacktestService.Fires(0, "lt", 1));
+        Assert.True(BacktestService.Fires(5, "EQ", 5));
+        Assert.True(BacktestService.Fires(4, "ne", 5));
+        Assert.False(BacktestService.Fires(5, "ne", 5));
+    }
+
+    [Fact]
+    public async Task SourceHealthService_HandlesCaseCollidingColumnsWithoutThrowing()
+    {
+        var now = DateTimeOffset.Parse("2026-12-20T12:00:00Z");
+        var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        client.Tables.Add(new TableInfo { Name = "CustomApp_CL", Plan = "Analytics", RetentionInDays = 90, TotalRetentionInDays = 90, Columns = ["TimeGenerated", "User_s", "RawData"] });
+        client.QueryResponder = kql =>
+        {
+            if (kql.Contains("Usage") && kql.Contains("Hours24"))
+                return new KqlQueryResult { Rows = [new() { ["DataType"] = "CustomApp_CL", ["FirstSeen"] = "2026-12-19T00:00:00Z", ["LastSeen"] = "2026-12-20T11:30:00Z", ["Mb"] = "12", ["Hours24"] = "24" }] };
+            if (kql.Contains("LagP95"))
+                return new KqlQueryResult { Rows = [new() { ["Rows"] = "100", ["LagP50"] = "10", ["LagP95"] = "30", ["FutureRows"] = "0", ["LastRow"] = "2026-12-20T11:55:00Z", ["LastNonFutureRow"] = "2026-12-20T11:55:00Z" }] };
+            if (kql.Contains("pack_all()"))
+                return new KqlQueryResult
+                {
+                    Rows =
+                    [
+                        new() { ["_k"] = "User_s", ["Sampled"] = "100", ["NonEmpty"] = "40" },
+                        new() { ["_k"] = "user_s", ["Sampled"] = "100", ["NonEmpty"] = "60" }
+                    ]
+                };
+            return new KqlQueryResult();
+        };
+
+        var rep = await SourceHealthService.BuildAsync(client, new SourceHealthOptions { Tables = ["CustomApp_CL"] }, now);
+        var src = Assert.Single(rep.Sources, s => s.Table == "CustomApp_CL");
+        Assert.True(src.DeepChecked);
+        Assert.Empty(src.EmptyColumns);
+    }
+
     private sealed class ThrowingPlaybookSentinelClient : ISentinelClient
     {
         private readonly InMemorySentinelClient _inner;

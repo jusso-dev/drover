@@ -186,7 +186,10 @@ public static class DriftService
         KqlQueryResult result;
         try { result = await client.QueryLogsAsync(kql, TimeSpan.FromDays(days + 1), ct); }
         catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"Attribution unavailable (AzureActivity): {ex.Message.Split('\n')[0]}"); return; }
-        var byLeaf = result.Rows.Where(r => r.GetValueOrDefault("Leaf") is { Length: > 0 }).ToDictionary(r => r["Leaf"]!, StringComparer.OrdinalIgnoreCase);
+        var byLeaf = new Dictionary<string, Dictionary<string, string?>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in result.Rows)
+            if (row.GetValueOrDefault("Leaf") is { Length: > 0 } leaf)
+                byLeaf[leaf] = row;
         for (var i = 0; i < report.Items.Count; i++)
         {
             var it = report.Items[i];
@@ -218,7 +221,10 @@ public static class DriftService
                 foreach (var ch in it.Changes!)
                 {
                     if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
-                        sb.AppendLine($"- **{Md(ch.Field)}**:").AppendLine("```diff").AppendLine(ch.UnifiedDiff).AppendLine("```");
+                    {
+                        var fence = ch.UnifiedDiff.Contains("```", StringComparison.Ordinal) ? "````" : "```";
+                        sb.AppendLine($"- **{Md(ch.Field)}**:").Append(fence).AppendLine("diff").AppendLine(ch.UnifiedDiff).AppendLine(fence);
+                    }
                     else
                         sb.AppendLine($"- **{Md(ch.Field)}**: `{Md(ch.Before ?? "(none)")}` -> `{Md(ch.After ?? "(none)")}`");
                 }

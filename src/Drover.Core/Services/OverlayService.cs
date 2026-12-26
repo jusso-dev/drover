@@ -243,9 +243,9 @@ public static class OverlayService
             var changes = new List<string>(); string? problem = null;
             if (o.Enabled is { } en && en != r.Enabled) { r.Enabled = en; changes.Add($"enabled={en}"); }
             if (o.Severity is { } sev) { r.Severity = SentinelPayloadBuilder.NormalizeSeverity(sev); changes.Add($"severity={r.Severity}"); }
-            if (o.QueryFrequency is { } qf) { r.QueryFrequency = qf; changes.Add($"queryFrequency={qf}"); }
-            if (o.QueryPeriod is { } qp) { r.QueryPeriod = qp; changes.Add($"queryPeriod={qp}"); }
-            if (o.SuppressionDuration is { } sd) { r.SuppressionDuration = sd; changes.Add($"suppressionDuration={sd}"); }
+            if (o.QueryFrequency is { } qf) { r.QueryFrequency = Loaders.ContentLoaders.NormalizeDuration(qf, qf); changes.Add($"queryFrequency={r.QueryFrequency}"); }
+            if (o.QueryPeriod is { } qp) { r.QueryPeriod = Loaders.ContentLoaders.NormalizeDuration(qp, qp); changes.Add($"queryPeriod={r.QueryPeriod}"); }
+            if (o.SuppressionDuration is { } sd) { r.SuppressionDuration = Loaders.ContentLoaders.NormalizeDuration(sd, sd); changes.Add($"suppressionDuration={r.SuppressionDuration}"); }
             if (o.SuppressionEnabled is { } se) { r.SuppressionEnabled = se; changes.Add($"suppressionEnabled={se}"); }
             if (o.TriggerThreshold is { } tt) { r.TriggerThreshold = tt; changes.Add($"triggerThreshold={tt}"); }
             if (o.CreateIncident is { } ci) { r.IncidentConfiguration.CreateIncident = ci; changes.Add($"createIncident={ci}"); }

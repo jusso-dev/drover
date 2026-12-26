@@ -56,7 +56,7 @@ public static class RuleHealthService
 
     internal static string TableFreshnessQuery(IEnumerable<string> tables, int days) =>
         // Plain table names (not subqueries): withsource only reports real table names for direct union legs.
-        $"union withsource=_DroverTable isfuzzy=true {string.Join(", ", tables.Select(t => $"['{t.Replace("'", "")}']"))}\n| where TimeGenerated > ago({days}d)\n| summarize by _DroverTable";
+        $"union withsource=_DroverTable isfuzzy=true {string.Join(", ", tables.Select(t => $"['{t.Replace("'", "").Replace("[", "").Replace("]", "").Replace("\\", "").Replace("\r", "").Replace("\n", "")}']"))}\n| where TimeGenerated > ago({days}d)\n| summarize by _DroverTable";
 
     public static async Task<RuleHealthReport> BuildAsync(ISentinelClient client, RuleHealthOptions options, CancellationToken ct = default)
     {
@@ -101,7 +101,8 @@ public static class RuleHealthService
 
     private static async Task AddDependencyFindingsAsync(ISentinelClient client, List<AnalyticRuleDefinition> rules, RuleHealthReport report, int days, CancellationToken ct)
     {
-        var byId = report.Rules.ToDictionary(r => r.RuleId, StringComparer.OrdinalIgnoreCase);
+        var byId = new Dictionary<string, RuleHealthEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in report.Rules) byId[entry.RuleId] = entry;
         var functions = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var watchlists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try { foreach (var p in await client.ListParsersAsync(ct)) functions.Add(p.FunctionAlias); } catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"Saved-search functions unavailable: {ex.Message.Split('\n')[0]}"); }
         try { foreach (var w in await client.ListWatchlistAliasesAsync(ct)) watchlists.Add(w); } catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"Watchlists unavailable: {ex.Message.Split('\n')[0]}"); }

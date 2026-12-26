@@ -97,7 +97,7 @@ public static class SourceHealthService
         | extend DestinationTable = tostring(ExtendedProperties.DestinationTable)
         """;
 
-    private static string Clean(string t) => t.Replace("'", "").Replace("[", "").Replace("]", "");
+    private static string Clean(string t) => t.Replace("'", "").Replace("[", "").Replace("]", "").Replace("\\", "").Replace("\r", "").Replace("\n", "");
 
     public static async Task<SourceHealthReport> BuildAsync(ISentinelClient client, SourceHealthOptions o, DateTimeOffset? now = null, CancellationToken ct = default)
     {
@@ -211,7 +211,12 @@ public static class SourceHealthService
             var fill = await Q($"{e.Table} column fill", ColumnFillQuery(e.Table, o.SampleRows), TimeSpan.FromDays(2));
             if (fill is null || fill.Rows.Count == 0) continue;
             var sampled = fill.Rows.Max(r => (long)Num(r, "Sampled"));
-            var nonEmpty = fill.Rows.ToDictionary(r => r.GetValueOrDefault("_k") ?? "", r => (long)Num(r, "NonEmpty"), StringComparer.OrdinalIgnoreCase);
+            var nonEmpty = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in fill.Rows)
+            {
+                var colKey = row.GetValueOrDefault("_k") ?? "";
+                nonEmpty[colKey] = nonEmpty.GetValueOrDefault(colKey) + (long)Num(row, "NonEmpty");
+            }
             var schemaCols = tables.TryGetValue(e.Table, out var ti) && ti.Columns.Count > 0 ? ti.Columns : [.. nonEmpty.Keys];
             var business = schemaCols.Where(c => !c.StartsWith('_') && !SystemColumns.Contains(c)).ToList();
             e.ColumnsSampled = business.Count;

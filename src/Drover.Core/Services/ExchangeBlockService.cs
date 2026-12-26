@@ -16,6 +16,7 @@ public sealed class ExchangeSyncOptions
     public string? StatePath { get; set; }
     public int? MaxChanges { get; set; }
     public string ListType { get; set; } = "Sender";
+    public bool SkipValidation { get; set; }
     public HashSet<string> ProtectedDomains { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -127,6 +128,14 @@ public static class ExchangeBlockService
         var state = !string.IsNullOrWhiteSpace(options.StatePath) ? ReconciliationEngine.LoadState(options.StatePath) : null;
         var plan = await BuildPlanAsync(entries, client, state, options, ct);
 
+        if (!options.SkipValidation && !plan.Validation.IsValid)
+        {
+            foreach (var err in plan.Validation.Issues.Where(i => i.Severity == ValidationSeverity.Error))
+                summary.Results.Add(new("ExchangeBlockDomain", err.Code, err.ResourceName, false, "Failed", err.Message));
+            summary.CompletedAt = DateTimeOffset.UtcNow;
+            return summary;
+        }
+
         if (options.MaxChanges.HasValue && plan.TotalChangeCount > options.MaxChanges.Value)
             throw new InvalidOperationException($"Blast-radius guardrail triggered: Exchange plan contains {plan.TotalChangeCount} change(s), exceeding --max-changes {options.MaxChanges.Value}. Review the plan or raise --max-changes.");
 
@@ -207,13 +216,28 @@ public static class ExchangeBlockService
             state ??= new DroverStateManifest();
             if (client is not null && string.IsNullOrWhiteSpace(state.WorkspaceKey))
                 state.WorkspaceKey = $"exchange/{client.Target.ResolvedTenantSegment}".ToLowerInvariant();
-            var activeByType = entries
-                .Where(e => !e.Remove)
-                .GroupBy(e => ExchangeDomainLoader.NormalizeListType(e.ListType), StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.Select(x => x.Value).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(), StringComparer.OrdinalIgnoreCase);
-            foreach (var k in state.ExchangeBlockedEntries.Keys.ToList())
-                if (!activeByType.ContainsKey(k)) state.ExchangeBlockedEntries[k] = [];
-            foreach (var (k, v) in activeByType) state.ExchangeBlockedEntries[k] = v;
+            var touchedTypes = entries.Select(e => ExchangeDomainLoader.NormalizeListType(e.ListType)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (touchedTypes.Count == 0) touchedTypes.Add(ExchangeDomainLoader.NormalizeListType(options.ListType));
+
+            var unprunedByType = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in plan.Items.Where(i => i.Operation == PlanOperation.Skip))
+            {
+                var sep = item.ResourceId.IndexOf(':');
+                var lt = sep > 0 ? ExchangeDomainLoader.NormalizeListType(item.ResourceId[..sep]) : ExchangeDomainLoader.NormalizeListType(options.ListType);
+                var val = sep > 0 ? item.ResourceId[(sep + 1)..] : item.DisplayName;
+                if (!unprunedByType.TryGetValue(lt, out var set)) unprunedByType[lt] = set = new(StringComparer.OrdinalIgnoreCase);
+                set.Add(val);
+            }
+
+            foreach (var lt in touchedTypes)
+            {
+                var tracked = new HashSet<string>(
+                    entries.Where(e => !e.Remove && ExchangeDomainLoader.NormalizeListType(e.ListType).Equals(lt, StringComparison.OrdinalIgnoreCase)).Select(x => x.Value),
+                    StringComparer.OrdinalIgnoreCase);
+                if (unprunedByType.TryGetValue(lt, out var kept))
+                    foreach (var v in kept) tracked.Add(v);
+                state.ExchangeBlockedEntries[lt] = tracked.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+            }
             ReconciliationEngine.SaveState(options.StatePath, state);
         }
 
