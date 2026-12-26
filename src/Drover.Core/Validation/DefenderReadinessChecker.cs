@@ -20,7 +20,7 @@ public static class DefenderReadinessChecker
                 Add(ValidationSeverity.Warning, "DR-DEF-001", "AnalyticRule", rule.DisplayName, "The Fusion rule is disabled on onboarding; the Defender XDR correlation engine replaces it. Remove it from source control so deploys do not re-enable it.", rule.SourcePath);
             else if (kind.Equals("MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase))
                 Add(ValidationSeverity.Error, "DR-DEF-002", "AnalyticRule", rule.DisplayName, "Microsoft incident creation rules are not supported in the Defender portal and are deactivated on onboarding. Defender XDR creates these incidents natively; delete the rule or tune with Defender alert tuning.", rule.SourcePath);
-            else if (kind is "Scheduled" or "NRT" or "")
+            else if (kind.Length == 0 || kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))
             {
                 if (rule.Enabled && !rule.IncidentConfiguration.CreateIncident)
                     Add(ValidationSeverity.Warning, "DR-DEF-003", "AnalyticRule", rule.DisplayName, "Alert-only rule (createIncident: false). Its alerts are not visible in the Defender portal; enable incident creation or route the alerts elsewhere.", rule.SourcePath);

@@ -48,7 +48,12 @@ public static partial class UpstreamContentChecker
         options ??= new();
         if (schema is { Tables.Count: 0 }) schema = null; // an empty export means "unknown", not "no tables"
         var validator = new ContentValidator { SchemaCache = schema };
-        var known = schema?.Tables.ToDictionary(t => t.Name, t => t.Columns.Select(c => c.Name).ToList(), StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, List<string>>? known = null;
+        if (schema is not null)
+        {
+            known = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var t in schema.Tables) known[t.Name] = t.Columns.Select(c => c.Name).ToList();
+        }
         var verdicts = new List<UpstreamRuleVerdict>();
         foreach (var rule in rules)
         {

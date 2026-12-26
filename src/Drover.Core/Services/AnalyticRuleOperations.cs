@@ -29,7 +29,7 @@ public static class AnalyticRuleOperations
         var byName = list.Where(r => r.DisplayName.Trim().Equals(sel, StringComparison.OrdinalIgnoreCase)).ToList();
         if (byName.Count > 0 || sel.IndexOfAny(['*', '?']) < 0) return byName;
         var rx = new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(sel).Replace(@"\*", ".*").Replace(@"\?", ".") + "$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
         return list.Where(r => rx.IsMatch(r.DisplayName)).ToList();
     }
 
@@ -76,7 +76,7 @@ public static class AnalyticRuleOperations
                 if (backupDirectory is not null)
                 {
                     backup = Path.Combine(backupDirectory, $"{BundleOrchestrator.SafeFileName(r.DisplayName)}-{id[..8]}.yaml");
-                    await File.WriteAllTextAsync(backup, DroverInternal.YamlCamelSerializer.Serialize(r), ct);
+                    await File.WriteAllTextAsync(backup, DriftService.SerializeRuleForRepo(r), ct);
                 }
                 await client.DeleteAnalyticRuleAsync(id, ct);
                 results.Add(new("AnalyticRule", id, r.DisplayName, true, "Deleted", backup is null ? null : $"backup: {backup}"));

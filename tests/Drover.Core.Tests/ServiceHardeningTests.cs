@@ -5,6 +5,7 @@ using Drover.Core.Client;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
 using Drover.Core.Services;
+using Drover.Core.Validation;
 using Xunit;
 
 namespace Drover.Core.Tests;
@@ -366,6 +367,88 @@ public sealed class ServiceHardeningTests
         var src = Assert.Single(rep.Sources, s => s.Table == "CustomApp_CL");
         Assert.True(src.DeepChecked);
         Assert.Empty(src.EmptyColumns);
+    }
+
+    [Fact]
+    public void BulkRuleEditor_NormalizesShorthandDurationsAndRejectsNonPipeQueryAppend()
+    {
+        var props = new JsonObject
+        {
+            ["query"] = "SecurityEvent | take 5",
+            ["queryFrequency"] = "PT1H",
+            ["queryPeriod"] = "PT1H",
+            ["suppressionDuration"] = "PT5H"
+        };
+        var edit = new RuleEdit { QueryFrequency = "15m", QueryPeriod = "2h", SuppressionDuration = "1d", QueryAppend = "| where EventID == 4625" };
+        var changed = edit.Apply(props, "Scheduled");
+        Assert.Contains("queryFrequency", changed);
+        Assert.Equal("PT15M", props["queryFrequency"]!.GetValue<string>());
+        Assert.Equal("PT2H", props["queryPeriod"]!.GetValue<string>());
+        Assert.Equal("P1D", props["suppressionDuration"]!.GetValue<string>());
+
+        var badEdit = new RuleEdit { QueryAppend = "where EventID == 4625" };
+        Assert.Throws<ArgumentException>(() => badEdit.Apply(props, "Scheduled"));
+    }
+
+    [Fact]
+    public async Task AnalyticRuleOperations_DeleteBackupStripsEtagAndSourceMetadata()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-del-bk-").FullName;
+        try
+        {
+            var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+            var rule = new AnalyticRuleDefinition
+            {
+                Id = "33333333-4444-5555-6666-777777777777",
+                DisplayName = "Delete Me",
+                Severity = "High",
+                Kind = "Scheduled",
+                Query = "SecurityEvent | take 1",
+                Etag = "\"stale-etag\"",
+                SourcePath = "/tmp/original.yaml"
+            };
+            client.AnalyticRules.Add(rule);
+
+            var res = await AnalyticRuleOperations.DeleteAsync(client, [rule], dryRun: false, backupDirectory: dir);
+            Assert.Single(res);
+            Assert.True(res[0].Succeeded);
+            var backupFile = Assert.Single(Directory.GetFiles(dir, "*.yaml"));
+            var yaml = File.ReadAllText(backupFile);
+            Assert.DoesNotContain("stale-etag", yaml);
+            Assert.DoesNotContain("/tmp/original.yaml", yaml);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task LintersAndContentHub_HandleEscapedQuotesCaseInsensitiveKindAndTemplateOrdering()
+    {
+        // Escaped quote inside ASIM parameter default value must not split on inner comma
+        var parms = AsimLinter.ParseFunctionParameters(@"a:string='x\',y', b:bool=false");
+        Assert.Equal(2, parms.Count);
+        Assert.Equal("a", parms[0].Name);
+        Assert.Equal("b", parms[1].Name);
+
+        // Lowercase kind still triggers DefenderReadinessChecker DR-DEF-003
+        var defReport = DefenderReadinessChecker.Check(
+            [new AnalyticRuleDefinition { Id = "r1", DisplayName = "LowerKind", Kind = "scheduled", Enabled = true, IncidentConfiguration = new() { CreateIncident = false } }],
+            []);
+        Assert.Contains(defReport.Issues, i => i.Code == "DR-DEF-003");
+
+        // ContentHub DetectTemplateDriftAsync picks highest version and ignores catalog versions older than deployed
+        var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        client.Templates.Add(new ContentTemplateInfo { ContentId = "tpl-a", ContentKind = "AnalyticsRule", Version = "1.0.0" });
+        client.Templates.Add(new ContentTemplateInfo { ContentId = "tpl-a", ContentKind = "AnalyticsRule", Version = "2.1.0" });
+        client.Templates.Add(new ContentTemplateInfo { ContentId = "tpl-b", ContentKind = "AnalyticsRule", Version = "1.0.0" });
+        var rules = new List<AnalyticRuleDefinition>
+        {
+            new() { Id = "r-a", DisplayName = "Rule A", AlertRuleTemplateName = "tpl-a", TemplateVersion = "1.5.0" },
+            new() { Id = "r-b", DisplayName = "Rule B", AlertRuleTemplateName = "tpl-b", TemplateVersion = "2.0.0" }
+        };
+        var drift = await new ContentHubService(client).DetectTemplateDriftAsync(rules);
+        var single = Assert.Single(drift);
+        Assert.Equal("Rule A", single.DisplayName);
+        Assert.Contains("2.1.0", single.Reason);
     }
 
     private sealed class ThrowingPlaybookSentinelClient : ISentinelClient

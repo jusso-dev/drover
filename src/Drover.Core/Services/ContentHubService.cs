@@ -26,13 +26,19 @@ public sealed partial class ContentHubService(ISentinelClient client)
     {
         var withTpls = existingRules.Where(r => !string.IsNullOrWhiteSpace(r.AlertRuleTemplateName)).ToList();
         if (withTpls.Count == 0) return [];
-        var tplMap = (await client.ListContentTemplatesAsync(null, ct)).Where(t => t.ContentKind.Equals("AnalyticsRule", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(t.ContentId)).GroupBy(t => t.ContentId, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var tplMap = (await client.ListContentTemplatesAsync(null, ct))
+            .Where(t => t.ContentKind.Equals("AnalyticsRule", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(t.ContentId))
+            .GroupBy(t => t.ContentId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(t => TemplateUpgradeService.ParseVersion(t.Version)).First(), StringComparer.OrdinalIgnoreCase);
         var drift = new List<PlanItem>();
         foreach (var rule in withTpls)
         {
             if (!tplMap.TryGetValue(rule.AlertRuleTemplateName!, out var tpl) || string.IsNullOrWhiteSpace(tpl.Version)) continue;
             var depVer = rule.TemplateVersion ?? "(unknown)";
-            if (!string.Equals(depVer, tpl.Version, StringComparison.OrdinalIgnoreCase))
+            var tplParsed = TemplateUpgradeService.ParseVersion(tpl.Version);
+            var depParsed = TemplateUpgradeService.ParseVersion(rule.TemplateVersion);
+            var hasUpgrade = tplParsed > depParsed || (tplParsed == new Version(0, 0) && !string.Equals(depVer, tpl.Version, StringComparison.OrdinalIgnoreCase));
+            if (hasUpgrade)
                 drift.Add(new("ContentHubTemplateDrift", rule.ResolveRuleId(), rule.DisplayName, PlanOperation.Update, $"Template '{tpl.ContentId}' upgrade available: deployed v{depVer} -> catalog v{tpl.Version}"));
         }
         return drift;

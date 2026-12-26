@@ -47,7 +47,7 @@ public static class DependencyIndex
             var u = await client.QueryLogsAsync($"Usage | where TimeGenerated > ago({usageDays}d) | summarize Mb = sum(Quantity), Last = max(TimeGenerated) by DataType", TimeSpan.FromDays(usageDays + 1), ct);
             foreach (var row in u.Rows)
                 if (row.GetValueOrDefault("DataType") is { Length: > 0 } dt)
-                    usage[dt] = (double.TryParse(row.GetValueOrDefault("Mb"), System.Globalization.CultureInfo.InvariantCulture, out var mb) ? mb / usageDays : 0, DateTimeOffset.TryParse(row.GetValueOrDefault("Last"), out var l) ? l : null);
+                    usage[dt] = (double.TryParse(row.GetValueOrDefault("Mb"), System.Globalization.CultureInfo.InvariantCulture, out var mb) ? mb / usageDays : 0, DateTimeOffset.TryParse(row.GetValueOrDefault("Last"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var l) ? l : null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { }
         return Build(rules, hunts, parsers, workbooks, tables, usage);
@@ -56,7 +56,8 @@ public static class DependencyIndex
     internal static List<TableUsage> Build(List<AnalyticRuleDefinition> rules, List<HuntingQueryDefinition> hunts, List<KqlParserDefinition> parsers, List<WorkbookDefinition> workbooks,
         List<TableInfo> tables, Dictionary<string, (double Mb, DateTimeOffset? Last)> usage)
     {
-        var tableInfo = tables.ToDictionary(t => t.Name, StringComparer.OrdinalIgnoreCase);
+        var tableInfo = new Dictionary<string, TableInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in tables) tableInfo[t.Name] = t;
         var parserTables = parsers.Where(p => !string.IsNullOrWhiteSpace(p.FunctionAlias))
             .GroupBy(p => p.FunctionAlias, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)KqlDependencyExtractor.Extract(g.First().Query).Tables, StringComparer.OrdinalIgnoreCase);

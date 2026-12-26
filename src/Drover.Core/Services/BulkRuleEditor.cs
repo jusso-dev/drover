@@ -48,10 +48,10 @@ public sealed class RuleEdit
             props[key] = value; changed.Add(key);
         }
         if (Severity is not null) Set("severity", SentinelPayloadBuilder.NormalizeSeverity(Severity), hasSeverity);
-        if (QueryFrequency is not null) Set("queryFrequency", QueryFrequency, scheduled);
-        if (QueryPeriod is not null) Set("queryPeriod", QueryPeriod, scheduled);
+        if (QueryFrequency is not null) Set("queryFrequency", Loaders.ContentLoaders.NormalizeDuration(QueryFrequency, QueryFrequency), scheduled);
+        if (QueryPeriod is not null) Set("queryPeriod", Loaders.ContentLoaders.NormalizeDuration(QueryPeriod, QueryPeriod), scheduled);
         if (SuppressionEnabled is { } se) Set("suppressionEnabled", se, hasSeverity);
-        if (SuppressionDuration is not null) Set("suppressionDuration", SuppressionDuration, hasSeverity);
+        if (SuppressionDuration is not null) Set("suppressionDuration", Loaders.ContentLoaders.NormalizeDuration(SuppressionDuration, SuppressionDuration), hasSeverity);
         if (CreateIncident is { } ci && queryable)
         {
             var inc = props["incidentConfiguration"] as JsonObject ?? new JsonObject();
@@ -66,6 +66,8 @@ public sealed class RuleEdit
         if (!string.IsNullOrWhiteSpace(QueryAppend) && queryable && props["query"]?.GetValue<string>() is { } q)
         {
             var append = QueryAppend.Trim();
+            if (!append.StartsWith('|'))
+                throw new ArgumentException($"QueryAppend must start with '|' (for example '| where ...'), got '{append}'.");
             if (OverlayService.SuffixStart(q, append) < 0)
             {
                 props["query"] = $"{Validation.KqlText.TrimTail(q)}\n{append}"; changed.Add("query");

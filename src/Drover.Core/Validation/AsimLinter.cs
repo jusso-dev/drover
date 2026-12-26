@@ -36,7 +36,7 @@ public static partial class AsimLinter
         for (var i = 0; i < s.Length; i++)
         {
             var c = s[i];
-            if (quote is not null) { if (c == quote) quote = null; continue; }
+            if (quote is not null) { if (c == '\\' && i + 1 < s.Length) { i++; continue; } if (c == quote) quote = null; continue; }
             if (c is '\'' or '"') quote = c;
             else if (c is '(' or '[') depth++;
             else if (c is ')' or ']') depth--;
