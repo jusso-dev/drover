@@ -138,6 +138,7 @@ function Get-DroverPlan {
     $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
     $client = if ($Offline) { $null } else { $script:DroverSession.Client }
     $state  = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Load-DroverState (Resolve-DroverPath $StatePath) } else { $null }
+    if ($Prune -and -not $state) { Write-Warning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
     $plan   = Build-DroverDeploymentPlan -Bundle $bundle -Client $client -State $state -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
     if (-not [string]::IsNullOrWhiteSpace($PlanOut)) {
         Save-DroverSignedPlan -Plan $plan -BundleName $bundle.Name -WorkspaceKey (Build-DroverWorkspaceKey $(if ($client) { $client.Target } else { $null })) -OutputPath (Resolve-DroverPath $PlanOut) -Content $bundle
@@ -195,6 +196,8 @@ function Import-DroverBundle {
     }
 
     $sp = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Resolve-DroverPath $StatePath } else { $null }
+    if (-not $sp -and $Prune) { Write-Warning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
+    if (-not $sp -and $SyncRevocations) { Write-Warning '-SyncRevocations has no effect without -StatePath: the state file lists the indicators each feed had before.' }
     if (-not $PSCmdlet.ShouldProcess($bundle.Name, 'Deploy Drover Bundle to Microsoft Sentinel')) {
         $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $script:DroverSession.Client -State $(if ($sp) { Load-DroverState $sp } else { $null }) -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
         $res = @($plan.Items | ForEach-Object { New-DroverItemDeploymentResult $_.ResourceType $_.ResourceId $_.DisplayName $true "Would$($_.Operation)" $_.Reason })

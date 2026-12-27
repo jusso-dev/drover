@@ -60,6 +60,14 @@ parameters:
     displayName: Leave rules that are already enabled in Sentinel alone
     type: boolean
     default: false
+  - name: prune
+    displayName: 'manifestPath: show what a deployment with prune would delete (needs statePath)'
+    type: boolean
+    default: false
+  - name: statePath
+    displayName: 'manifestPath: state file the deployment uses, to compare with'
+    type: string
+    default: ''
   - name: postPrComment
     type: boolean
     default: true
@@ -109,6 +117,8 @@ jobs:
             DROVER_CLOUD: ${{ parameters.cloud }}
             DROVER_EXCHANGE_TENANT: ${{ parameters.exchangeTenantId }}
             DROVER_SKIP_EXISTING_ENABLED: ${{ parameters.skipExistingEnabled }}
+            DROVER_PRUNE: ${{ parameters.prune }}
+            DROVER_STATE: ${{ parameters.statePath }}
             DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
           script: |
             $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover'
@@ -139,6 +149,8 @@ jobs:
               $isManifest = $true
               $supportsSkipExisting = $true
               $cli = @('plan', $env:DROVER_MANIFEST, '--diff')
+              if ($env:DROVER_PRUNE -eq 'True') { $cli += '--prune' }
+              if ($env:DROVER_STATE)            { $cli += '--state', $env:DROVER_STATE }
               if (-not $live) { $cli += '--offline' }
             }
 

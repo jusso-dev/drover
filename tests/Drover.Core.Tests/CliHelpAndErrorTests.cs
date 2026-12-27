@@ -32,6 +32,21 @@ public sealed class CliHelpAndErrorTests
         return (proc.ExitCode, stdoutTask.Result, stderrTask.Result);
     }
 
+    [Fact]
+    public void PruneAndRevocations_WarnWhenThereIsNoStateFile()
+    {
+        var ado = new Dictionary<string, string> { ["TF_BUILD"] = "true" };
+        var (code, stdOut, stdErr) = RunCliProcess(["plan", ExamplesManifest, "--offline", "--prune"], ado);
+        Assert.Equal(0, code);
+        Assert.Contains("--prune has no effect without --state", stdErr);
+        Assert.Contains("##vso[task.logissue type=warning]--prune has no effect without --state", stdOut);
+        (_, stdOut, stdErr) = RunCliProcess(["plan", ExamplesManifest, "--offline", "--prune", "--json"], ado);
+        Assert.Contains("--prune has no effect", stdErr);
+        JsonDocument.Parse(stdOut).Dispose();
+        Assert.DoesNotContain("no effect", RunCliProcess(["plan", ExamplesManifest, "--offline", "--prune", "--state", "none.json"], ado).StdErr);
+        Assert.Contains("--sync-revocations has no effect without --state", RunCliProcess(["import", "threat-intel", "missing.csv", "--sync-revocations", "--dry-run"]).StdErr);
+    }
+
     // Each of these used to run as if the option or name had not been given
     [Theory]
     [InlineData("'drover rules disable' does not use --where-severity", "rules", "disable", "*", "--all-matches", "--where-severity", "Low")]

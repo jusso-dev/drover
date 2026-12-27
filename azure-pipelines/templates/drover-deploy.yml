@@ -75,8 +75,12 @@ parameters:
   - name: dryRun
     type: boolean
     default: false
+  - name: statePath
+    displayName: 'State file that lists what Drover deployed. Keep it between runs, for example on a mounted file share: a hosted agent starts without it'
+    type: string
+    default: ''
   - name: prune
-    displayName: 'manifestPath / exchangeBlockDomainsPath: delete managed content that was removed from the repo'
+    displayName: 'manifestPath / exchangeBlockDomainsPath: delete managed content that was removed from the repo (needs statePath)'
     type: boolean
     default: false
   - name: confirmDestructive
@@ -84,7 +88,7 @@ parameters:
     type: boolean
     default: false
   - name: syncRevocations
-    displayName: 'threatIntelPath / manifestPath: revoke indicators removed from tracked feeds (requires --state in extraArgs)'
+    displayName: 'threatIntelPath / manifestPath: revoke indicators removed from tracked feeds (needs statePath)'
     type: boolean
     default: false
   - name: extraArgs
@@ -138,6 +142,7 @@ jobs:
                   DROVER_SKIP_EXISTING_ENABLED: ${{ parameters.skipExistingEnabled }}
                   DROVER_CHECK_RBAC: ${{ parameters.checkRbac }}
                   DROVER_DRY_RUN: ${{ parameters.dryRun }}
+                  DROVER_STATE: ${{ parameters.statePath }}
                   DROVER_PRUNE: ${{ parameters.prune }}
                   DROVER_CONFIRM_DESTRUCTIVE: ${{ parameters.confirmDestructive }}
                   DROVER_SYNC_REVOCATIONS: ${{ parameters.syncRevocations }}
@@ -150,6 +155,7 @@ jobs:
                   $isManifest = $false
                   $supportsSkipExisting = $false
                   $supportsConfirmYes = $false
+                  $supportsState = $false
                   if ($env:DROVER_RULES) {
                     $supportsSkipExisting = $true
                     $supportsConfirmYes = $true
@@ -158,6 +164,7 @@ jobs:
                     if ($env:DROVER_ENABLE_RULES -eq 'true')  { $cli += '--enable' }
                     if ($env:DROVER_ENABLE_RULES -eq 'false') { $cli += '--disable' }
                   } elseif ($env:DROVER_TI) {
+                    $supportsState = $true
                     $paths = $env:DROVER_TI -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
                     $cli = @('import', 'threat-intel') + $paths
                     if ($env:DROVER_SYNC_REVOCATIONS -eq 'True') { $cli += '--sync-revocations' }
@@ -168,11 +175,13 @@ jobs:
                   } elseif ($env:DROVER_EXCHANGE_DOMAINS) {
                     $isExchangeOnly = $true
                     $supportsConfirmYes = $true
+                    $supportsState = $true
                     $paths = $env:DROVER_EXCHANGE_DOMAINS -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
                     $cli = @('exchange', 'block-domains') + $paths
                     if ($env:DROVER_PRUNE -eq 'True') { $cli += '--prune' }
                   } else {
                     $isManifest = $true
+                    $supportsState = $true
                     $supportsSkipExisting = $true
                     $supportsConfirmYes = $true
                     $cli = @('apply', $env:DROVER_MANIFEST)
@@ -197,6 +206,7 @@ jobs:
                     if ($env:DROVER_CHECK_RBAC -eq 'True') { $cli += '--check-rbac' }
                     if ($supportsSkipExisting -and $env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cli += '--skip-existing-enabled' }
                   }
+                  if ($supportsState -and $env:DROVER_STATE) { $cli += '--state', $env:DROVER_STATE }
                   if ($env:DROVER_DRY_RUN -eq 'True') { $cli += '--dry-run' }
                   if ($supportsConfirmYes -and $env:DROVER_CONFIRM_DESTRUCTIVE -eq 'True') { $cli += '--yes' }
                   if ($env:DROVER_EXTRA_ARGS) { $cli += -split $env:DROVER_EXTRA_ARGS }

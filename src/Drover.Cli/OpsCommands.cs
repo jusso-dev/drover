@@ -75,7 +75,7 @@ public static partial class Program
                 if (json) PrintJson(new { dryRun, workspace = target.WorkspaceName, sizeBytes = zip.Length, sha256 = BackupService.Sha256(zip), counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
                 else
                 {
-                    foreach (var w in manifest.Warnings) Console.Error.WriteLine($"  warning: {w}");
+                    foreach (var w in manifest.Warnings) Warn($"backup of '{target.WorkspaceName}': {w}", opts);
                     foreach (var w in written) Console.WriteLine($"{(dryRun ? "Would write" : "Wrote")} backup ({zip.Length:N0} bytes, {manifest.Files.Count} files) -> {w}");
                     foreach (var p in pruned) Console.WriteLine($"  {(dryRun ? "would prune" : "pruned")} old backup {p}");
                 }

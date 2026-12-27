@@ -30,6 +30,7 @@ public static partial class Program
             [.. WsOpts, "format", "source", "feed-name", "tlp", "confidence", "valid-days", "label", "description", "state", "junit", "html", "summary", "concurrency"]);
         var conf = opts.TryGetValue("confidence", out var c) ? (int.TryParse(c, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ci) && ci is >= 0 and <= 100 ? ci : -1) : 75;
         var days = opts.TryGetValue("valid-days", out var d) ? (int.TryParse(d, NumberStyles.Integer, CultureInfo.InvariantCulture, out var di) && di is > 0 and <= 3650 ? di : -1) : 90;
+        WarnWithoutState(opts);
         if (conf < 0) return Err("--confidence must be an integer 0-100.");
         if (days < 0) return Err("--valid-days must be an integer 1-3650.");
         if (!TryParseConcurrency(opts, 4, out var conc)) return 1;
@@ -267,6 +268,7 @@ public static partial class Program
             if (!TryBuildExchangeEntries(Directory.GetCurrentDirectory(), specs, opts, out var entries, out var syncOpts, out var err))
                 return Err(err!);
             syncOpts.DryRun = isPlan || opts.ContainsKey("dry-run");
+            WarnWithoutState(opts);
             var target = opts.ContainsKey("offline") ? new ExchangeTenantTarget() : BuildExchangeTarget(null, opts);
             if (!syncOpts.DryRun && !target.IsConfigured)
                 return Err("Exchange tenant is not configured. Provide --tenant <tenant-id-or-domain> (or set EXCHANGE_TENANT_ID / AZURE_TENANT_ID), or use --dry-run.");

@@ -2308,6 +2308,32 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Builds the right command line in the pipeline templates' {
+        # Runs the script of a template with a stand-in for the CLI
+        $run = {
+            param([string]$Template, [hashtable]$Settings)
+            $lines = [System.IO.File]::ReadAllLines((Join-Path $script:RepoRoot "azure-pipelines/templates/$Template"))
+            $start = [Array]::FindIndex($lines, [Predicate[string]] { param($l) $l -match '^\s+script: \|$' })
+            $indent = $lines[$start + 1].Length - $lines[$start + 1].TrimStart().Length
+            $body = for ($i = $start + 1; $i -lt $lines.Length -and ($lines[$i].Trim() -eq '' -or $lines[$i].Length - $lines[$i].TrimStart().Length -ge $indent); $i++) { if ($lines[$i].Trim()) { $lines[$i].Substring($indent) } else { '' } }
+            $code = ($body -join "`n") -replace '(?m)^(\s*)exit ', '$1return '
+            $names = @([regex]::Matches(($lines -join "`n"), 'DROVER_[A-Z_]+') | ForEach-Object Value | Select-Object -Unique) + 'BUILD_ARTIFACTSTAGINGDIRECTORY', 'AGENT_TEMPDIRECTORY'
+            $saved = @{}; foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n); [Environment]::SetEnvironmentVariable($n, $Settings[$n]) }
+            $env:BUILD_ARTIFACTSTAGINGDIRECTORY = "$TestDrive"; $env:AGENT_TEMPDIRECTORY = "$TestDrive"
+            try { $script:CliArgs = $null; function drover { $script:CliArgs = $args; $global:LASTEXITCODE = 0 }; [void](. ([scriptblock]::Create($code)) 6>$null); $script:CliArgs -join ' ' }
+            finally { foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) } }
+        }
+        $common = @{ DROVER_MANIFEST = 'drover.yaml'; DROVER_WORKSPACE = 'ws'; DROVER_STATE = 'state.json'; DROVER_PRUNE = 'True'; DROVER_SYNC_REVOCATIONS = 'True'; DROVER_CONFIRM_DESTRUCTIVE = 'True' }
+        & $run 'drover-deploy.yml' $common | Should -Match '^apply drover.yaml --prune --sync-revocations .*--workspace ws --state state.json --yes$'
+        & $run 'drover-deploy.yml' ($common + @{ DROVER_EXCHANGE_DOMAINS = 'a.txt, b.txt' }) | Should -Match '^exchange block-domains a.txt b.txt --prune .*--state state.json --yes$'
+        & $run 'drover-deploy.yml' ($common + @{ DROVER_TI = 'feed.csv' }) | Should -Match '^import threat-intel feed.csv --sync-revocations .*--state state.json$'
+        # These commands have no state file
+        & $run 'drover-deploy.yml' ($common + @{ DROVER_RULES = 'rules' }) | Should -Not -Match '--state|--prune'
+        & $run 'drover-deploy.yml' ($common + @{ DROVER_WATCHLISTS = 'lists' }) | Should -Not -Match '--state|--prune'
+        & $run 'drover-validate-plan.yml' ($common + @{ DROVER_LIVE = 'True' }) | Should -Match '^plan drover.yaml --diff --prune --state state.json --ado '
+        & $run 'drover-validate-plan.yml' @{ DROVER_MANIFEST = 'drover.yaml' } | Should -Match '^plan drover.yaml --diff --offline --ado '
+    }
+
     It 'Reports misspelt settings and impossible values in content files' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/content-keys.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) "drover-keys-$([Guid]::NewGuid().ToString('N'))")).FullName } {

@@ -393,7 +393,7 @@ public static partial class Program
         var manifestPath = args[0];
         var opts = ParseOptions(args[1..], ["offline", "diff", "json", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables(); var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
-        var json = opts.ContainsKey("json"); var showDiff = opts.ContainsKey("diff");
+        var json = opts.ContainsKey("json"); var showDiff = opts.ContainsKey("diff"); WarnWithoutState(opts);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         var fleet = ResolveFleetTargets(manifest, opts);
         if (fleet.Count > 0)
@@ -462,6 +462,7 @@ public static partial class Program
         var opts = ParseOptions(args[1..], ["dry-run", "yes", "auto-approve", "diff", "redact-ti", "redact-kql", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         if (!TryParseConcurrency(opts, manifest.Defaults.MaxConcurrency, out var conc)) return 1;
+        WarnWithoutState(opts);
         int? maxChanges = null;
         if (opts.TryGetValue("max-changes", out var rawMax)) { if (!int.TryParse(rawMax, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mc) || mc < 0) return Err($"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."); maxChanges = mc; }
         var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) };
@@ -535,6 +536,22 @@ public static partial class Program
         }
         try { return await ExecuteDeployWithClientAsync(bundle, client, label, opts, deployOpts, ct, ownedExClient); }
         finally { ownedExClient?.Dispose(); }
+    }
+
+    /// <summary>A warning on stderr, and in Azure Pipelines also on the run's summary page, where a line in the log is easily missed.</summary>
+    internal static void Warn(string message, Dictionary<string, string> opts)
+    {
+        Console.Error.WriteLine($"Warning: {message}");
+        if (!opts.ContainsKey("json") && (opts.ContainsKey("ado") || AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines))
+            Console.WriteLine($"##vso[task.logissue type=warning]{AzureDevOpsReporter.EscapeVsoData(message)}");
+    }
+
+    /// <summary>Both work from what the state file says was deployed before, so without one they do nothing.</summary>
+    internal static void WarnWithoutState(Dictionary<string, string> opts)
+    {
+        if (!string.IsNullOrWhiteSpace(opts.GetValueOrDefault("state"))) return;
+        if (opts.ContainsKey("prune") && !opts.ContainsKey("prune-unmanaged")) Warn("--prune has no effect without --state <file>: Drover only removes what the state file says it deployed.", opts);
+        if (opts.ContainsKey("sync-revocations")) Warn("--sync-revocations has no effect without --state <file>: the state file lists the indicators each feed had before.", opts);
     }
 
     /// <summary>A block list the manifest names was not found, so entries missing from the bundle may still be wanted.</summary>
