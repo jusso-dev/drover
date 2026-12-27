@@ -764,6 +764,8 @@ entityMappings:
         & $task @{ command = 'apply'; dryRun = '$(dryRun)' } | Should -Match "Input 'dryrun' is '\$\(dryRun\)'"
         & $task @{ command = 'apply'; dryRun = 'ture' } | Should -Match "Invalid value 'ture' for input 'dryRun'"
         & $task @{ command = 'apply'; targetsFile = 'fleet.yaml' } | Should -Match "'targetsFile' needs the Drover CLI"
+        & $task @{ command = 'exchange-block-domains'; prune = 'true' } | Should -Match "'prune' needs the Drover CLI for command 'exchange-block-domains'"
+        & $task @{ command = 'import-ti'; syncRevocations = 'true' } | Should -Match "'syncRevocations' needs the Drover CLI for command 'import-ti'"
 
         $shown = & $task @{ command = 'plan' }
         $files = @('drover-plan-summary.md', 'junit.xml', 'r.html' | ForEach-Object { [System.IO.File]::ReadAllText((Join-Path $dir $_)) }) -join "`n"

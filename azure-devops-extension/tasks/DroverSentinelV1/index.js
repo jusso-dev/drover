@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 
 function getInput(name, defaultValue = '') {
   const envKey = `INPUT_${name.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}`;
@@ -282,6 +282,25 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
   return { token: null, subscriptionId, tenantId, endpoints };
 }
 
+/**
+ * Runs Drover and passes on the signals Azure Pipelines sends when a job is cancelled. Without that this process ends at once,
+ * while Drover goes on deploying unattended. Drover stops by itself and records what it has done, so wait for it.
+ */
+function runDrover(cmd, args, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: 'inherit', env });
+    const forward = (signal) => { child.kill(signal); };
+    const signals = ['SIGINT', 'SIGTERM'];
+    for (const signal of signals) process.on(signal, forward);
+    const finish = (done) => (value) => {
+      for (const signal of signals) process.off(signal, forward);
+      done(value);
+    };
+    child.on('error', finish(reject));
+    child.on('close', finish(resolve));
+  });
+}
+
 async function main() {
   const command = getInput('command', 'plan').toLowerCase();
   const manifestPath = getInput('manifestPath', 'drover.yaml');
@@ -383,9 +402,11 @@ async function main() {
         cliArgs.push('--targets-file', targetsFile);
         if (canary) cliArgs.push('--canary', canary);
         appendWorkspaceArgs();
-      } else if (!subscriptionId || !resourceGroupName || !workspaceName) {
+      } else if (!endpointId && (!subscriptionId || !resourceGroupName || !workspaceName)) {
+        console.log("##vso[task.logissue type=warning]This plan is not compared with a workspace. Set 'connectedServiceNameARM', or 'subscriptionId', 'resourceGroupName' and 'workspaceName', to see what would change.");
         cliArgs.push('--offline');
       } else {
+        // As for apply: what is not given here comes from the manifest
         appendWorkspaceArgs();
       }
       if (checkRbac) cliArgs.push('--check-rbac');
@@ -412,7 +433,7 @@ async function main() {
         cliArgs.push('--targets-file', targetsFile);
         if (canary) cliArgs.push('--canary', canary);
       }
-      if (maxChanges) cliArgs.push('--max-changes', String(parseSafeInt(maxChanges, 'maxChanges', 1, 100000)));
+      if (maxChanges) cliArgs.push('--max-changes', String(parseSafeInt(maxChanges, 'maxChanges', 0, 100000)));
       if (htmlReportPath) cliArgs.push('--html', htmlReportPath);
       appendWorkspaceArgs();
       break;
@@ -528,20 +549,13 @@ async function main() {
       throw new Error(`Unsupported Drover command '${command}'.`);
   }
 
-  const result = spawnSync(cmd, cliArgs, {
-    stdio: 'inherit',
-    env
-  });
+  const status = await runDrover(cmd, cliArgs, env);
 
-  if (result.error) {
-    throw result.error;
-  }
-
-  if (result.status === 6) {
+  if (status === 6) {
     console.error('##vso[task.logissue type=warning]Destructive changes (Delete/Replace) were previewed safely without modifying Azure. Set confirmDestructive: true or supply a reviewed planIn artifact.');
   }
 
-  process.exit(result.status ?? 1);
+  process.exit(status ?? 1);
 }
 
 function escapeVso(value) {

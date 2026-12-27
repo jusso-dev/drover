@@ -1020,7 +1020,7 @@ public sealed class ServiceHardeningTests
         Assert.Contains("--pr-comment", indexJs);
         Assert.Contains("login.microsoftonline.us", indexJs);
         Assert.Contains("login.chinacloudapi.cn", indexJs);
-        Assert.Contains("result.status === 6", indexJs);
+        Assert.Contains("status === 6", indexJs);
         // import-watchlists forwards --yes when confirmDestructive is enabled
         var wlIdx = indexJs.IndexOf("case 'import-watchlists':", StringComparison.Ordinal);
         Assert.True(wlIdx > 0);

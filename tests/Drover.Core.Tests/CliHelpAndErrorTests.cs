@@ -47,6 +47,15 @@ public sealed class CliHelpAndErrorTests
         Assert.Contains("--sync-revocations has no effect without --state", RunCliProcess(["import", "threat-intel", "missing.csv", "--sync-revocations", "--dry-run"]).StdErr);
     }
 
+    [Fact]
+    public void PrComment_WarnsWhenThePipelineDoesNotPassItsToken()
+    {
+        var env = new Dictionary<string, string> { ["TF_BUILD"] = "true", ["SYSTEM_PULLREQUEST_PULLREQUESTID"] = "7", ["SYSTEM_ACCESSTOKEN"] = "" };
+        Assert.Contains("map SYSTEM_ACCESSTOKEN", RunCliProcess(["plan", ExamplesManifest, "--offline", "--pr-comment"], env).StdErr);
+        env["SYSTEM_PULLREQUEST_PULLREQUESTID"] = ""; // not a pull request, so there is nowhere to post it
+        Assert.DoesNotContain("SYSTEM_ACCESSTOKEN", RunCliProcess(["plan", ExamplesManifest, "--offline", "--pr-comment"], env).StdErr);
+    }
+
     // Each of these used to run as if the option or name had not been given
     [Theory]
     [InlineData("'drover rules disable' does not use --where-severity", "rules", "disable", "*", "--all-matches", "--where-severity", "Low")]

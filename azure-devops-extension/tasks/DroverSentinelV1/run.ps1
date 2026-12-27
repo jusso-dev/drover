@@ -48,6 +48,16 @@ foreach ($unsupported in 'targetsFile', 'canary') {
     }
 }
 
+# What the cmdlets behind these commands have no parameter for. Leaving it out silently could unblock nothing, or change too much
+$cliOnly = switch ($command.ToLowerInvariant()) {
+    'import-ti' { 'statePath', 'syncRevocations' }
+    'exchange-block-domains' { 'statePath', 'prune', 'maxChanges' }
+}
+foreach ($name in $cliOnly) {
+    $value = [string][Environment]::GetEnvironmentVariable("INPUT_$($name.ToUpperInvariant())")
+    if (-not [string]::IsNullOrWhiteSpace($value) -and $value.Trim() -notin 'false', 'no', 'off', '0') { throw "Input '$name' needs the Drover CLI for command '$command'." }
+}
+
 function ConvertTo-DroverVsoEscaped {
     param([string]$Value)
     return ([string]$Value) -replace '%', '%AZP25' -replace "`r", '%0D' -replace "`n", '%0A' -replace '\[', '%5B' -replace '\]', '%5D' -replace ';', '%3B'

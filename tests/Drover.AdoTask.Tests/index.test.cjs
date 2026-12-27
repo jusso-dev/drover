@@ -125,3 +125,53 @@ test('a targets file is never combined with a single workspace', { skip: process
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** Runs the task with a shell script in place of Drover. */
+function startTask(script, inputs) {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { spawn } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drover-task-'));
+  const stub = path.join(dir, 'drover-stub');
+  fs.writeFileSync(stub, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  const child = spawn(process.execPath, [path.join(__dirname, '../../azure-devops-extension/tasks/DroverSentinelV1/index.js')], {
+    env: { PATH: process.env.PATH, AGENT_TEMPDIRECTORY: dir, DROVER_BINARY_PATH: stub, ...inputs }
+  });
+  let output = '';
+  const seen = [];
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (d) => { output += d; for (const s of seen.splice(0)) s(); });
+  const exited = new Promise((resolve) => child.on('close', (code) => { fs.rmSync(dir, { recursive: true, force: true }); resolve({ code, output }); }));
+  const waitFor = async (text) => { while (!output.includes(text)) await new Promise((r) => seen.push(r)); };
+  return { child, exited, waitFor };
+}
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  test(`cancelling the job (${signal}) stops Drover and waits for it`, { skip: process.platform === 'win32', timeout: 20000 }, async () => {
+    const script = `trap 'sleep 0.3; echo "state saved"; exit 130' INT TERM\necho started\ni=0; while [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\necho "went on"`;
+    const task = startTask(script, { INPUT_COMMAND: 'validate' });
+    await task.waitFor('started');
+    task.child.kill(signal);
+    const { code, output } = await task.exited;
+    assert.match(output, /state saved/);
+    assert.doesNotMatch(output, /went on/);
+    assert.equal(code, 130);
+  });
+}
+
+test('the exit code of Drover is the exit code of the task', { skip: process.platform === 'win32' }, async () => {
+  assert.equal((await startTask('exit 5', { INPUT_COMMAND: 'validate' }).exited).code, 5);
+  assert.equal((await startTask('exit 0', { INPUT_COMMAND: 'validate' }).exited).code, 0);
+  const held = await startTask('exit 6', { INPUT_COMMAND: 'apply' }).exited;
+  assert.equal(held.code, 6);
+  assert.match(held.output, /type=warning\]Destructive changes .* were previewed safely/);
+});
+
+test('a plan without a workspace says that it compares with nothing', { skip: process.platform === 'win32' }, async () => {
+  const offline = (await startTask('echo "ARGS $*"', { INPUT_COMMAND: 'plan' }).exited).output;
+  assert.match(offline, /ARGS plan .*--offline/);
+  assert.match(offline, /type=warning\]This plan is not compared with a workspace/);
+  const online = (await startTask('echo "ARGS $*"', { INPUT_COMMAND: 'plan', INPUT_SUBSCRIPTIONID: 's', INPUT_RESOURCEGROUPNAME: 'r', INPUT_WORKSPACENAME: 'w', INPUT_STATEPATH: 'state.json', INPUT_PRUNE: 'true' }).exited).output;
+  assert.match(online, /ARGS plan .*--subscription s --rg r --workspace w .*--prune --state state\.json/);
+  assert.doesNotMatch(online, /--offline|not compared/);
+});

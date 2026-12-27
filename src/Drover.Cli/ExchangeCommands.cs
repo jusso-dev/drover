@@ -428,6 +428,7 @@ public static partial class Program
         var summaryPath = opts.GetValueOrDefault("summary");
         if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan));
+        WarnWithoutPullRequestToken(adoEnv, opts);
         if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
         {
             var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan), ct: ct);

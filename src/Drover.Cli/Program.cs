@@ -421,6 +421,7 @@ public static partial class Program
         var summaryPath = opts.GetValueOrDefault("summary");
         if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath, htmlOpts.RedactKql, sensitiveTi);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi));
+        WarnWithoutPullRequestToken(adoEnv, opts);
         if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
         {
             var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi), ct: ct);
@@ -544,6 +545,12 @@ public static partial class Program
         Console.Error.WriteLine($"Warning: {message}");
         if (!opts.ContainsKey("json") && (opts.ContainsKey("ado") || AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines))
             Console.WriteLine($"##vso[task.logissue type=warning]{AzureDevOpsReporter.EscapeVsoData(message)}");
+    }
+
+    internal static void WarnWithoutPullRequestToken(AzureDevOpsEnvironment env, Dictionary<string, string> opts)
+    {
+        if (opts.ContainsKey("pr-comment") && !string.IsNullOrWhiteSpace(env.PullRequestId) && string.IsNullOrWhiteSpace(env.AccessToken))
+            Warn("the plan was not posted on the pull request: map SYSTEM_ACCESSTOKEN to $(System.AccessToken) in the step's 'env'.", opts);
     }
 
     /// <summary>Both work from what the state file says was deployed before, so without one they do nothing.</summary>
@@ -702,6 +709,7 @@ public static partial class Program
         var summaryPath = opts.GetValueOrDefault("summary");
         if (adoMode && !json) AzureDevOpsReporter.WriteFleetLoggingCommands(manifest.Name, outcomes, planOnly, Console.Out, summaryPath, htmlOpts.RedactKql, sensitiveTi);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi));
+        WarnWithoutPullRequestToken(adoEnv, opts);
         if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
         {
             var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi), ct: ct);
