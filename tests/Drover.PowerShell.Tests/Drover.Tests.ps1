@@ -2308,6 +2308,40 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Blocks the other domains when Exchange refuses one' {
+        InModuleScope Drover -Parameters @{ List = (Join-Path $TestDrive 'domains.txt') } {
+            param($List)
+            $all = 0..119 | ForEach-Object { "bad$_.example" }
+            Set-Content -LiteralPath $List -Value $all
+            $script:Live = [System.Collections.Generic.HashSet[string]]::new(); $script:Calls = 0; $script:Status = 400
+            Mock Invoke-DroverExchangeCmdlet {
+                if ($CmdletName -like 'Get-*') { return @($script:Live | ForEach-Object { [PSCustomObject]@{ Value = $_ } }) }
+                $script:Calls++
+                foreach ($e in $Parameters.Entries) {
+                    # Like Exchange: what comes before the refused entry may have been carried out
+                    if ($e -eq 'bad60.example') { $x = [InvalidOperationException]::new('refused'); $x.Data['StatusCode'] = $script:Status; throw $x }
+                    if ($CmdletName -like 'New-*') { [void]$script:Live.Add($e) } else { [void]$script:Live.Remove($e) }
+                }
+            }
+            $res = @(Import-DroverExchangeBlockedDomain -Path $List -ErrorAction SilentlyContinue -ErrorVariable problems)
+            $res.Count | Should -Be 120
+            ($res | Where-Object { -not $_.Succeeded }).DisplayName | Should -Be 'bad60.example'
+            $script:Live.Count | Should -Be 119
+            "$problems" | Should -Match "Could not block 'bad60.example': refused"
+
+            [void]$script:Live.Add('bad60.example')
+            $res = @(Remove-DroverExchangeBlockedDomain -Domain $all -ErrorAction SilentlyContinue)
+            ($res | Where-Object { -not $_.Succeeded }).DisplayName | Should -Be 'bad60.example'
+            $script:Live.Count | Should -Be 1
+
+            # Without permission there is no point in splitting or going on
+            $script:Status = 403; $script:Calls = 0; $script:Live.Clear()
+            Mock Invoke-DroverExchangeCmdlet { $script:Calls++; $x = [InvalidOperationException]::new('denied'); $x.Data['StatusCode'] = 403; throw $x }
+            @(Import-DroverExchangeBlockedDomain -Path $List -ErrorAction SilentlyContinue | Where-Object Succeeded).Count | Should -Be 0
+            $script:Calls | Should -Be 1
+        }
+    }
+
     It 'Refuses a state file that another deployment is using' {
         InModuleScope Drover -Parameters @{ State = (Join-Path $TestDrive 'locked/state.json') } {
             param($State)

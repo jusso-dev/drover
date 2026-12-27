@@ -171,80 +171,73 @@ public static class ExchangeBlockService
             }
         }
 
-        if (toBlock.Count > 0)
+        static string KeyOf(ExchangeBlockEntry e) => $"{ExchangeDomainLoader.NormalizeListType(e.ListType)}:{e.Value}";
+        try
         {
-            var sw = Stopwatch.StartNew();
-            try
-            {
-                if (!options.DryRun)
-                {
-                    if (client is null) throw new InvalidOperationException("Exchange Online client is required for live execution.");
-                    await client.BlockSendersAsync(toBlock, ct);
-                }
-                foreach (var e in toBlock)
-                {
-                    var key = $"{ExchangeDomainLoader.NormalizeListType(e.ListType)}:{e.Value}";
-                    summary.Results.Add(new("ExchangeBlockDomain", key, e.Value, true, options.DryRun ? "WouldBlock" : "Blocked", e.Notes, sw.Elapsed));
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                foreach (var e in toBlock)
-                {
-                    var key = $"{ExchangeDomainLoader.NormalizeListType(e.ListType)}:{e.Value}";
-                    summary.Results.Add(new("ExchangeBlockDomain", key, e.Value, false, "Failed", ex.Message, sw.Elapsed));
-                }
-            }
+            var blockBatches = toBlock.GroupBy(e => ExchangeDomainLoader.NormalizeListType(e.ListType), StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var group in blockBatches)
+                await RunAsync(group.ToList(), e => e.Value, group.Key, true, (part, token) => client!.BlockSendersAsync(part, token), e => summary.Results.Add(new("ExchangeBlockDomain", KeyOf(e), e.Value, true, options.DryRun ? "WouldBlock" : "Blocked", e.Notes)));
+            foreach (var (lt, vals) in toRemoveByType)
+                await RunAsync(vals, v => v, lt, false, (part, token) => client!.RemoveBlockedSendersAsync(part, lt, token), v => summary.Results.Add(new("ExchangeBlockDomain", $"{lt}:{v}", v, true, options.DryRun ? "WouldUnblock" : "Unblocked")));
+        }
+        finally
+        {
+            // Also after a failure or when the run is stopped: what is done has to be known to a later --prune
+            if (!options.DryRun && !string.IsNullOrWhiteSpace(options.StatePath) && client is not null) SaveState();
         }
 
-        foreach (var (lt, vals) in toRemoveByType)
+        // Sends the entries in batches. Exchange refuses a whole batch for one entry it does not accept, so such a batch is split until only those are left.
+        async Task RunAsync<T>(List<T> items, Func<T, string> value, string listType, bool block, Func<List<T>, CancellationToken, Task> send, Action<T> succeeded)
         {
-            var sw = Stopwatch.StartNew();
-            try
+            if (options.DryRun) { items.ForEach(succeeded); return; }
+            var failed = new List<(T Item, string Message)>(); string? stopped = client is null ? "Exchange Online client is required for live execution." : null;
+            async Task SendAsync(List<T> part)
             {
-                if (!options.DryRun)
+                if (stopped is not null) { failed.AddRange(part.Select(i => (i, stopped))); return; }
+                try { await send(part, ct); part.ForEach(succeeded); }
+                catch (ExchangeApiException ex) when (part.Count > 1 && (int)ex.StatusCode is >= 400 and < 500 and not (401 or 403 or 408 or 429))
                 {
-                    if (client is null) throw new InvalidOperationException("Exchange Online client is required for live execution.");
-                    await client.RemoveBlockedSendersAsync(vals, lt, ct);
+                    await SendAsync(part.GetRange(0, part.Count / 2)); await SendAsync(part.GetRange(part.Count / 2, part.Count - part.Count / 2));
                 }
-                foreach (var v in vals)
-                    summary.Results.Add(new("ExchangeBlockDomain", $"{lt}:{v}", v, true, options.DryRun ? "WouldUnblock" : "Unblocked", null, sw.Elapsed));
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    failed.AddRange(part.Select(i => (i, ex.Message)));
+                    if (ex is ExchangeApiException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden }) stopped = ex.Message;
+                }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                foreach (var v in vals)
-                    summary.Results.Add(new("ExchangeBlockDomain", $"{lt}:{v}", v, false, "Failed", ex.Message, sw.Elapsed));
-            }
+            for (var i = 0; i < items.Count; i += ExchangeOnlineRestClient.DefaultBatchSize) await SendAsync(items.GetRange(i, Math.Min(ExchangeOnlineRestClient.DefaultBatchSize, items.Count - i)));
+            if (failed.Count == 0) return;
+
+            // Part of a refused batch may have been carried out, and doing it again is refused as well, so look before calling it a failure
+            HashSet<string>? live = null;
+            if (stopped is null)
+                try { live = (await client!.ListBlockedSendersAsync(listType, ct)).Select(i => i.Value.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase); }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { }
+            foreach (var (item, message) in failed)
+                if (live is not null && live.Contains(value(item)) == block) succeeded(item);
+                else summary.Results.Add(new("ExchangeBlockDomain", $"{listType}:{value(item)}", value(item), false, "Failed", message));
         }
 
-        if (!options.DryRun && !string.IsNullOrWhiteSpace(options.StatePath) && summary.AllSucceeded)
+        void SaveState()
         {
             state ??= new DroverStateManifest();
-            if (client is not null && string.IsNullOrWhiteSpace(state.WorkspaceKey))
-                state.WorkspaceKey = $"exchange/{client.Target.ResolvedTenantSegment}".ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(state.WorkspaceKey)) state.WorkspaceKey = $"exchange/{client!.Target.ResolvedTenantSegment}".ToLowerInvariant();
             var touchedTypes = entries.Select(e => ExchangeDomainLoader.NormalizeListType(e.ListType)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (touchedTypes.Count == 0) touchedTypes.Add(ExchangeDomainLoader.NormalizeListType(options.ListType));
-
-            var unprunedByType = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var item in plan.Items.Where(i => i.Operation == PlanOperation.Skip))
-            {
-                var sep = item.ResourceId.IndexOf(':');
-                var lt = sep > 0 ? ExchangeDomainLoader.NormalizeListType(item.ResourceId[..sep]) : ExchangeDomainLoader.NormalizeListType(options.ListType);
-                var val = sep > 0 ? item.ResourceId[(sep + 1)..] : item.DisplayName;
-                if (!unprunedByType.TryGetValue(lt, out var set)) unprunedByType[lt] = set = new(StringComparer.OrdinalIgnoreCase);
-                set.Add(val);
-            }
-
+            var succeededKeys = summary.Results.Where(r => r.Succeeded).Select(r => r.ResourceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var lt in touchedTypes)
             {
-                var tracked = new HashSet<string>(
-                    entries.Where(e => !e.Remove && ExchangeDomainLoader.NormalizeListType(e.ListType).Equals(lt, StringComparison.OrdinalIgnoreCase)).Select(x => x.Value),
-                    StringComparer.OrdinalIgnoreCase);
-                if (unprunedByType.TryGetValue(lt, out var kept))
-                    foreach (var v in kept) tracked.Add(v);
+                // Tracked before: until it is unblocked. New: once it is blocked
+                var tracked = (state.ExchangeBlockedEntries.GetValueOrDefault(lt) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var e in entries.Where(e => !e.Remove && KeyOf(e).StartsWith($"{lt}:", StringComparison.OrdinalIgnoreCase) && succeededKeys.Contains(KeyOf(e)))) tracked.Add(e.Value);
+                foreach (var item in plan.Items.Where(i => i.ResourceId.StartsWith($"{lt}:", StringComparison.OrdinalIgnoreCase)))
+                    if ((item.Operation == PlanOperation.Delete && succeededKeys.Contains(item.ResourceId)) || (item.Operation == PlanOperation.Unchanged && entryLookup.TryGetValue(item.ResourceId, out var gone) && gone.Remove)) tracked.Remove(item.ResourceId[(lt.Length + 1)..]);
+                // No longer wanted and not live either, so there is nothing left to track
+                var known = plan.Items.Select(i => i.ResourceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                tracked.RemoveWhere(v => !known.Contains($"{lt}:{v}"));
                 state.ExchangeBlockedEntries[lt] = tracked.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
             }
-            ReconciliationEngine.SaveState(options.StatePath, state);
+            ReconciliationEngine.SaveState(options.StatePath!, state);
         }
 
         summary.CompletedAt = DateTimeOffset.UtcNow;

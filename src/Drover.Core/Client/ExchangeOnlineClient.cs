@@ -344,7 +344,7 @@ public sealed class InMemoryExchangeOnlineClient : IExchangeOnlineClient
             {
                 WriteCalls.Add($"Block:{entry.ListType}:{entry.Value}");
                 if (FailOnValues.Contains(entry.Value))
-                    throw new InvalidOperationException($"Simulated Exchange TABL rejection for '{entry.Value}'.");
+                    throw new ExchangeApiException(HttpStatusCode.BadRequest, "in-memory", $"Simulated Exchange TABL rejection for '{entry.Value}'.");
                 BlockedItems.RemoveAll(i => i.ListType.Equals(entry.ListType, StringComparison.OrdinalIgnoreCase) && i.Value.Equals(entry.Value, StringComparison.OrdinalIgnoreCase));
                 var item = new ExchangeBlockItemInfo
                 {
@@ -371,7 +371,7 @@ public sealed class InMemoryExchangeOnlineClient : IExchangeOnlineClient
             {
                 WriteCalls.Add($"Remove:{lt}:{val}");
                 if (FailOnValues.Contains(val))
-                    throw new InvalidOperationException($"Simulated Exchange TABL removal rejection for '{val}'.");
+                    throw new ExchangeApiException(HttpStatusCode.BadRequest, "in-memory", $"Simulated Exchange TABL removal rejection for '{val}'.");
                 BlockedItems.RemoveAll(i => i.ListType.Equals(lt, StringComparison.OrdinalIgnoreCase) && i.Value.Equals(val, StringComparison.OrdinalIgnoreCase));
             }
         }

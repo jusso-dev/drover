@@ -62,6 +62,31 @@ public sealed class ContentKeysTests : IDisposable
     }
 
     [Fact]
+    public async Task OneRefusedDomain_DoesNotKeepTheOthersFromBeingBlocked()
+    {
+        static List<ExchangeBlockEntry> Entries(params int[] numbers) => [.. numbers.Select(i => new ExchangeBlockEntry { Value = $"bad{i}.example", ListType = "Sender" })];
+        var state = Path.Combine(_dir, "exchange.json"); var client = new InMemoryExchangeOnlineClient(); var all = Enumerable.Range(0, 120).ToArray();
+        List<string> Tracked() => ReconciliationEngine.LoadState(state).ExchangeBlockedEntries["Sender"];
+        client.FailOnValues.Add("bad60.example");
+        var summary = await ExchangeBlockService.ApplyAsync(Entries(all), client, new() { StatePath = state });
+        Assert.Equal("bad60.example", Assert.Single(summary.Results, r => !r.Succeeded).DisplayName);
+        Assert.Equal(120, summary.Results.Count);
+        Assert.Equal(119, client.BlockedItems.Count);
+        Assert.Equal(119, Tracked().Count);
+        Assert.DoesNotContain("bad60.example", Tracked());
+
+        // What was blocked is known, so it can be pruned. An entry that could not be unblocked stays tracked
+        client.FailOnValues.Clear(); client.FailOnValues.Add("bad7.example");
+        summary = await ExchangeBlockService.ApplyAsync(Entries(1, 2), client, new() { StatePath = state, Prune = true });
+        Assert.Equal("bad7.example", Assert.Single(summary.Results, r => !r.Succeeded).DisplayName);
+        Assert.Equal(["bad1.example", "bad2.example", "bad7.example"], client.BlockedItems.Select(i => i.Value).Order());
+        Assert.Equal(["bad1.example", "bad2.example", "bad7.example"], Tracked());
+        client.FailOnValues.Clear();
+        await ExchangeBlockService.ApplyAsync(Entries(1, 2), client, new() { StatePath = state, Prune = true });
+        Assert.Equal(["bad1.example", "bad2.example"], Tracked());
+    }
+
+    [Fact]
     public async Task ExchangeEntries_AreKeptWhenABlockListIsNotFound()
     {
         Write("one.txt", "bad1.example\n"); Write("two.txt", "bad2.example\n");
