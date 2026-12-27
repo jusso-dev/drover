@@ -60,6 +60,40 @@ function Get-DroverBytesSha256Hex {
     return [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
 }
 
+function Get-DroverHmacSha256Hex {
+    param([string]$Secret, [string]$Payload)
+    $hmac = [System.Security.Cryptography.HMACSHA256]::new([System.Text.Encoding]::UTF8.GetBytes($Secret))
+    try {
+        $hash = $hmac.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Payload))
+        return [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
+    }
+    finally { $hmac.Dispose() }
+}
+
+function Test-DroverFixedTimeEquals {
+    param([string]$Left, [string]$Right)
+    $lb = [System.Text.Encoding]::UTF8.GetBytes($Left)
+    $rb = [System.Text.Encoding]::UTF8.GetBytes($Right)
+    if ($lb.Length -ne $rb.Length) { return $false }
+    $diff = 0
+    for ($i = 0; $i -lt $lb.Length; $i++) { $diff = $diff -bor ($lb[$i] -bxor $rb[$i]) }
+    return ($diff -eq 0)
+}
+
+function Resolve-DroverTlpMarkingRef {
+    param([string]$TlpLevel)
+    if ([string]::IsNullOrWhiteSpace($TlpLevel)) { return $null }
+    switch ($TlpLevel.Trim().ToUpperInvariant()) {
+        'TLP:CLEAR'        { return 'marking-definition--94868c89-83c2-464b-929b-a1a8aa3c8487' }
+        'TLP:WHITE'        { return 'marking-definition--94868c89-83c2-464b-929b-a1a8aa3c8487' }
+        'TLP:GREEN'        { return 'marking-definition--bab4a63c-aed9-4cf5-a766-dfca5abac2bb' }
+        'TLP:AMBER'        { return 'marking-definition--55d920b0-5e8b-4f79-9ee9-91f868d9b421' }
+        'TLP:AMBER+STRICT' { return 'marking-definition--939a9414-2ddd-4d32-a0cd-375ea402b003' }
+        'TLP:RED'          { return 'marking-definition--e828b379-4e03-4974-9ac4-e53a884c97c8' }
+        default            { return $null }
+    }
+}
+
 function ConvertTo-DroverPs5Hashtable {
     param([object]$Value)
     if ($null -eq $Value) { return $null }
@@ -530,4 +564,31 @@ function Write-DroverFileEnsuringDir {
     }
     [System.IO.File]::WriteAllText($full, $Content, [System.Text.UTF8Encoding]::new($false))
     return $full
+}
+
+function Write-DroverAtomicFile {
+    param([string]$Path, [string]$Content)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $dir = [System.IO.Path]::GetDirectoryName($full)
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $tmp = Join-Path $dir (".$([System.IO.Path]::GetFileName($full)).$([Guid]::NewGuid().ToString('N')).tmp")
+    try {
+        [System.IO.File]::WriteAllText($tmp, $Content, [System.Text.UTF8Encoding]::new($false))
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            [System.IO.File]::Move($tmp, $full, $true)
+        }
+        elseif (Test-Path -LiteralPath $full) {
+            [System.IO.File]::Replace($tmp, $full, $null)
+        }
+        else {
+            [System.IO.File]::Move($tmp, $full)
+        }
+        return $full
+    }
+    catch {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        throw
+    }
 }

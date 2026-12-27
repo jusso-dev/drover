@@ -56,12 +56,24 @@ function Resolve-DroverAuthorityHost {
 }
 
 function Test-DroverAllowedEndpoint {
-    param([string]$Url, [string]$ManagementEndpoint)
+    param(
+        [string]$Url,
+        [Alias('ManagementEndpoint')][string]$ExpectedEndpoint
+    )
     $u = [Uri]::new($Url)
-    $m = [Uri]::new($ManagementEndpoint)
+    $m = [Uri]::new($ExpectedEndpoint)
     if ($u.Scheme -ine 'https' -or $u.Host -ine $m.Host -or $u.Port -ne $m.Port) {
         throw "Blocked request to disallowed endpoint '$Url' (expected $($m.Scheme)://$($m.Host):$($m.Port))."
     }
+}
+
+function Test-DroverSafeCliArg {
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+    foreach ($ch in $Value.ToCharArray()) {
+        if ([char]::IsControl($ch) -or [char]::IsWhiteSpace($ch) -or '&|;<>^%!''"`'.IndexOf($ch) -ge 0) { return $false }
+    }
+    return $true
 }
 
 function New-DroverTokenCache {
@@ -147,10 +159,16 @@ function Get-DroverAccessToken {
 
     # 4. Azure CLI fallback
     $azCmd = Get-Command az -ErrorAction SilentlyContinue
-    if ($azCmd) {
+    if ($azCmd -and (Test-DroverSafeCliArg $resource)) {
         $azArgs = @('account', 'get-access-token', '--resource', $resource, '--output', 'json')
-        if (-not [string]::IsNullOrWhiteSpace($TokenCache.TenantId)) { $azArgs += @('--tenant', $TokenCache.TenantId) }
-        elseif (-not [string]::IsNullOrWhiteSpace($TokenCache.SubscriptionId)) { $azArgs += @('--subscription', $TokenCache.SubscriptionId) }
+        if (-not [string]::IsNullOrWhiteSpace($TokenCache.TenantId)) {
+            if (-not (Test-DroverSafeCliArg $TokenCache.TenantId)) { return $null }
+            $azArgs += @('--tenant', $TokenCache.TenantId.Trim())
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace($TokenCache.SubscriptionId)) {
+            if (-not (Test-DroverSafeCliArg $TokenCache.SubscriptionId)) { return $null }
+            $azArgs += @('--subscription', $TokenCache.SubscriptionId.Trim())
+        }
         $raw = & $azCmd.Source @azArgs 2>$null
         if ($LASTEXITCODE -eq 0 -and $raw) {
             $parsed = ($raw -join "`n") | ConvertFrom-Json
@@ -196,7 +214,17 @@ function Invoke-DroverHttp {
     )
 
     if (-not $Scope) { $Scope = "$($Client.Target.ManagementEndpoint.TrimEnd('/'))/.default" }
-    if ($Scope -like '*management*') { Test-DroverAllowedEndpoint -Url $Url -ManagementEndpoint $Client.Target.ManagementEndpoint }
+    if ($IsThreatIntel) {
+        $tiHost = if ($Client.Target.ManagementEndpoint -like '*usgov*') { 'https://api.ti.sentinel.azure.us' } else { 'https://api.ti.sentinel.azure.com' }
+        Test-DroverAllowedEndpoint -Url $Url -ExpectedEndpoint $tiHost
+    }
+    elseif ($Scope -like '*loganalytics*') {
+        $laHost = if ($Client.Target.ManagementEndpoint -like '*usgov*') { 'https://api.loganalytics.us' } elseif ($Client.Target.ManagementEndpoint -like '*china*') { 'https://api.loganalytics.azure.cn' } else { 'https://api.loganalytics.io' }
+        Test-DroverAllowedEndpoint -Url $Url -ExpectedEndpoint $laHost
+    }
+    elseif ($Scope -like '*management*') {
+        Test-DroverAllowedEndpoint -Url $Url -ExpectedEndpoint $Client.Target.ManagementEndpoint
+    }
     if ($IsThreatIntel) { Invoke-DroverRateLimit $Client.TiLimiter }
     elseif ($IsWrite) { Invoke-DroverRateLimit $Client.ArmLimiter }
 
@@ -291,7 +319,17 @@ function Invoke-DroverHttp {
                         }
                     } catch { }
                 }
-                $ex = [System.InvalidOperationException]::new("Sentinel API $Method $Url failed (HTTP $code): $detailMsg")
+                if ($detailMsg.Length -gt 800) { $detailMsg = $detailMsg.Substring(0, 800) + '...' }
+                $hint = switch ($code) {
+                    401 { " Hint: verify your Azure login (Connect-AzAccount / 'az login') or refresh the access token." }
+                    403 { " Hint: verify RBAC permissions on the workspace (e.g. Microsoft Sentinel Contributor)." }
+                    404 { " Hint: verify SubscriptionId, ResourceGroupName, WorkspaceName, and that Microsoft Sentinel is enabled." }
+                    409 { " Hint: resource modified concurrently (etag mismatch); re-run to refresh." }
+                    412 { " Hint: resource modified concurrently (etag mismatch); re-run to refresh." }
+                    429 { " Hint: ARM/Sentinel throttled requests after retries; slow down or re-run." }
+                    default { '' }
+                }
+                $ex = [System.InvalidOperationException]::new("Sentinel API $Method $Url failed (HTTP $code): $detailMsg$hint")
                 $ex.Data['StatusCode'] = $code
                 $ex.Data['ResponseBody'] = $respText
                 throw $ex
@@ -299,24 +337,41 @@ function Invoke-DroverHttp {
 
             # LRO handling for 202 / Azure-AsyncOperation
             $asyncOp = if ($resp.Headers.Contains('Azure-AsyncOperation')) { ($resp.Headers.GetValues('Azure-AsyncOperation') | Select-Object -First 1) } else { $null }
-            $locHdr  = if ($code -eq 202 -and $resp.Headers.Location) { $resp.Headers.Location.AbsoluteUri } else { $null }
+            $locHdr  = if ($code -eq 202 -and $resp.Headers.Location) { $resp.Headers.Location.ToString() } else { $null }
             $resp.Dispose(); $req.Dispose()
 
-            if ($asyncOp -or $locHdr) {
+            $parsedBody = if ([string]::IsNullOrWhiteSpace($respText)) { $null } else { ConvertFrom-DroverJson $respText }
+            $bodyStatus = ''
+            if ($parsedBody -is [System.Collections.IDictionary]) {
+                $bodyStatus = [string](Get-DroverDictValue $parsedBody @('status') '')
+                if ([string]::IsNullOrWhiteSpace($bodyStatus)) {
+                    $bProps = Get-DroverDictValue $parsedBody @('properties')
+                    if ($bProps -is [System.Collections.IDictionary]) { $bodyStatus = [string](Get-DroverDictValue $bProps @('provisioningState') '') }
+                }
+            }
+            $isInProgress = $bodyStatus -in @('Accepted', 'Running', 'InProgress', 'Creating', 'Updating')
+
+            if (($code -eq 202 -and ($asyncOp -or $locHdr)) -or ($asyncOp -and $isInProgress)) {
                 $pollUrl = if ($asyncOp) { $asyncOp } else { $locHdr }
                 $deadline = [DateTimeOffset]::UtcNow.AddMinutes(15)
                 while ([DateTimeOffset]::UtcNow -lt $deadline) {
                     Start-Sleep -Seconds 2
                     $pollRes = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $pollUrl -Scope $Scope
-                    $st = [string](Get-DroverDictValue $pollRes @('status', 'provisioningState') '')
-                    if ($st -ieq 'Succeeded') { return $pollRes }
-                    if ($st -ieq 'Failed' -or $st -ieq 'Canceled') { throw "LRO operation $pollUrl ended with status '$st'." }
+                    $st = ''
+                    if ($pollRes -is [System.Collections.IDictionary]) {
+                        $st = [string](Get-DroverDictValue $pollRes @('status') '')
+                        if ([string]::IsNullOrWhiteSpace($st)) {
+                            $pProps = Get-DroverDictValue $pollRes @('properties')
+                            if ($pProps -is [System.Collections.IDictionary]) { $st = [string](Get-DroverDictValue $pProps @('provisioningState') '') }
+                        }
+                    }
+                    if ([string]::IsNullOrWhiteSpace($st) -or $st -in @('Succeeded', 'Completed', 'Deleted')) { return $pollRes }
+                    if ($st -in @('Failed', 'Canceled', 'Cancelled')) { throw "LRO operation $pollUrl ended with status '$st'." }
                 }
                 throw "Timed out waiting for LRO '$pollUrl'."
             }
 
-            if ([string]::IsNullOrWhiteSpace($respText)) { return $null }
-            return (ConvertFrom-DroverJson $respText)
+            return $parsedBody
         }
         catch [System.Net.Http.HttpRequestException] {
             $req.Dispose()
@@ -333,8 +388,11 @@ function Invoke-DroverHttp {
 function Invoke-DroverArmPagedList {
     param([hashtable]$Client, [string]$Url)
     $all = [System.Collections.Generic.List[object]]::new()
+    $visited = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $next = $Url
-    while ($next) {
+    $pages = 0
+    while (-not [string]::IsNullOrWhiteSpace($next) -and $pages -lt 200 -and $visited.Add($next)) {
+        $pages++
         $page = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $next
         if ($page -and $page.ContainsKey('value') -and $page['value']) {
             foreach ($item in $page['value']) { $all.Add($item) }
@@ -342,6 +400,61 @@ function Invoke-DroverArmPagedList {
         $next = if ($page -and $page.ContainsKey('nextLink')) { [string]$page['nextLink'] } else { $null }
     }
     return ,$all.ToArray()
+}
+
+function Build-DroverThreatIntelUploadPayload {
+    param(
+        [object[]]$Indicators,
+        [string]$SourceSystem = $null
+    )
+    $stix = [System.Collections.Generic.List[object]]::new()
+    $resolvedSource = $SourceSystem
+    foreach ($ind in @($Indicators)) {
+        if ($null -eq $ind) { continue }
+        $indSrc = [string](Get-DroverDictValue $ind @('Source') '')
+        if ([string]::IsNullOrWhiteSpace($resolvedSource) -and -not [string]::IsNullOrWhiteSpace($indSrc)) { $resolvedSource = $indSrc }
+        $pat = [string](Get-DroverDictValue $ind @('Pattern') '')
+        $stixId = [string](Get-DroverDictValue $ind @('StixId', 'Id') '')
+        if ([string]::IsNullOrWhiteSpace($stixId) -or -not ($stixId -match '^indicator--[0-9a-fA-F]{8}-')) {
+            $stixId = "indicator--$((Get-DroverDeterministicGuid "ti:$pat").ToString('D'))"
+        }
+        $vfObj = Get-DroverDictValue $ind @('ValidFrom')
+        $vf = if ($vfObj -is [DateTimeOffset]) { $vfObj.UtcDateTime.ToString('o') } elseif ($vfObj -is [DateTime]) { $vfObj.ToUniversalTime().ToString('o') } else { [DateTimeOffset]::UtcNow.ToString('o') }
+        $vuObj = Get-DroverDictValue $ind @('ValidUntil')
+        $vu = if ($vuObj -is [DateTimeOffset]) { $vuObj.UtcDateTime.ToString('o') } elseif ($vuObj -is [DateTime]) { $vuObj.ToUniversalTime().ToString('o') } else { $null }
+        $rawConf = Get-DroverDictValue $ind @('Confidence') 75
+        $conf = [Math]::Max(0, [Math]::Min(100, [int]$rawConf))
+        $indTypes = ConvertTo-DroverStringList (Get-DroverDictValue $ind @('IndicatorTypes'))
+        if ($indTypes.Count -eq 0) { $indTypes = @('malicious-activity') }
+        $labels = @(ConvertTo-DroverStringList (Get-DroverDictValue $ind @('Labels')) | Select-Object -Unique)
+        $item = [ordered]@{
+            id              = $stixId
+            type            = 'indicator'
+            spec_version    = '2.1'
+            created         = $vf
+            modified        = $vf
+            name            = [string](Get-DroverDictValue $ind @('Name', 'RawValue') $pat)
+            description     = [string](Get-DroverDictValue $ind @('Description') '')
+            pattern         = $pat
+            pattern_type    = [string](Get-DroverDictValue $ind @('PatternType') 'stix')
+            valid_from      = $vf
+            confidence      = $conf
+            revoked         = (ConvertTo-DroverBool (Get-DroverDictValue $ind @('Revoked') $false) $false)
+            indicator_types = $indTypes
+            labels          = $labels
+        }
+        if ($vu) { $item['valid_until'] = $vu }
+        $markings = [System.Collections.Generic.List[string]]::new()
+        foreach ($m in (ConvertTo-DroverStringList (Get-DroverDictValue $ind @('ObjectMarkingRefs')))) { [void]$markings.Add($m) }
+        $tlpRef = Resolve-DroverTlpMarkingRef ([string](Get-DroverDictValue $ind @('TlpLevel') ''))
+        if ($tlpRef -and -not ($markings -contains $tlpRef)) { [void]$markings.Add($tlpRef) }
+        if ($markings.Count -gt 0) { $item['object_marking_refs'] = $markings.ToArray() }
+        $stix.Add($item)
+    }
+    return [ordered]@{
+        sourcesystem = if ([string]::IsNullOrWhiteSpace($resolvedSource)) { 'Drover' } else { $resolvedSource }
+        stixobjects  = $stix.ToArray()
+    }
 }
 
 function Build-DroverAnalyticRulePayload {
@@ -606,6 +719,7 @@ function Invoke-DroverClient {
             if ($h.Tactics -and $h.Tactics.Count -gt 0) { $tags.Add(@{ name = 'tactics'; value = ($h.Tactics -join ',') }) }
             if ($h.Techniques -and $h.Techniques.Count -gt 0) { $tags.Add(@{ name = 'techniques'; value = ($h.Techniques -join ',') }) }
             $payload = @{
+                etag       = '*'
                 properties = @{
                     category    = 'Hunting Queries'
                     displayName = $h.DisplayName
@@ -661,7 +775,7 @@ function Invoke-DroverClient {
             }
             if ($p.FunctionParameters) { $props['functionParameters'] = $p.FunctionParameters }
             $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/$([Uri]::EscapeDataString($id))?api-version=$($t.OperationalInsightsApiVersion)"
-            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body @{ properties = $props } -IsWrite)
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body @{ etag = '*'; properties = $props } -IsWrite)
             return
         }
         'DeleteSavedSearch' {
@@ -802,17 +916,19 @@ function Invoke-DroverClient {
         }
         'ListWorkbooks' {
             if ($isMock) { return @($Client.Workbooks) }
-            $url = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks?api-version=$($t.WorkbooksApiVersion)&canFetchContent=true&category=sentinel"
+            $url = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks?api-version=$($t.WorkbooksApiVersion)&canFetchContent=true&category=sentinel&sourceId=$([Uri]::EscapeDataString($t.WorkspaceResourcePath))"
             $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
             return (@($raw | ForEach-Object {
                 $p = $_['properties']
+                $rawSd = $p['serializedData']
+                $sdStr = if ($null -eq $rawSd) { '{}' } elseif ($rawSd -is [string]) { $rawSd } else { $rawSd | ConvertTo-Json -Depth 30 -Compress }
                 [PSCustomObject]@{
                     PSTypeName     = 'Drover.Workbook'
                     Id             = [string]$_['name']
                     DisplayName    = [string]$p['displayName']
                     Category       = [string](Get-DroverCoalesce $p['category'] 'sentinel')
                     Version        = [string](Get-DroverCoalesce $p['version'] 'Notebook/1.0')
-                    SerializedData = [string](Get-DroverCoalesce $p['serializedData'] '{}')
+                    SerializedData = $sdStr
                     Tags           = if ($_['tags']) { $_['tags'] } else { @{} }
                 }
             }))
@@ -869,30 +985,26 @@ function Invoke-DroverClient {
                 $wsId = [string]$wsObj['properties']['customerId']
                 $t.WorkspaceId = $wsId
             }
-            $url = "$($t.ManagementEndpoint)/workspaces/$wsId/providers/Microsoft.SecurityInsights/threatIntelligence/main/uploadIndicators?api-version=$($t.ThreatIntelApiVersion)"
+            $tiBase = if ($t.ManagementEndpoint -like '*usgov*') { 'https://api.ti.sentinel.azure.us' } else { 'https://api.ti.sentinel.azure.com' }
+            $url = "$tiBase/workspaces/$([Uri]::EscapeDataString($wsId))/threat-intelligence-stix-objects:upload?api-version=2024-02-01-preview"
             $uploaded = 0
+            $rejected = [System.Collections.Generic.List[string]]::new()
             for ($offset = 0; $offset -lt $items.Count; $offset += 100) {
                 $end = [Math]::Min($items.Count - 1, $offset + 99)
-                $batch = @($items[$offset..$end] | ForEach-Object {
-                    @{
-                        type           = 'indicator'
-                        spec_version   = '2.1'
-                        id             = $_.StixId
-                        created        = $_.ValidFrom.ToString('o')
-                        modified       = $_.ValidFrom.ToString('o')
-                        name           = $_.Name
-                        description    = $_.Description
-                        pattern        = $_.Pattern
-                        pattern_type   = 'stix'
-                        valid_from     = $_.ValidFrom.ToString('o')
-                        valid_until    = $_.ValidUntil.ToString('o')
-                        confidence     = [int]$_.Confidence
-                        revoked        = [bool]$_.Revoked
-                        labels         = @($_.Labels)
-                    }
-                })
-                [void](Invoke-DroverHttp -Client $Client -Method 'POST' -Url $url -Body @{ sourcesystem = $src; stixobjects = $batch } -IsThreatIntel)
-                $uploaded += $batch.Count
+                $slice = @($items[$offset..$end])
+                $body = Build-DroverThreatIntelUploadPayload -Indicators $slice -SourceSystem $src
+                $resp = Invoke-DroverHttp -Client $Client -Method 'POST' -Url $url -Body $body -IsThreatIntel
+                $errArr = if ($resp -is [System.Collections.IDictionary]) { Get-DroverDictList $resp @('errors') } else { @() }
+                foreach ($e in $errArr) {
+                    $recIdx = Get-DroverDictValue $e @('recordIndex') '?'
+                    $msgs = Get-DroverDictValue $e @('errorMessages') $e
+                    $rejected.Add("record[$recIdx]: $($msgs | ConvertTo-Json -Compress)")
+                }
+                $uploaded += [Math]::Max(0, $slice.Count - $errArr.Count)
+            }
+            if ($rejected.Count -gt 0) {
+                $sample = ($rejected | Select-Object -First 5) -join '; '
+                throw "Threat intelligence upload rejected $($rejected.Count) indicator(s) ($uploaded succeeded): $sample"
             }
             return $uploaded
         }
@@ -1068,7 +1180,7 @@ function Invoke-DroverClient {
                 'automationRules' { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/automationRules?api-version=$($t.SecurityInsightsApiVersion)" }
                 'watchlists'      { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists?api-version=$($t.SecurityInsightsApiVersion)" }
                 'savedSearches'   { "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches?api-version=$($t.OperationalInsightsApiVersion)" }
-                'workbooks'       { "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks?api-version=$($t.WorkbooksApiVersion)&canFetchContent=true&category=sentinel" }
+                'workbooks'       { "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks?api-version=$($t.WorkbooksApiVersion)&canFetchContent=true&category=sentinel&sourceId=$([Uri]::EscapeDataString($t.WorkspaceResourcePath))" }
                 'metadata'        { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/metadata?api-version=$($t.SecurityInsightsApiVersion)" }
                 'settings'        { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/settings?api-version=$($t.SecurityInsightsApiVersion)" }
                 'dataConnectors'  { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/dataConnectors?api-version=$($t.SecurityInsightsPreviewApiVersion)" }

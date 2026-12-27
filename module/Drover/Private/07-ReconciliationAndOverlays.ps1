@@ -137,7 +137,7 @@ function Invoke-DroverApplyOverlays {
         $problem = $null
 
         $en = Get-DroverDictValue $o @('enabled')
-        if ($null -ne $en) { $r.Enabled = [bool]$en; $changes.Add("enabled=$($r.Enabled)") }
+        if ($null -ne $en) { $r.Enabled = ConvertTo-DroverBool $en $r.Enabled; $changes.Add("enabled=$($r.Enabled)") }
         $sev = Get-DroverDictValue $o @('severity')
         if ($sev) { $r.Severity = Normalize-DroverSeverity ([string]$sev); $changes.Add("severity=$($r.Severity)") }
         $qf = Get-DroverDictValue $o @('queryFrequency')
@@ -241,9 +241,10 @@ function Build-DroverWorkspaceKey {
 }
 
 function Save-DroverSignedPlan {
-    param([object]$Plan, [string]$BundleName, [string]$WorkspaceKey, [string]$OutputPath)
+    param([object]$Plan, [string]$BundleName, [string]$WorkspaceKey, [string]$OutputPath, [string]$HmacSecret = $null)
     $planJson = $Plan | ConvertTo-Json -Depth 20 -Compress
     $digest = Get-DroverSha256Hex "$BundleName|$WorkspaceKey|$planJson"
+    $secret = if (-not [string]::IsNullOrWhiteSpace($HmacSecret)) { $HmacSecret } else { $env:DROVER_PLAN_SIGNING_KEY }
     $artifact = [ordered]@{
         bundleName   = $BundleName
         workspaceKey = $WorkspaceKey
@@ -251,21 +252,44 @@ function Save-DroverSignedPlan {
         signedAt     = [DateTimeOffset]::UtcNow.ToString('o')
         plan         = $Plan
     }
-    Write-DroverFileEnsuringDir -Path $OutputPath -Content ($artifact | ConvertTo-Json -Depth 20) | Out-Null
+    if (-not [string]::IsNullOrWhiteSpace($secret)) {
+        $artifact['hmacSignature'] = Get-DroverHmacSha256Hex -Secret $secret -Payload "$WorkspaceKey|$digest"
+    }
+    Write-DroverAtomicFile -Path $OutputPath -Content ($artifact | ConvertTo-Json -Depth 20) | Out-Null
 }
 
 function Load-DroverSignedPlan {
-    param([string]$PlanPath, [string]$ExpectedWorkspaceKey)
-    $raw = ConvertFrom-DroverJsonObject ([System.IO.File]::ReadAllText($PlanPath))
+    param([string]$PlanPath, [string]$ExpectedWorkspaceKey, [string]$HmacSecret = $null)
+    try {
+        $raw = ConvertFrom-DroverJsonObject ([System.IO.File]::ReadAllText($PlanPath))
+    }
+    catch {
+        throw "Drover plan artifact '$PlanPath' contains invalid JSON: $($_.Exception.Message)"
+    }
+    if (-not $raw -or -not $raw.plan) {
+        throw "Drover plan artifact '$PlanPath' is missing its 'plan' payload."
+    }
+    $planJson = $raw.plan | ConvertTo-Json -Depth 20 -Compress
+    $expected = Get-DroverSha256Hex "$($raw.bundleName)|$($raw.workspaceKey)|$planJson"
+    $recordedSha = ([string]$raw.sha256).Trim().ToLowerInvariant()
+    if (-not (Test-DroverFixedTimeEquals $expected $recordedSha)) {
+        throw "Signed plan SHA-256 verification failed for '$PlanPath'."
+    }
+    $secret = if (-not [string]::IsNullOrWhiteSpace($HmacSecret)) { $HmacSecret } else { $env:DROVER_PLAN_SIGNING_KEY }
+    $sigProp = $raw.PSObject.Properties['hmacSignature']
+    $recordedSig = if ($sigProp -and $sigProp.Value) { ([string]$sigProp.Value).Trim().ToLowerInvariant() } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($secret) -or -not [string]::IsNullOrWhiteSpace($recordedSig)) {
+        if ([string]::IsNullOrWhiteSpace($secret)) { throw "Plan artifact '$PlanPath' is HMAC-signed, but no signing key was provided (set DROVER_PLAN_SIGNING_KEY)." }
+        if ([string]::IsNullOrWhiteSpace($recordedSig)) { throw "Signing key is configured, but plan artifact '$PlanPath' is missing an HMAC signature." }
+        $expectedSig = Get-DroverHmacSha256Hex -Secret $secret -Payload "$($raw.workspaceKey)|$expected"
+        if (-not (Test-DroverFixedTimeEquals $expectedSig $recordedSig)) {
+            throw "Signed plan HMAC signature verification failed for '$PlanPath'."
+        }
+    }
     if (-not [string]::IsNullOrWhiteSpace($ExpectedWorkspaceKey)) {
         if ([string]::IsNullOrWhiteSpace([string]$raw.workspaceKey) -or ([string]$raw.workspaceKey) -ine $ExpectedWorkspaceKey) {
             throw "Signed plan workspace mismatch (plan targets '$($raw.workspaceKey)', expected '$ExpectedWorkspaceKey')."
         }
-    }
-    $planJson = $raw.plan | ConvertTo-Json -Depth 20 -Compress
-    $expected = Get-DroverSha256Hex "$($raw.bundleName)|$($raw.workspaceKey)|$planJson"
-    if ($expected -ine [string]$raw.sha256) {
-        throw "Signed plan SHA-256 verification failed for '$PlanPath'."
     }
     return $raw
 }
@@ -275,12 +299,17 @@ function Load-DroverState {
     if ([string]::IsNullOrWhiteSpace($StatePath) -or -not (Test-Path -LiteralPath $StatePath)) {
         return [PSCustomObject]@{ WorkspaceKey = ''; Resources = @(); ThreatIntelFeeds = @{} }
     }
-    return (ConvertFrom-DroverJsonObject ([System.IO.File]::ReadAllText($StatePath)))
+    $raw = [System.IO.File]::ReadAllText($StatePath)
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return [PSCustomObject]@{ WorkspaceKey = ''; Resources = @(); ThreatIntelFeeds = @{} }
+    }
+    try { return (ConvertFrom-DroverJsonObject $raw) }
+    catch { throw "Drover state file '$StatePath' contains invalid JSON: $($_.Exception.Message)" }
 }
 
 function Save-DroverState {
     param([string]$StatePath, [object]$State)
-    Write-DroverFileEnsuringDir -Path $StatePath -Content ($State | ConvertTo-Json -Depth 20) | Out-Null
+    Write-DroverAtomicFile -Path $StatePath -Content ($State | ConvertTo-Json -Depth 20) | Out-Null
 }
 
 function Load-DroverBundleFromManifest {
@@ -297,7 +326,7 @@ function Load-DroverBundle {
     $defaults = Get-DroverDictValue $Manifest @('defaults') @{}
     $defSigmaProf = [string](Get-DroverDictValue $defaults @('sigmaProfile') 'SentinelNative')
     $defYaraMode  = [string](Get-DroverDictValue $defaults @('yaraTargetMode') 'DefenderXDR')
-    $defEnabled   = [bool](Get-DroverDictValue $defaults @('enableImportedRules') $true)
+    $defEnabled   = ConvertTo-DroverBool (Get-DroverDictValue $defaults @('enableImportedRules') $true) $true
     $defFreq      = [string](Get-DroverDictValue $defaults @('queryFrequency') 'PT1H')
     $defPeriod    = [string](Get-DroverDictValue $defaults @('queryPeriod') 'PT1H')
     $defTiSrc     = [string](Get-DroverDictValue $defaults @('threatIntelSource') 'Drover')
@@ -321,8 +350,8 @@ function Load-DroverBundle {
                 ContentId                   = [string](Get-DroverDictValue $ch @('contentId') '')
                 DisplayName                 = [string](Get-DroverDictValue $ch @('displayName') '')
                 Version                     = [string](Get-DroverDictValue $ch @('version') $null)
-                DeployAnalyticRuleTemplates = [bool](Get-DroverDictValue $ch @('deployAnalyticRuleTemplates') $false)
-                EnableDeployedRules         = [bool](Get-DroverDictValue $ch @('enableDeployedRules') $false)
+                DeployAnalyticRuleTemplates = ConvertTo-DroverBool (Get-DroverDictValue $ch @('deployAnalyticRuleTemplates') $false) $false
+                EnableDeployedRules         = ConvertTo-DroverBool (Get-DroverDictValue $ch @('enableDeployedRules') $false) $false
                 IncludeTemplates            = ConvertTo-DroverStringList (Get-DroverDictValue $ch @('includeTemplates'))
                 ExcludeTemplates            = ConvertTo-DroverStringList (Get-DroverDictValue $ch @('excludeTemplates'))
             })
@@ -345,7 +374,7 @@ function Load-DroverBundle {
         $mf = [string](Get-DroverDictValue $src @('mappingFile') '')
         $cmYaml = if ($mf) { [System.IO.File]::ReadAllText((Resolve-DroverPath $mf $BaseDir)) } else { $null }
         $enRaw = Get-DroverDictValue $src @('enabled')
-        $en = if ($null -ne $enRaw) { [bool]$enRaw } else { $defEnabled }
+        $en = if ($null -ne $enRaw) { ConvertTo-DroverBool $enRaw $defEnabled } else { $defEnabled }
         $qf = [string](Get-DroverDictValue $src @('queryFrequency') $defFreq)
         $qp = [string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)
         $np = [string](Get-DroverDictValue $src @('namePrefix') $null)
@@ -361,9 +390,9 @@ function Load-DroverBundle {
         $yp = [string](Get-DroverDictValue $src @('path') '')
         $tm = [string](Get-DroverDictValue $src @('targetMode') $defYaraMode)
         $ok = [string](Get-DroverDictValue $src @('outputKind') 'AnalyticRule')
-        $extTi = [bool](Get-DroverDictValue $src @('extractThreatIntel') $false)
+        $extTi = ConvertTo-DroverBool (Get-DroverDictValue $src @('extractThreatIntel') $false) $false
         $enRaw = Get-DroverDictValue $src @('enabled')
-        $en = if ($null -ne $enRaw) { [bool]$enRaw } else { $defEnabled }
+        $en = if ($null -ne $enRaw) { ConvertTo-DroverBool $enRaw $defEnabled } else { $defEnabled }
         $qf = [string](Get-DroverDictValue $src @('queryFrequency') $defFreq)
         $qp = [string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)
         $np = [string](Get-DroverDictValue $src @('namePrefix') $null)
@@ -570,10 +599,11 @@ function Build-DroverDeploymentPlan {
 
     if ($IncludeOrphans -and $State -and $State.Resources) {
         $desiredKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $seenOrphans = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($it in $items) { [void]$desiredKeys.Add("$($it.ResourceType):$($it.ResourceId)") }
         foreach ($prev in $State.Resources) {
             $pk = "$($prev.ResourceType):$($prev.ResourceId)"
-            if (-not $desiredKeys.Contains($pk)) {
+            if (-not $desiredKeys.Contains($pk) -and $seenOrphans.Add($pk)) {
                 Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Delete' 'Removed from manifest (--prune)' $prev.SourcePath
             }
         }
@@ -761,7 +791,9 @@ function Invoke-DroverExportBundle {
     New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null
     foreach ($r in $rules) {
         $safe = ($r.DisplayName -replace '[^A-Za-z0-9_-]', '-').Trim('-')
-        $rid = Resolve-DroverRuleId $r
+        if ([string]::IsNullOrWhiteSpace($safe)) { $safe = 'rule' }
+        $rid = ((Resolve-DroverRuleId $r) -replace '[^A-Za-z0-9_-]', '-').Trim('-')
+        if ([string]::IsNullOrWhiteSpace($rid)) { $rid = 'id' }
         $fn = "$($safe)-$($rid.Substring(0, [Math]::Min(8, $rid.Length))).yaml"
         Write-DroverFileEnsuringDir -Path (Join-Path $rulesDir $fn) -Content (ConvertTo-DroverYaml $r) | Out-Null
     }
@@ -779,7 +811,9 @@ function Invoke-DroverExportBundle {
             New-Item -ItemType Directory -Path $hDir -Force | Out-Null
             foreach ($h in $hunts) {
                 $safe = ($h.DisplayName -replace '[^A-Za-z0-9_-]', '-').Trim('-')
-                Write-DroverFileEnsuringDir -Path (Join-Path $hDir "$safe.yaml") -Content (ConvertTo-DroverYaml $h) | Out-Null
+                if ([string]::IsNullOrWhiteSpace($safe)) { $safe = 'hunt' }
+                $hid = (Get-DroverDeterministicGuid (Resolve-DroverSearchId $h 'hunt')).ToString('N').Substring(0, 8)
+                Write-DroverFileEnsuringDir -Path (Join-Path $hDir "$safe-$hid.yaml") -Content (ConvertTo-DroverYaml $h) | Out-Null
             }
             $manifest['huntingQueries'] = @('./hunting-queries')
         }
@@ -787,7 +821,12 @@ function Invoke-DroverExportBundle {
         if ($parsers.Count -gt 0) {
             $pDir = Join-Path $root 'parsers'
             New-Item -ItemType Directory -Path $pDir -Force | Out-Null
-            foreach ($p in $parsers) { Write-DroverFileEnsuringDir -Path (Join-Path $pDir "$($p.FunctionAlias).yaml") -Content (ConvertTo-DroverYaml $p) | Out-Null }
+            foreach ($p in $parsers) {
+                $safeP = ($p.FunctionAlias -replace '[^A-Za-z0-9_-]', '-').Trim('-')
+                if ([string]::IsNullOrWhiteSpace($safeP)) { $safeP = 'parser' }
+                $pid8 = (Get-DroverDeterministicGuid (Resolve-DroverSearchId $p 'parser')).ToString('N').Substring(0, 8)
+                Write-DroverFileEnsuringDir -Path (Join-Path $pDir "$safeP-$pid8.yaml") -Content (ConvertTo-DroverYaml $p) | Out-Null
+            }
             $manifest['parsers'] = @('./parsers')
         }
     }

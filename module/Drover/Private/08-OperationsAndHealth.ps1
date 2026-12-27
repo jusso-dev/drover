@@ -250,13 +250,21 @@ function Invoke-DroverBlobRequest {
     )
     if ($StorageAccount -cnotmatch '^[a-z0-9]{3,24}$') { throw "Invalid storage account name '$StorageAccount' (3-24 lowercase letters and digits)." }
     if ($Container -cnotmatch '^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$') { throw "Invalid blob container name '$Container' (3-63 lowercase letters, digits, hyphens)." }
+    if ([string]::IsNullOrWhiteSpace($BlobName) -or $BlobName.IndexOfAny([char[]]@('?', '#', '\', [char]0)) -ge 0) {
+        throw "Invalid blob name '$BlobName'."
+    }
+    $blobSegs = @($BlobName.TrimStart('/').Split('/') | Where-Object { $_ -ne '' })
+    if ($blobSegs.Count -eq 0 -or ($blobSegs -contains '..') -or ($blobSegs -contains '.')) {
+        throw "Invalid blob path '$BlobName'."
+    }
+    $escapedBlob = ($blobSegs | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
     $suffix = if ($Client.Target.ManagementEndpoint -like '*usgov*') { 'blob.core.usgovcloudapi.net' } elseif ($Client.Target.ManagementEndpoint -like '*china*') { 'blob.core.chinacloudapi.cn' } else { 'blob.core.windows.net' }
-    $url = "https://$StorageAccount.$suffix/$Container/$BlobName"
+    $url = "https://$StorageAccount.$suffix/$Container/$escapedBlob"
     $token = Get-DroverAccessToken -TokenCache $Client.TokenCache -Scope 'https://storage.azure.com/.default'
     $headers = @{
         Authorization = "Bearer $token"
         'x-ms-version' = '2023-11-03'
-        'x-ms-date'    = [DateTimeOffset]::UtcNow.ToString('R')
+        'x-ms-date'    = [DateTimeOffset]::UtcNow.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)
     }
     if ($Method -eq 'PUT') { $headers['x-ms-blob-type'] = 'BlockBlob' }
     if ($null -ne $Content) {

@@ -33,7 +33,7 @@ function Connect-DroverSentinel {
     $authMode = if (-not [string]::IsNullOrWhiteSpace($AccessToken)) { 'AccessToken' } else { 'AzAccounts/AzCLI/OIDC' }
     $client = New-DroverRestClient -Target $target -StaticToken $AccessToken -TenantId $TenantId
 
-    if ($script:DroverSession.Client -and $script:DroverSession.Client.HttpClient) {
+    if ($script:DroverSession.Client -and $script:DroverSession.Client.Kind -eq 'Rest' -and $script:DroverSession.Client.HttpClient) {
         try { $script:DroverSession.Client.HttpClient.Dispose() } catch { }
     }
     $script:DroverSession.Target = $target
@@ -77,7 +77,19 @@ function Connect-DroverFromAzContext {
     }
 
     $subId = if ($SubscriptionId) { $SubscriptionId } else { $azCtx.Subscription.Id }
-    $tokenResponse = Get-AzAccessToken -ResourceUrl 'https://management.azure.com/'
+    $envProp = $azCtx.PSObject.Properties['Environment']
+    $envName = if ($envProp -and $envProp.Value -and $envProp.Value.PSObject.Properties['Name']) { [string]$envProp.Value.Name } else { 'AzureCloud' }
+    $cloud = switch ($envName) {
+        'AzureUSGovernment' { 'AzureUSGovernment' }
+        'AzureChinaCloud'   { 'AzureChina' }
+        default             { 'AzurePublic' }
+    }
+    $resourceUrl = switch ($cloud) {
+        'AzureUSGovernment' { 'https://management.usgovcloudapi.net/' }
+        'AzureChina'        { 'https://management.chinacloudapi.cn/' }
+        default             { 'https://management.azure.com/' }
+    }
+    $tokenResponse = Get-AzAccessToken -ResourceUrl $resourceUrl
     $plainToken = if ($tokenResponse.Token -is [System.Security.SecureString]) {
         [System.Net.NetworkCredential]::new('', $tokenResponse.Token).Password
     } else {
@@ -89,8 +101,13 @@ function Connect-DroverFromAzContext {
         ResourceGroupName = $ResourceGroupName
         WorkspaceName     = $WorkspaceName
         AccessToken       = $plainToken
+        Cloud             = $cloud
     }
     if ($Location) { $params['Location'] = $Location }
+    $tenantProp = $azCtx.PSObject.Properties['Tenant']
+    if ($tenantProp -and $tenantProp.Value -and $tenantProp.Value.PSObject.Properties['Id'] -and $tenantProp.Value.Id) {
+        $params['TenantId'] = [string]$tenantProp.Value.Id
+    }
     Connect-DroverSentinel @params
 }
 

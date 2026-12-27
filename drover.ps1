@@ -69,7 +69,7 @@ function Show-DroverPsHelp {
         'init'     { Write-Output 'Usage: ./drover.ps1 init [dir] [--discover] [--dry-run] [--json]' }
         'discover' { Write-Output 'Usage: ./drover.ps1 discover [dir] [--add] [--dry-run] [--json]' }
         'validate' { Write-Output 'Usage: ./drover.ps1 validate [drover.yaml] [--junit <file>] [--html <file>] [--redact-ti] [--json]' }
-        'plan'     { Write-Output 'Usage: ./drover.ps1 plan [drover.yaml] [--offline] [--prune] [--skip-existing-enabled] [--plan-out <file>] [--html <file>] [--redact-ti] [--json]' }
+        'plan'     { Write-Output 'Usage: ./drover.ps1 plan [drover.yaml] [--offline] [--diff] [--prune] [--skip-existing-enabled] [--plan-out <file>] [--html <file>] [--redact-ti] [--json]' }
         'apply'    { Write-Output 'Usage: ./drover.ps1 apply [drover.yaml] [--dry-run] [--yes] [--prune] [--skip-existing-enabled] [--force-target] [--json]' }
         'export'   { Write-Output 'Usage: ./drover.ps1 export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'drift'    { Write-Output 'Usage: ./drover.ps1 drift [drover.yaml] [--unmanaged] [--absorb] [--attribute] [--json]' }
@@ -117,7 +117,11 @@ try {
 
     switch ($cmdLower) {
         { $_ -in 'version', '-v', '--version' } {
-            Write-Host "drover 0.3.0 (native PowerShell $($PSVersionTable.PSVersion))"
+            if ($f['json']) {
+                [PSCustomObject]@{ version = '0.3.0'; runtime = "PowerShell $($PSVersionTable.PSVersion)" } | ConvertTo-Json -Compress
+            } else {
+                Write-Output "drover 0.3.0 (native PowerShell $($PSVersionTable.PSVersion))"
+            }
             exit 0
         }
         'init' {
@@ -145,7 +149,7 @@ try {
             if (-not $f['offline']) { Connect-FromCliFlags $f }
             $plan = Get-DroverPlan -ManifestPath $mp -Offline:([bool]$f['offline']) -Prune:([bool]$f['prune']) -SkipExistingEnabled:([bool]$f['skip-existing-enabled']) -PlanOut:($f['plan-out'])
             if ($f['html']) { Export-DroverHtmlReport -ManifestPath $mp -OutputPath $f['html'] -Offline:([bool]$f['offline']) -RedactThreatIntel:([bool]$f['redact-ti']) | Out-Null }
-            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 } else { $plan | Show-DroverPlan }
+            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) }
             exit $(if ($plan.Validation.IsValid) { 0 } else { 2 })
         }
         'apply' {
@@ -237,7 +241,12 @@ try {
             exit 0
         }
         default {
-            Write-Error "Unknown command '$Command'. Run './drover.ps1 --help' for usage."
+            $msg = "Unknown command '$Command'. Run './drover.ps1 --help' for usage."
+            if ($f['json']) {
+                [PSCustomObject]@{ error = $msg; exitCode = 1 } | ConvertTo-Json -Compress
+            } else {
+                [Console]::Error.WriteLine($msg)
+            }
             exit 1
         }
     }
@@ -245,7 +254,8 @@ try {
 catch {
     if ($f['json']) {
         [PSCustomObject]@{ error = $_.Exception.Message; exitCode = 1 } | ConvertTo-Json -Compress
+    } else {
+        [Console]::Error.WriteLine("Error: $($_.Exception.Message)")
     }
-    Write-Error $_.Exception.Message
     exit 1
 }

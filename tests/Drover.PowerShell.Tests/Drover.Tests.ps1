@@ -1043,4 +1043,132 @@ query: |
         }
         finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
     }
+
+    It 'Verifies every internal Drover PowerShell call and named parameter resolves via AST' {
+        $common = @('Verbose', 'Debug', 'ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable', 'ProgressAction', 'WhatIf', 'Confirm')
+        $fnParams = @{}
+        $files = @(Get-ChildItem -Path (Join-Path $script:RepoRoot 'module/Drover') -Recurse -Filter '*.ps1') + @(Get-Item (Join-Path $script:RepoRoot 'drover.ps1'))
+        foreach ($f in $files) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+                $pSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                foreach ($c in $common) { [void]$pSet.Add($c) }
+                $params = if ($fn.Parameters) { $fn.Parameters } elseif ($fn.Body.ParamBlock) { $fn.Body.ParamBlock.Parameters } else { @() }
+                foreach ($p in $params) {
+                    [void]$pSet.Add($p.Name.VariablePath.UserPath)
+                    foreach ($attr in $p.Attributes) {
+                        if ($attr.TypeName.Name -ieq 'Alias') {
+                            foreach ($arg in $attr.PositionalArguments) { if ($arg.Value) { [void]$pSet.Add([string]$arg.Value) } }
+                        }
+                    }
+                }
+                $fnParams[$fn.Name] = $pSet
+            }
+        }
+        $problems = [System.Collections.Generic.List[string]]::new()
+        foreach ($f in $files) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            foreach ($cmd in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+                $name = $cmd.GetCommandName()
+                if (-not $name) { continue }
+                if ($name -like '*-Drover*' -and -not $fnParams.ContainsKey($name)) {
+                    $problems.Add("$($f.Name):$($cmd.Extent.StartLineNumber) undefined function $name")
+                    continue
+                }
+                if (-not $fnParams.ContainsKey($name)) { continue }
+                $valid = $fnParams[$name]
+                foreach ($el in $cmd.CommandElements) {
+                    if ($el -is [System.Management.Automation.Language.CommandParameterAst]) {
+                        $pn = $el.ParameterName
+                        if (-not $valid.Contains($pn)) {
+                            $pref = @($valid | Where-Object { $_.StartsWith($pn, [StringComparison]::OrdinalIgnoreCase) })
+                            if ($pref.Count -ne 1) {
+                                $problems.Add("$($f.Name):$($el.Extent.StartLineNumber) $name -$pn unknown parameter")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ($problems -join '; ') | Should -Be ''
+    }
+
+    It 'Exports YARA TI payload, escapes HTML XSS, reports non-rule JUnit failures, verifies HMAC plans, and keeps drover.ps1 JSON pure' {
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-sec-ps-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            # 1. YARA -> OutputDirectory with extracted threat intel (previously crashed with undefined Build-DroverThreatIntelUploadPayload)
+            $yaraOut = Join-Path $tmp 'yara-out'
+            $yaraSrc = @'
+rule Test_Yara_Ti {
+  meta:
+    description = "Hash sample"
+    sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  strings:
+    $s1 = "evil-beacon-string"
+  condition:
+    $s1
+}
+'@
+            $yRes = ConvertFrom-YaraRule -Source $yaraSrc -IncludeExtractedThreatIntel -OutputDirectory $yaraOut
+            $yRes.ExtractedIndicators.Count | Should -Be 1
+            $tiJsonPath = Join-Path $yaraOut 'yara-extracted-ti.json'
+            Test-Path -LiteralPath $tiJsonPath | Should -BeTrue
+            $tiDoc = Get-Content -LiteralPath $tiJsonPath -Raw | ConvertFrom-Json
+            $tiDoc.sourcesystem | Should -Be 'Drover-YARA'
+            @($tiDoc.stixobjects).Count | Should -Be 1
+
+            InModuleScope Drover -Parameters @{ TmpDir = $tmp } {
+                param($TmpDir)
+                # 2. HTML report escapes ManifestLabel to prevent XSS in footer
+                $bundle = [PSCustomObject]@{ Name = 'xss-test'; AnalyticRules = @(); HuntingQueries = @(); Watchlists = @(); Parsers = @(); AutomationRules = @(); Workbooks = @(); ThreatIntelIndicators = @(); ContentHubSolutions = @() }
+                $val = New-DroverValidationReport
+                Add-DroverValidationIssue -Report $val -Severity 'Error' -Code 'DR-WL-005' -ResourceType 'Watchlist' -ResourceName 'bad_wl' -Message 'Blank search key'
+                $html = Render-DroverHtmlReport -Bundle $bundle -Validation $val -ManifestLabel '<script>alert(1)</script>'
+                $html | Should -Not -Match '<script>alert\(1\)</script>'
+                $html | Should -Match '&lt;script&gt;alert\(1\)&lt;/script&gt;'
+
+                # 3. JUnit XML emits testcase + failure for non-AnalyticRule errors
+                $xmlText = Build-DroverJUnitXml -Bundle $bundle -Validation $val
+                $xml = [xml]$xmlText
+                $xml.testsuites.failures | Should -Be '1'
+                $xml.testsuites.testsuite.testcase.failure.message | Should -Match 'DR-WL-005'
+
+                # 4. Markdown table escapes pipes
+                $planObj = [PSCustomObject]@{
+                    OfflineMode = $true; WorkspaceName = ''; CreateCount = 1; UpdateCount = 0; ReplaceCount = 0; DeleteCount = 0; UploadCount = 0; UnchangedCount = 0
+                    Items = @([PSCustomObject]@{ Operation = 'Create'; ResourceType = 'AnalyticRule'; DisplayName = 'A | B'; Reason = 'Line1`nLine2' })
+                }
+                (Render-DroverPlanMarkdown -Plan $planObj) | Should -Match 'A \\\| B'
+
+                # 5. HMAC-signed plan verification + atomic state save + corrupt JSON error
+                $planFile = Join-Path $TmpDir 'signed.plan.json'
+                Save-DroverSignedPlan -Plan $planObj -BundleName 'b1' -WorkspaceKey 'sub/rg/ws' -OutputPath $planFile -HmacSecret 'test-secret-123'
+                (Load-DroverSignedPlan -PlanPath $planFile -ExpectedWorkspaceKey 'sub/rg/ws' -HmacSecret 'test-secret-123').bundleName | Should -Be 'b1'
+                { Load-DroverSignedPlan -PlanPath $planFile -ExpectedWorkspaceKey 'sub/rg/ws' -HmacSecret 'wrong-secret' } | Should -Throw '*HMAC*'
+
+                $stateFile = Join-Path $TmpDir 'state.json'
+                Save-DroverState -StatePath $stateFile -State @{ WorkspaceKey = 'sub/rg/ws'; Resources = @() }
+                @(Get-ChildItem -LiteralPath $TmpDir -Filter '*.tmp').Count | Should -Be 0
+                $badState = Join-Path $TmpDir 'bad-state.json'
+                [System.IO.File]::WriteAllText($badState, '{ broken')
+                { Load-DroverState -StatePath $badState } | Should -Throw '*bad-state.json*'
+
+                # 6. Blob request rejects path traversal and query-string injection
+                $fakeClient = New-DroverInMemoryClient
+                { Invoke-DroverBlobRequest -Client $fakeClient -Method 'PUT' -StorageAccount 'stacct123' -Container 'backups' -BlobName '../evil.zip' } | Should -Throw '*Invalid blob*'
+                { Invoke-DroverBlobRequest -Client $fakeClient -Method 'PUT' -StorageAccount 'stacct123' -Container 'backups' -BlobName 'snap.zip?sig=evil' } | Should -Throw '*Invalid blob*'
+            }
+
+            # 7. drover.ps1 version --json and unknown command --json emit pure JSON with proper exit codes
+            $verOut = & (Join-Path $script:RepoRoot 'drover.ps1') version --json
+            $LASTEXITCODE | Should -Be 0
+            (($verOut -join "`n") | ConvertFrom-Json).version | Should -Be '0.3.0'
+
+            $errOut = & (Join-Path $script:RepoRoot 'drover.ps1') not-a-real-cmd --json
+            $LASTEXITCODE | Should -Be 1
+            (($errOut -join "`n") | ConvertFrom-Json).exitCode | Should -Be 1
+        }
+        finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+    }
 }

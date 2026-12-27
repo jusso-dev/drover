@@ -38,7 +38,8 @@ function Render-DroverHtmlReport {
     if ($Plan) {
         foreach ($it in $Plan.Items) {
             $disp = if ($RedactThreatIntel -and $it.ResourceType -eq 'ThreatIntel') { '[REDACTED TLP Indicator Batch]' } else { $it.DisplayName }
-            [void]$rowsSb.AppendLine("<tr><td>$(Escape-DroverHtml $it.ResourceType)</td><td>$(Escape-DroverHtml $disp)</td><td><span class='op op-$($it.Operation.ToLowerInvariant())'>$(Escape-DroverHtml $it.Operation)</span></td><td>$(Escape-DroverHtml $it.Reason)</td></tr>")
+            $opSlug = ($it.Operation.ToLowerInvariant() -replace '[^a-z0-9_-]', '')
+            [void]$rowsSb.AppendLine("<tr><td>$(Escape-DroverHtml $it.ResourceType)</td><td>$(Escape-DroverHtml $disp)</td><td><span class='op op-$opSlug'>$(Escape-DroverHtml $it.Operation)</span></td><td>$(Escape-DroverHtml $it.Reason)</td></tr>")
         }
     }
     elseif ($Deployment) {
@@ -62,10 +63,11 @@ function Render-DroverHtmlReport {
     foreach ($iss in @($val.Issues)) {
         $rName = if ($RedactThreatIntel -and $iss.ResourceType -eq 'ThreatIntel') { '[REDACTED]' } else { $iss.ResourceName }
         $msg   = if ($RedactThreatIntel -and $iss.ResourceType -eq 'ThreatIntel') { '[REDACTED Threat Intel validation detail]' } else { $iss.Message }
-        [void]$issuesSb.AppendLine("<li class='issue-$($iss.Severity.ToLowerInvariant())'><strong>[$(Escape-DroverHtml $iss.Code)]</strong> $(Escape-DroverHtml $iss.ResourceType)/$(Escape-DroverHtml $rName): $(Escape-DroverHtml $msg)</li>")
+        $sevSlug = ($iss.Severity.ToLowerInvariant() -replace '[^a-z0-9_-]', '')
+        [void]$issuesSb.AppendLine("<li class='issue-$sevSlug'><strong>[$(Escape-DroverHtml $iss.Code)]</strong> $(Escape-DroverHtml $iss.ResourceType)/$(Escape-DroverHtml $rName): $(Escape-DroverHtml $msg)</li>")
     }
 
-    $safeManifest = "'" + $ManifestLabel.Replace("'", "''") + "'"
+    $safeManifest = Escape-DroverHtml ("'" + $ManifestLabel.Replace("'", "''") + "'")
     return @"
 <!DOCTYPE html>
 <html lang="en">
@@ -123,26 +125,56 @@ $($issuesSb.ToString())
 
 function Build-DroverJUnitXml {
     param([PSCustomObject]$Bundle, [PSCustomObject]$Validation)
-    $errCount = $Validation.ErrorCount
-    $totalTests = [Math]::Max(1, @($Bundle.AnalyticRules).Count + @($Bundle.HuntingQueries).Count + @($Bundle.Watchlists).Count + @($Bundle.Parsers).Count + @($Bundle.AutomationRules).Count + @($Bundle.Workbooks).Count)
     $cases = [System.Text.StringBuilder]::new()
-    foreach ($r in @($Bundle.AnalyticRules)) {
-        $errs = @($Validation.Issues | Where-Object { $_.Severity -eq 'Error' -and $_.ResourceName -eq $r.DisplayName })
+    $matchedIssues = [System.Collections.Generic.HashSet[object]]::new()
+    $testCount = 0
+    $failCount = 0
+
+    function Add-JUnitCase([string]$ResType, [string]$ResName) {
+        $script:jTestCount++
+        $errs = @($Validation.Issues | Where-Object { $_.Severity -eq 'Error' -and $_.ResourceType -ieq $ResType -and $_.ResourceName -ieq $ResName })
+        foreach ($e in $errs) { [void]$matchedIssues.Add($e) }
+        $escClass = [System.Security.SecurityElement]::Escape("Drover.$ResType")
+        $escName  = [System.Security.SecurityElement]::Escape($ResName)
         if ($errs.Count -gt 0) {
+            $script:jFailCount++
             $msg = [System.Security.SecurityElement]::Escape(($errs | ForEach-Object { "[$($_.Code)] $($_.Message)" }) -join '; ')
-            [void]$cases.AppendLine("    <testcase classname=`"Drover.AnalyticRule`" name=`"$([System.Security.SecurityElement]::Escape($r.DisplayName))`"><failure message=`"$msg`" /></testcase>")
+            [void]$cases.AppendLine("    <testcase classname=`"$escClass`" name=`"$escName`"><failure message=`"$msg`" /></testcase>")
         }
         else {
-            [void]$cases.AppendLine("    <testcase classname=`"Drover.AnalyticRule`" name=`"$([System.Security.SecurityElement]::Escape($r.DisplayName))`" />")
+            [void]$cases.AppendLine("    <testcase classname=`"$escClass`" name=`"$escName`" />")
         }
     }
-    if ($cases.Length -eq 0) {
+
+    $script:jTestCount = 0
+    $script:jFailCount = 0
+    foreach ($r in @($Bundle.AnalyticRules))  { Add-JUnitCase 'AnalyticRule' ([string](Get-DroverCoalesce $r.DisplayName '(unnamed)')) }
+    foreach ($h in @($Bundle.HuntingQueries)) { Add-JUnitCase 'HuntingQuery' ([string](Get-DroverCoalesce $h.DisplayName '(unnamed)')) }
+    foreach ($w in @($Bundle.Watchlists))     { Add-JUnitCase 'Watchlist' ([string](Get-DroverCoalesce $w.Alias '(unnamed)')) }
+    foreach ($p in @($Bundle.Parsers))        { Add-JUnitCase 'KqlParser' ([string](Get-DroverCoalesce $p.FunctionAlias '(unnamed)')) }
+    foreach ($a in @($Bundle.AutomationRules)){ Add-JUnitCase 'AutomationRule' ([string](Get-DroverCoalesce $a.DisplayName '(unnamed)')) }
+    foreach ($b in @($Bundle.Workbooks))      { Add-JUnitCase 'Workbook' ([string](Get-DroverCoalesce $b.DisplayName '(unnamed)')) }
+
+    foreach ($iss in @($Validation.Issues | Where-Object { $_.Severity -eq 'Error' })) {
+        if (-not $matchedIssues.Contains($iss)) {
+            $script:jTestCount++
+            $script:jFailCount++
+            $escClass = [System.Security.SecurityElement]::Escape("Drover.$($iss.ResourceType)")
+            $escName  = [System.Security.SecurityElement]::Escape([string](Get-DroverCoalesce $iss.ResourceName '(unnamed)'))
+            $msg      = [System.Security.SecurityElement]::Escape("[$($iss.Code)] $($iss.Message)")
+            [void]$cases.AppendLine("    <testcase classname=`"$escClass`" name=`"$escName`"><failure message=`"$msg`" /></testcase>")
+        }
+    }
+    if ($script:jTestCount -eq 0) {
+        $script:jTestCount = 1
         [void]$cases.AppendLine("    <testcase classname=`"Drover.Bundle`" name=`"$([System.Security.SecurityElement]::Escape($Bundle.Name))`" />")
     }
+    $testCount = $script:jTestCount
+    $failCount = $script:jFailCount
     return @"
 <?xml version="1.0" encoding="utf-8"?>
-<testsuites tests="$totalTests" failures="$errCount">
-  <testsuite name="Drover.$([System.Security.SecurityElement]::Escape($Bundle.Name))" tests="$totalTests" failures="$errCount">
+<testsuites tests="$testCount" failures="$failCount">
+  <testsuite name="Drover.$([System.Security.SecurityElement]::Escape($Bundle.Name))" tests="$testCount" failures="$failCount">
 $($cases.ToString())  </testsuite>
 </testsuites>
 "@
@@ -159,7 +191,9 @@ function Render-DroverPlanMarkdown {
     [void]$sb.AppendLine('| Op | Type | Resource | Reason |')
     [void]$sb.AppendLine('|---|---|---|---|')
     foreach ($it in $Plan.Items) {
-        [void]$sb.AppendLine("| $($it.Operation) | $($it.ResourceType) | $($it.DisplayName) | $($it.Reason) |")
+        $mdName   = ([string]$it.DisplayName -replace '\r?\n', ' ' -replace '\|', '\|')
+        $mdReason = ([string]$it.Reason -replace '\r?\n', ' ' -replace '\|', '\|')
+        [void]$sb.AppendLine("| $($it.Operation) | $($it.ResourceType) | $mdName | $mdReason |")
     }
     return $sb.ToString()
 }
