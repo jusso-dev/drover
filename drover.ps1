@@ -189,7 +189,7 @@ try {
             if ($f['plan-out']) { $planParams['PlanOut'] = [string]$f['plan-out'] }
             $plan = Get-DroverPlan @planParams
             if ($f['html']) { Export-DroverHtmlReport -ManifestPath $mp -OutputPath $f['html'] -Offline:([bool]$f['offline']) -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
-            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) }
+            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) -RedactKql:([bool]$f['redact-kql']) }
             exit $(if ($plan.Validation.IsValid) { 0 } else { 2 })
         }
         'apply' {

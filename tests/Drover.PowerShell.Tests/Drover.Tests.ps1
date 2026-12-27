@@ -1778,6 +1778,23 @@ rule/*c*/BlockCommentAndFlags {
                 $tiZoneRep = New-DroverValidationReport
                 Invoke-DroverValidateThreatIntel -Indicator ([PSCustomObject]@{ Name = 'ZoneIp'; Pattern = "[ipv6-addr:value = 'fe80::1%eth0']"; PatternType = 'stix'; Confidence = 80 }) -Report $tiZoneRep
                 @($tiZoneRep.Issues | Where-Object { $_.Code -eq 'DR-TI-004' }).Count | Should -Be 1
+
+                # 6. Overlay queryAppend rejects unterminated strings & unbalanced parens, and invalid overlay YAML includes path
+                $badQ1 = Build-DroverOverlaySuffix @{ queryAppend = "| where Account != 'unterminated" }
+                $badQ1.Suffix | Should -Be ''
+                ($badQ1.Problems -join ' ') | Should -Match 'unterminated'
+
+                $badQ2 = Build-DroverOverlaySuffix @{ queryAppend = "| where (Account == 'a'" }
+                $badQ2.Suffix | Should -Be ''
+                ($badQ2.Problems -join ' ') | Should -Match 'unbalanced'
+
+                $goodQ = Build-DroverOverlaySuffix @{ queryAppend = "| where Account !in~ ('svc-ci')" }
+                $goodQ.Problems.Count | Should -Be 0
+                $goodQ.Suffix | Should -Match "svc-ci"
+
+                $badOvFile = Join-Path $tmp 'bad-overlay.yaml'
+                "rules:`n`tbad: 1`n" | Set-Content -LiteralPath $badOvFile
+                { Load-DroverOverlayFiles -Paths @($badOvFile) } | Should -Throw '*Invalid overlay YAML*bad-overlay.yaml*'
             }
         }
         finally {

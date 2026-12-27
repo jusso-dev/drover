@@ -17,7 +17,8 @@ function Load-DroverOverlayFiles {
     $merged = [ordered]@{}
     foreach ($p in $Paths) {
         if (-not (Test-Path -LiteralPath $p)) { throw "Overlay file not found: '$p'." }
-        $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p))
+        try { $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p)) }
+        catch { throw "Invalid overlay YAML '$p': $($_.Exception.Message)" }
         $rules = Get-DroverDictValue $doc @('rules')
         if (-not ($rules -is [System.Collections.IDictionary])) { continue }
         foreach ($k in $rules.Keys) {
@@ -54,7 +55,49 @@ function Build-DroverOverlaySuffix {
             $problems.Add("queryAppend must start with '|' (e.g. '| where ...'); skipped.")
         }
         else {
-            $parts.Add($trimmed)
+            # Verify balanced quotes, parentheses, and brackets before appending to a live KQL query
+            $kqlOk = $true
+            $inQ = [char]0; $isVerb = $false
+            for ($qi = 0; $qi -lt $trimmed.Length; $qi++) {
+                $qc = $trimmed[$qi]
+                if ($inQ -ne [char]0) {
+                    if (-not $isVerb -and $qc -eq '\') { $qi++; continue }
+                    if ($qc -eq $inQ) {
+                        if ($isVerb -and $qi + 1 -lt $trimmed.Length -and $trimmed[$qi + 1] -eq $inQ) { $qi++; continue }
+                        $inQ = [char]0; $isVerb = $false
+                    }
+                    continue
+                }
+                if ($qc -eq '/' -and $qi + 1 -lt $trimmed.Length -and $trimmed[$qi + 1] -eq '/') {
+                    while ($qi -lt $trimmed.Length -and $trimmed[$qi] -ne "`n") { $qi++ }
+                    continue
+                }
+                if ($qc -eq '@' -and $qi + 1 -lt $trimmed.Length -and ($trimmed[$qi + 1] -eq "'" -or $trimmed[$qi + 1] -eq '"')) {
+                    $inQ = $trimmed[$qi + 1]; $isVerb = $true; $qi++; continue
+                }
+                if ($qc -eq "'" -or $qc -eq '"') { $inQ = $qc; $isVerb = $false; continue }
+            }
+            if ($inQ -ne [char]0) {
+                $problems.Add('queryAppend has an unterminated KQL string literal; skipped.')
+                $kqlOk = $false
+            }
+            else {
+                $cleanQa = Strip-DroverKqlCommentsAndStrings $trimmed
+                $pD = 0; $bD = 0
+                for ($ci = 0; $ci -lt $cleanQa.Length; $ci++) {
+                    switch ($cleanQa[$ci]) {
+                        '(' { $pD++ }
+                        ')' { $pD--; if ($pD -lt 0) { $kqlOk = $false } }
+                        '[' { $bD++ }
+                        ']' { $bD--; if ($bD -lt 0) { $kqlOk = $false } }
+                    }
+                }
+                if (-not $kqlOk -or $pD -ne 0 -or $bD -ne 0) {
+                    $problems.Add('queryAppend has unbalanced parentheses or brackets; skipped.')
+                    $kqlOk = $false
+                }
+            }
+            if ($kqlOk) { $parts.Add($trimmed) }
         }
     }
 
@@ -255,7 +298,7 @@ function Save-DroverSignedPlan {
         bundleName   = $BundleName
         workspaceKey = $WorkspaceKey
         sha256       = $digest
-        signedAt     = [DateTimeOffset]::UtcNow.ToString('o')
+        signedAt     = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
         plan         = $Plan
     }
     if (-not [string]::IsNullOrWhiteSpace($secret)) {
@@ -787,7 +830,7 @@ function Invoke-DroverDeployBundle {
                 $tracked.Add($prevMap[$pk])
             }
         }
-        Save-DroverState -StatePath $StatePath -State @{ WorkspaceKey = Build-DroverWorkspaceKey $Client.Target; UpdatedAt = [DateTimeOffset]::UtcNow.ToString('o'); Resources = $tracked.ToArray() }
+        Save-DroverState -StatePath $StatePath -State @{ WorkspaceKey = Build-DroverWorkspaceKey $Client.Target; UpdatedAt = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture); Resources = $tracked.ToArray() }
     }
 
     return New-DroverDeploymentSummary -DryRun $DryRun -Results $results.ToArray()

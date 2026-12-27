@@ -128,7 +128,7 @@ drover discover [dir] [--manifest drover.yaml] [--json]               # read-onl
 drover discover [dir] --add [--manifest drover.yaml] [--dry-run] [--json]  # WRITES drover.yaml: adds uncovered rule subfolders
 drover init [dir] [--discover] [--dry-run] [--json]                   # scaffold drover.yaml (auto-discovers existing rule subfolders)
 drover validate drover.yaml [--json]
-drover plan drover.yaml [--offline] [--diff] [--json]  # diff vs workspace (+ create ~ update ! replace - delete)
+drover plan drover.yaml [--offline] [--diff] [--redact-kql] [--json]  # diff vs workspace (+ create ~ update ! replace - delete)
 drover apply drover.yaml --dry-run [--json]
 drover apply drover.yaml [--prune] [--yes]             # destructive Delete/Replace defaults to dry-run (exit 6) unless --yes or --plan-in
 drover export ./snapshot [--json]                      # dump the live workspace to files + drover.yaml
@@ -155,7 +155,7 @@ drover templates outdated --json                        # Content Hub template u
 drover templates upgrade --overlays overlays.yaml --dry-run --json
 drover coverage --json                                  # MITRE coverage of the live workspace (or pass drover.yaml)
 drover lint --defender-portal --json                    # what breaks when moving to the Defender portal (exit 2 on errors)
-drover backup create --out ./snap.zip                   # or --storage-account X --container Y [--keep 30]
+drover backup create --out ./snap.zip [--dry-run]       # or --storage-account X --container Y [--keep 30]
 drover backup verify ./snap.zip
 drover restore ./snap.zip --dry-run --json              # never deletes; skips existing unless --overwrite
 drover migrate --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] --disable-rules --dry-run --json

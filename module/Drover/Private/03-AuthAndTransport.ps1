@@ -1189,7 +1189,7 @@ function Invoke-DroverClient {
             }
             return [PSCustomObject]@{
                 WorkspaceName = $t.WorkspaceName
-                ExportedAt    = [DateTimeOffset]::UtcNow.ToString('o')
+                ExportedAt    = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
                 Tables        = $tblMap
             }
         }

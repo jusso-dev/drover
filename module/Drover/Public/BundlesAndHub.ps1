@@ -297,7 +297,8 @@ function Show-DroverPlan {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, ValueFromPipeline)][object]$Plan,
-        [switch]$ShowDiff
+        [switch]$ShowDiff,
+        [switch]$RedactKql
     )
     process {
         $mode = if ($Plan.OfflineMode) { 'OFFLINE' } else { "WORKSPACE: $($Plan.WorkspaceName)" }
@@ -319,7 +320,12 @@ function Show-DroverPlan {
             $changesProp = $item.PSObject.Properties['Changes']
             if (($ShowDiff -or $op -in 'Replace', 'Delete') -and $changesProp -and $changesProp.Value) {
                 foreach ($ch in @($changesProp.Value)) {
-                    Write-Host ("      {0}: '{1}' -> '{2}'" -f $ch.Field, $ch.Before, $ch.After) -ForegroundColor DarkGray
+                    if ($RedactKql -and $ch.Field -ieq 'query') {
+                        Write-Host ("      {0}: [REDACTED KQL]" -f $ch.Field) -ForegroundColor DarkGray
+                    }
+                    else {
+                        Write-Host ("      {0}: '{1}' -> '{2}'" -f $ch.Field, $ch.Before, $ch.After) -ForegroundColor DarkGray
+                    }
                 }
             }
         }

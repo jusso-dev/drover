@@ -104,7 +104,32 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
     private readonly ContentValidator _validator = new();
     protected override void ProcessRecord()
     {
-        foreach (var h in ParameterSetName == "Object" ? InputObject : ResolveInputFiles(Path, ".kql", ".yaml", ".yml", ".json").SelectMany(f => { var hs = ContentLoaders.LoadDeployableHuntingQueries(f, WriteWarning); WriteVerbose($"Loaded {hs.Count} hunting query(s) from '{f}'."); return hs; }))
+        IEnumerable<HuntingQueryDefinition> items;
+        if (ParameterSetName == "Object")
+        {
+            items = InputObject;
+        }
+        else
+        {
+            var loaded = new List<HuntingQueryDefinition>();
+            foreach (var f in ResolveInputFiles(Path, ".kql", ".yaml", ".yml", ".json"))
+            {
+                try
+                {
+                    var hs = ContentLoaders.LoadDeployableHuntingQueries(f, WriteWarning);
+                    WriteVerbose($"Loaded {hs.Count} hunting query(s) from '{f}'.");
+                    loaded.AddRange(hs);
+                }
+                catch (Exception ex)
+                {
+                    var fullMsg = $"Cannot import hunting query from '{f}': {ex.GetType().Name}: {ex.Message}";
+                    WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "HuntingQueryLoadFailed", ErrorCategory.InvalidData, f));
+                    WriteObject(new ItemDeploymentResult("HuntingQuery", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
+                }
+            }
+            items = loaded;
+        }
+        foreach (var h in items)
         {
             if (h is null || string.IsNullOrWhiteSpace(h.DisplayName)) { WriteError(new ErrorRecord(new ArgumentException("HuntingQueryDefinition input object is null or missing DisplayName."), "MalformedHuntingQuery", ErrorCategory.InvalidData, h)); continue; }
             if (!SkipValidation.IsPresent)
@@ -140,7 +165,20 @@ public sealed class ImportDroverThreatIntelCmdlet : DroverCmdletBase
     {
         if (ParameterSetName == "Object")
             foreach (var ind in InputObject) if (ind is null || string.IsNullOrWhiteSpace(ind.Pattern)) WriteError(new ErrorRecord(new ArgumentException("ThreatIntelIndicator input object is null or missing Pattern."), "MalformedThreatIntel", ErrorCategory.InvalidData, ind)); else _indicators.Add(ind);
-        else { var opts = new ThreatIntelParseOptions { Format = Format, Source = Source, TlpLevel = TlpLevel, DefaultConfidence = Confidence, DefaultValidDays = ValidDays, DefaultLabels = [.. Labels] }; foreach (var f in ResolveInputFiles(Path, ".json", ".csv", ".txt", ".stix", ".ioc")) _indicators.AddRange(_parser.ParseFile(f, opts)); }
+        else
+        {
+            var opts = new ThreatIntelParseOptions { Format = Format, Source = Source, TlpLevel = TlpLevel, DefaultConfidence = Confidence, DefaultValidDays = ValidDays, DefaultLabels = [.. Labels] };
+            foreach (var f in ResolveInputFiles(Path, ".json", ".csv", ".txt", ".stix", ".ioc"))
+            {
+                try { _indicators.AddRange(_parser.ParseFile(f, opts)); }
+                catch (Exception ex)
+                {
+                    var fullMsg = $"Cannot import threat intelligence from '{f}': {ex.GetType().Name}: {ex.Message}";
+                    WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "ThreatIntelLoadFailed", ErrorCategory.InvalidData, f));
+                    WriteObject(new ItemDeploymentResult("ThreatIntel", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
+                }
+            }
+        }
     }
     protected override void EndProcessing()
     {
@@ -217,7 +255,15 @@ public sealed class ImportDroverAutomationRuleCmdlet : DroverCmdletBase
         var validator = new ContentValidator();
         foreach (var f in ResolveInputFiles(Path, ".yaml", ".yml", ".json"))
         {
-            var r = ContentLoaders.LoadAutomationRule(f);
+            AutomationRuleDefinition r;
+            try { r = ContentLoaders.LoadAutomationRule(f); }
+            catch (Exception ex)
+            {
+                var fullMsg = $"Cannot import automation rule from '{f}': {ex.GetType().Name}: {ex.Message}";
+                WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "AutomationRuleLoadFailed", ErrorCategory.InvalidData, f));
+                WriteObject(new ItemDeploymentResult("AutomationRule", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
+                continue;
+            }
             var id = r.ResolveRuleId();
             if (!SkipValidation.IsPresent)
             {
@@ -247,7 +293,15 @@ public sealed class ImportDroverWorkbookCmdlet : DroverCmdletBase
         var validator = new ContentValidator();
         foreach (var f in ResolveInputFiles(Path, ".json"))
         {
-            var wb = ContentLoaders.LoadWorkbook(f);
+            WorkbookDefinition wb;
+            try { wb = ContentLoaders.LoadWorkbook(f); }
+            catch (Exception ex)
+            {
+                var fullMsg = $"Cannot import workbook from '{f}': {ex.GetType().Name}: {ex.Message}";
+                WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "WorkbookLoadFailed", ErrorCategory.InvalidData, f));
+                WriteObject(new ItemDeploymentResult("Workbook", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
+                continue;
+            }
             var id = wb.ResolveWorkbookId();
             if (!SkipValidation.IsPresent)
             {
@@ -277,7 +331,15 @@ public sealed class ImportDroverParserCmdlet : DroverCmdletBase
         var validator = new ContentValidator();
         foreach (var f in ResolveInputFiles(Path, ".yaml", ".yml", ".kql"))
         {
-            var p = ContentLoaders.LoadParser(f);
+            KqlParserDefinition p;
+            try { p = ContentLoaders.LoadParser(f); }
+            catch (Exception ex)
+            {
+                var fullMsg = $"Cannot import KQL parser from '{f}': {ex.GetType().Name}: {ex.Message}";
+                WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "ParserLoadFailed", ErrorCategory.InvalidData, f));
+                WriteObject(new ItemDeploymentResult("KqlParser", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
+                continue;
+            }
             var id = p.ResolveSearchId();
             if (!SkipValidation.IsPresent)
             {
