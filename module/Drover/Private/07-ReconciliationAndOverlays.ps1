@@ -170,7 +170,7 @@ function Invoke-DroverApplyOverlays {
     $used = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($r in $Rules) {
         $matchedKey = $null
-        foreach ($cand in @($r.AlertRuleTemplateName, $r.Id, (Resolve-DroverRuleId $r), $r.DisplayName)) {
+        foreach ($cand in (Get-DroverRuleKeys $r) + @($r.DisplayName)) {
             if (-not [string]::IsNullOrWhiteSpace($cand) -and $OverlayMap.Contains($cand)) { $matchedKey = $cand; break }
         }
         if (-not $matchedKey) { continue }
@@ -611,7 +611,7 @@ function Load-DroverBundle {
         }
         for ($i = $rules.Count - 1; $i -ge 0; $i--) {
             $r = $rules[$i]
-            if ($skipSet.Contains((Resolve-DroverRuleId $r)) -or ($r.AlertRuleTemplateName -and $skipSet.Contains($r.AlertRuleTemplateName))) {
+            if (@(Get-DroverRuleKeys $r | ForEach-Object { $_ } | Where-Object { $skipSet.Contains($_) }).Count -gt 0) {
                 $warnings.Add("Skipped '$($r.DisplayName)' ($(Resolve-DroverRuleId $r)): listed in $([System.IO.Path]::GetFileName($sl)).")
                 $rules.RemoveAt($i)
             }
@@ -635,6 +635,43 @@ function Load-DroverBundle {
     }
 }
 
+function Sync-DroverDeployedIds {
+    <#
+    Points each bundle item at the resource it is already deployed as in this workspace, preferring the current ID over the
+    legacy one. Returns a warning for each item that is live under both, which happens when both tools deployed it before.
+    #>
+    param([object]$Bundle, [object]$Client, [hashtable]$Live = @{})
+    $sources = [ordered]@{
+        AnalyticRule   = @{ Items = @($Bundle.AnalyticRules);   List = 'ListAnalyticRules' }
+        AutomationRule = @{ Items = @($Bundle.AutomationRules); List = 'ListAutomationRules' }
+        HuntingQuery   = @{ Items = @($Bundle.HuntingQueries);  List = 'ListHuntingQueries' }
+        KqlParser      = @{ Items = @($Bundle.Parsers);         List = 'ListParsers' }
+        Workbook       = @{ Items = @($Bundle.Workbooks);       List = 'ListWorkbooks' }
+    }
+    $workspace = if ($Client) { Build-DroverWorkspaceKey $Client.Target } else { '' }
+    $duplicates = [System.Collections.Generic.List[object]]::new()
+    foreach ($kind in $sources.Keys) {
+        $items = @($sources[$kind].Items | Where-Object { $_ })
+        if ($items.Count -eq 0) { continue }
+        if (-not $Client) {
+            foreach ($item in $items) { Set-DroverDeployedId -Item $item }
+            continue
+        }
+        $liveItems = if ($Live.ContainsKey($kind)) { $Live[$kind] } else { @(Invoke-DroverClient -Client $Client -Action $sources[$kind].List) }
+        $names = @{}
+        foreach ($l in $liveItems) { $n = Get-DroverLiveResourceId $l $kind; $names[$n.ToLowerInvariant()] = $n }
+        foreach ($item in $items) {
+            $ids = Get-DroverResourceIds -Item $item -Kind $kind
+            $hasCurrent = $names.ContainsKey($ids.Current.ToLowerInvariant())
+            $hasLegacy = $ids.Legacy -and $names.ContainsKey($ids.Legacy.ToLowerInvariant())
+            $id = if ($hasLegacy -and -not $hasCurrent) { $names[$ids.Legacy.ToLowerInvariant()] } else { $ids.Current }
+            Set-DroverDeployedId -Item $item -Workspace $workspace -Id $id
+            if ($hasCurrent -and $hasLegacy) { $duplicates.Add([PSCustomObject]@{ Kind = $kind; Item = $item; Id = $ids.Current; LegacyId = $ids.Legacy }) }
+        }
+    }
+    return , $duplicates.ToArray()
+}
+
 function Build-DroverDeploymentPlan {
     param(
         [PSCustomObject]$Bundle,
@@ -652,10 +689,17 @@ function Build-DroverDeploymentPlan {
         foreach ($r in (Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')) { $exRules[(Resolve-DroverRuleId $r).ToLowerInvariant()] = $r }
         foreach ($h in (Invoke-DroverClient -Client $Client -Action 'ListHuntingQueries')) { $exHunts[(Resolve-DroverSearchId $h 'hunt').ToLowerInvariant()] = $h }
         foreach ($p in (Invoke-DroverClient -Client $Client -Action 'ListParsers')) { $exParsers[(Resolve-DroverSearchId $p 'parser').ToLowerInvariant()] = $p }
-        foreach ($a in (Invoke-DroverClient -Client $Client -Action 'ListAutomationRules')) { $exAutos[(Resolve-DroverRuleId $a).ToLowerInvariant()] = $a }
+        foreach ($a in (Invoke-DroverClient -Client $Client -Action 'ListAutomationRules')) { $exAutos[(Resolve-DroverAutomationRuleId $a).ToLowerInvariant()] = $a }
         foreach ($w in (Invoke-DroverClient -Client $Client -Action 'ListWatchlists')) { $exWls[$w.Alias.ToLowerInvariant()] = $w }
         foreach ($wb in (Invoke-DroverClient -Client $Client -Action 'ListWorkbooks')) { $exWbs[(Resolve-DroverWorkbookId $wb).ToLowerInvariant()] = $wb }
         foreach ($pk in (Invoke-DroverClient -Client $Client -Action 'ListInstalledPackages')) { $exPkgs[$pk.ContentId.ToLowerInvariant()] = $pk }
+    }
+    $duplicates = Sync-DroverDeployedIds -Bundle $Bundle -Client $Client -Live @{
+        AnalyticRule = @($exRules.Values); AutomationRule = @($exAutos.Values); HuntingQuery = @($exHunts.Values); KqlParser = @($exParsers.Values); Workbook = @($exWbs.Values)
+    }
+    foreach ($dup in $duplicates) {
+        $dupName = [string](Get-DroverDictValue $dup.Item @('DisplayName', 'FunctionAlias') '')
+        Add-DroverValidationIssue $validation 'Warning' 'DR-ID-001' $dup.Kind $dupName "Two copies are live: '$($dup.Id)' and '$($dup.LegacyId)', the ID older PowerShell releases used. Drover manages the first; delete the second if you no longer need it." (Get-DroverDictValue $dup.Item @('SourcePath'))
     }
 
     function Add-PlanItem([string]$Type, [string]$Id, [string]$Name, [string]$Op, [string]$Reason, [string]$Src = $null, [object[]]$Changes = @()) {
@@ -720,7 +764,7 @@ function Build-DroverDeploymentPlan {
     }
 
     foreach ($a in @($Bundle.AutomationRules)) {
-        $id = Resolve-DroverRuleId $a; $k = $id.ToLowerInvariant()
+        $id = Resolve-DroverAutomationRuleId $a; $k = $id.ToLowerInvariant()
         if ($exAutos.ContainsKey($k)) {
             $diff = Compare-DroverAutomationRule -Current $exAutos[$k] -Desired $a
             Add-PlanItem 'AutomationRule' $id $a.DisplayName $diff.Operation $diff.Reason $a.SourcePath $diff.Changes
@@ -745,10 +789,17 @@ function Build-DroverDeploymentPlan {
         $desiredKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $seenOrphans = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($it in $items) { [void]$desiredKeys.Add("$($it.ResourceType):$($it.ResourceId)") }
+        # State written by an older release may track a bundle item under its legacy ID; that is not an orphan
+        foreach ($group in @{ Kind = 'AnalyticRule'; Items = $Bundle.AnalyticRules }, @{ Kind = 'AutomationRule'; Items = $Bundle.AutomationRules }, @{ Kind = 'HuntingQuery'; Items = $Bundle.HuntingQueries }, @{ Kind = 'KqlParser'; Items = $Bundle.Parsers }, @{ Kind = 'Workbook'; Items = $Bundle.Workbooks }) {
+            foreach ($item in @($group.Items | Where-Object { $_ })) {
+                $ids = Get-DroverResourceIds -Item $item -Kind $group.Kind
+                foreach ($known in $ids.Current, $ids.Legacy) { if ($known) { [void]$desiredKeys.Add("$($group.Kind):$known") } }
+            }
+        }
         foreach ($prev in $State.Resources) {
             $pk = "$($prev.ResourceType):$($prev.ResourceId)"
             if (-not $desiredKeys.Contains($pk) -and $seenOrphans.Add($pk)) {
-                Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Delete' 'Removed from manifest (--prune)' $prev.SourcePath
+                Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Delete' 'Removed from manifest (--prune)' (Get-DroverDictValue $prev @('SourcePath'))
             }
         }
     }
@@ -802,6 +853,7 @@ function Invoke-DroverDeployBundle {
     )
 
     $state = if ($StatePath) { Load-DroverState $StatePath } else { $null }
+    if ($ReviewedPlan) { [void](Sync-DroverDeployedIds -Bundle $Bundle -Client $Client) }
     $plan = if ($ReviewedPlan) { $ReviewedPlan } else { Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client -State $state -IncludeOrphans $Prune -SkipExistingEnabled $SkipExistingEnabled }
 
     if ($null -ne $MaxChanges -and $plan.TotalChangeCount -gt [int]$MaxChanges) {
@@ -860,7 +912,7 @@ function Invoke-DroverDeployBundle {
         }
     }
     foreach ($a in @($Bundle.AutomationRules)) {
-        Exec-Step 'AutomationRule' (Resolve-DroverRuleId $a) $a.DisplayName {
+        Exec-Step 'AutomationRule' (Resolve-DroverAutomationRuleId $a) $a.DisplayName {
             param($op) Invoke-DroverClient -Client $Client -Action 'UpsertAutomationRule' -Payload @{ Rule = $a }
         }
     }

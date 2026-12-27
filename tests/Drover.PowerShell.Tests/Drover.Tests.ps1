@@ -2489,4 +2489,158 @@ rule YaraCommentSafety {
             $details['Watchlist'] | Should -BeLike 'Watchlist items differ: 1 row(s) in the repo but not live, 1 live*'
         }
     }
+
+    Context 'Upgrading a workspace deployed by an earlier PowerShell release' {
+        BeforeAll {
+            # Old: names written by the released 0.3.0 module. New: names the C# CLI gives the same content. Neither is computed here.
+            $script:UpgradeIds = [ordered]@{
+                Rule   = @{ Type = 'AnalyticRule';   Old = 'bdfd76a0-bd9e-5f1b-8aff-62ee4e8f6844'; New = '16c80b86-9a30-52e5-9b56-21a91f177177' }
+                Slug   = @{ Type = 'AnalyticRule';   Old = 'my-rule';                              New = '9a99753f-23a5-5d01-ae47-1b451cc3944b' }
+                Hunt   = @{ Type = 'HuntingQuery';   Old = 'b920e026-a255-51e3-bd14-98e054085676'; New = 'drover-hunt-45a73825b09f5f58861e6f1dc1f6df49' }
+                Parser = @{ Type = 'KqlParser';      Old = '66aac477-5b3d-5160-a806-f0b41cab47f5'; New = 'drover-parser-66aac4775b3d5160a806f0b41cab47f5' }
+                Auto   = @{ Type = 'AutomationRule'; Old = '8d57cd95-55d1-5700-b077-bb17afb6e946'; New = 'c91cd999-e9dc-54b0-b211-b5741987db6e' }
+            }
+            $script:NewUpgradeBundle = {
+                InModuleScope Drover {
+                    [PSCustomObject]@{
+                        Name = 'upgrade'
+                        AnalyticRules = @(
+                            (New-DroverAnalyticRuleObject -DisplayName 'Upgrade Rule' -Severity 'High' -Query 'SecurityEvent | take 1')
+                            (New-DroverAnalyticRuleObject -Id 'my-rule' -DisplayName 'Slug Rule' -Severity 'High' -Query 'SecurityEvent | take 1')
+                            (New-DroverAnalyticRuleObject -Id '11111111-AAAA-4111-8111-111111111111' -DisplayName 'Guid Rule' -Severity 'High' -Query 'SecurityEvent | take 1')
+                        )
+                        HuntingQueries = @([PSCustomObject]@{ Id = ''; DisplayName = 'Upgrade Hunt'; Description = ''; Query = 'SecurityEvent | take 1'; Tactics = @(); Techniques = @(); SourcePath = $null })
+                        Parsers = @([PSCustomObject]@{ Id = ''; DisplayName = 'Upgrade Parser'; FunctionAlias = 'fUpgrade'; FunctionParameters = ''; Category = 'Parsers'; Description = ''; Query = 'SecurityEvent'; SourcePath = $null })
+                        AutomationRules = @([PSCustomObject]@{ Id = ''; DisplayName = 'Upgrade Auto'; Order = 1; Enabled = $true; TriggersOn = 'Incidents'; TriggersWhen = 'Created'; Conditions = @(); Actions = @(@{ order = 1; actionType = 'ModifyProperties'; severity = 'Low' }); SourcePath = $null })
+                        Workbooks = @([PSCustomObject]@{ Id = ''; DisplayName = 'Upgrade Book'; Category = 'sentinel'; Version = 'Notebook/1.0'; SerializedData = '{"items":[]}'; Tags = @{}; SourcePath = $null })
+                        Watchlists = @(); ThreatIntelIndicators = @(); ContentHubSolutions = @(); ExchangeBlockedDomains = @(); Overlays = $null; LoadWarnings = @()
+                    }
+                }
+            }
+            # A workspace holding the upgrade bundle under the given generation of names
+            $script:NewUpgradeWorkspace = {
+                param([string]$Generation, [string]$Name = 'ws-upgrade')
+                $content = & $script:NewUpgradeBundle
+                $client = New-DroverMockClient -WorkspaceName $Name
+                $ids = $script:UpgradeIds
+                $content.AnalyticRules[0].Id = $ids.Rule[$Generation]; $content.AnalyticRules[1].Id = $ids.Slug[$Generation]
+                $content.HuntingQueries[0].Id = $ids.Hunt[$Generation]; $content.Parsers[0].Id = $ids.Parser[$Generation]
+                $content.AutomationRules[0].Id = $ids.Auto[$Generation]; $content.Workbooks[0].Id = 'e56eb50e-6c7a-5180-bcbc-e1082f12f617'
+                foreach ($r in $content.AnalyticRules) { $client.AnalyticRules.Add($r) }
+                $client.HuntingQueries.Add($content.HuntingQueries[0]); $client.Parsers.Add($content.Parsers[0])
+                $client.AutomationRules.Add($content.AutomationRules[0]); $client.Workbooks.Add($content.Workbooks[0])
+                $client
+            }
+            $script:CountLive = { param($c) $c.AnalyticRules.Count + $c.HuntingQueries.Count + $c.Parsers.Count + $c.AutomationRules.Count + $c.Workbooks.Count }
+        }
+
+        It 'Gives new content the same IDs as the C# CLI' {
+            $client = New-DroverMockClient -WorkspaceName 'ws-fresh'
+            InModuleScope Drover -Parameters @{ B = (& $script:NewUpgradeBundle); C = $client } { param($B, $C) [void](Invoke-DroverDeployBundle -Bundle $B -Client $C) }
+            $ids = $script:UpgradeIds
+            @($client.AnalyticRules | ForEach-Object { $_.Id }) | Should -Be @($ids.Rule.New, $ids.Slug.New, '11111111-aaaa-4111-8111-111111111111')
+            $client.HuntingQueries[0].Id | Should -Be $ids.Hunt.New
+            $client.Parsers[0].Id | Should -Be $ids.Parser.New
+            $client.AutomationRules[0].Id | Should -Be $ids.Auto.New
+            $client.Workbooks[0].Id | Should -Be 'e56eb50e-6c7a-5180-bcbc-e1082f12f617'
+        }
+
+        It 'Finds content under its old IDs and sees it as in sync, for <_> names' -ForEach 'Old', 'New' {
+            $client = & $script:NewUpgradeWorkspace $_
+            $plan = InModuleScope Drover -Parameters @{ B = (& $script:NewUpgradeBundle); C = $client } { param($B, $C) Build-DroverDeploymentPlan -Bundle $B -Client $C }
+            @($plan.Items | Where-Object Operation -ne 'Unchanged').Count | Should -Be 0 -Because (@($plan.Items | ForEach-Object { "$($_.DisplayName): $($_.Operation) $($_.Reason)" }) -join '; ')
+            $generation = $_
+            foreach ($entry in $script:UpgradeIds.Values) { @($plan.Items | ForEach-Object { $_.ResourceId }) | Should -Contain $entry[$generation] }
+        }
+
+        It 'Updates old content in place through a bundle deploy, forced or changed' {
+            $client = & $script:NewUpgradeWorkspace 'Old'
+            $before = & $script:CountLive $client
+            $bundle = & $script:NewUpgradeBundle
+            $bundle.AnalyticRules[0].Query = 'SecurityEvent | take 2'
+            $summary = InModuleScope Drover -Parameters @{ B = $bundle; C = $client } { param($B, $C) Invoke-DroverDeployBundle -Bundle $B -Client $C -Force $true }
+            $summary.FailedCount | Should -Be 0
+            (& $script:CountLive $client) | Should -Be $before
+            @($client.AnalyticRules | ForEach-Object { $_.Id }) | Should -Contain $script:UpgradeIds.Rule.Old
+            ($client.AnalyticRules | Where-Object Id -eq $script:UpgradeIds.Rule.Old).Query | Should -Be 'SecurityEvent | take 2'
+        }
+
+        It 'Updates old content in place from a reviewed plan and from single-item writes' {
+            $client = & $script:NewUpgradeWorkspace 'Old'
+            $before = & $script:CountLive $client
+            InModuleScope Drover -Parameters @{ B = (& $script:NewUpgradeBundle); Fresh = (& $script:NewUpgradeBundle); C = $client } {
+                param($B, $Fresh, $C)
+                $offline = Build-DroverDeploymentPlan -Bundle $B -Client $null
+                [void](Invoke-DroverDeployBundle -Bundle $B -Client $C -ReviewedPlan $offline)
+                Invoke-DroverClient -Client $C -Action 'UpsertAnalyticRule' -Payload @{ Rule = $Fresh.AnalyticRules[0] }
+                Invoke-DroverClient -Client $C -Action 'UpsertAnalyticRule' -Payload @{ Rule = $Fresh.AnalyticRules[1] }
+                Invoke-DroverClient -Client $C -Action 'UpsertHuntingQuery' -Payload @{ Hunt = $Fresh.HuntingQueries[0] }
+                Invoke-DroverClient -Client $C -Action 'UpsertParser' -Payload @{ Parser = $Fresh.Parsers[0] }
+                Invoke-DroverClient -Client $C -Action 'UpsertAutomationRule' -Payload @{ Rule = $Fresh.AutomationRules[0] }
+            }
+            (& $script:CountLive $client) | Should -Be $before
+        }
+
+        It 'Updates old content in place through Import-DroverAnalyticRule and honours -SkipExistingEnabled' {
+            $file = Join-Path ([System.IO.Path]::GetTempPath()) "drover-upgrade-$([Guid]::NewGuid().ToString('N')).yaml"
+            [System.IO.File]::WriteAllText($file, "name: Upgrade Rule`nseverity: High`nquery: SecurityEvent | take 3`n")
+            $client = & $script:NewUpgradeWorkspace 'Old'
+            try {
+                Set-DroverTestClient -Client $client
+                (Import-DroverAnalyticRule -Path $file -SkipExistingEnabled).Action | Should -Be 'Skipped'
+                $result = Import-DroverAnalyticRule -Path $file
+                $result.ResourceId | Should -Be $script:UpgradeIds.Rule.Old
+                $client.AnalyticRules.Count | Should -Be 3
+                ($client.AnalyticRules | Where-Object Id -eq $script:UpgradeIds.Rule.Old).Query | Should -Match 'take 3'
+            }
+            finally { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+        }
+
+        It 'Never prunes bundle content that old state tracks under old IDs, but still prunes real orphans' {
+            $client = & $script:NewUpgradeWorkspace 'Old'
+            $state = Join-Path ([System.IO.Path]::GetTempPath()) "drover-upgrade-$([Guid]::NewGuid().ToString('N')).json"
+            $tracked = @($script:UpgradeIds.Values | ForEach-Object { @{ ResourceType = $_.Type; ResourceId = $_.Old; DisplayName = 'x' } }) + @{ ResourceType = 'AnalyticRule'; ResourceId = 'gone-rule'; DisplayName = 'Gone' }
+            [System.IO.File]::WriteAllText($state, (@{ WorkspaceKey = 'w'; Resources = $tracked } | ConvertTo-Json -Depth 5))
+            try {
+                InModuleScope Drover -Parameters @{ B = (& $script:NewUpgradeBundle); C = $client; S = $state } {
+                    param($B, $C, $S)
+                    $C.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id 'gone-rule' -DisplayName 'Gone' -Query 'T'))
+                    foreach ($target in $C, $null) {
+                        $plan = Build-DroverDeploymentPlan -Bundle $B -Client $target -State (Load-DroverState $S) -IncludeOrphans $true
+                        @($plan.Items | Where-Object Operation -eq 'Delete' | ForEach-Object { $_.ResourceId }) | Should -Be @('gone-rule')
+                    }
+                    [void](Invoke-DroverDeployBundle -Bundle $B -Client $C -StatePath $S -Prune $true)
+                }
+                @($client.WriteCalls | Where-Object { $_ -like 'Delete*' }) | Should -Be @('DeleteAnalyticRule:gone-rule')
+                @(([System.IO.File]::ReadAllText($state) | ConvertFrom-Json).Resources | ForEach-Object { $_.ResourceId }) | Should -Contain $script:UpgradeIds.Rule.Old
+            }
+            finally { Remove-Item -LiteralPath $state -ErrorAction SilentlyContinue }
+        }
+
+        It 'Manages the new copy and warns, without deleting, when both generations are live' {
+            $client = & $script:NewUpgradeWorkspace 'Old'
+            foreach ($r in (& $script:NewUpgradeWorkspace 'New').AnalyticRules) { if ($r.DisplayName -eq 'Upgrade Rule') { $client.AnalyticRules.Add($r) } }
+            $state = @{ Resources = @(@{ ResourceType = 'AnalyticRule'; ResourceId = $script:UpgradeIds.Rule.Old; DisplayName = 'Upgrade Rule' }) }
+            $plan = InModuleScope Drover -Parameters @{ B = (& $script:NewUpgradeBundle); C = $client; S = $state } { param($B, $C, $S) Build-DroverDeploymentPlan -Bundle $B -Client $C -State ([PSCustomObject]$S) -IncludeOrphans $true }
+            ($plan.Items | Where-Object DisplayName -eq 'Upgrade Rule').ResourceId | Should -Be $script:UpgradeIds.Rule.New
+            @($plan.Items | Where-Object Operation -eq 'Delete').Count | Should -Be 0
+            $issue = @($plan.Validation.Issues | Where-Object Code -eq 'DR-ID-001')
+            $issue.Count | Should -Be 1
+            $issue[0].Message | Should -Match $script:UpgradeIds.Rule.Old
+        }
+
+        It 'Resolves IDs separately for each workspace and keeps the marker out of files' {
+            $old = & $script:NewUpgradeWorkspace 'Old' 'ws-old'
+            $fresh = New-DroverMockClient -WorkspaceName 'ws-fresh'
+            InModuleScope Drover -Parameters @{ B = (& $script:NewUpgradeBundle); Old = $old; Fresh = $fresh } {
+                param($B, $Old, $Fresh)
+                [void](Build-DroverDeploymentPlan -Bundle $B -Client $Old)
+                Resolve-DroverRuleId $B.AnalyticRules[0] | Should -Be 'bdfd76a0-bd9e-5f1b-8aff-62ee4e8f6844'
+                [void](Resolve-DroverUpsertId $Fresh $B.AnalyticRules[0] 'AnalyticRule')
+                Resolve-DroverRuleId $B.AnalyticRules[0] | Should -Be '16c80b86-9a30-52e5-9b56-21a91f177177'
+                (ConvertTo-DroverYaml $B.AnalyticRules[0]) | Should -Not -Match '(?i)deployedAs'
+                (Get-DroverRuleKeys $B.AnalyticRules[0]) | Should -Contain 'bdfd76a0-bd9e-5f1b-8aff-62ee4e8f6844' -Because 'overlays and skip lists may still use old IDs'
+            }
+        }
+    }
 }

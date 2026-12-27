@@ -165,7 +165,7 @@ function Import-DroverAnalyticRule {
         }
 
         foreach ($rule in $collected) {
-            $id = Resolve-DroverRuleId $rule
+            $id = Resolve-DroverImportId $rule 'AnalyticRule'
             $srcPath = [string](Get-DroverDictValue $rule @('SourcePath') '')
             if ($SkipExistingEnabled -and ($enabledIds.Contains($id) -or ($rule.DisplayName -and $enabledNames.Contains($rule.DisplayName.Trim())))) {
                 Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'Skipped' 'Already enabled in workspace' ([timespan]::Zero) $srcPath)
@@ -255,7 +255,7 @@ function Import-DroverHuntingQuery {
     }
     end {
         foreach ($h in $hunts) {
-            $id = Resolve-DroverSearchId $h 'hunt'
+            $id = Resolve-DroverImportId $h 'HuntingQuery'
             if (-not $PSCmdlet.ShouldProcess("$($h.DisplayName) ($id)", 'Upsert Sentinel Hunting Query')) {
                 Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' $id $h.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
                 continue
@@ -461,7 +461,7 @@ function Import-DroverAutomationRule {
             Write-Output (New-DroverItemDeploymentResult 'AutomationRule' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
             continue
         }
-        $id = Resolve-DroverRuleId $r
+        $id = Resolve-DroverImportId $r 'AutomationRule'
         if (-not $SkipValidation) {
             $valRep = New-DroverValidationReport
             Invoke-DroverValidateAutomationRule -Rule $r -Report $valRep
@@ -505,7 +505,7 @@ function Import-DroverWorkbook {
             Write-Output (New-DroverItemDeploymentResult 'Workbook' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
             continue
         }
-        $id = Resolve-DroverWorkbookId $wb
+        $id = Resolve-DroverImportId $wb 'Workbook'
         if (-not $SkipValidation) {
             $valRep = New-DroverValidationReport
             Invoke-DroverValidateWorkbook -Workbook $wb -Report $valRep
@@ -549,7 +549,7 @@ function Import-DroverParser {
             Write-Output (New-DroverItemDeploymentResult 'KqlParser' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
             continue
         }
-        $id = Resolve-DroverSearchId $p 'parser'
+        $id = Resolve-DroverImportId $p 'KqlParser'
         if (-not $SkipValidation) {
             $valRep = New-DroverValidationReport
             Invoke-DroverValidateParser -Parser $p -Report $valRep

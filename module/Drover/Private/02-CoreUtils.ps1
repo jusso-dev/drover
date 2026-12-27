@@ -455,29 +455,92 @@ function Resolve-DroverFiles {
     return ,$results.ToArray()
 }
 
+function Get-DroverResourceIds {
+    <#
+    Returns the resource name Drover gives an item (Current, shared with the C# CLI) and the name PowerShell releases up to
+    0.3.0 gave it (Legacy, $null when it is the same). Content already deployed under the legacy name keeps it.
+    #>
+    param(
+        [object]$Item,
+        [ValidateSet('AnalyticRule', 'AutomationRule', 'HuntingQuery', 'KqlParser', 'Workbook')][string]$Kind
+    )
+    $id = ([string](Get-DroverDictValue $Item @('Id') '')).Trim()
+    $name = [string](Get-DroverDictValue $Item @('DisplayName', 'Name') '')
+    if ($Kind -in 'HuntingQuery', 'KqlParser') {
+        if ($id) { return @{ Current = $id; Legacy = $null } }
+        if ($Kind -eq 'KqlParser') {
+            $alias = [string](Get-DroverDictValue $Item @('FunctionAlias', 'DisplayName', 'Name') '')
+            $guid = Get-DroverDeterministicGuid "parser:$alias"
+            return @{ Current = "drover-parser-$($guid.ToString('N'))"; Legacy = $guid.ToString('D') }
+        }
+        return @{
+            Current = "drover-hunt-$((Get-DroverDeterministicGuid "hunting:$name").ToString('N'))"
+            Legacy  = (Get-DroverDeterministicGuid "hunt:$name").ToString('D')
+        }
+    }
+    $seed = @{ AnalyticRule = 'analytic-rule'; AutomationRule = 'automation-rule'; Workbook = 'workbook' }[$Kind]
+    $oldSeed = if ($Kind -eq 'Workbook') { 'workbook' } else { 'analytic' }
+    $parsed = [Guid]::Empty
+    if ($id -and [Guid]::TryParse($id, [ref]$parsed)) { $current = $parsed.ToString('D') }
+    else { $current = (Get-DroverDeterministicGuid "${seed}:$(if ($id) { $id } else { $name })").ToString('D') }
+    $legacy = if ($id) { $id } else { (Get-DroverDeterministicGuid "${oldSeed}:$name").ToString('D') }
+    return @{ Current = $current; Legacy = $(if ($legacy -ine $current) { $legacy } else { $null }) }
+}
+
+function Set-DroverDeployedId {
+    <# Records the resource name an item is deployed under in one workspace. Pass no workspace to clear it. #>
+    param([object]$Item, [string]$Workspace, [string]$Id)
+    $mark = if ($Workspace) { [PSCustomObject]@{ Workspace = $Workspace; Id = $Id } } else { $null }
+    if ($Item -is [System.Collections.IDictionary]) { $Item['DeployedAs'] = $mark }
+    elseif ($mark -or $Item.PSObject.Properties['DeployedAs']) { $Item | Add-Member -MemberType NoteProperty -Name 'DeployedAs' -Value $mark -Force }
+}
+
+function Resolve-DroverResourceId {
+    param([object]$Item, [string]$Kind)
+    if ($null -eq $Item) { return '' }
+    $mark = Get-DroverDictValue $Item @('DeployedAs')
+    if ($mark) { return $mark.Id }
+    return (Get-DroverResourceIds -Item $Item -Kind $Kind).Current
+}
+
 function Resolve-DroverRuleId {
     param([object]$Rule)
-    if ($null -eq $Rule) { return '' }
-    $id = Get-DroverDictValue $Rule @('Id')
-    if (-not [string]::IsNullOrWhiteSpace([string]$id)) { return ([string]$id).Trim() }
-    $name = [string](Get-DroverDictValue $Rule @('DisplayName', 'Name') '')
-    return (Get-DroverDeterministicGuid "analytic:$name").ToString('D')
+    return Resolve-DroverResourceId -Item $Rule -Kind 'AnalyticRule'
+}
+
+function Resolve-DroverAutomationRuleId {
+    param([object]$Rule)
+    return Resolve-DroverResourceId -Item $Rule -Kind 'AutomationRule'
 }
 
 function Resolve-DroverSearchId {
     param([object]$Item, [string]$Prefix = 'hunt')
-    $id = Get-DroverDictValue $Item @('Id')
-    if (-not [string]::IsNullOrWhiteSpace([string]$id)) { return ([string]$id).Trim() }
-    $name = [string](Get-DroverDictValue $Item @('FunctionAlias', 'DisplayName', 'Name') '')
-    return (Get-DroverDeterministicGuid "${Prefix}:${name}").ToString('D')
+    return Resolve-DroverResourceId -Item $Item -Kind $(if ($Prefix -eq 'parser') { 'KqlParser' } else { 'HuntingQuery' })
 }
 
 function Resolve-DroverWorkbookId {
     param([object]$Workbook)
-    $id = Get-DroverDictValue $Workbook @('Id')
-    if (-not [string]::IsNullOrWhiteSpace([string]$id)) { return ([string]$id).Trim() }
-    $name = [string](Get-DroverDictValue $Workbook @('DisplayName', 'Name') '')
-    return (Get-DroverDeterministicGuid "workbook:$name").ToString('D')
+    return Resolve-DroverResourceId -Item $Workbook -Kind 'Workbook'
+}
+
+function Get-DroverLiveResourceId {
+    <# The name of a resource read from a workspace is its Id exactly as Sentinel returned it. #>
+    param([object]$Item, [string]$Kind)
+    $id = ([string](Get-DroverDictValue $Item @('Id') '')).Trim()
+    if ($id) { return $id }
+    return Resolve-DroverResourceId -Item $Item -Kind $Kind
+}
+
+function Get-DroverRuleKeys {
+    <# Every ID an overlay or skip list may use for a rule, including the ones older releases derived from its name. #>
+    param([object]$Rule)
+    $keys = [System.Collections.Generic.List[string]]::new()
+    $byName = Get-DroverResourceIds -Item @{ DisplayName = $Rule.DisplayName } -Kind 'AnalyticRule'
+    $byId = Get-DroverResourceIds -Item $Rule -Kind 'AnalyticRule'
+    foreach ($k in $Rule.AlertRuleTemplateName, $Rule.Id, (Resolve-DroverRuleId $Rule), $byId.Current, $byId.Legacy, $byName.Current, $byName.Legacy) {
+        if (-not [string]::IsNullOrWhiteSpace($k) -and -not $keys.Contains($k)) { $keys.Add($k) }
+    }
+    return , $keys.ToArray()
 }
 
 function New-DroverAnalyticRuleObject {

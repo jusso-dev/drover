@@ -116,7 +116,7 @@ function Invoke-DroverDriftDetect {
             $toWrite = $lr.PSObject.Copy()
             if ($Bundle.Overlays -and $lr.Query) {
                 $ovKey = $null
-                foreach ($cand in @($lr.AlertRuleTemplateName, $lr.Id, (Resolve-DroverRuleId $lr), $lr.DisplayName)) {
+                foreach ($cand in (Get-DroverRuleKeys $lr) + @($lr.DisplayName)) {
                     if ($cand -and $Bundle.Overlays.Contains($cand)) { $ovKey = $cand; break }
                 }
                 if ($ovKey) {
@@ -124,7 +124,7 @@ function Invoke-DroverDriftDetect {
                     if (Test-Path -LiteralPath $it.SourcePath) {
                         try {
                             $gitRules = @(Load-DroverAnalyticRulesFromFile -FilePath $it.SourcePath)
-                            $gitMatch = $gitRules | Where-Object { (Resolve-DroverRuleId $_) -ieq $it.ResourceId } | Select-Object -First 1
+                            $gitMatch = $gitRules | Where-Object { (Get-DroverRuleKeys $_) -contains $it.ResourceId } | Select-Object -First 1
                             if (-not $gitMatch -and $gitRules.Count -eq 1) { $gitMatch = $gitRules[0] }
                             if ($gitMatch -and -not [string]::IsNullOrWhiteSpace($gitMatch.Query)) { $vendorQuery = $gitMatch.Query }
                         } catch { }

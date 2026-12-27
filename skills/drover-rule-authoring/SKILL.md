@@ -96,6 +96,7 @@ Fix every error, rerun until it prints `WouldUpsert`. Common codes:
 | DR-AU-001..008 | automation rule missing name/actions, out-of-range `order`, invalid `triggersOn`/`triggersWhen`, missing playbook `logicAppResourceId`, or invalid `conditions` (`propertyName`/`propertyValues`/`rawJson`) |
 | DR-CV-001 | warning: Sigma or YARA conversion warning (e.g. skipped binary hex, `wide`/`xor` modifier, clamped timeframe) |
 | DR-LD-001 | warning only - file skipped (e.g. retired placeholder with no query) |
+| DR-ID-001 | warning: the same content is live twice, under its current ID and under the ID PowerShell releases up to 0.3.0 used. Drover manages the current one; check the older copy and delete it yourself |
 
 For bundle-level validation in CI or automation, run `drover validate drover.yaml --json` (exits `0` when valid, `2` on blocking errors or malformed YAML/JSON).
 When converting Sigma or YARA rules, pass `--strict` to `drover convert sigma|yara` to fail with exit `2` if any fallback or unsupported-construct warnings occur.
