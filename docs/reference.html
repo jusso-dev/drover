@@ -231,7 +231,7 @@
             <tr data-surface="ps" data-search="convertfrom-sigmarule sigma kql defenderxdr asim sentinelnative">
               <td data-label="Command"><span class="cmd-name">ConvertFrom-SigmaRule</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
-              <td data-label="Purpose">Compile Sigma YAML files or raw YAML strings into Sentinel Scheduled Analytic Rules.</td>
+              <td data-label="Purpose">Compile Sigma YAML files or raw YAML strings into Sentinel Scheduled Analytic Rules. Rules with an aggregation (<code>| count() by ...</code>) need <code>drover convert sigma</code>.</td>
               <td data-label="Key flags"><code>-Path -Profile DefenderXDR|ASIM|SentinelNative -MappingFile -NamePrefix -OutputDirectory</code></td>
             </tr>
             <tr data-surface="ps" data-search="convertfrom-yararule yara kql stix threat intel hash">

@@ -222,7 +222,8 @@ public sealed class SigmaToSentinelConverter
                             else { if (predCount == 1) scratchSb.Append('(').Append(firstPred); scratchSb.Append(" and ").Append(compiledClause); }
                             predCount++;
                         }
-                        selKql[selKey.ToString()] = predCount == 0 ? "true" : predCount == 1 ? firstPred! : scratchSb.Append(')').ToString();
+                        if (predCount == 0) return false;
+                        selKql[selKey.ToString()] = predCount == 1 ? firstPred! : scratchSb.Append(')').ToString();
                     }
                     continue;
                 case 't' when key.Equals("tags", StringComparison.OrdinalIgnoreCase):
@@ -378,20 +379,47 @@ public sealed class SigmaToSentinelConverter
 
     private static string CompileSelectionBlock(object? block, SigmaLogSourceMapping mapping, SigmaMappingProfile profile, ref List<string>? warnings)
     {
-        if (block is null) return "true";
+        if (block is null) throw EmptySelection();
         if (block is List<object?> list)
         {
-            if (list.Count == 0) return "true";
-            if (list.Count == 1) return list[0] is Dictionary<string, object?> d0 ? CompileFieldDict(d0, mapping, profile, ref warnings) : $"* has {QuoteKql(list[0]?.ToString() ?? "")}";
+            if (list.Count == 0) throw EmptySelection();
+            if (list.Count == 1) return list[0] is Dictionary<string, object?> d0 ? CompileFieldDict(d0, mapping, profile, ref warnings) : CompileKeyword(list[0]);
             var sb = new StringBuilder(64).Append('(');
-            for (var i = 0; i < list.Count; i++) { if (i > 0) sb.Append(" or "); sb.Append(list[i] is Dictionary<string, object?> d ? CompileFieldDict(d, mapping, profile, ref warnings) : $"* has {QuoteKql(list[i]?.ToString() ?? "")}"); }
+            for (var i = 0; i < list.Count; i++) { if (i > 0) sb.Append(" or "); sb.Append(list[i] is Dictionary<string, object?> d ? CompileFieldDict(d, mapping, profile, ref warnings) : CompileKeyword(list[i])); }
             return sb.Append(')').ToString();
         }
-        return block is Dictionary<string, object?> map ? CompileFieldDict(map, mapping, profile, ref warnings) : $"* has {QuoteKql(block.ToString() ?? "")}";
+        return block is Dictionary<string, object?> map ? CompileFieldDict(map, mapping, profile, ref warnings) : CompileKeyword(block);
+    }
+
+    private static InvalidOperationException EmptySelection() => new("Sigma selection has no fields or values; an empty selection would match every event.");
+
+    private static string CompileKeyword(object? value)
+    {
+        var s = FormatScalarInvariant(value);
+        if (s.AsSpan().Trim().Trim('*').IsEmpty) throw new InvalidOperationException("Sigma keyword search contains an empty value; an empty keyword would match every event.");
+        return ContainsUnescapedWildcard(s) ? CompileAffixMatch("*", Mod.Contains, s, cased: false) : $"* has {QuoteKql(UnescapeWildcards(s))}";
+    }
+
+    /// <summary>Compiles contains/startswith/endswith. Wildcards at an open end are redundant; any others need a regex.</summary>
+    private static string CompileAffixMatch(string col, Mod mods, string s, bool cased)
+    {
+        var starts = (mods & Mod.StartsWith) != 0; var ends = !starts && (mods & Mod.EndsWith) != 0;
+        if (ContainsUnescapedWildcard(s))
+        {
+            int from = 0, to = s.Length;
+            if (!starts) while (from < to && s[from] == '*') from++;
+            if (!ends) while (to > from && s[to - 1] == '*' && !IsEscapedAt(s, to - 1)) to--;
+            s = s[from..to];
+            if (s.Length == 0) return $"isnotempty({col})";
+            if (ContainsUnescapedWildcard(s)) return $"{col} matches regex {QuoteKql(WildcardToRegex(s, cased, anchorStart: starts, anchorEnd: ends))}";
+        }
+        var op = starts ? "startswith" : ends ? "endswith" : "contains";
+        return $"{col} {op}{(cased ? "_cs" : "")} {QuoteKql(UnescapeWildcards(s))}";
     }
 
     private static string CompileFieldDict(Dictionary<string, object?> dict, SigmaLogSourceMapping mapping, SigmaMappingProfile profile, ref List<string>? warnings)
     {
+        if (dict.Count == 0) throw EmptySelection();
         if (dict.Count == 1) foreach (var (k, v) in dict) return CompileKeyedPredicate(k, v, mapping, profile, ref warnings);
         var sb = new StringBuilder(128).Append('('); var first = true;
         foreach (var (k, v) in dict) { if (!first) sb.Append(" and "); first = false; sb.Append(CompileKeyedPredicate(k, v, mapping, profile, ref warnings)); }
@@ -428,6 +456,7 @@ public sealed class SigmaToSentinelConverter
             if ((mods & Mod.FieldRef) != 0 && (mods & (Mod.Re | Mod.Cidr | Mod.Base64 | Mod.Base64Offset | Mod.Windash | Mod.Exists)) != 0)
                 throw new InvalidOperationException($"Sigma modifier '|fieldref' on field '{rawField}' cannot be combined with '|re', '|cidr', '|base64', '|base64offset', '|windash', or '|exists'.");
         }
+        if (rawField.IsEmpty) throw new InvalidOperationException($"Sigma keyword search '{key}' supports only the '|all' modifier.");
         return (SanitizeKqlIdentifier(profile.MapFieldSpan(mapping, rawField)), mods);
     }
 
@@ -486,7 +515,7 @@ public sealed class SigmaToSentinelConverter
                 }
             }
             // Zero-intermediate-list fast-path for string matchers (contains/startswith/endswith)
-            if ((mods & (Mod.Re | Mod.Cidr | Mod.Gt | Mod.Gte | Mod.Lt | Mod.Lte)) == 0 && (mods & (Mod.StartsWith | Mod.EndsWith | Mod.Contains)) != 0)
+            if ((mods & (Mod.Re | Mod.Cidr | Mod.Gt | Mod.Gte | Mod.Lt | Mod.Lte)) == 0 && (mods & (Mod.StartsWith | Mod.EndsWith | Mod.Contains)) != 0 && !values.Exists(ContainsUnescapedWildcard))
             {
                 var op = (mods & Mod.StartsWith) != 0 ? (cased ? " startswith_cs " : " startswith ")
                     : (mods & Mod.EndsWith) != 0 ? (cased ? " endswith_cs " : " endswith ")
@@ -512,6 +541,12 @@ public sealed class SigmaToSentinelConverter
 
     private static string CompileKeyedPredicate(string key, object? val, SigmaLogSourceMapping mapping, SigmaMappingProfile profile, ref List<string>? warnings)
     {
+        if (val is List<object?> { Count: 0 }) throw new InvalidOperationException($"Sigma field '{key}' has an empty value list.");
+        if (key.AsSpan().Trim().Equals("|all", StringComparison.OrdinalIgnoreCase))
+        {
+            var words = (val as List<object?> ?? [val]).Select(CompileKeyword).Distinct(StringComparer.Ordinal).ToList();
+            return words.Count == 1 ? words[0] : "(" + string.Join(" and ", words) + ")";
+        }
         var (col, mods) = ParseKeyAndMods(key, mapping, profile);
         if ((mods & Mod.Exists) != 0) return (val is bool b ? b : !string.Equals(val?.ToString(), "false", StringComparison.OrdinalIgnoreCase)) ? $"isnotempty({col})" : $"isempty({col})";
         if (val is null) return $"isempty({col})";
@@ -704,9 +739,7 @@ public sealed class SigmaToSentinelConverter
         if ((mods & Mod.Gte) != 0) return $"{col} >= {ParseNumericOperand(s, col)}";
         if ((mods & Mod.Lt) != 0) return $"{col} < {ParseNumericOperand(s, col)}";
         if ((mods & Mod.Lte) != 0) return $"{col} <= {ParseNumericOperand(s, col)}";
-        if ((mods & Mod.StartsWith) != 0) return $"{col} {(cased ? "startswith_cs" : "startswith")} {QuoteKql(UnescapeWildcards(s))}";
-        if ((mods & Mod.EndsWith) != 0) return $"{col} {(cased ? "endswith_cs" : "endswith")} {QuoteKql(UnescapeWildcards(s))}";
-        if ((mods & Mod.Contains) != 0) return $"{col} {(cased ? "contains_cs" : "contains")} {QuoteKql(UnescapeWildcards(s))}";
+        if ((mods & (Mod.StartsWith | Mod.EndsWith | Mod.Contains)) != 0) return CompileAffixMatch(col, mods, s, cased);
         if (IsNumericValue(rawValue)) return $"{col} == {s}";
 
         if (ContainsUnescapedWildcard(s))
@@ -741,16 +774,17 @@ public sealed class SigmaToSentinelConverter
         return sb.ToString();
     }
 
-    private static string WildcardToRegex(string s, bool cased)
+    private static string WildcardToRegex(string s, bool cased, bool anchorStart = true, bool anchorEnd = true)
     {
-        var sb = new StringBuilder(s.Length + 8); if (!cased) sb.Append("(?i)"); sb.Append('^');
+        var sb = new StringBuilder(s.Length + 8); if (!cased) sb.Append("(?i)"); if (anchorStart) sb.Append('^');
         for (var i = 0; i < s.Length; i++)
         {
             var c = s[i];
             if (c == '\\' && i + 1 < s.Length && s[i + 1] is '*' or '?' or '\\') AppendRegexLit(sb, s[++i]);
             else if (c == '*') sb.Append(".*"); else if (c == '?') sb.Append('.'); else AppendRegexLit(sb, c);
         }
-        return sb.Append('$').ToString();
+        if (anchorEnd) sb.Append('$');
+        return sb.ToString();
     }
 
     private static void AppendRegexLit(StringBuilder sb, char c) { if (c is '.' or '^' or '$' or '*' or '+' or '?' or '(' or ')' or '[' or ']' or '{' or '}' or '\\' or '|') sb.Append('\\'); sb.Append(c); }
@@ -810,7 +844,9 @@ public sealed class SigmaToSentinelConverter
         _ => val.ToString() ?? string.Empty
     };
 
-    private static bool IsNumericValue(object? val) => val is int or long or short or byte or double or float or decimal || (val is string s && s.Length > 0 && (char.IsAsciiDigit(s[0]) || s[0] == '-') && long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out _));
+    private static bool IsNumericValue(object? val) => val is int or long or short or byte or double or float or decimal || (val is string s && s.Length > 0 && (char.IsAsciiDigit(s[0]) || s[0] == '-') && !HasLeadingZero(s) && long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out _));
+    // '007' is text: as a number it would compare against 7.
+    private static bool HasLeadingZero(string s) { var d = s[0] == '-' ? 1 : 0; return s.Length > d + 1 && s[d] == '0'; }
     private static string ParseNumericOperand(string raw, string col) => decimal.TryParse(raw.AsSpan().Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var n) ? n.ToString(CultureInfo.InvariantCulture) : throw new InvalidOperationException($"Sigma numeric comparison on '{col}' received non-numeric value '{raw}'.");
     private static string StripLineBreaks(string s) => s.AsSpan().IndexOfAny('\r', '\n') < 0 ? s : s.Replace("\r", " ").Replace("\n", " ");
 

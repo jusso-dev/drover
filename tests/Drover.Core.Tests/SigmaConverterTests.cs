@@ -251,4 +251,41 @@ public sealed class SigmaConverterTests
             """;
         Assert.Throws<InvalidOperationException>(() => converter.ConvertYaml(badFlag));
     }
+
+    private static string ConvertDetection(string detection) =>
+        new SigmaToSentinelConverter().ConvertYaml($"title: T\nlogsource:\n  product: windows\n  category: process_creation\ndetection:\n{detection}\n",
+            new SigmaConversionOptions { Profile = "DefenderXDR" }).Single().Query;
+
+    [Theory]
+    [InlineData("CommandLine|contains: 'a*b'", "ProcessCommandLine matches regex '(?i)a.*b'")]
+    [InlineData("CommandLine|startswith: 'a*b'", "ProcessCommandLine matches regex '(?i)^a.*b'")]
+    [InlineData("CommandLine|endswith: 'a?b'", "ProcessCommandLine matches regex '(?i)a.b$'")]
+    [InlineData("CommandLine|contains: '*foo*'", "ProcessCommandLine contains 'foo'")]
+    [InlineData(@"CommandLine|contains: 'a\*b'", "ProcessCommandLine contains 'a*b'")]
+    [InlineData("CommandLine: '007'", "ProcessCommandLine =~ '007'")]
+    [InlineData("ProcessId: 443", "ProcessId == 443")]
+    public void ConvertYaml_CompilesWildcardsAndNumbersInsideValues(string field, string expected) =>
+        Assert.Contains($"| where {expected}", ConvertDetection($"  sel:\n    {field}\n  condition: sel"));
+
+    [Fact]
+    public void ConvertYaml_CompilesWildcardsInsideValueLists() =>
+        Assert.Contains("(ProcessCommandLine matches regex '(?i)a.*b' or ProcessCommandLine contains 'c')",
+            ConvertDetection("  sel:\n    CommandLine|contains:\n      - 'a*b'\n      - 'c'\n  condition: sel"));
+
+    [Theory]
+    [InlineData("    '|all':\n      - foo\n      - bar", "(* has 'foo' and * has 'bar')")]
+    [InlineData("    - foo\n    - bar", "(* has 'foo' or * has 'bar')")]
+    [InlineData("    - 'a*b'", "* matches regex '(?i)a.*b'")]
+    public void ConvertYaml_CompilesKeywordSearches(string keywords, string expected) =>
+        Assert.Contains($"| where {expected}", ConvertDetection($"  keywords:\n{keywords}\n  condition: keywords"));
+
+    [Theory]
+    [InlineData("  sel:\n  condition: sel")]
+    [InlineData("  sel: []\n  condition: sel")]
+    [InlineData("  sel: {}\n  condition: sel")]
+    [InlineData("  sel:\n    CommandLine: []\n  condition: sel")]
+    [InlineData("  sel:\n    - '*'\n  condition: sel")]
+    [InlineData("  sel:\n    '|contains': x\n  condition: sel")]
+    public void ConvertYaml_RejectsSelectionsThatWouldMatchEverythingOrNothing(string detection) =>
+        Assert.Throws<InvalidOperationException>(() => ConvertDetection(detection));
 }

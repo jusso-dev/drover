@@ -131,9 +131,73 @@ function Test-DroverRe2Incompatibility {
 
 function Expand-DroverWindash {
     param([string]$Value)
-    if (-not $Value.StartsWith('-')) { return ,@($Value) }
-    $rest = $Value.Substring(1)
-    return ,@("-$rest", "/$rest", ([char]0x2013 + $rest), ([char]0x2014 + $rest), ([char]0x2015 + $rest))
+    # A switch character counts when it starts a token, wherever that token sits in the value
+    $rx = [Regex]'(?<!\S)[-/\u2013\u2014\u2015](?=[A-Za-z0-9?])'
+    if (-not $rx.IsMatch($Value)) { return , @($Value) }
+    return , @(foreach ($sw in '-', '/', [string][char]0x2013, [string][char]0x2014, [string][char]0x2015) { $rx.Replace($Value, $sw) })
+}
+
+function ConvertTo-DroverKqlIdentifier {
+    param([string]$Name)
+    if ($Name -match '^[A-Za-z_][A-Za-z0-9_]*$') { return $Name }
+    return "['" + ($Name -replace '[\r\n]', '').Replace('\', '\\').Replace("'", "\'") + "']"
+}
+
+function Test-DroverSigmaWildcard {
+    param([string]$Value)
+    return ([Regex]::Replace($Value, '\\[\\*?]', '') -match '[*?]')
+}
+
+function ConvertFrom-DroverSigmaEscape {
+    param([string]$Value)
+    return [Regex]::Replace($Value, '\\([\\*?])', '$1')
+}
+
+function ConvertTo-DroverSigmaRegex {
+    param([string]$Value, [bool]$Cased = $false, [bool]$AnchorStart = $true, [bool]$AnchorEnd = $true)
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($m in [Regex]::Matches($Value, '\\[\\*?]|.', [System.Text.RegularExpressions.RegexOptions]::Singleline)) {
+        if ($m.Value -eq '*') { [void]$sb.Append('.*') }
+        elseif ($m.Value -eq '?') { [void]$sb.Append('.') }
+        else { [void]$sb.Append([Regex]::Replace($m.Value.Substring($m.Length - 1), '[.^$*+?()\[\]{}\\|]', '\$0')) }
+    }
+    return "$(if (-not $Cased) { '(?i)' })$(if ($AnchorStart) { '^' })$sb$(if ($AnchorEnd) { '$' })"
+}
+
+function Get-DroverSigmaTextPredicate {
+    <# Compiles one Sigma text match. Wildcards at an open end are redundant; any others need a regex. #>
+    param([string]$Column, [string]$Value, [ValidateSet('equals', 'contains', 'startswith', 'endswith')][string]$Match = 'equals', [bool]$Cased = $false)
+    if (Test-DroverSigmaWildcard $Value) {
+        $lead = [Regex]::Match($Value, '^\*+').Length
+        $tail = 0
+        while ($tail -lt $Value.Length - $lead -and $Value[$Value.Length - 1 - $tail] -eq '*') { $tail++ }
+        if ($tail -gt 0) {
+            # An odd run of backslashes escapes the first trailing star
+            $slashes = [Regex]::Match($Value.Substring(0, $Value.Length - $tail), '\\+$').Length
+            if ($slashes % 2 -eq 1) { $tail-- }
+        }
+        $openStart = $Match -in 'contains', 'endswith' -or ($Match -eq 'equals' -and $lead -gt 0)
+        $openEnd = $Match -in 'contains', 'startswith' -or ($Match -eq 'equals' -and $tail -gt 0)
+        $from = if ($openStart) { $lead } else { 0 }
+        $to = if ($openEnd) { $Value.Length - $tail } else { $Value.Length }
+        $core = $Value.Substring($from, $to - $from)
+        if ($core.Length -eq 0) { return "isnotempty($Column)" }
+        if (Test-DroverSigmaWildcard $core) {
+            return "$Column matches regex $(Escape-DroverKqlString (ConvertTo-DroverSigmaRegex -Value $core -Cased $Cased -AnchorStart (-not $openStart) -AnchorEnd (-not $openEnd)))"
+        }
+        $Value = $core
+        $Match = if ($openStart -and $openEnd) { 'contains' } elseif ($openStart) { 'endswith' } elseif ($openEnd) { 'startswith' } else { 'equals' }
+    }
+    $op = if ($Match -eq 'equals') { if ($Cased) { '==' } else { '=~' } } elseif ($Cased) { "${Match}_cs" } else { $Match }
+    return "$Column $op $(Escape-DroverKqlString (ConvertFrom-DroverSigmaEscape $Value))"
+}
+
+function Get-DroverSigmaKeywordPredicate {
+    param([object]$Value)
+    $text = if ($Value -is [IFormattable]) { $Value.ToString($null, [System.Globalization.CultureInfo]::InvariantCulture) } else { [string]$Value }
+    if ([string]::IsNullOrWhiteSpace($text) -or $text.Trim() -match '^\*+$') { throw 'Sigma keyword search contains an empty value; an empty keyword would match every event.' }
+    if (Test-DroverSigmaWildcard $text) { return Get-DroverSigmaTextPredicate -Column '*' -Value $text -Match 'contains' }
+    return "* has $(Escape-DroverKqlString (ConvertFrom-DroverSigmaEscape $text))"
 }
 
 function Build-DroverSigmaFieldPredicate {
@@ -146,115 +210,116 @@ function Build-DroverSigmaFieldPredicate {
 
     $parts = $FieldSpec.Split('|')
     $rawField = $parts[0].Trim()
-    $mods = if ($parts.Length -gt 1) { @($parts[1..($parts.Length - 1)] | ForEach-Object { $_.Trim().ToLowerInvariant() }) } else { @() }
-    $col = if ($FieldMap.ContainsKey($rawField)) { $FieldMap[$rawField] } else { $rawField }
-
+    $mods = @($parts | Select-Object -Skip 1 | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
     $useAll = $mods -contains 'all'
+
+    # Assign directly: an 'if' expression would unroll a single $null into an empty list
+    $values = @($RawValue)
+    if ($values.Count -eq 0) { throw "Sigma field '$FieldSpec' has an empty value list." }
+    $joiner = if ($useAll) { ' and ' } else { ' or ' }
+
+    if (-not $rawField) {
+        if (@($mods | Where-Object { $_ -ne 'all' }).Count -gt 0) { throw "Sigma keyword search '$FieldSpec' supports only the '|all' modifier." }
+        $groups = @($values | ForEach-Object { Get-DroverSigmaKeywordPredicate $_ } | Select-Object -Unique)
+        if ($groups.Count -eq 1) { return $groups[0] }
+        return '(' + ($groups -join $joiner) + ')'
+    }
+
+    $col = ConvertTo-DroverKqlIdentifier $(if ($FieldMap.ContainsKey($rawField)) { $FieldMap[$rawField] } else { $rawField })
     $useWindash = $mods -contains 'windash'
     $useB64 = $mods -contains 'base64'
     $useB64Off = $mods -contains 'base64offset'
-    $useWide = $mods -contains 'wide'
+    $useWide = $mods -contains 'wide' -or $mods -contains 'utf16le'
     $useRe = $mods -contains 're'
     $useCidr = $mods -contains 'cidr'
-    $useContains = $mods -contains 'contains'
-    $useStarts = $mods -contains 'startswith'
-    $useEnds = $mods -contains 'endswith'
     $useCs = $mods -contains 'cased'
     $useFieldRef = $mods -contains 'fieldref'
+    $match = if ($mods -contains 'startswith') { 'startswith' } elseif ($mods -contains 'endswith') { 'endswith' } elseif ($mods -contains 'contains') { 'contains' } else { 'equals' }
+    $compare = $null
     $reFlags = ''
+    $compareOps = @{ gt = '>'; gte = '>='; lt = '<'; lte = '<=' }
     foreach ($m in $mods) {
-        if ($m -in 'all', 'windash', 'base64', 'base64offset', 'wide', 're', 'cidr', 'contains', 'startswith', 'endswith', 'cased', 'fieldref') { continue }
+        if ($compareOps.ContainsKey($m)) { $compare = $compareOps[$m]; continue }
+        if ($m -in 'all', 'windash', 'base64', 'base64offset', 'wide', 'utf16le', 're', 'cidr', 'contains', 'startswith', 'endswith', 'cased', 'fieldref', 'exists') { continue }
         if ($useRe -and $m -in 'i', 'm', 's') { $reFlags += $m; continue }
         throw "Unsupported Sigma modifier '|$m' on field '$rawField' cannot be safely translated to KQL."
     }
     if ($useWide -and -not ($useB64 -or $useB64Off)) {
         throw "Sigma modifier '|wide' on field '$rawField' requires '|base64' or '|base64offset' for KQL translation."
     }
-    if ($useFieldRef -and ($useRe -or $useCidr -or $useB64 -or $useB64Off -or $useWindash)) {
-        throw "Sigma modifier '|fieldref' on field '$rawField' cannot be combined with '|re', '|cidr', '|base64', '|base64offset', or '|windash'."
+    if ($useFieldRef -and ($useRe -or $useCidr -or $useB64 -or $useB64Off -or $useWindash -or $mods -contains 'exists')) {
+        throw "Sigma modifier '|fieldref' on field '$rawField' cannot be combined with '|re', '|cidr', '|base64', '|base64offset', '|windash', or '|exists'."
+    }
+    if ($mods -contains 'exists') {
+        if ([string]$values[0] -ieq 'false') { return "isempty($col)" }
+        return "isnotempty($col)"
     }
 
-    $values = if ($RawValue -is [System.Collections.IEnumerable] -and -not ($RawValue -is [string])) { @($RawValue) } else { @($RawValue) }
     $groups = [System.Collections.Generic.List[string]]::new()
-
-    if ($useFieldRef) {
-        $fOp = if ($useContains) { if ($useCs) { 'contains_cs' } else { 'contains' } }
-               elseif ($useStarts) { if ($useCs) { 'startswith_cs' } else { 'startswith' } }
-               elseif ($useEnds) { if ($useCs) { 'endswith_cs' } else { 'endswith' } }
-               else { if ($useCs) { '==' } else { '=~' } }
-        foreach ($v in $values) {
-            $refRaw = if ($null -eq $v) { '' } else { ([string]$v).Trim() }
-            if ([string]::IsNullOrWhiteSpace($refRaw)) { throw "Sigma '|fieldref' on field '$rawField' received an empty target field name." }
-            $targetCol = if ($FieldMap.ContainsKey($refRaw)) { $FieldMap[$refRaw] } else { $refRaw }
-            $pred = "$col $fOp $targetCol"
-            if (-not $groups.Contains($pred)) { $groups.Add($pred) }
-        }
-        if ($groups.Count -eq 0) { return 'true' }
-        $joiner = if ($useAll) { ' and ' } else { ' or ' }
-        if ($groups.Count -eq 1) { return $groups[0] }
-        return '(' + ($groups -join $joiner) + ')'
-    }
-
     foreach ($v in $values) {
-        if ($null -eq $v) {
-            $groups.Add("isempty($col)")
+        if ($useFieldRef) {
+            $refRaw = ([string]$v).Trim()
+            if (-not $refRaw) { throw "Sigma '|fieldref' on field '$rawField' received an empty target field name." }
+            $target = ConvertTo-DroverKqlIdentifier $(if ($FieldMap.ContainsKey($refRaw)) { $FieldMap[$refRaw] } else { $refRaw })
+            $op = if ($compare) { $compare } elseif ($match -eq 'equals') { if ($useCs) { '==' } else { '=~' } } elseif ($useCs) { "${match}_cs" } else { $match }
+            $pred = "$col $op $target"
+            if (-not $groups.Contains($pred)) { $groups.Add($pred) }
             continue
         }
-        $sv = if ($v -is [IFormattable] -and -not ($v -is [string])) { $v.ToString($null, [System.Globalization.CultureInfo]::InvariantCulture) } else { [string]$v }
-        $variants = [System.Collections.Generic.List[string]]::new()
-        if ($useWindash) { foreach ($w in (Expand-DroverWindash $sv)) { $variants.Add($w) } }
-        elseif ($useB64Off) { foreach ($b in (Encode-DroverBase64Offsets -Text $sv -Wide $useWide)) { $variants.Add($b) } }
-        elseif ($useB64) {
-            $bBytes = if ($useWide) { [System.Text.Encoding]::Unicode.GetBytes($sv) } else { [System.Text.Encoding]::UTF8.GetBytes($sv) }
-            $variants.Add([Convert]::ToBase64String($bBytes))
+        if ($null -eq $v) {
+            if (-not $groups.Contains("isempty($col)")) { $groups.Add("isempty($col)") }
+            continue
         }
-        else { $variants.Add($sv) }
+        $sv = if ($v -is [IFormattable]) { $v.ToString($null, [System.Globalization.CultureInfo]::InvariantCulture) } else { [string]$v }
+
+        $variants = if ($useWindash) { Expand-DroverWindash $sv } else { , @($sv) }
+        if ($useB64Off) { $variants = @($variants | ForEach-Object { Encode-DroverBase64Offsets -Text $_ -Wide $useWide } | ForEach-Object { $_ }) }
+        elseif ($useB64) {
+            $enc = if ($useWide) { [System.Text.Encoding]::Unicode } else { [System.Text.Encoding]::UTF8 }
+            $variants = @($variants | ForEach-Object { [Convert]::ToBase64String($enc.GetBytes($_)) })
+        }
 
         $vPreds = [System.Collections.Generic.List[string]]::new()
         foreach ($item in $variants) {
-            if ($useCidr) {
+            $pred = if ($useCidr) {
                 if (-not (Test-DroverValidCidr $item) -and $null -ne $Warnings) {
                     $Warnings.Add("Field '$rawField' |cidr value '$item' is not a valid IPv4/IPv6 CIDR range.")
                 }
-                $cidrFn = if ($item.IndexOf(':') -ge 0) { 'ipv6_is_in_range' } else { 'ipv4_is_in_range' }
-                $vPreds.Add("$cidrFn($col, $(Escape-DroverKqlString $item))")
+                "$(if ($item.IndexOf(':') -ge 0) { 'ipv6_is_in_range' } else { 'ipv4_is_in_range' })($col, $(Escape-DroverKqlString $item))"
             }
             elseif ($useRe) {
                 $reWarn = Test-DroverRe2Incompatibility $item
                 if ($reWarn -and $null -ne $Warnings) { $Warnings.Add("Field '$rawField' regex may fail in Sentinel RE2: $reWarn.") }
-                $pat = if ($reFlags) { "(?$reFlags)$item" } else { $item }
-                $vPreds.Add("$col matches regex $(Escape-DroverKqlString $pat)")
+                "$col matches regex $(Escape-DroverKqlString $(if ($reFlags) { "(?$reFlags)$item" } else { $item }))"
             }
-            elseif ($useContains -or $useB64Off -or ($useB64 -and -not $useStarts -and -not $useEnds)) {
-                $op = if ($useCs) { 'contains_cs' } else { 'contains' }
-                $vPreds.Add("$col $op $(Escape-DroverKqlString $item)")
+            elseif ($compare) {
+                $num = [decimal]0
+                if (-not [decimal]::TryParse($item.Trim(), [System.Globalization.NumberStyles]::Number, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$num)) {
+                    throw "Sigma numeric comparison on field '$rawField' received non-numeric value '$item'."
+                }
+                "$col $compare $($num.ToString([System.Globalization.CultureInfo]::InvariantCulture))"
             }
-            elseif ($useStarts) {
-                $op = if ($useCs) { 'startswith_cs' } else { 'startswith' }
-                $vPreds.Add("$col $op $(Escape-DroverKqlString $item)")
+            elseif ($useB64 -or $useB64Off) {
+                Get-DroverSigmaTextPredicate -Column $col -Value $item -Match $(if ($match -eq 'equals') { 'contains' } else { $match }) -Cased $useCs
             }
-            elseif ($useEnds) {
-                $op = if ($useCs) { 'endswith_cs' } else { 'endswith' }
-                $vPreds.Add("$col $op $(Escape-DroverKqlString $item)")
-            }
-            else {
-                $op = if ($useCs) { '==' } else { '=~' }
-                $vPreds.Add("$col $op $(Escape-DroverKqlString $item)")
-            }
+            elseif ($match -eq 'equals' -and $item -match '^(?:0|-?[1-9]\d{0,17})$') { "$col == $item" }
+            else { Get-DroverSigmaTextPredicate -Column $col -Value $item -Match $match -Cased $useCs }
+            if (-not $vPreds.Contains($pred)) { $vPreds.Add($pred) }
         }
-        if ($vPreds.Count -eq 1) { $groups.Add($vPreds[0]) }
-        else { $groups.Add('(' + ($vPreds -join ' or ') + ')') }
+        $group = if ($vPreds.Count -eq 1) { $vPreds[0] } else { '(' + ($vPreds -join ' or ') + ')' }
+        if (-not $groups.Contains($group)) { $groups.Add($group) }
     }
 
-    if ($groups.Count -eq 0) { return 'true' }
-    $joiner = if ($useAll) { ' and ' } else { ' or ' }
     if ($groups.Count -eq 1) { return $groups[0] }
     return '(' + ($groups -join $joiner) + ')'
 }
 
 function Compile-DroverSigmaSelection {
     param([object]$Selection, [hashtable]$FieldMap, [System.Collections.Generic.List[string]]$Warnings = $null)
+    $empty = 'Sigma selection has no fields or values; an empty selection would match every event.'
+    if ($null -eq $Selection) { throw $empty }
     if ($Selection -is [System.Collections.IDictionary]) {
+        if ($Selection.Count -eq 0) { throw $empty }
         $preds = [System.Collections.Generic.List[string]]::new()
         foreach ($k in $Selection.Keys) {
             $preds.Add((Build-DroverSigmaFieldPredicate -FieldSpec ([string]$k) -RawValue $Selection[$k] -FieldMap $FieldMap -Warnings $Warnings))
@@ -268,51 +333,126 @@ function Compile-DroverSigmaSelection {
             if ($item -is [System.Collections.IDictionary]) {
                 $orParts.Add((Compile-DroverSigmaSelection -Selection $item -FieldMap $FieldMap -Warnings $Warnings))
             }
-            else {
-                $orParts.Add("CommandLine contains $(Escape-DroverKqlString ([string]$item))")
-            }
+            else { $orParts.Add((Get-DroverSigmaKeywordPredicate $item)) }
         }
+        if ($orParts.Count -eq 0) { throw $empty }
         if ($orParts.Count -eq 1) { return $orParts[0] }
         return '(' + ($orParts -join ' or ') + ')'
     }
-    return "CommandLine contains $(Escape-DroverKqlString ([string]$Selection))"
+    return Get-DroverSigmaKeywordPredicate $Selection
+}
+
+function Join-DroverKqlCondition {
+    <#
+    Builds a KQL predicate from condition tokens (Kind: operand, and, or, not, open, close), adding parentheses only where
+    precedence needs them. Operand text is never rescanned, so one substituted predicate cannot corrupt another.
+    #>
+    param([string]$Subject, [object[]]$Tokens = @())
+    $rank = @{ or = 1; and = 2; not = 3 }
+    $values = [System.Collections.Generic.Stack[object]]::new()
+    $ops = [System.Collections.Generic.Stack[string]]::new()
+    $reduce = {
+        $op = $ops.Pop()
+        $right = $values.Pop()
+        if ($op -eq 'not') {
+            $inner = if ($right.Wrapped) { $right.Text } else { "($($right.Text))" }
+            $values.Push(@{ Text = "not$inner"; Rank = 4; Wrapped = $false })
+        }
+        else {
+            $left = $values.Pop()
+            $lt = if ($left.Rank -lt $rank[$op]) { "($($left.Text))" } else { $left.Text }
+            $rt = if ($right.Rank -lt $rank[$op]) { "($($right.Text))" } else { $right.Text }
+            $values.Push(@{ Text = "$lt $op $rt"; Rank = $rank[$op]; Wrapped = $false })
+        }
+    }
+
+    $needOperand = $true
+    foreach ($t in $Tokens) {
+        switch ($t.Kind) {
+            'operand' {
+                if (-not $needOperand) { throw "$Subject condition is missing 'and' or 'or' before '$($t.Source)'." }
+                $values.Push(@{ Text = $t.Text; Rank = 4; Wrapped = $false })
+                $needOperand = $false
+            }
+            { $_ -in 'and', 'or' } {
+                if ($needOperand) { throw "$Subject condition has a misplaced '$($t.Kind)'." }
+                while ($ops.Count -gt 0 -and $ops.Peek() -ne 'open' -and $rank[$ops.Peek()] -ge $rank[$t.Kind]) { . $reduce }
+                $ops.Push($t.Kind)
+                $needOperand = $true
+            }
+            { $_ -in 'not', 'open' } {
+                if (-not $needOperand) { throw "$Subject condition has a misplaced '$($t.Source)'." }
+                $ops.Push($t.Kind)
+            }
+            'close' {
+                if ($needOperand) { throw "$Subject condition has a misplaced ')'." }
+                while ($ops.Count -gt 0 -and $ops.Peek() -ne 'open') { . $reduce }
+                if ($ops.Count -eq 0) { throw "$Subject condition has an unmatched ')'." }
+                [void]$ops.Pop()
+                $group = $values.Pop()
+                if (-not $group.Wrapped) { $group = @{ Text = "($($group.Text))"; Rank = 4; Wrapped = $true } }
+                $values.Push($group)
+            }
+        }
+    }
+    if ($needOperand) { throw "$Subject condition ends unexpectedly." }
+    while ($ops.Count -gt 0) {
+        if ($ops.Peek() -eq 'open') { throw "$Subject condition has an unclosed '('." }
+        . $reduce
+    }
+    return $values.Pop().Text
 }
 
 function Compile-DroverSigmaCondition {
-    param([string]$Condition, [hashtable]$CompiledSelections)
+    param([string]$Condition, [System.Collections.IDictionary]$CompiledSelections)
 
-    $expr = $Condition.Trim()
-    # Expand quantifiers like "1 of selection*", "all of them", "0 of filter*"
-    $expr = [Regex]::Replace($expr, '\b(0|1|all)\s+of\s+([A-Za-z0-9_*]+)\b', {
-        param($m)
-        $quant = $m.Groups[1].Value.ToLowerInvariant()
-        $target = $m.Groups[2].Value
-        $matchedKeys = @(
-            if ($target -ieq 'them') { $CompiledSelections.Keys | Where-Object { -not ([string]$_).StartsWith('_') } }
-            else {
-                $wc = [System.Management.Automation.WildcardPattern]::new($target, [System.Management.Automation.WildcardOptions]::IgnoreCase)
-                $CompiledSelections.Keys | Where-Object { $wc.IsMatch($_) }
-            }
-        )
-        if ($matchedKeys.Count -eq 0) { throw "Sigma condition '$($m.Value)' matched no selection identifiers." }
-        $preds = @($matchedKeys | ForEach-Object { $CompiledSelections[$_] })
-        if ($quant -eq '0') { return 'not(' + ($preds -join ' or ') + ')' }
-        if ($quant -eq 'all') { return '(' + ($preds -join ' and ') + ')' }
-        return '(' + ($preds -join ' or ') + ')'
-    }, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-
-    # Single-pass replacement of standalone selection identifiers so substituted KQL text is never re-matched
-    if ($CompiledSelections.Count -gt 0) {
-        $sortedKeys = @($CompiledSelections.Keys | Sort-Object Length -Descending)
-        $alt = ($sortedKeys | ForEach-Object { [Regex]::Escape($_) }) -join '|'
-        $rx = [Regex]::new("(?<![A-Za-z0-9_])($alt)(?![A-Za-z0-9_])")
-        $expr = $rx.Replace($expr, { param($m) $CompiledSelections[$m.Groups[1].Value] })
+    $pipe = $Condition.IndexOf('|')
+    if ($pipe -ge 0) {
+        throw "Sigma condition aggregation '$($Condition.Substring($pipe).Trim())' is not supported by the native PowerShell converter; convert this rule with 'drover convert sigma' from the drover CLI."
     }
-
-    # Normalize Sigma "not (...)" or "not X" to KQL "not(...)"
-    $expr = [Regex]::Replace($expr, '\bnot\s+\(', 'not(')
-    $expr = [Regex]::Replace($expr, '\bnot\s+([^(]\S+(?:\s+(?:==|=~|!=|!~|contains|contains_cs|startswith|startswith_cs|endswith|endswith_cs|has|has_cs|matches\s+regex)\s+@?''(?:[^''\\]|\\.|'''')*'')?)', 'not($1)')
-    return $expr
+    $select = {
+        param([string]$Pattern)
+        $wc = [System.Management.Automation.WildcardPattern]::new($Pattern.Replace('[', '`['), [System.Management.Automation.WildcardOptions]::IgnoreCase)
+        @($CompiledSelections.Keys | Where-Object { $wc.IsMatch([string]$_) } | ForEach-Object { [string]$CompiledSelections[$_] })
+    }
+    $words = @([Regex]::Matches($Condition, '[()]|[^\s()]+') | ForEach-Object { $_.Value })
+    $tokens = [System.Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -lt $words.Count; $i++) {
+        $w = $words[$i]
+        if ($i + 1 -lt $words.Count -and $words[$i + 1] -ieq 'of') {
+            $source = "$w of $(if ($i + 2 -lt $words.Count) { $words[$i + 2] })"
+            if ($i + 2 -ge $words.Count -or $words[$i + 2] -in '(', ')', 'and', 'or', 'not') { throw "Sigma condition expects a selection pattern or 'them' after '$w of'." }
+            $target = $words[$i + 2]
+            $i += 2
+            $preds = @(if ($target -ieq 'them') {
+                $CompiledSelections.Keys | Where-Object { -not ([string]$_).StartsWith('_') } | ForEach-Object { [string]$CompiledSelections[$_] }
+            } else { & $select $target })
+            if ($preds.Count -eq 0) { throw "Sigma condition '$source' matched no selection identifiers." }
+            $n = 0
+            $text = switch -Regex ($w) {
+                '^all$' { if ($preds.Count -eq 1) { $preds[0] } else { '(' + ($preds -join ' and ') + ')' }; break }
+                '^(1|any)$' { if ($preds.Count -eq 1) { $preds[0] } else { '(' + ($preds -join ' or ') + ')' }; break }
+                '^(0|none)$' { 'not(' + ($preds -join ' or ') + ')'; break }
+                '^\d+$' {
+                    if (-not [int]::TryParse($w, [ref]$n) -or $n -gt $preds.Count) { throw "Sigma condition '$source' needs $w matches, but only $($preds.Count) selection(s) match." }
+                    if ($n -eq $preds.Count) { '(' + ($preds -join ' and ') + ')' }
+                    else { '((' + (($preds | ForEach-Object { "toint($_)" }) -join ' + ') + ") >= $n)" }
+                    break
+                }
+                default { throw "Unsupported Sigma quantifier '$source'." }
+            }
+            $tokens.Add(@{ Kind = 'operand'; Text = $text; Source = $source })
+        }
+        elseif ($w -eq '(') { $tokens.Add(@{ Kind = 'open'; Source = $w }) }
+        elseif ($w -eq ')') { $tokens.Add(@{ Kind = 'close'; Source = $w }) }
+        elseif ($w -in 'and', 'or', 'not') { $tokens.Add(@{ Kind = $w.ToLowerInvariant(); Source = $w }) }
+        else {
+            $preds = @(if ($CompiledSelections.Contains($w)) { [string]$CompiledSelections[$w] } else { & $select $w })
+            if ($preds.Count -eq 0) { throw "Sigma condition references unknown selection '$w'." }
+            $tokens.Add(@{ Kind = 'operand'; Text = $(if ($preds.Count -eq 1) { $preds[0] } else { '(' + ($preds -join ' or ') + ')' }); Source = $w })
+        }
+    }
+    return Join-DroverKqlCondition -Subject 'Sigma' -Tokens $tokens.ToArray()
 }
 
 function Convert-DroverSigmaYaml {
@@ -585,10 +725,7 @@ function Get-DroverYaraMetaHashes {
 }
 
 function Convert-DroverYaraCondition {
-    <#
-    Compiles a YARA condition into a KQL predicate. Each token is read once, so KQL already emitted for one string is
-    never rewritten by another. Anything that cannot be evaluated in log telemetry throws instead of leaking into the query.
-    #>
+    <# Compiles a YARA condition into a KQL predicate. Anything that log telemetry cannot evaluate throws instead of leaking into the query. #>
     param(
         [string]$RuleName,
         [string]$Condition,
@@ -598,28 +735,9 @@ function Convert-DroverYaraCondition {
 
     if ([string]::IsNullOrWhiteSpace($Condition)) { return '(' + (@($Predicates.Values) -join ' or ') + ')' }
 
-    $rank = @{ 'or' = 1; 'and' = 2; 'not' = 3 }
-    $values = [System.Collections.Generic.Stack[object]]::new()
-    $ops = [System.Collections.Generic.Stack[string]]::new()
-    $reduce = {
-        $op = $ops.Pop()
-        $right = $values.Pop()
-        if ($op -eq 'not') {
-            $inner = if ($right.Wrapped) { $right.Text } else { "($($right.Text))" }
-            $values.Push(@{ Text = "not$inner"; Rank = 4; Wrapped = $false })
-        }
-        else {
-            $left = $values.Pop()
-            $lt = if ($left.Rank -lt $rank[$op]) { "($($left.Text))" } else { $left.Text }
-            $rt = if ($right.Rank -lt $rank[$op]) { "($($right.Text))" } else { $right.Text }
-            $values.Push(@{ Text = "$lt $op $rt"; Rank = $rank[$op]; Wrapped = $false })
-        }
-    }
-
-    $tokenRx = '\G(?:(?<ws>\s+)|(?<quant>none|any|all|\d+%?)\s+of\s+(?:(?<them>them)\b|\((?<set>[^)]*)\))|(?<ref>\$[A-Za-z0-9_]*)|(?<word>[A-Za-z_][A-Za-z0-9_.]*)|(?<paren>[()]))'
-    $rx = [Regex]::new($tokenRx, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    $rx = [Regex]::new('\G(?:(?<ws>\s+)|(?<quant>none|any|all|\d+%?)\s+of\s+(?:(?<them>them)\b|\((?<set>[^)]*)\))|(?<ref>\$[A-Za-z0-9_]*)|(?<word>[A-Za-z_][A-Za-z0-9_.]*)|(?<paren>[()]))', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    $tokens = [System.Collections.Generic.List[object]]::new()
     $pos = 0
-    $needOperand = $true
     while ($pos -lt $Condition.Length) {
         $m = $rx.Match($Condition, $pos)
         if (-not $m.Success) {
@@ -629,7 +747,8 @@ function Convert-DroverYaraCondition {
         $pos += $m.Length
         if ($m.Groups['ws'].Success) { continue }
 
-        $operand = $null
+        $kind = 'operand'
+        $text = $null
         if ($m.Groups['quant'].Success) {
             $patterns = @('*')
             if ($m.Groups['set'].Success) {
@@ -638,7 +757,7 @@ function Convert-DroverYaraCondition {
                     if ($p -notmatch '^\$[A-Za-z0-9_]*\*?$') { throw "YARA rule '$RuleName' quantifier set contains unsupported item '$p'." }
                 }
             }
-            $operand = @{ Text = (Expand-DroverYaraQuantifier -RuleName $RuleName -Quantifier $m.Groups['quant'].Value.ToLowerInvariant() -Patterns $patterns -Predicates $Predicates -HexSkipped $HexSkipped); Rank = 4; Wrapped = $false }
+            $text = Expand-DroverYaraQuantifier -RuleName $RuleName -Quantifier $m.Groups['quant'].Value.ToLowerInvariant() -Patterns $patterns -Predicates $Predicates -HexSkipped $HexSkipped
         }
         elseif ($m.Groups['ref'].Success) {
             $ref = $m.Groups['ref'].Value
@@ -646,51 +765,18 @@ function Convert-DroverYaraCondition {
                 if ($HexSkipped -contains $ref) { throw "YARA rule '$RuleName' condition explicitly requires binary-only hex string '$ref' which cannot be evaluated in KQL telemetry." }
                 throw "YARA rule '$RuleName' condition references undefined string identifier '$ref'."
             }
-            $operand = @{ Text = [string]$Predicates[$ref]; Rank = 4; Wrapped = $false }
+            $text = [string]$Predicates[$ref]
         }
-        elseif ($m.Groups['word'].Success) {
-            $word = $m.Groups['word'].Value.ToLowerInvariant()
-            if ($word -in 'true', 'false') { $operand = @{ Text = $word; Rank = 4; Wrapped = $false } }
-            elseif ($word -eq 'not') {
-                if (-not $needOperand) { throw "YARA rule '$RuleName' condition has a misplaced 'not'." }
-                $ops.Push('not')
-                continue
-            }
-            elseif ($word -in 'and', 'or') {
-                if ($needOperand) { throw "YARA rule '$RuleName' condition has a misplaced '$word'." }
-                while ($ops.Count -gt 0 -and $ops.Peek() -ne '(' -and $rank[$ops.Peek()] -ge $rank[$word]) { . $reduce }
-                $ops.Push($word)
-                $needOperand = $true
-                continue
-            }
-            else { throw "YARA rule '$RuleName' condition uses unsupported identifier '$($m.Groups['word'].Value)' that cannot be translated to KQL." }
-        }
-        elseif ($m.Value -eq '(') {
-            if (-not $needOperand) { throw "YARA rule '$RuleName' condition has a misplaced '('." }
-            $ops.Push('(')
-            continue
-        }
+        elseif ($m.Groups['paren'].Success) { $kind = if ($m.Value -eq '(') { 'open' } else { 'close' } }
         else {
-            if ($needOperand) { throw "YARA rule '$RuleName' condition has a misplaced ')'." }
-            while ($ops.Count -gt 0 -and $ops.Peek() -ne '(') { . $reduce }
-            if ($ops.Count -eq 0) { throw "YARA rule '$RuleName' condition has an unmatched ')'." }
-            [void]$ops.Pop()
-            $group = $values.Pop()
-            if (-not $group.Wrapped) { $group = @{ Text = "($($group.Text))"; Rank = 4; Wrapped = $true } }
-            $values.Push($group)
-            continue
+            $word = $m.Value.ToLowerInvariant()
+            if ($word -in 'and', 'or', 'not') { $kind = $word }
+            elseif ($word -in 'true', 'false') { $text = $word }
+            else { throw "YARA rule '$RuleName' condition uses unsupported identifier '$($m.Value)' that cannot be translated to KQL." }
         }
-
-        if (-not $needOperand) { throw "YARA rule '$RuleName' condition is missing 'and' or 'or' before '$($m.Value)'." }
-        $values.Push($operand)
-        $needOperand = $false
+        $tokens.Add(@{ Kind = $kind; Text = $text; Source = $m.Value })
     }
-    if ($needOperand) { throw "YARA rule '$RuleName' condition ends unexpectedly." }
-    while ($ops.Count -gt 0) {
-        if ($ops.Peek() -eq '(') { throw "YARA rule '$RuleName' condition has an unclosed '('." }
-        . $reduce
-    }
-    return $values.Pop().Text
+    return Join-DroverKqlCondition -Subject "YARA rule '$RuleName'" -Tokens $tokens.ToArray()
 }
 
 function Expand-DroverYaraQuantifier {

@@ -2175,4 +2175,59 @@ rule YaraCommentSafety {
         }
         finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
+
+    It 'Compiles Sigma values and conditions to the same KQL semantics as the C# converter' {
+        InModuleScope Drover {
+            $where = {
+                param([string]$Detection)
+                $rule = @(Convert-DroverSigmaYaml -Profile 'DefenderXDR' -YamlText "title: T`nlogsource:`n  product: windows`n  category: process_creation`ndetection:`n$Detection`n")[0]
+                ($rule.Query -split "`n")[-1] -replace '^\| where ', ''
+            }
+            $field = { param([string]$Spec) & $where "  sel:`n    $Spec`n  condition: sel" }
+
+            # Values
+            (& $field 'ParentImage: null') | Should -BeExactly 'isempty(InitiatingProcessFolderPath)'
+            (& $field 'ProcessId: 443') | Should -BeExactly 'ProcessId == 443'
+            (& $field "CommandLine: '007'") | Should -BeExactly "ProcessCommandLine =~ '007'"
+            (& $field 'ProcessId|gte: 100') | Should -BeExactly 'ProcessId >= 100'
+            (& $field 'CommandLine|exists: true') | Should -BeExactly 'isnotempty(ProcessCommandLine)'
+            (& $field 'CommandLine|exists: false') | Should -BeExactly 'isempty(ProcessCommandLine)'
+            (& $field "'Some-Field': x") | Should -BeExactly "['Some-Field'] =~ 'x'"
+
+            # Wildcards
+            (& $field "Image: '*\cmd.exe'") | Should -BeExactly "FolderPath endswith @'\cmd.exe'"
+            (& $field "CommandLine: 'net*'") | Should -BeExactly "ProcessCommandLine startswith 'net'"
+            (& $field "CommandLine: 'a*b?c'") | Should -BeExactly "ProcessCommandLine matches regex '(?i)^a.*b.c`$'"
+            (& $field "CommandLine|contains: 'a*b'") | Should -BeExactly "ProcessCommandLine matches regex '(?i)a.*b'"
+            (& $field "CommandLine|startswith: 'a*b'") | Should -BeExactly "ProcessCommandLine matches regex '(?i)^a.*b'"
+            (& $field "CommandLine|contains: '*foo*'") | Should -BeExactly "ProcessCommandLine contains 'foo'"
+            (& $field "CommandLine|contains: 'a\*b'") | Should -BeExactly "ProcessCommandLine contains 'a*b'"
+
+            # Windash expands a switch anywhere in the value
+            $dash = & $field "CommandLine|windash|contains: ' -enc '"
+            $dash | Should -Match "contains ' -enc '"
+            $dash | Should -Match "contains ' /enc '"
+
+            # Keywords search every column
+            (& $where "  kw:`n    - foo`n    - bar`n  condition: kw") | Should -BeExactly "(* has 'foo' or * has 'bar')"
+            (& $where "  kw:`n    '|all':`n      - foo`n      - bar`n  condition: kw") | Should -BeExactly "(* has 'foo' and * has 'bar')"
+
+            # Conditions
+            $sels = "  sel_a:`n    Image: a`n  sel_b:`n    Image: b`n  sel_c:`n    Image: c`n  filter:`n    User: u`n"
+            (& $where "${sels}  condition: all of sel_* and not filter") | Should -BeExactly "(FolderPath =~ 'a' and FolderPath =~ 'b' and FolderPath =~ 'c') and not(AccountName =~ 'u')"
+            (& $where "${sels}  condition: 2 of sel_*") | Should -Match '>= 2\)$'
+            (& $where "${sels}  condition: sel_a AND (sel_b OR sel_c)") | Should -BeExactly "FolderPath =~ 'a' and (FolderPath =~ 'b' or FolderPath =~ 'c')"
+            (& $where "${sels}  condition: not sel_a and not sel_b") | Should -BeExactly "not(FolderPath =~ 'a') and not(FolderPath =~ 'b')"
+
+            # Fail closed
+            { & $where "  sel:`n    Image: a`n  condition: sel and missing" } | Should -Throw "*unknown selection 'missing'*"
+            { & $where "  sel:`n    Image: a`n  condition: sel | count() by User > 5" } | Should -Throw '*aggregation*drover convert sigma*'
+            { & $where "${sels}  condition: 9 of sel_*" } | Should -Throw '*needs 9 matches*'
+            { & $where "${sels}  condition: sel_a sel_b" } | Should -Throw "*missing 'and' or 'or'*"
+            { & $where "  sel:`n  condition: sel" } | Should -Throw '*empty selection would match every event*'
+            { & $where "  kw:`n    - '*'`n  condition: kw" } | Should -Throw '*empty keyword would match every event*'
+            { & $field 'ProcessId|gt: abc' } | Should -Throw '*non-numeric value*'
+            { & $field 'CommandLine|neq: x' } | Should -Throw '*Unsupported Sigma modifier*'
+        }
+    }
 }
