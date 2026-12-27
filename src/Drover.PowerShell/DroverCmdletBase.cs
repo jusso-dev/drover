@@ -62,9 +62,20 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
 
     protected static void WriteFileEnsuringDir(string path, string content)
     {
-        var dir = Path.GetDirectoryName(path);
+        var full = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(full);
         if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(path, content);
+        var tmp = Path.Combine(dir ?? ".", $".{Path.GetFileName(full)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tmp, content);
+            File.Move(tmp, full, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 
     protected void ExecuteUpsert(string resourceType, string id, string displayName, string targetDesc, string actionDesc, string errorId, object? errorTarget, Func<Task<string>> work)

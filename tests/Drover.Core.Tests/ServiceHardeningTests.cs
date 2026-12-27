@@ -915,6 +915,15 @@ public sealed class ServiceHardeningTests
         Assert.Contains("$supportsSkipExisting", planYml);
         Assert.Contains("DROVER_CLOUD", planYml);
 
+        foreach (var tplName in new[] { "drover-backup.yml", "drover-drift.yml", "drover-source-health.yml", "drover-threat-intel.yml", "drover-watchlists.yml" })
+        {
+            var tpl = File.ReadAllText(Path.Combine(repoRoot, "azure-pipelines", "templates", tplName));
+            Assert.Contains("DROVER_CLOUD", tpl);
+            Assert.DoesNotContain("get-access-token", tpl, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("issecret=true", tpl, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("setsecret", tpl, StringComparison.OrdinalIgnoreCase);
+        }
+
         var taskJsonPath = Path.Combine(repoRoot, "azure-devops-extension", "tasks", "DroverSentinelV1", "task.json");
         using var taskDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(taskJsonPath));
         var inputNames = taskDoc.RootElement.GetProperty("inputs").EnumerateArray().Select(i => i.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);

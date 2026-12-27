@@ -44,7 +44,7 @@ public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
         {
             var safe = new string(r.DisplayName.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-').ToArray()).Trim('-');
             var isJson = format.Equals("ArmJson", StringComparison.OrdinalIgnoreCase);
-            File.WriteAllText(System.IO.Path.Combine(outDir, $"{(string.IsNullOrWhiteSpace(safe) ? r.ResolveRuleId() : safe)}.{(isJson ? "json" : "yaml")}"), isJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
+            WriteFileEnsuringDir(System.IO.Path.Combine(outDir, $"{(string.IsNullOrWhiteSpace(safe) ? r.ResolveRuleId() : safe)}.{(isJson ? "json" : "yaml")}"), isJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
         }
     }
 
@@ -54,7 +54,7 @@ public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
         foreach (var h in hunts)
         {
             var safe = new string(h.DisplayName.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-').ToArray()).Trim('-');
-            File.WriteAllText(System.IO.Path.Combine(outDir, $"{(string.IsNullOrWhiteSpace(safe) ? h.ResolveSearchId() : safe)}.yaml"), YamlSer.Serialize(h));
+            WriteFileEnsuringDir(System.IO.Path.Combine(outDir, $"{(string.IsNullOrWhiteSpace(safe) ? h.ResolveSearchId() : safe)}.yaml"), YamlSer.Serialize(h));
         }
     }
 
@@ -62,7 +62,7 @@ public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
     {
         if (indicators.Count == 0) return;
         Directory.CreateDirectory(outDir);
-        File.WriteAllText(System.IO.Path.Combine(outDir, "yara-extracted-ti.json"), SentinelPayloadBuilder.BuildThreatIntelUploadPayload(indicators, source).ToJsonString(IndentedJson));
+        WriteFileEnsuringDir(System.IO.Path.Combine(outDir, "yara-extracted-ti.json"), SentinelPayloadBuilder.BuildThreatIntelUploadPayload(indicators, source).ToJsonString(IndentedJson));
     }
 }
 

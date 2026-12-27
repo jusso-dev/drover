@@ -224,12 +224,58 @@ public sealed class ImportDroverAutomationRuleCmdlet : DroverCmdletBase
 public sealed class ImportDroverWorkbookCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)] public string[] Path { get; set; } = [];
-    protected override void EndProcessing() { foreach (var f in ResolveInputFiles(Path, ".json")) { var wb = ContentLoaders.LoadWorkbook(f); var id = wb.ResolveWorkbookId(); ExecuteUpsert("Workbook", id, wb.DisplayName, $"{wb.DisplayName} ({id})", "Upsert Sentinel Workbook", "UpsertWorkbookFailed", wb, async () => { await DroverSession.RequireClient().UpsertWorkbookAsync(wb, CancellationToken); return "Upserted"; }); } }
+    [Parameter] public SwitchParameter SkipValidation { get; set; }
+    protected override void EndProcessing()
+    {
+        var validator = new ContentValidator();
+        foreach (var f in ResolveInputFiles(Path, ".json"))
+        {
+            var wb = ContentLoaders.LoadWorkbook(f);
+            var id = wb.ResolveWorkbookId();
+            if (!SkipValidation.IsPresent)
+            {
+                var report = validator.ValidateBundle(new DroverBundle { Workbooks = [wb] });
+                foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {wb.DisplayName}: {w.Message}");
+                var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+                if (errs.Count > 0)
+                {
+                    var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
+                    WriteError(new ErrorRecord(new InvalidOperationException($"Cannot import workbook '{wb.DisplayName}': {reasons}"), "WorkbookValidationFailed", ErrorCategory.InvalidData, wb));
+                    WriteObject(new ItemDeploymentResult("Workbook", id, wb.DisplayName, false, "Failed", reasons));
+                    continue;
+                }
+            }
+            ExecuteUpsert("Workbook", id, wb.DisplayName, $"{wb.DisplayName} ({id})", "Upsert Sentinel Workbook", "UpsertWorkbookFailed", wb, async () => { await DroverSession.RequireClient().UpsertWorkbookAsync(wb, CancellationToken); return "Upserted"; });
+        }
+    }
 }
 
 [Cmdlet(VerbsData.Import, "DroverParser", SupportsShouldProcess = true), OutputType(typeof(ItemDeploymentResult))]
 public sealed class ImportDroverParserCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)] public string[] Path { get; set; } = [];
-    protected override void EndProcessing() { foreach (var f in ResolveInputFiles(Path, ".yaml", ".yml", ".kql")) { var p = ContentLoaders.LoadParser(f); var id = p.ResolveSearchId(); ExecuteUpsert("KqlParser", id, p.FunctionAlias, $"{p.FunctionAlias} ({id})", "Upsert Sentinel KQL Parser", "UpsertParserFailed", p, async () => { await DroverSession.RequireClient().UpsertParserAsync(p, CancellationToken); return "Upserted"; }); } }
+    [Parameter] public SwitchParameter SkipValidation { get; set; }
+    protected override void EndProcessing()
+    {
+        var validator = new ContentValidator();
+        foreach (var f in ResolveInputFiles(Path, ".yaml", ".yml", ".kql"))
+        {
+            var p = ContentLoaders.LoadParser(f);
+            var id = p.ResolveSearchId();
+            if (!SkipValidation.IsPresent)
+            {
+                var report = validator.ValidateBundle(new DroverBundle { Parsers = [p] });
+                foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {p.FunctionAlias}: {w.Message}");
+                var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+                if (errs.Count > 0)
+                {
+                    var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
+                    WriteError(new ErrorRecord(new InvalidOperationException($"Cannot import KQL parser '{p.FunctionAlias}': {reasons}"), "ParserValidationFailed", ErrorCategory.InvalidData, p));
+                    WriteObject(new ItemDeploymentResult("KqlParser", id, p.FunctionAlias, false, "Failed", reasons));
+                    continue;
+                }
+            }
+            ExecuteUpsert("KqlParser", id, p.FunctionAlias, $"{p.FunctionAlias} ({id})", "Upsert Sentinel KQL Parser", "UpsertParserFailed", p, async () => { await DroverSession.RequireClient().UpsertParserAsync(p, CancellationToken); return "Upserted"; });
+        }
+    }
 }

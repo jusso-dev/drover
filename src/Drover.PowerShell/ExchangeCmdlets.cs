@@ -52,6 +52,7 @@ public sealed class ImportDroverExchangeBlockedDomainCmdlet : DroverCmdletBase
     [Parameter] public string? StatePath { get; set; }
     [Parameter] public SwitchParameter Prune { get; set; }
     [Parameter] public SwitchParameter Force { get; set; }
+    [Parameter] public SwitchParameter SkipValidation { get; set; }
     [Parameter] public string[] ProtectedDomain { get; set; } = [];
 
     protected override void EndProcessing()
@@ -79,11 +80,17 @@ public sealed class ImportDroverExchangeBlockedDomainCmdlet : DroverCmdletBase
             Prune = Prune.IsPresent,
             StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath),
             ListType = ListType,
+            SkipValidation = SkipValidation.IsPresent,
             ProtectedDomains = new HashSet<string>(ProtectedDomain.Select(d => ExchangeDomainLoader.NormalizeEntry(d, ListType).NormalizedValue), StringComparer.OrdinalIgnoreCase)
         };
         var client = isWhatIf ? DroverSession.ExchangeClient : DroverSession.RequireExchangeClient();
         var summary = ExchangeBlockService.ApplyAsync(entries, client, syncOpts, CancellationToken).GetAwaiter().GetResult();
-        foreach (var r in summary.Results) WriteObject(r);
+        foreach (var r in summary.Results)
+        {
+            if (!r.Succeeded)
+                WriteError(new ErrorRecord(new InvalidOperationException(r.Message ?? $"Failed to block Exchange entry '{r.DisplayName}'."), "ExchangeBlockFailed", ErrorCategory.WriteError, r));
+            WriteObject(r);
+        }
     }
 }
 
@@ -100,6 +107,11 @@ public sealed class RemoveDroverExchangeBlockedDomainCmdlet : DroverCmdletBase
         var isWhatIf = !ShouldProcess($"{entries.Count} Exchange {ListType} entry/entries", "Remove from Exchange Online Tenant Allow/Block List");
         var client = isWhatIf ? DroverSession.ExchangeClient : DroverSession.RequireExchangeClient();
         var summary = ExchangeBlockService.ApplyAsync(entries, client, new() { DryRun = isWhatIf, ListType = ListType }, CancellationToken).GetAwaiter().GetResult();
-        foreach (var r in summary.Results) WriteObject(r);
+        foreach (var r in summary.Results)
+        {
+            if (!r.Succeeded)
+                WriteError(new ErrorRecord(new InvalidOperationException(r.Message ?? $"Failed to unblock Exchange entry '{r.DisplayName}'."), "ExchangeUnblockFailed", ErrorCategory.WriteError, r));
+            WriteObject(r);
+        }
     }
 }

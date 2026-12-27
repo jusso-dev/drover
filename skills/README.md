@@ -30,6 +30,6 @@ drover ti add|revoke <indicator...> [--json] [--dry-run]
 drover import analytic-rules <glob> [--dry-run] [--enable|--disable]
 ```
 
-Exit codes: `0` ok, `1` failure, `2` validation failed, `3` RBAC preflight failed, `4` rule selector not found or ambiguous.
-Destructive operations require explicit flags (`rules delete --yes`, `--all-matches` for multi-rule selectors), and
+Exit codes: `0` ok, `1` failure, `2` validation/lint/health/strict conversion failed, `3` RBAC preflight failed, `4` rule selector not found or ambiguous, `5` drift found, `6` destructive changes require `--yes` or `--plan-in` (defaulted safely to dry-run preview).
+Destructive operations require explicit flags (`rules delete --yes`, `apply --prune --yes`, `--all-matches` for multi-rule selectors), and
 `rules delete` writes a re-importable YAML backup first.

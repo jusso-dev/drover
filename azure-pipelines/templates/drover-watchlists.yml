@@ -231,7 +231,11 @@ jobs:
                     if ($env:DROVER_EXTRA_ARGS)           { $cli += -split $env:DROVER_EXTRA_ARGS }
                     Write-Host "drover $cli"
                     drover @cli
-                    exit $LASTEXITCODE
+                    $code = $LASTEXITCODE
+                    if ($code -eq 6) {
+                      Write-Host '##vso[task.logissue type=warning]Destructive watchlist replacements (immutable itemsSearchKey changes) were previewed without modifying Sentinel. Set confirmDestructive: true to confirm.'
+                    }
+                    exit $code
 
               - task: PublishPipelineArtifact@1
                 displayName: Publish watchlist deployment report

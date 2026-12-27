@@ -32,6 +32,10 @@ parameters:
     type: string
   - name: workspaceName
     type: string
+  - name: cloud
+    displayName: Optional Azure cloud environment (AzureCloud, AzureUSGovernment, AzureChinaCloud)
+    type: string
+    default: ''
   - name: storageAccount
     type: string
   - name: container
@@ -75,6 +79,7 @@ jobs:
             DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
             DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
             DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+            DROVER_CLOUD: ${{ parameters.cloud }}
             DROVER_STORAGE: ${{ parameters.storageAccount }}
             DROVER_CONTAINER: ${{ parameters.container }}
             DROVER_PREFIX: ${{ parameters.prefix }}
@@ -82,6 +87,7 @@ jobs:
           script: |
             $cli = @('backup', 'create', '--subscription', $env:DROVER_SUBSCRIPTION, '--rg', $env:DROVER_RESOURCE_GROUP, '--workspace', $env:DROVER_WORKSPACE,
                      '--storage-account', $env:DROVER_STORAGE, '--container', $env:DROVER_CONTAINER, '--keep', $env:DROVER_KEEP)
+            if ($env:DROVER_CLOUD)  { $cli += '--cloud', $env:DROVER_CLOUD }
             if ($env:DROVER_PREFIX) { $cli += '--prefix', $env:DROVER_PREFIX }
             Write-Host "drover $cli"
             drover @cli
