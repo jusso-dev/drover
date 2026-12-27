@@ -3401,6 +3401,32 @@ rule YaraCommentSafety {
             }
         }
 
+        It 'Says in the plan how many rows will be added, changed and deleted' {
+            InModuleScope Drover {
+                $mock = New-DroverMockClient -WorkspaceName 'ws-rowplan'
+                $mk = { param([object[]]$Rows, [string]$Name = 'VIP') [PSCustomObject]@{ Alias = 'Vip'; DisplayName = $Name; Description = ''; Provider = 'Drover'; SourcePath = $null; ItemsSearchKey = 'User'; Labels = @('soc'); DefaultDuration = 'P14D'; RawCsvContent = 'User,Ip'; Items = $Rows } }
+                $row = { param($User, $Ip) [ordered]@{ User = $User; Ip = $Ip } }
+                Invoke-DroverClient -Client $mock -Action 'UpsertWatchlist' -Payload @{ Watchlist = (& $mk @((& $row 'a' '1'), (& $row 'b' '2'), (& $row 'carol' '3'))) }
+                $plan = {
+                    param($Watchlist)
+                    $bundle = Load-DroverBundle -Manifest @{ name = 'b' } -BaseDir ([System.IO.Path]::GetTempPath())
+                    $bundle.Watchlists = @($Watchlist)
+                    @((Build-DroverDeploymentPlan -Bundle $bundle -Client $mock).Items | Where-Object ResourceType -eq 'Watchlist')[0]
+                }
+                $p = & $plan (& $mk @((& $row 'a' '1'), (& $row 'b' '9'), (& $row 'd' '4')))
+                "$($p.Operation) $($p.Reason)" | Should -Be 'Update Rows: 1 to add, 1 to change, 1 to delete'
+                ($p | ConvertTo-Json -Depth 6) | Should -Not -Match 'carol'
+                $same = @((& $row 'a' '1'), (& $row 'b' '2'), (& $row 'carol' '3'))
+                (& $plan (& $mk $same)).Operation | Should -Be 'Unchanged'
+                (& $plan (& $mk $same 'Renamed')).Reason | Should -Be 'Changed: displayName'
+                (& $plan (& $mk @() 'Renamed')).Reason | Should -Be 'Changed: displayName'
+                $script:RealClient = ${function:Invoke-DroverClient}
+                Mock Invoke-DroverClient { & $script:RealClient @PesterBoundParameters }
+                Mock Invoke-DroverClient { throw 'No access' } -ParameterFilter { $Action -eq 'ListRawResources' }
+                (& $plan (& $mk $same)).Reason | Should -Match 'could not be read'
+            }
+        }
+
         It 'Removes, changes and adds rows on an existing watchlist without sending the whole file' {
             InModuleScope Drover {
                 $client = @{ Kind = 'Rest'; Target = (New-DroverMockClient -WorkspaceName 'ws-rows').Target }

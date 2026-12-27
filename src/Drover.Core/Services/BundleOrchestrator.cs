@@ -241,6 +241,7 @@ public sealed class BundleOrchestrator
         PlanResources(plan, bundle.HuntingQueries, exHunts, "HuntingQuery", h => h.ResolveSearchId(), h => h.DisplayName, h => h.SourcePath, ReconciliationEngine.DiffHuntingQuery, _ => "New hunting query");
         PlanResources(plan, bundle.Parsers, exParsers, "KqlParser", p => p.ResolveSearchId(), p => p.FunctionAlias, p => p.SourcePath, ReconciliationEngine.DiffParser, _ => "New KQL parser function");
         PlanResources(plan, bundle.Watchlists, exWls, "Watchlist", w => w.Alias, w => w.DisplayName, w => w.SourcePath, ReconciliationEngine.DiffWatchlist, w => $"Create with rawContent CSV ({w.Items.Count} item(s))");
+        if (client is not null) await PlanWatchlistRowsAsync(plan, bundle.Watchlists, client, ct);
         PlanResources(plan, bundle.AutomationRules, exAuto, "AutomationRule", a => a.ResolveRuleId(), a => a.DisplayName, a => a.SourcePath, ReconciliationEngine.DiffAutomationRule, a => $"New automation rule (Order {a.Order})");
         PlanResources(plan, bundle.Workbooks, exWbs, "Workbook", wb => wb.ResolveWorkbookId(), wb => wb.DisplayName, wb => wb.SourcePath, (c, d) => ReconciliationEngine.DiffWorkbook(c, d, client!.Target), _ => "New Sentinel workbook");
 
@@ -261,6 +262,35 @@ public sealed class BundleOrchestrator
             }
         }
         return (plan, liveRules);
+    }
+
+    /// <summary>
+    /// Says how many rows each watchlist update would add, change and delete. Counts only: rows often name people, and plans are
+    /// posted to pull requests.
+    /// </summary>
+    private static async Task PlanWatchlistRowsAsync(DeploymentPlan plan, List<WatchlistDefinition> watchlists, ISentinelClient client, CancellationToken ct)
+    {
+        foreach (var wl in watchlists.Where(w => w.Items.Count > 0))
+        {
+            var at = plan.Items.FindIndex(i => i.ResourceType == "Watchlist" && i.Operation == PlanOperation.Update && i.ResourceId.Equals(wl.Alias, StringComparison.OrdinalIgnoreCase));
+            if (at < 0) continue;
+            var item = plan.Items[at]; var settings = item.Changes?.Where(c => c.Field != "items").ToList() ?? [];
+            string rows;
+            try
+            {
+                var (_, puts, deletes, changed) = SentinelRestClient.CompareWatchlistRows(wl, await client.ListRawResourcesAsync(RawResourceKinds.WatchlistItems(wl.Alias), ct));
+                if (puts.Count == 0 && deletes.Count == 0)
+                {
+                    plan.Items[at] = settings.Count == 0 ? item with { Operation = PlanOperation.Unchanged, Reason = "In sync", Changes = null }
+                        : item with { Reason = $"Changed: {string.Join(", ", settings.Select(c => c.Field))}", Changes = settings };
+                    continue;
+                }
+                rows = $"Rows: {puts.Count - changed} to add, {changed} to change, {deletes.Count} to delete";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { rows = $"Rows: {wl.Items.Count} in the repo; the live rows could not be read, so changes and deletions are unknown"; }
+            var reason = settings.Count == 0 ? rows : $"Changed: {string.Join(", ", settings.Select(c => c.Field))}. {rows}";
+            plan.Items[at] = item with { Reason = reason, Changes = [.. settings, new("items", "workspace", rows)] };
+        }
     }
 
     private static string OverlayNote(AnalyticRuleDefinition r, string reason) => r.Metadata.TryGetValue(OverlayService.MetadataKey, out var k) ? $"{reason} [overlay: {k}]" : reason;

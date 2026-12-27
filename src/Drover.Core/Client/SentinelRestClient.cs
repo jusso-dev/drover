@@ -348,9 +348,8 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             await WaitForWatchlistProvisioningAsync(wlUrl, await SendJsonAsync(HttpMethod.Put, wlUrl, payload, ct) as JsonObject, ct);
             if (!hasRaw && wl.Items.Count > 0)
             {
-                var rows = wl.Items.Select(SentinelPayloadBuilder.BuildWatchlistItemPayload).ToList();
-                var fresh = wl.Items.Zip(rows, (item, body) => new WatchlistRow(null, TryGetDictCI(item, wl.ItemsSearchKey) ?? "", CanonicalizeFlat((body["properties"] as JsonObject)!["itemsKeyValue"] as JsonObject))).ToList();
-                foreach (var (index, id) in PlanWatchlistRows(wl.Alias, fresh, []).Puts) await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{id}"), rows[index], ct);
+                var (rows, creates, _, _) = CompareWatchlistRows(wl, []);
+                foreach (var (index, id) in creates) await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{id}"), rows[index], ct);
             }
             return;
         }
@@ -358,15 +357,23 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         await WaitForWatchlistProvisioningAsync(wlUrl, await SendJsonAsync(HttpMethod.Put, wlUrl, SentinelPayloadBuilder.MergeExistingArmResource(existing, SentinelPayloadBuilder.BuildWatchlistPayload(wl, false)), ct) as JsonObject, ct);
         // A file without rows says nothing about them, so it must not clear the live ones
         if (wl.Items.Count == 0) return;
-        var live = new List<WatchlistRow>();
-        foreach (var obj in (await GetPagedArrayAsync(SiUrl($"watchlists/{alias}/watchlistItems"), ct)).OfType<JsonObject>())
-            if (Str(obj, "name") is { Length: > 0 } name && (obj["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
-                live.Add(new(name, TryGetJsonCI(kvp, wl.ItemsSearchKey) ?? "", CanonicalizeFlat(kvp)));
-        var desired = wl.Items.Select(item => (JsonObject)SentinelPayloadBuilder.BuildWatchlistItemPayload(item)).ToList();
-        var (puts, deletes) = PlanWatchlistRows(wl.Alias, [.. wl.Items.Zip(desired, (item, body) =>
-            new WatchlistRow(null, TryGetDictCI(item, wl.ItemsSearchKey) ?? "", CanonicalizeFlat((body["properties"] as JsonObject)!["itemsKeyValue"] as JsonObject)))], live);
+        var (desired, puts, deletes, _) = CompareWatchlistRows(wl, (await GetPagedArrayAsync(SiUrl($"watchlists/{alias}/watchlistItems"), ct)).OfType<JsonObject>());
         foreach (var (index, id) in puts) await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{Uri.EscapeDataString(id)}"), desired[index], ct);
         foreach (var id in deletes) await SendDeleteIgnoreNotFoundAsync(SiUrl($"watchlists/{alias}/watchlistItems/{Uri.EscapeDataString(id)}"), ct);
+    }
+
+    /// <summary>What a deployment would do to the rows of a live watchlist. <c>Changed</c> counts the puts that rewrite an existing item.</summary>
+    internal static (List<JsonObject> Bodies, List<(int Index, string Id)> Puts, List<string> Deletes, int Changed) CompareWatchlistRows(WatchlistDefinition wl, IEnumerable<JsonObject> liveItems)
+    {
+        var live = new List<WatchlistRow>();
+        foreach (var obj in liveItems)
+            if (Str(obj, "name") is { Length: > 0 } name && (obj["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
+                live.Add(new(name, TryGetJsonCI(kvp, wl.ItemsSearchKey) ?? "", CanonicalizeFlat(kvp)));
+        var bodies = wl.Items.Select(SentinelPayloadBuilder.BuildWatchlistItemPayload).ToList();
+        var (puts, deletes) = PlanWatchlistRows(wl.Alias, [.. wl.Items.Zip(bodies, (item, body) =>
+            new WatchlistRow(null, TryGetDictCI(item, wl.ItemsSearchKey) ?? "", CanonicalizeFlat((body["properties"] as JsonObject)!["itemsKeyValue"] as JsonObject)))], live);
+        var liveIds = live.Select(r => r.Id!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (bodies, puts, deletes, puts.Count(p => liveIds.Contains(p.Id)));
     }
 
     internal sealed record WatchlistRow(string? Id, string Key, string Canonical);

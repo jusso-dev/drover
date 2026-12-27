@@ -832,8 +832,33 @@ function Build-DroverDeploymentPlan {
             if ($cur.ItemsSearchKey -and $cur.ItemsSearchKey -ine $wl.ItemsSearchKey) {
                 Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Replace' "Immutable itemsSearchKey changed ($($cur.ItemsSearchKey) -> $($wl.ItemsSearchKey))" $wl.SourcePath @([PSCustomObject]@{ Field = 'itemsSearchKey'; Before = $cur.ItemsSearchKey; After = $wl.ItemsSearchKey })
             }
-            elseif ($wl.Items.Count -eq 0) { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Unchanged' 'In sync' $wl.SourcePath }
-            else { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Update' "Delta sync $($wl.Items.Count) item(s)" $wl.SourcePath }
+            else {
+                $changes = [System.Collections.Generic.List[object]]::new()
+                $labelText = { param($L) (@(ConvertTo-DroverStringList $L | ForEach-Object { $_ }) | Sort-Object -Unique) -join ', ' }
+                foreach ($pair in @(
+                    @('displayName', [string](Get-DroverDictValue $cur @('DisplayName') ''), $(if ($wl.DisplayName) { $wl.DisplayName } else { $wl.Alias })),
+                    @('description', [string](Get-DroverDictValue $cur @('Description') ''), [string](Get-DroverDictValue $wl @('Description') '')),
+                    @('labels', (& $labelText (Get-DroverDictValue $cur @('Labels'))), (& $labelText (Get-DroverDictValue $wl @('Labels')))))) {
+                    if ($pair[1] -cne $pair[2]) { $changes.Add([PSCustomObject]@{ Field = $pair[0]; Before = $pair[1]; After = $pair[2] }) }
+                }
+                # Counts only: rows often name people, and plans are posted to pull requests
+                $rowText = ''
+                $rows = @($wl.Items | Where-Object { $_ })
+                if ($rows.Count -gt 0) {
+                    try {
+                        $live = Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = "watchlistItems:$($wl.Alias)" }
+                        $rowPlan = Get-DroverWatchlistRowPlan -Alias $wl.Alias -SearchKey $wl.ItemsSearchKey -Desired $rows -Live @($live | ForEach-Object { $_ })
+                        $liveIds = @($live | ForEach-Object { $_ } | ForEach-Object { $_['name'] })
+                        $changed = @($rowPlan.Puts | Where-Object { $liveIds -contains $_.Id }).Count
+                        if (@($rowPlan.Puts).Count + @($rowPlan.Deletes).Count -gt 0) { $rowText = "Rows: $(@($rowPlan.Puts).Count - $changed) to add, $changed to change, $(@($rowPlan.Deletes).Count) to delete" }
+                    }
+                    catch { $rowText = "Rows: $($rows.Count) in the repo; the live rows could not be read, so changes and deletions are unknown" }
+                }
+                $reason = @(@($(if ($changes.Count -gt 0) { "Changed: $(@($changes | ForEach-Object { $_.Field }) -join ', ')" }), $rowText) | Where-Object { $_ }) -join '. '
+                if ($rowText) { $changes.Add([PSCustomObject]@{ Field = 'items'; Before = 'workspace'; After = $rowText }) }
+                if ($reason) { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Update' $reason $wl.SourcePath $changes.ToArray() }
+                else { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Unchanged' 'In sync' $wl.SourcePath }
+            }
         }
         else { Add-PlanItem 'Watchlist' $wl.Alias $wl.DisplayName 'Create' "New watchlist ($($wl.Items.Count) items)" $wl.SourcePath }
     }

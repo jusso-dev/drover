@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Drover.Core.Client;
 using Drover.Core.Models;
+using Drover.Core.Services;
 using Xunit;
 
 namespace Drover.Core.Tests;
@@ -327,6 +329,23 @@ public sealed class TransportAndWatchlistTests
             Assert.Equal(puts.Count, puts.Select(p => p.Id).Distinct().Count());
         }
         Assert.Equal("81b23084-fddc-54fe-947a-f2b546cf8e36", SentinelRestClient.PlanWatchlistRows("Vip", [new(null, "a", "x")], []).Puts[0].Id);
+    }
+
+    [Fact]
+    public async Task WatchlistPlan_CountsRowsToAddChangeAndDelete()
+    {
+        static Dictionary<string, object?> Row(string user, string ip) => new() { ["User"] = user, ["Ip"] = ip };
+        static WatchlistDefinition Wl(string name, params Dictionary<string, object?>[] rows) => new() { Alias = "Vip", DisplayName = name, ItemsSearchKey = "User", Items = [.. rows] };
+        var client = new InMemorySentinelClient("sub", "rg", "ws");
+        await client.UpsertWatchlistAsync(Wl("VIP", Row("a", "1"), Row("b", "2"), Row("carol", "3")));
+        async Task<PlanItem> Plan(WatchlistDefinition wl) => Assert.Single((await new BundleOrchestrator().BuildPlanAsync(new DroverBundle { Name = "b", Watchlists = [wl] }, client)).Items, i => i.ResourceType == "Watchlist");
+
+        var changed = await Plan(Wl("VIP", Row("a", "1"), Row("b", "9"), Row("d", "4")));
+        Assert.Equal((PlanOperation.Update, "Rows: 1 to add, 1 to change, 1 to delete"), (changed.Operation, changed.Reason));
+        Assert.DoesNotContain("carol", JsonSerializer.Serialize(changed));
+        var same = new[] { Row("a", "1"), Row("b", "2"), Row("carol", "3") };
+        Assert.Equal(PlanOperation.Unchanged, (await Plan(Wl("VIP", same))).Operation);
+        Assert.Equal("Changed: displayName", (await Plan(Wl("Renamed", same))).Reason);
     }
 
     [Fact]
