@@ -249,13 +249,17 @@ function ConvertTo-DroverIsoDuration {
     $v = $Value.Trim()
     if ($v -match '^P') { return $v.ToUpperInvariant() }
     if ($v -match '^(\d+)\s*([smhdwSMHDW])$') {
-        $n = [int]$Matches[1]
-        switch ($Matches[2].ToLowerInvariant()) {
-            's' { return "PT${n}S" }
-            'm' { return "PT${n}M" }
-            'h' { return "PT${n}H" }
-            'd' { return "P${n}D" }
-            'w' { return "P$($n * 7)D" }
+        $n = [long]0
+        if ([long]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
+            switch ($Matches[2].ToLowerInvariant()) {
+                's' { return "PT${n}S" }
+                'm' { return "PT${n}M" }
+                'h' { return "PT${n}H" }
+                'd' { return "P${n}D" }
+                'w' {
+                    if ($n -le [long]([long]::MaxValue / 7)) { return "P$($n * 7)D" }
+                }
+            }
         }
     }
     return $v
@@ -264,8 +268,12 @@ function ConvertTo-DroverIsoDuration {
 function TryParse-DroverIsoDuration {
     param([string]$Value, [ref]$TimeSpan)
     if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+    $trimmed = $Value.Trim()
+    if ($trimmed.StartsWith('-')) { return $false }
     try {
-        $TimeSpan.Value = [System.Xml.XmlConvert]::ToTimeSpan($Value.Trim())
+        $ts = [System.Xml.XmlConvert]::ToTimeSpan($trimmed)
+        if ($ts -le [TimeSpan]::Zero) { return $false }
+        $TimeSpan.Value = $ts
         return $true
     }
     catch {

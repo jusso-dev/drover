@@ -1171,4 +1171,87 @@ rule Test_Yara_Ti {
         }
         finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
     }
+
+    It 'Generates verbatim KQL quoting, IPv6/invalid CIDR warnings, YARA thresholds/fullword/hash checks, and STIX MAC/CSV revoked validation' {
+        # 1. Sigma verbatim KQL quoting for Windows paths, single quotes, IPv6 CIDR, invalid CIDR warning, and _-prefixed exclusion from 'them'
+        $sigma = @"
+title: Path And Cidr Parity
+logsource:
+  category: network_connection
+  product: windows
+detection:
+  sel_path:
+    Image|endswith: '\cmd.exe'
+    DestinationIp|cidr:
+      - '2001:db8::/32'
+      - '999.999.999.999/99'
+  _helper:
+    SourcePort: 443
+  condition: all of them
+"@
+        $sr = ConvertFrom-SigmaRule -Yaml $sigma -Profile DefenderXDR -QueryFrequency '15m' -QueryPeriod '1h' -WarningAction SilentlyContinue
+        $sr.QueryFrequency | Should -Be 'PT15M'
+        $sr.QueryPeriod | Should -Be 'PT1H'
+        $sr.Query | Should -Match "@'\\cmd\.exe'"
+        $sr.Query | Should -Match "ipv6_is_in_range\(RemoteIP, '2001:db8::/32'\)"
+        $sr.Query | Should -Not -Match 'SourcePort'
+        ($sr.Warnings -join "`n") | Should -Match '999\.999\.999\.999/99'
+
+        # 2. YARA fullword -> has/has_cs, numeric threshold 2 of ($s*) -> toint(...) >= 2, xor/wide warnings, malformed meta hash skipped, and binary operator rejected
+        $yaraThresh = @'
+rule Yara_Threshold_And_Fullword {
+  meta:
+    description = "Threshold test"
+    sha256 = "not-a-valid-sha256"
+  strings:
+    $s1 = "mimikatz" fullword nocase
+    $s2 = "sekurlsa" fullword
+    $s3 = "lsadump" wide xor
+  condition:
+    2 of ($s*)
+}
+'@
+        $yr = ConvertFrom-YaraRule -Source $yaraThresh -IncludeExtractedThreatIntel -WarningAction SilentlyContinue
+        $yr.AnalyticRules.Count | Should -Be 1
+        $yr.AnalyticRules[0].Query | Should -Match "has 'mimikatz'"
+        $yr.AnalyticRules[0].Query | Should -Match "has_cs 'sekurlsa'"
+        $yr.AnalyticRules[0].Query | Should -Match 'toint\(.*\) \+ toint\(.*\) \+ toint\(.*\)\) >= 2'
+        $yr.ExtractedIndicators.Count | Should -Be 0
+        ($yr.AnalyticRules[0].Warnings -join "`n") | Should -Match 'xor'
+        ($yr.AnalyticRules[0].Warnings -join "`n") | Should -Match 'wide'
+        ($yr.AnalyticRules[0].Warnings -join "`n") | Should -Match 'invalid YARA meta sha256'
+
+        $yaraCountOp = @'
+rule Yara_Count_Op {
+  strings:
+    $a = "evil"
+  condition:
+    #a > 2
+}
+'@
+        { ConvertFrom-YaraRule -Source $yaraCountOp } | Should -Throw '*count/offset/length*'
+
+        # 3. Threat Intel CSV revoked column + STIX string "false" revoked + MAC STIX validation + negative duration rejected
+        InModuleScope Drover {
+            (Escape-DroverKqlString "O'Brien") | Should -Be "'O\'Brien'"
+            (Escape-DroverKqlString "C:\Windows\System32") | Should -Be "@'C:\Windows\System32'"
+            $ts = [TimeSpan]::Zero
+            (TryParse-DroverIsoDuration '-PT5M' ([ref]$ts)) | Should -BeFalse
+
+            $csv = "indicator,confidence,revoked`n198.51.100.10,90,true`n198.51.100.11,80,false`n"
+            $inds = Parse-DroverThreatIntel -Content $csv -Format 'Csv'
+            ($inds | Where-Object { $_.RawValue -eq '198.51.100.10' }).Revoked | Should -BeTrue
+            ($inds | Where-Object { $_.RawValue -eq '198.51.100.11' }).Revoked | Should -BeFalse
+
+            $stixJson = '{"objects":[{"type":"indicator","pattern":"[ipv4-addr:value = ''198.51.100.12'']","revoked":"false"}]}'
+            $stixInds = Parse-DroverThreatIntel -Content $stixJson -Format 'Stix'
+            $stixInds[0].Revoked | Should -BeFalse
+
+            $valRep = New-DroverValidationReport
+            Invoke-DroverValidateThreatIntel -Indicator ([PSCustomObject]@{ Pattern = "[mac-addr:value = 'zz:bb:cc:dd:ee:ff']"; Confidence = 80; TlpLevel = 'TLP:BOGUS'; ValidFrom = [DateTimeOffset]::UtcNow; ValidUntil = [DateTimeOffset]::UtcNow.AddHours(-1) }) -Report $valRep
+            @($valRep.Issues | Where-Object { $_.Code -eq 'DR-TI-004' }).Count | Should -Be 1
+            @($valRep.Issues | Where-Object { $_.Code -eq 'DR-TI-003' }).Count | Should -Be 1
+            @($valRep.Issues | Where-Object { $_.Code -eq 'DR-TI-006' }).Count | Should -Be 1
+        }
+    }
 }

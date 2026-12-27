@@ -371,8 +371,29 @@ function Invoke-DroverValidateThreatIntel {
             Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid $alg hash '$hv' (expected $expLen hex characters)." $indSrc
         }
     }
+    elseif ($pat -match "mac-addr:value\s*=\s*'([^']+)'") {
+        $macVal = $Matches[1]
+        if (-not ($macVal -match '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$')) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid MAC address '$macVal' in STIX pattern (expected six colon-separated hex octets)." $indSrc
+        }
+    }
     $conf = [int](Get-DroverDictValue $Indicator @('Confidence') 0)
     if ($conf -lt 0 -or $conf -gt 100) { Add-DroverValidationIssue $Report 'Error' 'DR-TI-002' 'ThreatIntel' $indName 'Confidence must be between 0 and 100.' $indSrc }
+    $vfObj = Get-DroverDictValue $Indicator @('ValidFrom') $null
+    $vuObj = Get-DroverDictValue $Indicator @('ValidUntil') $null
+    if ($null -ne $vfObj -and $null -ne $vuObj) {
+        try {
+            $vfTs = [DateTimeOffset]$vfObj
+            $vuTs = [DateTimeOffset]$vuObj
+            if ($vuTs -le $vfTs) {
+                Add-DroverValidationIssue $Report 'Warning' 'DR-TI-003' 'ThreatIntel' $indName 'Indicator valid_until is earlier than or equal to valid_from.' $indSrc
+            }
+        } catch { }
+    }
+    $tlpVal = [string](Get-DroverDictValue $Indicator @('TlpLevel') '')
+    if (-not [string]::IsNullOrWhiteSpace($tlpVal) -and $null -eq (Resolve-DroverTlpMarkingRef $tlpVal)) {
+        Add-DroverValidationIssue $Report 'Warning' 'DR-TI-006' 'ThreatIntel' $indName "Unrecognised TLP level '$tlpVal'." $indSrc
+    }
     $patType = [string](Get-DroverDictValue $Indicator @('PatternType') '')
     if (-not [string]::IsNullOrWhiteSpace($patType) -and $patType -ine 'stix') { Add-DroverValidationIssue $Report 'Error' 'DR-TI-008' 'ThreatIntel' $indName "Unsupported STIX pattern_type '$patType' (Sentinel requires 'stix')." $indSrc }
 }

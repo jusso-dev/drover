@@ -43,7 +43,32 @@ $script:DroverSigmaTacticMap = @{
 
 function Escape-DroverKqlString {
     param([string]$Value)
-    return "'" + ($Value.Replace("'", "''")) + "'"
+    if ($null -eq $Value) { return "''" }
+    if ($Value.IndexOf("`n") -ge 0 -or $Value.IndexOf("`r") -ge 0) {
+        return "'" + $Value.Replace('\', '\\').Replace("'", "\'").Replace("`r", '\r').Replace("`n", '\n') + "'"
+    }
+    if ($Value.IndexOf('\') -ge 0) {
+        return "@'" + $Value.Replace("'", "''") + "'"
+    }
+    return "'" + $Value.Replace("'", "\'") + "'"
+}
+
+function Test-DroverValidCidr {
+    param([string]$Cidr)
+    if ([string]::IsNullOrWhiteSpace($Cidr)) { return $false }
+    $parts = $Cidr.Trim().Split('/')
+    if ($parts.Length -ne 2) { return $false }
+    $ipObj = $null
+    if (-not [System.Net.IPAddress]::TryParse($parts[0], [ref]$ipObj)) { return $false }
+    $prefix = 0
+    if (-not [int]::TryParse($parts[1], [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$prefix)) { return $false }
+    if ($ipObj.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+        return ($prefix -ge 0 -and $prefix -le 32)
+    }
+    if ($ipObj.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+        return ($prefix -ge 0 -and $prefix -le 128)
+    }
+    return $false
 }
 
 function Encode-DroverBase64Offsets {
@@ -123,7 +148,7 @@ function Build-DroverSigmaFieldPredicate {
             $groups.Add("isempty($col)")
             continue
         }
-        $sv = [string]$v
+        $sv = if ($v -is [IFormattable] -and -not ($v -is [string])) { $v.ToString($null, [System.Globalization.CultureInfo]::InvariantCulture) } else { [string]$v }
         $variants = [System.Collections.Generic.List[string]]::new()
         if ($useWindash) { foreach ($w in (Expand-DroverWindash $sv)) { $variants.Add($w) } }
         elseif ($useB64Off) { foreach ($b in (Encode-DroverBase64Offsets -Text $sv -Wide $useWide)) { $variants.Add($b) } }
@@ -136,7 +161,11 @@ function Build-DroverSigmaFieldPredicate {
         $vPreds = [System.Collections.Generic.List[string]]::new()
         foreach ($item in $variants) {
             if ($useCidr) {
-                $vPreds.Add("ipv4_is_in_range($col, $(Escape-DroverKqlString $item))")
+                if (-not (Test-DroverValidCidr $item) -and $null -ne $Warnings) {
+                    $Warnings.Add("Field '$rawField' |cidr value '$item' is not a valid IPv4/IPv6 CIDR range.")
+                }
+                $cidrFn = if ($item.IndexOf(':') -ge 0) { 'ipv6_is_in_range' } else { 'ipv4_is_in_range' }
+                $vPreds.Add("$cidrFn($col, $(Escape-DroverKqlString $item))")
             }
             elseif ($useRe) {
                 $reWarn = Test-DroverRe2Incompatibility $item
@@ -206,11 +235,13 @@ function Compile-DroverSigmaCondition {
         param($m)
         $quant = $m.Groups[1].Value.ToLowerInvariant()
         $target = $m.Groups[2].Value
-        $matchedKeys = if ($target -ieq 'them') { @($CompiledSelections.Keys) }
-                       else {
-                           $wc = [System.Management.Automation.WildcardPattern]::new($target, [System.Management.Automation.WildcardOptions]::IgnoreCase)
-                           @($CompiledSelections.Keys | Where-Object { $wc.IsMatch($_) })
-                       }
+        $matchedKeys = @(
+            if ($target -ieq 'them') { $CompiledSelections.Keys | Where-Object { -not ([string]$_).StartsWith('_') } }
+            else {
+                $wc = [System.Management.Automation.WildcardPattern]::new($target, [System.Management.Automation.WildcardOptions]::IgnoreCase)
+                $CompiledSelections.Keys | Where-Object { $wc.IsMatch($_) }
+            }
+        )
         if ($matchedKeys.Count -eq 0) { throw "Sigma condition '$($m.Value)' matched no selection identifiers." }
         $preds = @($matchedKeys | ForEach-Object { $CompiledSelections[$_] })
         if ($quant -eq '0') { return 'not(' + ($preds -join ' or ') + ')' }
@@ -228,7 +259,7 @@ function Compile-DroverSigmaCondition {
 
     # Normalize Sigma "not (...)" or "not X" to KQL "not(...)"
     $expr = [Regex]::Replace($expr, '\bnot\s+\(', 'not(')
-    $expr = [Regex]::Replace($expr, '\bnot\s+([^(]\S+(?:\s+(?:==|=~|!=|!~|contains|startswith|endswith|has)\s+''[^'']*'')?)', 'not($1)')
+    $expr = [Regex]::Replace($expr, '\bnot\s+([^(]\S+(?:\s+(?:==|=~|!=|!~|contains|contains_cs|startswith|startswith_cs|endswith|endswith_cs|has|has_cs|matches\s+regex)\s+@?''(?:[^''\\]|\\.|'''')*'')?)', 'not($1)')
     return $expr
 }
 
@@ -298,8 +329,9 @@ function Convert-DroverSigmaYaml {
     } else { [string]$condRaw }
     if ([string]::IsNullOrWhiteSpace($condition)) { throw "Sigma rule '$title' is missing detection.condition." }
 
+    $normFreq = ConvertTo-DroverIsoDuration $QueryFrequency 'PT1H'
     $timeframe = [string](Get-DroverDictValue $detection @('timeframe') '')
-    $effPeriod = $QueryPeriod
+    $effPeriod = ConvertTo-DroverIsoDuration $QueryPeriod 'PT1H'
     if ($timeframe -match '^(\d+)([smhdw])$') {
         $n = [long]$Matches[1]
         $u = $Matches[2]
@@ -347,7 +379,7 @@ function Convert-DroverSigmaYaml {
         -Severity $level `
         -Enabled $Enabled `
         -Query ($kqlLines -join "`n") `
-        -QueryFrequency $QueryFrequency `
+        -QueryFrequency $normFreq `
         -QueryPeriod $effPeriod `
         -Tactics $tactics.ToArray() `
         -Techniques $techs.ToArray() `
@@ -419,8 +451,11 @@ function Convert-DroverYaraSource {
 
         $cond = ''
         if ($body -match '(?s)condition\s*:(.*)$') { $cond = $Matches[1].Trim() }
-        if ($cond -match '\b(filesize|pe\.|elf\.|dotnet\.|math\.|uint\d+|int\d+)\b') {
+        if ($cond -match '\b(filesize|entrypoint|pe\.|elf\.|dotnet\.|math\.|uint\d+|int\d+|at|in|for)\b') {
             throw "YARA rule '$ruleName' uses binary-only operator '$($Matches[1])' that cannot be faithfully translated to KQL."
+        }
+        if ($cond -match '(?<![A-Za-z0-9_])([#@!]\$?[A-Za-z_][A-Za-z0-9_]*)') {
+            throw "YARA rule '$ruleName' uses string count/offset/length operator '$($Matches[1])' that cannot be translated to KQL."
         }
 
         $table = if ($TargetMode -ieq 'DefenderXDR') { 'DeviceProcessEvents' } else { 'SecurityEvent' }
@@ -428,7 +463,19 @@ function Convert-DroverYaraSource {
         $predMap = [ordered]@{}
         foreach ($k in $textStrings.Keys) {
             $v = $textStrings[$k].Value
-            $op = if ($textStrings[$k].Mods -match '\bnocase\b') { 'contains' } else { 'contains_cs' }
+            $mods = $textStrings[$k].Mods
+            $isNocase = ($mods -match '\bnocase\b')
+            $isFullword = ($mods -match '\bfullword\b')
+            if ($mods -match '\b(xor|base64wide|base64)\b') {
+                $ruleWarnings.Add("YARA string '$k' uses '$($Matches[1])' encoding modifier; KQL matches plaintext telemetry only.")
+            }
+            if ($mods -match '\bwide\b') {
+                $ruleWarnings.Add("YARA string '$k' uses 'wide' (UTF-16LE) modifier; KQL telemetry is UTF-8 text.")
+            }
+            $op = if ($isFullword -and $isNocase) { 'has' }
+                  elseif ($isFullword) { 'has_cs' }
+                  elseif ($isNocase) { 'contains' }
+                  else { 'contains_cs' }
             $predMap[$k] = "$col $op $(Escape-DroverKqlString $v)"
         }
         foreach ($k in $regexStrings.Keys) {
@@ -442,17 +489,38 @@ function Convert-DroverYaraSource {
         # Compile YARA condition accurately when strings exist
         $whereExpr = 'false'
         if ($predMap.Count -gt 0) {
+            $expandYaraQuant = {
+                param([string]$q, [string[]]$ps)
+                if ($ps.Count -eq 0) { return 'false' }
+                if ($q -eq 'none' -or $q -eq '0') { return 'not(' + ($ps -join ' or ') + ')' }
+                if ($q -eq 'all') { return '(' + ($ps -join ' and ') + ')' }
+                if ($q -eq 'any' -or $q -eq '1') { return '(' + ($ps -join ' or ') + ')' }
+                $n = 0
+                if ([int]::TryParse($q, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
+                    if ($n -gt $ps.Count) { return 'false' }
+                    if ($n -eq $ps.Count) { return '(' + ($ps -join ' and ') + ')' }
+                    return '((' + (($ps | ForEach-Object { "toint($_)" }) -join ' + ') + ") >= $n)"
+                }
+                return '(' + ($ps -join ' or ') + ')'
+            }
             if ([string]::IsNullOrWhiteSpace($cond) -or $cond -imatch '^(any|1)\s+of\s+them$') {
                 $whereExpr = '(' + (($predMap.Values) -join ' or ') + ')'
             }
             elseif ($cond -imatch '^all\s+of\s+them$') {
                 $whereExpr = '(' + (($predMap.Values) -join ' and ') + ')'
             }
-            elseif ($cond -imatch '^none\s+of\s+them$') {
+            elseif ($cond -imatch '^(none|0)\s+of\s+them$') {
                 $whereExpr = 'not(' + (($predMap.Values) -join ' or ') + ')'
+            }
+            elseif ($cond -imatch '^(\d+)\s+of\s+them$') {
+                $whereExpr = & $expandYaraQuant $Matches[1] @($predMap.Values)
             }
             else {
                 $expr = $cond
+                $expr = [Regex]::Replace($expr, '\b(none|any|all|\d+)\s+of\s+them\b', {
+                    param($m)
+                    return (& $expandYaraQuant $m.Groups[1].Value.ToLowerInvariant() @($predMap.Values))
+                }, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
                 $expr = [Regex]::Replace($expr, '\b(none|any|all|\d+)\s+of\s+\(([^)]+)\)', {
                     param($m)
                     $q = $m.Groups[1].Value.ToLowerInvariant()
@@ -464,9 +532,7 @@ function Convert-DroverYaraSource {
                     }
                     if ($matched.Count -eq 0) { return 'false' }
                     $ps = @($matched | ForEach-Object { $predMap[$_] })
-                    if ($q -eq 'none' -or $q -eq '0') { return 'not(' + ($ps -join ' or ') + ')' }
-                    if ($q -eq 'all') { return '(' + ($ps -join ' and ') + ')' }
-                    return '(' + ($ps -join ' or ') + ')'
+                    return (& $expandYaraQuant $q $ps)
                 }, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
 
                 $sortedKeys = @($predMap.Keys | Sort-Object Length -Descending)
@@ -517,6 +583,14 @@ function Convert-DroverYaraSource {
             foreach ($hashKind in @('sha256', 'sha1', 'md5')) {
                 if ($meta.ContainsKey($hashKind) -and -not [string]::IsNullOrWhiteSpace($meta[$hashKind])) {
                     $hVal = $meta[$hashKind].Trim().ToLowerInvariant()
+                    $expLen = switch ($hashKind) { 'sha256' { 64 } 'sha1' { 40 } 'md5' { 32 } }
+                    if ($hVal.Length -ne $expLen -or -not ($hVal -match '^[0-9a-f]+$')) {
+                        $ruleWarnings.Add("Skipped invalid YARA meta $hashKind hash '$hVal' (expected $expLen hex characters).")
+                        if ($analyticRules.Count -gt 0 -and $OutputKind -ine 'HuntingQuery') {
+                            $analyticRules[$analyticRules.Count - 1].Warnings = $ruleWarnings.ToArray()
+                        }
+                        continue
+                    }
                     $stixHashKey = switch ($hashKind) { 'sha256' { 'SHA-256' } 'sha1' { 'SHA-1' } 'md5' { 'MD5' } }
                     $pat = "[file:hashes.'$stixHashKey' = '$hVal']"
                     $now = [DateTimeOffset]::UtcNow
@@ -643,9 +717,10 @@ function Parse-DroverThreatIntel {
             $tlp = [string](Get-DroverDictValue $r @('tlp', 'tlpLevel') $TlpLevel)
             $desc = [string](Get-DroverDictValue $r @('description') '')
             $vfRaw = [string](Get-DroverDictValue $r @('valid_from', 'validFrom') '')
-            $vf = if ($vfRaw) { [DateTimeOffset]::Parse($vfRaw) } else { $now }
+            $vf = if ($vfRaw) { [DateTimeOffset]::Parse($vfRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal) } else { $now }
             $vuRaw = [string](Get-DroverDictValue $r @('valid_until', 'validUntil') '')
-            $vu = if ($vuRaw) { [DateTimeOffset]::Parse($vuRaw) } else { $vf.AddDays($ValidDays) }
+            $vu = if ($vuRaw) { [DateTimeOffset]::Parse($vuRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal) } else { $vf.AddDays($ValidDays) }
+            $rowRevoked = ConvertTo-DroverBool (Get-DroverDictValue $r @('revoked')) $false
             $rowTags = [string](Get-DroverDictValue $r @('tags', 'labels') '')
             $allLabels = @($Labels) + @($rowTags.Split(@(';', ','), [StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { $_.Trim() })
 
@@ -663,7 +738,7 @@ function Parse-DroverThreatIntel {
                 Confidence    = $conf
                 ValidFrom     = $vf
                 ValidUntil    = $vu
-                Revoked       = $false
+                Revoked       = $rowRevoked
                 Labels        = @($allLabels | Select-Object -Unique)
                 SourcePath    = $SourcePath
             })
@@ -676,8 +751,8 @@ function Parse-DroverThreatIntel {
             if ($o['pattern']) {
                 $pat = [string]$o['pattern']
                 $stixId = if ($o['id'] -and ([string]$o['id']).Trim() -match '^indicator--[0-9a-fA-F-]{36}$') { ([string]$o['id']).Trim() } else { "indicator--$((Get-DroverDeterministicGuid "stix:$pat").ToString('D'))" }
-                $vf = if ($o['valid_from']) { [DateTimeOffset]::Parse([string]$o['valid_from']) } else { $now }
-                $vu = if ($o['valid_until']) { [DateTimeOffset]::Parse([string]$o['valid_until']) } else { $vf.AddDays($ValidDays) }
+                $vf = if ($o['valid_from']) { [DateTimeOffset]::Parse([string]$o['valid_from'], [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal) } else { $now }
+                $vu = if ($o['valid_until']) { [DateTimeOffset]::Parse([string]$o['valid_until'], [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal) } else { $vf.AddDays($ValidDays) }
                 $rawList.Add([PSCustomObject]@{
                     PSTypeName    = 'Drover.ThreatIntelIndicator'
                     StixId        = $stixId
@@ -692,7 +767,7 @@ function Parse-DroverThreatIntel {
                     Confidence    = [int](Get-DroverCoalesce $o['confidence'] $Confidence)
                     ValidFrom     = $vf
                     ValidUntil    = $vu
-                    Revoked       = [bool](Get-DroverCoalesce $o['revoked'] $false)
+                    Revoked       = (ConvertTo-DroverBool $o['revoked'] $false)
                     Labels        = (ConvertTo-DroverStringList $o['labels'])
                     SourcePath    = $SourcePath
                 })
