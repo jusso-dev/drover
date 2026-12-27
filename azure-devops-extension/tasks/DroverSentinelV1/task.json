@@ -219,6 +219,20 @@
       "required": false
     },
     {
+      "name": "cloud",
+      "type": "pickList",
+      "label": "Azure Cloud",
+      "defaultValue": "",
+      "required": false,
+      "options": {
+        "": "Auto (from service connection or AzurePublic)",
+        "AzurePublic": "Azure Public (Commercial)",
+        "AzureUSGovernment": "Azure US Government (GCC / GCC High)",
+        "AzureChina": "Azure China"
+      },
+      "helpMarkDown": "Optional sovereign cloud override. Leave empty to use the service connection environment or AzurePublic."
+    },
+    {
       "name": "dryRun",
       "type": "boolean",
       "label": "Dry Run (WhatIf)",

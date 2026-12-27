@@ -19,7 +19,7 @@ public sealed class ConnectDroverSentinelCmdlet : DroverCmdletBase
         var target = new SentinelWorkspaceTarget
         {
             SubscriptionId = SubscriptionId, ResourceGroupName = ResourceGroupName, WorkspaceName = WorkspaceName, Location = Location,
-            ManagementEndpoint = Cloud.ToLowerInvariant() switch { "azureusgovernment" => "https://management.usgovcloudapi.net", "azurechina" => "https://management.chinacloudapi.cn", _ => "https://management.azure.com" }
+            ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(Cloud)
         };
         var (tp, mode) = !string.IsNullOrWhiteSpace(AccessToken)
             ? ((IAccessTokenProvider)new StaticAccessTokenProvider(AccessToken), "AccessToken")

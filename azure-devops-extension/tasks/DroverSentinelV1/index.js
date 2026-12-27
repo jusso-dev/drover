@@ -72,16 +72,49 @@ function resolveDroverBinary() {
   );
 }
 
-async function exchangeAzureTokenIfConfigured(endpointId, scope = 'https://management.azure.com/.default') {
-  if (!endpointId) return { token: null, subscriptionId: null, tenantId: null };
+function resolveCloudEndpoints(cloudInput, endpointEnvironment) {
+  const raw = String(cloudInput || endpointEnvironment || '').trim().toLowerCase();
+  if (raw.includes('usgov') || raw === 'gcc' || raw === 'gcchigh' || raw === 'dod') {
+    return {
+      cloud: 'AzureUSGovernment',
+      exchangeCloud: 'USGov',
+      authorityHost: 'https://login.microsoftonline.us',
+      armScope: 'https://management.usgovcloudapi.net/.default',
+      exchangeScope: 'https://outlook.office365.us/.default'
+    };
+  }
+  if (raw.includes('china')) {
+    return {
+      cloud: 'AzureChina',
+      exchangeCloud: 'Commercial',
+      authorityHost: 'https://login.chinacloudapi.cn',
+      armScope: 'https://management.chinacloudapi.cn/.default',
+      exchangeScope: 'https://outlook.office365.com/.default'
+    };
+  }
+  return {
+    cloud: cloudInput ? 'AzurePublic' : '',
+    exchangeCloud: 'Commercial',
+    authorityHost: 'https://login.microsoftonline.com',
+    armScope: 'https://management.azure.com/.default',
+    exchangeScope: 'https://outlook.office365.com/.default'
+  };
+}
+
+async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput) {
+  if (!endpointId) {
+    return { token: null, subscriptionId: null, tenantId: null, endpoints: resolveCloudEndpoints(cloudInput, '') };
+  }
 
   const auth = getEndpointJson('ENDPOINT_AUTH', endpointId);
   const data = getEndpointJson('ENDPOINT_DATA', endpointId);
   const subscriptionId = data?.subscriptionId || null;
   const tenantId = auth?.parameters?.tenantid || null;
+  const endpoints = resolveCloudEndpoints(cloudInput, data?.environment || '');
+  const scope = isExchange ? endpoints.exchangeScope : endpoints.armScope;
 
   if (!auth) {
-    return { token: null, subscriptionId, tenantId };
+    return { token: null, subscriptionId, tenantId, endpoints };
   }
 
   const clientId = auth.parameters?.serviceprincipalid;
@@ -92,7 +125,7 @@ async function exchangeAzureTokenIfConfigured(endpointId, scope = 'https://manag
     const systemToken = process.env.SYSTEM_ACCESSTOKEN;
 
     if (!clientId || !tenantId || !oidcUri || !systemToken) {
-      return { token: null, subscriptionId, tenantId };
+      return { token: null, subscriptionId, tenantId, endpoints };
     }
 
     const sep = oidcUri.includes('?') ? '&' : '?';
@@ -116,7 +149,7 @@ async function exchangeAzureTokenIfConfigured(endpointId, scope = 'https://manag
       throw new Error('Azure Pipelines OIDC endpoint returned an empty oidcToken.');
     }
 
-    const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
+    const tokenUrl = `${endpoints.authorityHost}/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
     const form = new URLSearchParams({
       client_id: clientId,
       grant_type: 'client_credentials',
@@ -140,17 +173,17 @@ async function exchangeAzureTokenIfConfigured(endpointId, scope = 'https://manag
       throw new Error('Entra ID WIF token response did not contain access_token.');
     }
 
-    return { token: tokenJson.access_token, subscriptionId, tenantId };
+    return { token: tokenJson.access_token, subscriptionId, tenantId, endpoints };
   }
 
   // Scheme 2: Standard Azure RM Service Principal (client secret)
   if (auth.scheme === 'ServicePrincipal') {
     const clientSecret = auth.parameters?.serviceprincipalkey;
     if (!clientId || !tenantId || !clientSecret) {
-      return { token: null, subscriptionId, tenantId };
+      return { token: null, subscriptionId, tenantId, endpoints };
     }
 
-    const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
+    const tokenUrl = `${endpoints.authorityHost}/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
     const form = new URLSearchParams({
       client_id: clientId,
       client_secret: clientSecret,
@@ -173,10 +206,10 @@ async function exchangeAzureTokenIfConfigured(endpointId, scope = 'https://manag
       throw new Error('Entra ID Service Principal token response did not contain access_token.');
     }
 
-    return { token: tokenJson.access_token, subscriptionId, tenantId };
+    return { token: tokenJson.access_token, subscriptionId, tenantId, endpoints };
   }
 
-  return { token: null, subscriptionId, tenantId };
+  return { token: null, subscriptionId, tenantId, endpoints };
 }
 
 async function main() {
@@ -207,6 +240,7 @@ async function main() {
   let subscriptionId = getInput('subscriptionId');
   const resourceGroupName = getInput('resourceGroupName');
   const workspaceName = getInput('workspaceName');
+  const cloud = getInput('cloud');
   const dryRun = getBoolInput('dryRun', false);
   const force = getBoolInput('force', false);
   const checkRbac = getBoolInput('checkRbac', false);
@@ -227,10 +261,8 @@ async function main() {
   const tempDir = process.env.AGENT_TEMPDIRECTORY || os.tmpdir();
   const summaryPath = path.join(tempDir, `drover-${command}-summary.md`);
 
-  const tokenScope = command === 'exchange-block-domains'
-    ? 'https://outlook.office365.com/.default'
-    : 'https://management.azure.com/.default';
-  const authRes = await exchangeAzureTokenIfConfigured(endpointId, tokenScope);
+  const authRes = await exchangeAzureTokenIfConfigured(endpointId, command === 'exchange-block-domains', cloud);
+  const resolvedCloud = authRes.endpoints.cloud;
   if (!subscriptionId && authRes.subscriptionId) {
     subscriptionId = authRes.subscriptionId;
   }
@@ -254,6 +286,7 @@ async function main() {
     if (subscriptionId) cliArgs.push('--subscription', subscriptionId);
     if (resourceGroupName) cliArgs.push('--rg', resourceGroupName);
     if (workspaceName) cliArgs.push('--workspace', workspaceName);
+    if (resolvedCloud) cliArgs.push('--cloud', resolvedCloud);
   };
 
   switch (command) {
@@ -378,6 +411,7 @@ async function main() {
       cliArgs.push('exchange', 'block-domains', ...specs, '--ado', '--summary', summaryPath, '--notes', exchangeNotes);
       if (exchangeTenantId) cliArgs.push('--tenant', exchangeTenantId);
       if (exchangeOrganization) cliArgs.push('--organization', exchangeOrganization);
+      if (resolvedCloud) cliArgs.push('--cloud', authRes.endpoints.exchangeCloud);
       if (exchangeExpiresDays && Number(exchangeExpiresDays) > 0) cliArgs.push('--expires-days', exchangeExpiresDays);
       if (exchangeProtectedDomains) cliArgs.push('--protect', exchangeProtectedDomains);
       if (statePath) cliArgs.push('--state', statePath);

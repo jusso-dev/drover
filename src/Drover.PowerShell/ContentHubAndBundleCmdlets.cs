@@ -131,7 +131,7 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
         }
         var client = DroverSession.RequireClient();
         var reviewed = string.IsNullOrWhiteSpace(PlanIn) ? null : ReconciliationEngine.LoadAndVerifySignedPlan(ResolvePsPath(PlanIn), ReconciliationEngine.BuildWorkspaceKey(client.Target)).Plan;
-        WriteObject(orch.DeployBundleAsync(bundle, client, new DeployOptions { MaxConcurrency = MaxConcurrency, Force = Force.IsPresent, Prune = Prune.IsPresent, StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath), ReviewedPlan = reviewed, MaxChanges = MaxChanges, SyncThreatIntelRevocations = SyncRevocations.IsPresent, SkipExistingEnabledAnalyticRules = SkipExistingEnabled.IsPresent }, CancellationToken).GetAwaiter().GetResult());
+        WriteObject(orch.DeployBundleAsync(bundle, client, new DeployOptions { MaxConcurrency = MaxConcurrency, Force = Force.IsPresent, Prune = Prune.IsPresent, StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath), ReviewedPlan = reviewed, MaxChanges = MaxChanges, SyncThreatIntelRevocations = SyncRevocations.IsPresent, SkipExistingEnabledAnalyticRules = SkipExistingEnabled.IsPresent, SkipValidation = SkipValidation.IsPresent }, CancellationToken).GetAwaiter().GetResult());
     }
 }
 

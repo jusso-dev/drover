@@ -894,6 +894,44 @@ public sealed class ServiceHardeningTests
         Assert.False(badMac.IsSyntaxError);
     }
 
+    [Fact]
+    public void PipelinesAndExtensionTemplatesEnforceTokenSafetyAndCloudAndDestructiveGuards()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var deployYml = File.ReadAllText(Path.Combine(repoRoot, "azure-pipelines", "templates", "drover-deploy.yml"));
+        var planYml = File.ReadAllText(Path.Combine(repoRoot, "azure-pipelines", "templates", "drover-validate-plan.yml"));
+        var scriptYml = File.ReadAllText(Path.Combine(repoRoot, "azure-pipelines", "templates", "drover-script.yml"));
+
+        foreach (var yml in new[] { deployYml, planYml, scriptYml })
+        {
+            Assert.DoesNotContain("get-access-token", yml, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("issecret=true", yml, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("setsecret", yml, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Contains("$supportsSkipExisting", deployYml);
+        Assert.Contains("$supportsConfirmYes", deployYml);
+        Assert.Contains("DROVER_CLOUD", deployYml);
+        Assert.Contains("$supportsSkipExisting", planYml);
+        Assert.Contains("DROVER_CLOUD", planYml);
+
+        var taskJsonPath = Path.Combine(repoRoot, "azure-devops-extension", "tasks", "DroverSentinelV1", "task.json");
+        using var taskDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(taskJsonPath));
+        var inputNames = taskDoc.RootElement.GetProperty("inputs").EnumerateArray().Select(i => i.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("confirmDestructive", inputNames);
+        Assert.Contains("cloud", inputNames);
+
+        var indexJs = File.ReadAllText(Path.Combine(repoRoot, "azure-devops-extension", "tasks", "DroverSentinelV1", "index.js"));
+        Assert.Contains("resolveCloudEndpoints", indexJs);
+        Assert.Contains("login.microsoftonline.us", indexJs);
+        Assert.Contains("login.chinacloudapi.cn", indexJs);
+        Assert.Contains("result.status === 6", indexJs);
+
+        var runPs1 = File.ReadAllText(Path.Combine(repoRoot, "azure-devops-extension", "tasks", "DroverSentinelV1", "run.ps1"));
+        Assert.Contains("HasDestructiveChanges", runPs1);
+        Assert.Contains("exit 6", runPs1);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

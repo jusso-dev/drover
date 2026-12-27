@@ -48,6 +48,10 @@ parameters:
   - name: workspaceName
     type: string
     default: ''
+  - name: cloud
+    displayName: Azure cloud (optional - AzurePublic, AzureUSGovernment, or AzureChina)
+    type: string
+    default: ''
   - name: exchangeTenantId
     type: string
     default: ''
@@ -102,6 +106,7 @@ jobs:
             DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
             DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
             DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+            DROVER_CLOUD: ${{ parameters.cloud }}
             DROVER_EXCHANGE_TENANT: ${{ parameters.exchangeTenantId }}
             DROVER_SKIP_EXISTING_ENABLED: ${{ parameters.skipExistingEnabled }}
             DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
@@ -113,7 +118,9 @@ jobs:
             if (-not $live) { Remove-Item Env:SENTINEL_* -ErrorAction SilentlyContinue }
 
             $isExchangeOnly = $false
+            $supportsSkipExisting = $false
             if ($env:DROVER_RULES) {
+              $supportsSkipExisting = $true
               $paths = $env:DROVER_RULES -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
               $cli = @('import', 'analytic-rules') + $paths + '--dry-run'
             } elseif ($env:DROVER_TI) {
@@ -128,6 +135,7 @@ jobs:
               $cli = @('exchange', 'plan') + $paths
               if (-not $live) { $cli += '--offline' }
             } else {
+              $supportsSkipExisting = $true
               $cli = @('plan', $env:DROVER_MANIFEST, '--diff')
               if (-not $live) { $cli += '--offline' }
             }
@@ -137,14 +145,19 @@ jobs:
             if ($live) {
               if ($isExchangeOnly) {
                 if ($env:DROVER_EXCHANGE_TENANT) { $cli += '--tenant', $env:DROVER_EXCHANGE_TENANT }
+                if ($env:DROVER_CLOUD) {
+                  $exCloud = if ($env:DROVER_CLOUD -match 'usgov|gov') { 'USGov' } else { 'Commercial' }
+                  $cli += '--cloud', $exCloud
+                }
               } else {
                 if ($env:DROVER_SUBSCRIPTION)    { $cli += '--subscription', $env:DROVER_SUBSCRIPTION }
                 if ($env:DROVER_RESOURCE_GROUP)  { $cli += '--rg', $env:DROVER_RESOURCE_GROUP }
                 if ($env:DROVER_WORKSPACE)       { $cli += '--workspace', $env:DROVER_WORKSPACE }
+                if ($env:DROVER_CLOUD)           { $cli += '--cloud', $env:DROVER_CLOUD }
                 if ($env:DROVER_EXCHANGE_TENANT) { $cli += '--tenant', $env:DROVER_EXCHANGE_TENANT }
               }
             }
-            if (-not $isExchangeOnly -and $env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cli += '--skip-existing-enabled' }
+            if ($supportsSkipExisting -and $env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cli += '--skip-existing-enabled' }
             if ($env:DROVER_EXTRA_ARGS) { $cli += -split $env:DROVER_EXTRA_ARGS }
 
             Write-Host "drover $cli"

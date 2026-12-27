@@ -2,18 +2,26 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$command           = $env:INPUT_COMMAND
-$manifestPath      = $env:INPUT_MANIFESTPATH
-$subscriptionId    = $env:INPUT_SUBSCRIPTIONID
-$resourceGroupName = $env:INPUT_RESOURCEGROUPNAME
-$workspaceName     = $env:INPUT_WORKSPACENAME
-$dryRun            = ($env:INPUT_DRYRUN -eq 'true')
-$skipExisting      = ($env:INPUT_SKIPEXISTINGENABLED -eq 'true')
-$enabledOnly       = ($env:INPUT_ENABLEDONLY -eq 'true')
-$analyticRulesOnly = ($env:INPUT_ANALYTICRULESONLY -eq 'true')
-$postPrComment     = ($env:INPUT_POSTPRCOMMENT -eq 'true')
-$junitReportPath   = $env:INPUT_JUNITREPORTPATH
-$outputDirectory   = $env:INPUT_OUTPUTDIRECTORY
+$command            = if ([string]::IsNullOrWhiteSpace($env:INPUT_COMMAND)) { 'plan' } else { $env:INPUT_COMMAND }
+$manifestPath       = if ([string]::IsNullOrWhiteSpace($env:INPUT_MANIFESTPATH)) { 'drover.yaml' } else { $env:INPUT_MANIFESTPATH }
+$subscriptionId     = $env:INPUT_SUBSCRIPTIONID
+$resourceGroupName  = $env:INPUT_RESOURCEGROUPNAME
+$workspaceName      = $env:INPUT_WORKSPACENAME
+$cloud              = $env:INPUT_CLOUD
+$dryRun             = ($env:INPUT_DRYRUN -eq 'true')
+$force              = ($env:INPUT_FORCE -eq 'true')
+$prune              = ($env:INPUT_PRUNE -eq 'true')
+$confirmDestructive = ($env:INPUT_CONFIRMDESTRUCTIVE -eq 'true')
+$statePath          = $env:INPUT_STATEPATH
+$planOut            = $env:INPUT_PLANOUT
+$planIn             = $env:INPUT_PLANIN
+$maxChanges         = $env:INPUT_MAXCHANGES
+$skipExisting       = ($env:INPUT_SKIPEXISTINGENABLED -eq 'true')
+$enabledOnly        = ($env:INPUT_ENABLEDONLY -eq 'true')
+$analyticRulesOnly  = ($env:INPUT_ANALYTICRULESONLY -eq 'true')
+$postPrComment      = ($env:INPUT_POSTPRCOMMENT -eq 'true')
+$junitReportPath    = $env:INPUT_JUNITREPORTPATH
+$outputDirectory    = $env:INPUT_OUTPUTDIRECTORY
 
 $summaryPath = Join-Path ($env:AGENT_TEMPDIRECTORY ?? [System.IO.Path]::GetTempPath()) "drover-$command-summary.md"
 
@@ -36,6 +44,9 @@ if ($subscriptionId -and $resourceGroupName -and $workspaceName) {
         ResourceGroupName = $resourceGroupName
         WorkspaceName     = $workspaceName
     }
+    if ($cloud) {
+        $connectParams['Cloud'] = $cloud
+    }
     if ($env:AZURE_ACCESS_TOKEN) {
         $connectParams['AccessToken'] = $env:AZURE_ACCESS_TOKEN
     }
@@ -53,7 +64,10 @@ switch ($command.ToLowerInvariant()) {
     }
     'plan' {
         $isOffline = -not ($subscriptionId -and $resourceGroupName -and $workspaceName)
-        $plan = Get-DroverPlan -ManifestPath $manifestPath -Offline:$isOffline -SkipExistingEnabled:$skipExisting
+        $planParams = @{ ManifestPath = $manifestPath; Offline = $isOffline; Prune = $prune; SkipExistingEnabled = $skipExisting }
+        if ($statePath) { $planParams['StatePath'] = $statePath }
+        if ($planOut) { $planParams['PlanOut'] = $planOut }
+        $plan = Get-DroverPlan @planParams
         $plan | Show-DroverPlan -ShowDiff
         if ($junitReportPath) {
             Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath | Out-Null
@@ -65,7 +79,21 @@ switch ($command.ToLowerInvariant()) {
         if (-not $plan.Validation.IsValid) { exit 2 }
     }
     'apply' {
-        $summary = Import-DroverBundle -ManifestPath $manifestPath -WhatIf:$dryRun -SkipExistingEnabled:$skipExisting
+        if (-not $dryRun -and -not $confirmDestructive -and -not $planIn) {
+            $previewParams = @{ ManifestPath = $manifestPath; Prune = $prune; SkipExistingEnabled = $skipExisting }
+            if ($statePath) { $previewParams['StatePath'] = $statePath }
+            $preview = Get-DroverPlan @previewParams
+            if ($preview.HasDestructiveChanges) {
+                $preview | Show-DroverPlan -ShowDiff
+                Write-Host '##vso[task.logissue type=warning]Destructive changes (Delete/Replace) were previewed safely without modifying Azure. Set confirmDestructive: true or supply a reviewed planIn artifact.'
+                exit 6
+            }
+        }
+        $applyParams = @{ ManifestPath = $manifestPath; WhatIf = $dryRun; Force = $force; Prune = $prune; SkipExistingEnabled = $skipExisting }
+        if ($statePath) { $applyParams['StatePath'] = $statePath }
+        if ($planIn) { $applyParams['PlanIn'] = $planIn }
+        if ($maxChanges) { $applyParams['MaxChanges'] = [int]$maxChanges }
+        $summary = Import-DroverBundle @applyParams
         $summary | Publish-DroverAdoSummary -SummaryMarkdownPath $summaryPath
         if (-not $summary.AllSucceeded) { exit 1 }
     }
@@ -104,6 +132,7 @@ switch ($command.ToLowerInvariant()) {
         if ($env:INPUT_EXCHANGETENANTID) {
             $exConn = @{ TenantId = $env:INPUT_EXCHANGETENANTID }
             if ($env:INPUT_EXCHANGEORGANIZATION) { $exConn['Organization'] = $env:INPUT_EXCHANGEORGANIZATION }
+            if ($cloud) { $exConn['Cloud'] = if ($cloud -match 'usgov|gov') { 'USGov' } else { 'Commercial' } }
             Connect-DroverExchange @exConn | Out-Null
         }
         $exParams = @{ Path = $specs; WhatIf = $dryRun }

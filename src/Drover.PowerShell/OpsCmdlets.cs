@@ -58,7 +58,7 @@ public sealed class RestoreDroverWorkspaceCmdlet : DroverCmdletBase
         if (Path.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
             var (container, blob) = AzureBlobStore.ParseBlobUrl(Path);
-            using var store = new AzureBlobStore(container, new AzureIdentityTokenProvider());
+            using var store = new AzureBlobStore(container, new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(container.Host)));
             zip = store.DownloadAsync(blob, CancellationToken).GetAwaiter().GetResult();
         }
         else zip = File.ReadAllBytes(ResolvePsPath(Path));
@@ -95,8 +95,14 @@ public sealed class SetDroverAnalyticRuleCmdlet : DroverCmdletBase
     [Parameter] public SwitchParameter AllMatches { get; set; }
     protected override void EndProcessing()
     {
+        var normFreq = string.IsNullOrWhiteSpace(QueryFrequency) ? null : Drover.Core.Loaders.ContentLoaders.NormalizeDuration(QueryFrequency, QueryFrequency);
+        var normPeriod = string.IsNullOrWhiteSpace(QueryPeriod) ? null : Drover.Core.Loaders.ContentLoaders.NormalizeDuration(QueryPeriod, QueryPeriod);
+        var normSupp = string.IsNullOrWhiteSpace(SuppressionDuration) ? null : Drover.Core.Loaders.ContentLoaders.NormalizeDuration(SuppressionDuration, SuppressionDuration);
+        if (normFreq is not null && !ContentValidator.TryParseIsoDuration(normFreq, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryFrequency '{QueryFrequency}'."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryFrequency)); return; }
+        if (normPeriod is not null && !ContentValidator.TryParseIsoDuration(normPeriod, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryPeriod '{QueryPeriod}'."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryPeriod)); return; }
+        if (normSupp is not null && !ContentValidator.TryParseIsoDuration(normSupp, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -SuppressionDuration '{SuppressionDuration}'."), "InvalidDuration", ErrorCategory.InvalidArgument, SuppressionDuration)); return; }
         var filter = new RuleFilter { Severity = WhereSeverity, Tactic = WhereTactic, Technique = WhereTechnique, Source = WhereSource, Kind = WhereKind, Enabled = EnabledOnly.IsPresent ? true : null };
-        var edit = new RuleEdit { Severity = Severity, QueryFrequency = QueryFrequency, QueryPeriod = QueryPeriod, SuppressionEnabled = SuppressionEnabled, SuppressionDuration = SuppressionDuration, CreateIncident = CreateIncident, AddTactics = [.. AddTactic], RemoveTactics = [.. RemoveTactic], QueryAppend = AppendQuery };
+        var edit = new RuleEdit { Severity = Severity, QueryFrequency = normFreq, QueryPeriod = normPeriod, SuppressionEnabled = SuppressionEnabled, SuppressionDuration = normSupp, CreateIncident = CreateIncident, AddTactics = [.. AddTactic], RemoveTactics = [.. RemoveTactic], QueryAppend = AppendQuery };
         if (edit.IsEmpty) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("Nothing to change."), "NoEdit", ErrorCategory.InvalidArgument, null)); return; }
         if (Name.Length == 0 && filter.IsEmpty) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("Pass -Name and/or a -Where* filter; refusing to edit every rule."), "Unscoped", ErrorCategory.InvalidArgument, null)); return; }
         var client = DroverSession.RequireClient(); var live = client.ListAnalyticRulesAsync(CancellationToken).GetAwaiter().GetResult();
@@ -124,7 +130,7 @@ public sealed class UpdateDroverRuleTemplateCmdlet : DroverCmdletBase
         foreach (var it in items)
         {
             if (it.Pinned) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} is held by solutions.lock; skipping upgrade."); WriteObject(it); continue; }
-            if (it.GateIssues is { Count: > 0 }) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} failed schema gate ({it.GateIssues.Count} error(s)); skipping upgrade."); WriteObject(it); continue; }
+            if (it.GateFailed) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} failed schema gate ({it.GateIssues?.Count ?? 0} issue(s)); skipping upgrade."); WriteObject(it); continue; }
             if (it.QueryConflict && !AcceptTemplateQuery.IsPresent) { WriteWarning($"{it.Live.DisplayName}: live query differs from template v{it.ToVersion}; add an overlay queryAppend or pass -AcceptTemplateQuery."); WriteObject(it); continue; }
             if (ShouldProcess(it.Live.DisplayName, $"Upgrade template v{it.FromVersion} -> v{it.ToVersion}")) client.UpsertAnalyticRuleAsync(it.Merged, CancellationToken).GetAwaiter().GetResult();
             WriteObject(it);
