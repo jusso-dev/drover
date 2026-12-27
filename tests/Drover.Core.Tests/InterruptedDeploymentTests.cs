@@ -168,6 +168,60 @@ public sealed class InterruptedDeploymentTests : IDisposable
         Assert.Equal(0, await Apply()); // applied already
     }
 
+    /// <summary>Three batches of indicators. Returns which batches were sent, by the number of their first indicator, and the result.</summary>
+    private async Task<(List<int> Sent, ItemDeploymentResult Result)> UploadAsync(Func<int, HttpResponseMessage?> answer, int confidence = 80)
+    {
+        var sent = new List<int>();
+        using var client = Client(async (r, ct) =>
+        {
+            if (r.Method != HttpMethod.Post) return null;
+            var first = int.Parse(System.Text.RegularExpressions.Regex.Match(await r.Content!.ReadAsStringAsync(ct), @"host(\d+)\.example").Groups[1].Value);
+            sent.Add(first);
+            return answer(first);
+        }, []);
+        client.Target.WorkspaceId = "w-id";
+        var bundle = Bundle();
+        for (var i = 0; i < 250; i++) bundle.ThreatIntelIndicators.Add(new() { Name = $"n{i}", Pattern = $"[domain-name:value = 'host{i}.example']", RawValue = $"host{i}.example", Confidence = confidence, FeedName = "f" });
+        var summary = await new BundleOrchestrator().DeployBundleAsync(bundle, client, new DeployOptions { StatePath = StatePath, SkipValidation = true });
+        return (sent, Assert.Single(summary.Results));
+    }
+    private static HttpResponseMessage Rejects(int record) => new(HttpStatusCode.OK) { Content = new StringContent($$"""{ "errors": [ { "recordIndex": {{record}}, "errorMessages": ["bad pattern"] } ] }""") };
+
+    [Fact]
+    public async Task RejectedIndicators_AreSentAgainAndNeverForgotten()
+    {
+        for (var run = 0; run < 2; run++)
+        {
+            var (sent, result) = await UploadAsync(first => first == 100 ? Rejects(3) : null);
+            Assert.False(result.Succeeded, $"run {run}");
+            Assert.Contains("rejected 1 indicator(s)", result.Message);
+            Assert.Equal(run == 0 ? [0, 100, 200] : [100, 200], sent); // the first batch was fine
+            Assert.Empty(ReconciliationEngine.LoadState(StatePath).ThreatIntelFeeds);
+        }
+        Assert.True((await UploadAsync(_ => null)).Result.Succeeded);
+        Assert.Equal(250, ReconciliationEngine.LoadState(StatePath).ThreatIntelFeeds["f"].Count);
+        Assert.Equal([0, 100, 200], (await UploadAsync(_ => null)).Sent); // finished, so there is nothing to carry on with
+    }
+
+    [Fact]
+    public async Task AnUploadThatFailed_CarriesOnOnlyWithTheSameRecentContent()
+    {
+        static HttpResponseMessage? FailsAt200(int first) => first == 200 ? new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") } : null;
+        Assert.False((await UploadAsync(FailsAt200)).Result.Succeeded);
+        var (sent, result) = await UploadAsync(_ => null);
+        Assert.Equal([200], sent);
+        Assert.Contains("250 indicator(s)", result.DisplayName);
+
+        await UploadAsync(FailsAt200);
+        Assert.Equal([0, 100, 200], (await UploadAsync(_ => null, confidence: 10)).Sent); // the first batches have to change too
+
+        await UploadAsync(FailsAt200);
+        var state = ReconciliationEngine.LoadState(StatePath);
+        state.UploadCheckpoints.Values.Single().UpdatedAt = DateTimeOffset.UtcNow.AddDays(-2);
+        ReconciliationEngine.SaveState(StatePath, state);
+        Assert.Equal([0, 100, 200], (await UploadAsync(_ => null)).Sent); // what was sent then may have expired
+    }
+
     [Fact]
     public async Task TwoDeployments_CannotUseOneStateFileAtOnce()
     {

@@ -316,7 +316,8 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
                     rejected.Add($"batch[{b}] record[{recIdx ?? "?"}]: {err["errorMessages"]?.ToJsonString() ?? err.ToJsonString()}");
                 }
             uploaded += Math.Max(0, batch.Count - (failedIndices.Count + unindexedErrors));
-            onBatchCompleted?.Invoke(b, uploaded);
+            // Once something was rejected there is nothing to skip: the next upload has to send that batch again, or it would be forgotten
+            if (rejected.Count == 0) onBatchCompleted?.Invoke(b, uploaded);
         }
         if (rejected.Count > 0) throw new InvalidOperationException($"Threat intelligence upload rejected {rejected.Count} indicator(s) ({uploaded} succeeded): {string.Join("; ", rejected.Take(5))}");
         return uploaded;

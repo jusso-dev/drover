@@ -438,15 +438,17 @@ public sealed class BundleOrchestrator
             if (allTi.Count > 0)
             {
                 var sw = Stopwatch.StartNew(); var feedKey = $"bundle:{bundle.Name}:ti";
-                var tiHash = ReconciliationEngine.ComputeSha256Hex(string.Join('\n', allTi.Select(i => $"{i.Pattern}|{i.Revoked}")));
-                var startBatch = state is not null && state.UploadCheckpoints.TryGetValue(feedKey, out var cp) && cp.TotalCount == allTi.Count && cp.ContentHash == tiHash && cp.LastCompletedBatchIndex >= 0 ? cp.LastCompletedBatchIndex + 1 : 0;
+                var tiHash = ReconciliationEngine.ComputeSha256Hex(string.Join('\n', allTi.Select(i => System.Text.Json.JsonSerializer.Serialize(new { i.Pattern, i.Revoked, i.Confidence, i.TlpLevel, i.Source, i.Name, i.Description, i.Labels }))));
+                // Only a recent upload of the same content is carried on with: what an older one sent may have expired by now
+                var done = state is not null && state.UploadCheckpoints.TryGetValue(feedKey, out var cp) && cp.TotalCount == allTi.Count && cp.ContentHash == tiHash && cp.LastCompletedBatchIndex >= 0 && cp.UpdatedAt > DateTimeOffset.UtcNow.AddDays(-1) ? cp : null;
+                var startBatch = done is null ? 0 : done.LastCompletedBatchIndex + 1; var before = done?.UploadedCount ?? 0;
                 try
                 {
                     int count;
                     if (options.DryRun) count = allTi.Count;
                     else if (client is SentinelRestClient rc && state is not null && !string.IsNullOrWhiteSpace(options.StatePath))
                     {
-                        count = await rc.UploadThreatIntelIndicatorsWithCheckpointAsync(allTi, null, startBatch, (bIdx, soFar) => { state.UploadCheckpoints[feedKey] = new() { FeedKey = feedKey, LastCompletedBatchIndex = bIdx, UploadedCount = soFar, TotalCount = allTi.Count, ContentHash = tiHash, UpdatedAt = DateTimeOffset.UtcNow }; ReconciliationEngine.SaveState(options.StatePath!, state); }, ct);
+                        count = before + await rc.UploadThreatIntelIndicatorsWithCheckpointAsync(allTi, null, startBatch, (bIdx, soFar) => { state.UploadCheckpoints[feedKey] = new() { FeedKey = feedKey, LastCompletedBatchIndex = bIdx, UploadedCount = before + soFar, TotalCount = allTi.Count, ContentHash = tiHash, UpdatedAt = DateTimeOffset.UtcNow }; ReconciliationEngine.SaveState(options.StatePath!, state); }, ct);
                         state.UploadCheckpoints.Remove(feedKey);
                     }
                     else count = await client.UploadThreatIntelIndicatorsAsync(allTi, null, ct);
