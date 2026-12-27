@@ -588,7 +588,7 @@ function Read-DroverYamlInlineValue {
             [void]$sb.Append(' ')
         }
 
-        return (Parse-DroverYamlScalar $sb.ToString().Trim())
+        return , (Parse-DroverYamlScalar $sb.ToString().Trim())
     }
 
     # 3. Plain scalar (possibly continuing onto more-indented lines without key separator)
@@ -615,7 +615,7 @@ function Read-DroverYamlInlineValue {
     if ($contParts.Count -gt 0) {
         return ($firstPlain + ($contParts -join ''))
     }
-    return (Parse-DroverYamlScalar $ValPart)
+    return , (Parse-DroverYamlScalar $ValPart)
 }
 
 function Read-DroverYamlNode {
@@ -646,7 +646,7 @@ function Read-DroverYamlNode {
     }
 
     $State.Pos++
-    return (Read-DroverYamlInlineValue -State $State -ValPart $cur.Text -BaseIndent $cur.Indent -HeaderRawIndex $cur.Index)
+    return , (Read-DroverYamlInlineValue -State $State -ValPart $cur.Text -BaseIndent $cur.Indent -HeaderRawIndex $cur.Index)
 }
 
 function Read-DroverYamlSequence {

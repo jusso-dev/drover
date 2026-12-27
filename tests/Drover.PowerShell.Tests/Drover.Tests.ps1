@@ -2230,4 +2230,30 @@ rule YaraCommentSafety {
             { & $field 'CommandLine|neq: x' } | Should -Throw '*Unsupported Sigma modifier*'
         }
     }
+
+    It 'Keeps empty and single-item inline YAML lists as lists through to automation rule conditions' {
+        InModuleScope Drover {
+            $doc = ConvertFrom-DroverYaml "none: []`none: [x]`ntwo: [x, y]`nblock:`n  - x`nnested: [[x]]`nmulti: [`n  x`n]`nscalar: x`nnothing: null`nitems:`n  - [z]`n"
+            foreach ($key in 'none', 'one', 'two', 'block', 'nested', 'multi') {
+                ($doc[$key] -is [array]) | Should -BeTrue -Because "'$key' is a list"
+            }
+            $doc['none'].Count | Should -Be 0
+            $doc['one'].Count | Should -Be 1
+            ($doc['nested'][0] -is [array]) | Should -BeTrue
+            ($doc['items'][0] -is [array]) | Should -BeTrue
+            $doc['scalar'] | Should -BeExactly 'x'
+            $doc['nothing'] | Should -BeNullOrEmpty
+
+            $file = Join-Path ([System.IO.Path]::GetTempPath()) "drover-auto-$([Guid]::NewGuid().ToString('N')).yaml"
+            try {
+                [System.IO.File]::WriteAllText($file, "name: Auto`norder: 1`ntriggersOn: Incidents`ntriggersWhen: Created`nconditions:`n  - conditionType: Property`n    conditionProperties:`n      propertyName: IncidentSeverity`n      operator: Equals`n      propertyValues: [High]`nactions:`n  - order: 1`n    actionType: ModifyProperties`n    actionConfiguration:`n      severity: Low`n")
+                $rule = Load-DroverAutomationRuleFromFile $file
+                $rule.Conditions.Count | Should -Be 1
+                (ConvertTo-Json -InputObject @($rule.Conditions) -Depth 10 -Compress) | Should -Match '"propertyValues":\["High"\]'
+            }
+            finally { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+
+            { Convert-DroverSigmaYaml -YamlText "title: E`nlogsource:`n  category: process_creation`ndetection:`n  sel:`n    CommandLine: []`n  condition: sel`n" } | Should -Throw '*empty value list*'
+        }
+    }
 }
