@@ -2221,6 +2221,31 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Puts a watchlist back when its replacement cannot be created' {
+        InModuleScope Drover {
+            $rest = @{ Target = (New-DroverWorkspaceTarget -SubscriptionId 's' -ResourceGroupName 'r' -WorkspaceName 'w'); Kind = 'Rest' }
+            $wl = [PSCustomObject]@{ Alias = 'Vip'; DisplayName = 'VIP'; Description = ''; Provider = 'Drover'; SourcePath = $null; ItemsSearchKey = 'K2'; Labels = @(); DefaultDuration = 'P14D'; RawCsvContent = "K1,K2`nx,z"; Items = @(@{ K1 = 'x'; K2 = 'z' }) }
+            Mock Start-Sleep {}
+            Mock Invoke-DroverHttp {
+                if ($Url -like '*/watchlistItems*') { return @{ value = @(@{ name = '1'; properties = @{ itemsKeyValue = [ordered]@{ K1 = 'x'; K2 = 'y' } } }) } }
+                if ($Method -eq 'GET') { return $script:LiveList }
+                if ($Method -eq 'DELETE') { $script:LiveList = $null; return }
+                if ($script:Conflicts-- -gt 0) { $e = [InvalidOperationException]::new('conflict'); $e.Data['StatusCode'] = 409; throw $e }
+                if ($script:Reject -and $Body.properties.itemsSearchKey -eq 'K2') { throw 'rejected' }
+                $script:LiveList = $Body
+            }
+            foreach ($case in @{ Conflicts = 0; Reject = $false; Key = 'K2'; Row = 'x,z' }, @{ Conflicts = 2; Reject = $false; Key = 'K2'; Row = 'x,z' }, @{ Conflicts = 0; Reject = $true; Key = 'K1'; Row = 'x,y' }) {
+                $script:LiveList = @{ properties = @{ watchlistAlias = 'Vip'; displayName = 'VIP'; itemsSearchKey = 'K1'; defaultDuration = 'P30D'; labels = @('a') } }
+                $script:Conflicts = $case.Conflicts; $script:Reject = $case.Reject
+                $work = { Invoke-DroverClient -Client $rest -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl } }
+                if ($case.Reject) { $work | Should -Throw '*rejected The previous version was put back (1 rows)*' } else { & $work }
+                $script:LiveList.properties.itemsSearchKey | Should -Be $case.Key
+                $script:LiveList.properties.rawContent.Replace('"', '') | Should -Match $case.Row
+                if ($case.Reject) { $script:LiveList.properties.defaultDuration | Should -Be 'P30D' }
+            }
+        }
+    }
+
     It 'Never deletes a live rule because its kind changed' {
         InModuleScope Drover -Parameters @{ State = (Join-Path ([System.IO.Path]::GetTempPath()) "drover-kind-$([Guid]::NewGuid().ToString('N')).json") } {
             param($State)

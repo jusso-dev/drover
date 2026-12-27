@@ -1169,7 +1169,6 @@ function Invoke-DroverDeployBundle {
     foreach ($wl in @($Bundle.Watchlists)) {
         Exec-Step 'Watchlist' $wl.Alias $wl.DisplayName {
             param($op)
-            if ($op -eq 'Replace') { Invoke-DroverClient -Client $Client -Action 'DeleteWatchlist' -Payload @{ Alias = $wl.Alias } }
             Invoke-DroverClient -Client $Client -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
         }
     }

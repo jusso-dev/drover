@@ -91,6 +91,37 @@ public sealed class InterruptedDeploymentTests : IDisposable
         Assert.Equal("NRT", Assert.Single(client.AnalyticRules).Kind);
     }
 
+    [Theory]
+    [InlineData(0, false, "K2")]
+    [InlineData(2, false, "K2")] // the deletion was still finishing
+    [InlineData(0, true, "K1")]
+    public async Task AReplacedWatchlist_IsPutBackWhenTheNewOneFails(int conflicts, bool rejectNew, string keyAtTheEnd)
+    {
+        System.Text.Json.Nodes.JsonObject? live = System.Text.Json.Nodes.JsonNode.Parse("""{ "properties": { "displayName": "VIP", "itemsSearchKey": "K1", "defaultDuration": "P30D", "labels": ["a"] } }""")!.AsObject();
+        async Task<HttpResponseMessage?> Answer(HttpRequestMessage r, CancellationToken ct)
+        {
+            static HttpResponseMessage Reply(HttpStatusCode code, string body) => new(code) { Content = new StringContent(body) };
+            var path = r.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/watchlistItems")) return Reply(HttpStatusCode.OK, """{ "value": [ { "name": "1", "properties": { "itemsKeyValue": { "K1": "x", "K2": "y" } } } ] }""");
+            if (!path.EndsWith("/watchlists/Vip")) return null;
+            if (r.Method == HttpMethod.Get) return live is null ? Reply(HttpStatusCode.NotFound, "") : Reply(HttpStatusCode.OK, live.ToJsonString());
+            if (r.Method == HttpMethod.Delete) { live = null; return Reply(HttpStatusCode.NoContent, ""); }
+            if (conflicts-- > 0) return Reply(HttpStatusCode.Conflict, "{}");
+            var body = System.Text.Json.Nodes.JsonNode.Parse(await r.Content!.ReadAsStringAsync(ct))!.AsObject();
+            if (rejectNew && body["properties"]!["itemsSearchKey"]!.GetValue<string>() == "K2") return Reply(HttpStatusCode.BadRequest, """{ "error": { "code": "BadRequest", "message": "no" } }""");
+            live = body; return Reply(HttpStatusCode.OK, "{}");
+        }
+        using var client = new SentinelRestClient(new() { SubscriptionId = "s", ResourceGroupName = "r", WorkspaceName = "w" }, new StaticAccessTokenProvider("t"), new HttpClient(new Api(Answer, [])), new SentinelClientOptions { MaxRetries = 0, LroPollInterval = TimeSpan.FromMilliseconds(5) });
+        var wanted = new WatchlistDefinition { Alias = "Vip", DisplayName = "VIP", ItemsSearchKey = "K2", Items = [new() { ["K1"] = "x", ["K2"] = "z" }] };
+        if (rejectNew) Assert.Contains("The previous version was put back (1 rows)", (await Assert.ThrowsAsync<InvalidOperationException>(() => client.UpsertWatchlistAsync(wanted))).Message);
+        else await client.UpsertWatchlistAsync(wanted);
+
+        var props = live!["properties"]!;
+        Assert.Equal(keyAtTheEnd, props["itemsSearchKey"]!.GetValue<string>());
+        Assert.Contains(rejectNew ? "x,y" : "z,x", props["rawContent"]!.GetValue<string>());
+        if (rejectNew) Assert.Equal("P30D", props["defaultDuration"]!.GetValue<string>());
+    }
+
     [Fact]
     public void ARecentlyDeletedId_IsExplained()
     {

@@ -1164,9 +1164,39 @@ function Invoke-DroverClient {
             $current = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound
             $liveKey = [string](Get-DroverDictValue (Get-DroverDictValue $current @('properties')) @('itemsSearchKey') '')
             if ($current -and $liveKey -and $liveKey -ine $wl.ItemsSearchKey) {
-                # Sentinel does not allow the search key to change
+                # Sentinel does not allow the search key to change, so the watchlist is deleted and created again. Rules read a missing
+                # watchlist as an empty one, so the old version is read first, and put back when the new one cannot be created.
+                $oldRows = Invoke-DroverArmPagedList -Client $Client -Url "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($wl.Alias))/watchlistItems?api-version=$($t.SecurityInsightsApiVersion)"
+                $known = @{ name = $wl.Alias; properties = @{} + $current['properties'] }; $known.properties['watchlistAlias'] = $wl.Alias
+                $old = ConvertTo-DroverRestoreWatchlist -Body $known -RowDocs @(@{ alias = $wl.Alias; items = @($oldRows) }) -Rewrites @{}
+                $create = {
+                    param($Body)
+                    for ($attempt = 0; ; $attempt++) {
+                        try { [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $Body -IsWrite); return }
+                        catch {
+                            # The deletion may still be finishing
+                            if ($_.Exception.Data['StatusCode'] -ne 409 -or $attempt -ge 5) { throw }
+                            Start-Sleep -Seconds 2
+                        }
+                    }
+                }
                 [void](Invoke-DroverHttp -Client $Client -Method 'DELETE' -Url $url -IsWrite -AllowNotFound)
-                $current = $null
+                try { & $create $payload }
+                catch {
+                    $why = $_.Exception.Message
+                    $oldBody = @{ properties = @{} + $payload.properties }
+                    $oldBody.properties.displayName = $old.DisplayName; $oldBody.properties.description = Get-DroverCoalesce $old.Description ''; $oldBody.properties.itemsSearchKey = $old.ItemsSearchKey
+                    $oldBody.properties.labels = @($old.Labels); $oldBody.properties.rawContent = $old.RawCsvContent
+                    foreach ($k in 'provider', 'source', 'defaultDuration') { $v = Get-DroverDictValue $current['properties'] @($k); if ($v) { $oldBody.properties[$k] = $v } }
+                    $outcome = try {
+                        [void](Invoke-DroverHttp -Client $Client -Method 'DELETE' -Url $url -IsWrite -AllowNotFound)
+                        & $create $oldBody
+                        "The previous version was put back ($(@($oldRows).Count) rows)."
+                    }
+                    catch { "The previous version could not be put back ($($_.Exception.Message)), so watchlist '$($wl.Alias)' is missing until the next successful deployment." }
+                    throw "$why $outcome"
+                }
+                return
             }
             if (-not $current) { [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite); return }
 

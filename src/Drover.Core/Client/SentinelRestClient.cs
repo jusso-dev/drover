@@ -339,19 +339,8 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         var existing = await TryGetJsonObjectAsync(wlUrl, ct);
         var existingKey = Str(existing?["properties"] as JsonObject, "itemsSearchKey");
 
-        if (existing is null || (!string.IsNullOrWhiteSpace(existingKey) && !existingKey.Equals(wl.ItemsSearchKey, StringComparison.OrdinalIgnoreCase)))
-        {
-            if (existing is not null) await DeleteWatchlistAsync(wl.Alias, ct);
-            var payload = SentinelPayloadBuilder.BuildWatchlistPayload(wl, includeRawContent: true);
-            var hasRaw = (payload["properties"] as JsonObject)?.ContainsKey("rawContent") == true;
-            await WaitForWatchlistProvisioningAsync(wlUrl, await SendJsonAsync(HttpMethod.Put, wlUrl, payload, ct) as JsonObject, ct);
-            if (!hasRaw && wl.Items.Count > 0)
-            {
-                var (rows, creates, _, _) = CompareWatchlistRows(wl, []);
-                foreach (var (index, id) in creates) await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{id}"), rows[index], ct);
-            }
-            return;
-        }
+        if (existing is null) { await CreateWatchlistAsync(wl, ct); return; }
+        if (!string.IsNullOrWhiteSpace(existingKey) && !existingKey.Equals(wl.ItemsSearchKey, StringComparison.OrdinalIgnoreCase)) { await ReplaceWatchlistAsync(wl, existing, ct); return; }
 
         await WaitForWatchlistProvisioningAsync(wlUrl, await SendJsonAsync(HttpMethod.Put, wlUrl, SentinelPayloadBuilder.MergeExistingArmResource(existing, SentinelPayloadBuilder.BuildWatchlistPayload(wl, false)), ct) as JsonObject, ct);
         // A file without rows says nothing about them, so it must not clear the live ones
@@ -359,6 +348,45 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         var (desired, puts, deletes, _) = CompareWatchlistRows(wl, (await GetPagedArrayAsync(SiUrl($"watchlists/{alias}/watchlistItems"), ct)).OfType<JsonObject>());
         foreach (var (index, id) in puts) await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{Uri.EscapeDataString(id)}"), desired[index], ct);
         foreach (var id in deletes) await SendDeleteIgnoreNotFoundAsync(SiUrl($"watchlists/{alias}/watchlistItems/{Uri.EscapeDataString(id)}"), ct);
+    }
+
+    private async Task CreateWatchlistAsync(WatchlistDefinition wl, CancellationToken ct, int conflictRetries = 0)
+    {
+        var alias = Uri.EscapeDataString(wl.Alias); var wlUrl = SiUrl($"watchlists/{alias}");
+        var payload = SentinelPayloadBuilder.BuildWatchlistPayload(wl, includeRawContent: true);
+        var hasRaw = (payload["properties"] as JsonObject)?.ContainsKey("rawContent") == true;
+        for (var attempt = 0; ; attempt++)
+            try { await WaitForWatchlistProvisioningAsync(wlUrl, await SendJsonAsync(HttpMethod.Put, wlUrl, payload, ct) as JsonObject, ct); break; }
+            catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.Conflict && attempt < conflictRetries) { await Task.Delay(_options.LroPollInterval, ct); }
+        if (hasRaw || wl.Items.Count == 0) return;
+        var (rows, creates, _, _) = CompareWatchlistRows(wl, []);
+        foreach (var (index, id) in creates) await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{id}"), rows[index], ct);
+    }
+
+    /// <summary>
+    /// Sentinel cannot change a watchlist's search key, so the watchlist is deleted and created again. Rules read a missing watchlist as
+    /// an empty one, so the old version is read first, and put back when the new one cannot be created.
+    /// </summary>
+    private async Task ReplaceWatchlistAsync(WatchlistDefinition wl, JsonObject existing, CancellationToken ct)
+    {
+        const int conflictRetries = 5; // The deletion may still be finishing
+        var p = existing["properties"] as JsonObject;
+        var old = new WatchlistDefinition
+        {
+            Alias = wl.Alias, DisplayName = Str(p, "displayName") ?? wl.Alias, Description = Str(p, "description") ?? "", Provider = Str(p, "provider") ?? "Drover", Source = Str(p, "source") ?? "Local file",
+            ItemsSearchKey = Str(p, "itemsSearchKey") ?? "", DefaultDuration = Str(p, "defaultDuration") ?? "P14D", Labels = StrArr(p?["labels"]), Items = await ListWatchlistItemsAsync(wl.Alias, ct)
+        };
+        await DeleteWatchlistAsync(wl.Alias, ct);
+        try { await CreateWatchlistAsync(wl, ct, conflictRetries); }
+        catch (Exception ex)
+        {
+            // Not the caller's token: a stopped run must not leave the watchlist missing either
+            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(5)); string outcome;
+            try { await DeleteWatchlistAsync(wl.Alias, limit.Token); await CreateWatchlistAsync(old, limit.Token, conflictRetries); outcome = $"The previous version was put back ({old.Items.Count} rows)."; }
+            catch (Exception again) { outcome = $"The previous version could not be put back ({again.Message}), so watchlist '{wl.Alias}' is missing or incomplete until the next successful deployment."; }
+            if (ex is OperationCanceledException && ct.IsCancellationRequested) throw new OperationCanceledException($"{ex.Message} {outcome}", ex, ct);
+            throw new InvalidOperationException($"{ex.Message} {outcome}", ex);
+        }
     }
 
     /// <summary>What a deployment would do to the rows of a live watchlist. <c>Changed</c> counts the puts that rewrite an existing item.</summary>
