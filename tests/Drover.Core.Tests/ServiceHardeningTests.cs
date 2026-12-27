@@ -1467,6 +1467,71 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public async Task SentinelRestClientResolvesChinaEndpointsFormatsInvariantQueryRangeAndParsesNonStringTags()
+    {
+        // 1. Sovereign cloud endpoints for Log Analytics & Threat Intelligence (Public, USGov, China)
+        Assert.Equal("https://api.loganalytics.io", SentinelRestClient.ResolveLogAnalyticsEndpoint("https://management.azure.com"));
+        Assert.Equal("https://api.loganalytics.us", SentinelRestClient.ResolveLogAnalyticsEndpoint("https://management.usgovcloudapi.net"));
+        Assert.Equal("https://api.loganalytics.azure.cn", SentinelRestClient.ResolveLogAnalyticsEndpoint("https://management.chinacloudapi.cn"));
+        Assert.Equal("https://api.ti.sentinel.azure.com", SentinelRestClient.ResolveThreatIntelEndpoint("https://management.azure.com"));
+        Assert.Equal("https://api.ti.sentinel.azure.us", SentinelRestClient.ResolveThreatIntelEndpoint("https://management.usgovcloudapi.net"));
+        Assert.Equal("https://api.ti.sentinel.azure.cn", SentinelRestClient.ResolveThreatIntelEndpoint("https://management.chinacloudapi.cn"));
+
+        // 2. QueryLogsRangeAsync sends China Log Analytics URL + invariant UTC ISO-8601 range even under custom culture
+        string? capturedUrl = null;
+        string? capturedBody = null;
+        using var http = new HttpClient(new StubHttpHandler(req =>
+        {
+            if (req.Method == HttpMethod.Post && req.RequestUri!.AbsoluteUri.Contains("/query", StringComparison.Ordinal))
+            {
+                capturedUrl = req.RequestUri.AbsoluteUri;
+                capturedBody = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"tables":[{"columns":[{"name":"Count"}],"rows":[[1]]}]}""", Encoding.UTF8, "application/json")
+                };
+            }
+            if (req.RequestUri!.AbsoluteUri.Contains("/savedSearches", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"value":[{"name":"p1","properties":{"displayName":"P1","functionAlias":"MyParser","query":"SecurityEvent","tags":[{"name":"description","value":123}]}}]}""", Encoding.UTF8, "application/json")
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"properties":{"customerId":"ws-guid-123"}}""", Encoding.UTF8, "application/json")
+            };
+        }));
+        var chinaTarget = new SentinelWorkspaceTarget
+        {
+            SubscriptionId = "sub-cn",
+            ResourceGroupName = "rg-cn",
+            WorkspaceName = "ws-cn",
+            ManagementEndpoint = "https://management.chinacloudapi.cn"
+        };
+        using var client = new SentinelRestClient(chinaTarget, new StaticAccessTokenProvider("tok"), http, maxRetries: 0);
+
+        var prevCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("it-IT");
+            var res = await client.QueryLogsRangeAsync("SecurityEvent | count",
+                new DateTimeOffset(2026, 6, 15, 10, 30, 45, TimeSpan.Zero),
+                new DateTimeOffset(2026, 6, 15, 11, 30, 45, TimeSpan.Zero));
+            Assert.Single(res.Rows);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = prevCulture; }
+
+        Assert.StartsWith("https://api.loganalytics.azure.cn/v1/workspaces/ws-guid-123/query", capturedUrl);
+        Assert.Contains("2026-06-15T10:30:45Z/2026-06-15T11:30:45Z", capturedBody);
+
+        // 3. ListParsersAsync handles non-string saved search tag values without throwing
+        var parsers = await client.ListParsersAsync();
+        Assert.Equal("MyParser", Assert.Single(parsers).FunctionAlias);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

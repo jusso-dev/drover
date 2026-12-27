@@ -1362,4 +1362,30 @@ rule Yara_Count_Op {
             { Invoke-DroverExchangeHttp -Method 'POST' -Uri 'https://outlook.office365.com/adminapi/beta/contoso.onmicrosoft.com/InvokeCommand' -JsonBody '{}' } | Should -Throw '*invalid control characters*'
         }
     }
+
+    It 'Enforces AzureChina TI endpoint host checks and supports PutRawResource for metadata/settings/dataConnectors' {
+        InModuleScope Drover {
+            # 1. AzureChina TI host enforcement rejects public TI host
+            $cnTarget = New-DroverWorkspaceTarget -SubscriptionId 'sub-cn' -ResourceGroupName 'rg-cn' -WorkspaceName 'ws-cn' -Cloud 'AzureChina'
+            $cnClient = @{
+                IsMock     = $false
+                Target     = $cnTarget
+                TokenCache = New-DroverTokenCache -StaticToken 'fake-tok'
+                HttpClient = [System.Net.Http.HttpClient]::new()
+                ArmLimiter = @{ MaxRequests = 0; WindowSeconds = 60; Timestamps = [System.Collections.Generic.Queue[long]]::new() }
+                TiLimiter  = @{ MaxRequests = 0; WindowSeconds = 60; Timestamps = [System.Collections.Generic.Queue[long]]::new() }
+            }
+            try {
+                { Invoke-DroverHttp -Client $cnClient -Method 'POST' -Url 'https://api.ti.sentinel.azure.com/workspaces/ws/threat-intelligence-stix-objects:upload' -IsThreatIntel } | Should -Throw '*Blocked request to disallowed endpoint*'
+            }
+            finally { $cnClient.HttpClient.Dispose() }
+
+            # 2. PutRawResource accepts metadata, settings, and dataConnectors cleanly on mock client
+            $mock = New-DroverInMemoryClient
+            foreach ($k in @('metadata', 'settings', 'dataConnectors')) {
+                Invoke-DroverClient -Client $mock -Action 'PutRawResource' -Payload @{ Kind = $k; Name = 'item-1'; Body = @{ properties = @{} } }
+                $mock.WriteCalls | Should -Contain "Raw:${k}:item-1"
+            }
+        }
+    }
 }

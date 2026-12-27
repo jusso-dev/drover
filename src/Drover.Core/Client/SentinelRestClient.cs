@@ -201,7 +201,8 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         var kept = new JsonArray();
         foreach (var node in arr)
         {
-            var s = node?.GetValue<string>()?.Trim();
+            if (node is not JsonValue jv || !jv.TryGetValue<string>(out var rawStr)) continue;
+            var s = rawStr.Trim();
             if (string.IsNullOrEmpty(s)) continue;
             var dot = s.IndexOf('.');
             if (rejected.Contains(s) || (dot > 0 && rejected.Contains(s[..dot]))) continue;
@@ -246,7 +247,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             }
             if (Str(p, "functionAlias") is { Length: > 0 } alias)
             {
-                var desc = (p["tags"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(t => string.Equals(Str(t, "name"), "description", StringComparison.OrdinalIgnoreCase))?["value"]?.GetValue<string>() ?? "";
+                var desc = (p["tags"] as JsonArray)?.OfType<JsonObject>().Select(t => string.Equals(Str(t, "name"), "description", StringComparison.OrdinalIgnoreCase) ? Str(t, "value") : null).FirstOrDefault(v => v is not null) ?? "";
                 parsers.Add(new() { Id = Str(obj, "name") ?? "", DisplayName = Str(p, "displayName") ?? alias, FunctionAlias = alias, FunctionParameters = Str(p, "functionParameters"), Category = cat.Length > 0 ? cat : "Parsers", Description = desc, Query = Str(p, "query") ?? "" });
             }
         }
@@ -279,7 +280,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         var list = indicators as IList<ThreatIntelIndicator> ?? indicators.ToList();
         if (list.Count == 0) return 0;
         var wsId = await ResolveWorkspaceIdAsync(ct);
-        var url = $"{(Target.ManagementEndpoint.Contains("usgov", StringComparison.OrdinalIgnoreCase) ? "https://api.ti.sentinel.azure.us" : "https://api.ti.sentinel.azure.com")}/workspaces/{Uri.EscapeDataString(wsId)}/threat-intelligence-stix-objects:upload?api-version=2024-02-01-preview";
+        var url = $"{ResolveThreatIntelEndpoint(Target.ManagementEndpoint)}/workspaces/{Uri.EscapeDataString(wsId)}/threat-intelligence-stix-objects:upload?api-version=2024-02-01-preview";
 
         int uploaded = 0, totalBatches = (list.Count + batchSize - 1) / batchSize;
         var rejected = new List<string>();
@@ -544,7 +545,17 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         return cache;
     }
 
-    private string LogAnalyticsEndpoint => Target.ManagementEndpoint.Contains("usgov", StringComparison.OrdinalIgnoreCase) ? "https://api.loganalytics.us" : "https://api.loganalytics.io";
+    internal static string ResolveLogAnalyticsEndpoint(string managementEndpoint) =>
+        managementEndpoint.Contains("usgov", StringComparison.OrdinalIgnoreCase) ? "https://api.loganalytics.us"
+        : managementEndpoint.Contains("china", StringComparison.OrdinalIgnoreCase) ? "https://api.loganalytics.azure.cn"
+        : "https://api.loganalytics.io";
+
+    internal static string ResolveThreatIntelEndpoint(string managementEndpoint) =>
+        managementEndpoint.Contains("usgov", StringComparison.OrdinalIgnoreCase) ? "https://api.ti.sentinel.azure.us"
+        : managementEndpoint.Contains("china", StringComparison.OrdinalIgnoreCase) ? "https://api.ti.sentinel.azure.cn"
+        : "https://api.ti.sentinel.azure.com";
+
+    private string LogAnalyticsEndpoint => ResolveLogAnalyticsEndpoint(Target.ManagementEndpoint);
 
     private async Task<JsonObject?> PostLogAnalyticsQueryAsync(string kql, string timespan, CancellationToken ct)
     {
@@ -569,7 +580,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         QueryLogsCoreAsync(kql, System.Xml.XmlConvert.ToString(timespan ?? TimeSpan.FromDays(1)), ct);
 
     public Task<KqlQueryResult> QueryLogsRangeAsync(string kql, DateTimeOffset from, DateTimeOffset to, CancellationToken ct = default) =>
-        QueryLogsCoreAsync(kql, $"{from.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}/{to.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}", ct);
+        QueryLogsCoreAsync(kql, $"{from.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)}/{to.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)}", ct);
 
     public async Task<List<JsonObject>> ListArmCollectionAsync(string path, string apiVersion, string? extraQuery = null, CancellationToken ct = default)
     {

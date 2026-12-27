@@ -218,12 +218,14 @@ function Invoke-DroverHttp {
         [string]$Scope = $null,
         [switch]$IsWrite,
         [switch]$IsThreatIntel,
-        [switch]$AllowNotFound
+        [switch]$AllowNotFound,
+        [switch]$NoLro,
+        [hashtable]$StatusMeta = $null
     )
 
     if (-not $Scope) { $Scope = "$($Client.Target.ManagementEndpoint.TrimEnd('/'))/.default" }
     if ($IsThreatIntel) {
-        $tiHost = if ($Client.Target.ManagementEndpoint -like '*usgov*') { 'https://api.ti.sentinel.azure.us' } else { 'https://api.ti.sentinel.azure.com' }
+        $tiHost = if ($Client.Target.ManagementEndpoint -like '*usgov*') { 'https://api.ti.sentinel.azure.us' } elseif ($Client.Target.ManagementEndpoint -like '*china*') { 'https://api.ti.sentinel.azure.cn' } else { 'https://api.ti.sentinel.azure.com' }
         Test-DroverAllowedEndpoint -Url $Url -ExpectedEndpoint $tiHost
     }
     elseif ($Scope -like '*loganalytics*') {
@@ -285,7 +287,7 @@ function Invoke-DroverHttp {
                         if ($resp.Headers.Contains($msHdr)) {
                             $rawMs = ($resp.Headers.GetValues($msHdr) | Select-Object -First 1)
                             $parsedMs = 0.0
-                            if ([double]::TryParse($rawMs, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedMs)) {
+                            if ([double]::TryParse($rawMs, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedMs) -and -not [double]::IsNaN($parsedMs) -and -not [double]::IsInfinity($parsedMs)) {
                                 $delayMs = [int][Math]::Min(30000, [Math]::Max(0, $parsedMs))
                                 break
                             }
@@ -344,6 +346,7 @@ function Invoke-DroverHttp {
             }
 
             # LRO handling for 202 / Azure-AsyncOperation
+            if ($null -ne $StatusMeta) { $StatusMeta['Code'] = $code }
             $asyncOp = if ($resp.Headers.Contains('Azure-AsyncOperation')) { ($resp.Headers.GetValues('Azure-AsyncOperation') | Select-Object -First 1) } else { $null }
             $locHdr  = if ($code -eq 202 -and $resp.Headers.Location) { $resp.Headers.Location.ToString() } else { $null }
             $resp.Dispose(); $req.Dispose()
@@ -359,12 +362,14 @@ function Invoke-DroverHttp {
             }
             $isInProgress = $bodyStatus -in @('Accepted', 'Running', 'InProgress', 'Creating', 'Updating')
 
-            if (($code -eq 202 -and ($asyncOp -or $locHdr)) -or ($asyncOp -and $isInProgress)) {
+            if (-not $NoLro -and (($code -eq 202 -and ($asyncOp -or $locHdr)) -or ($asyncOp -and $isInProgress))) {
                 $pollUrl = if ($asyncOp) { $asyncOp } else { $locHdr }
                 $deadline = [DateTimeOffset]::UtcNow.AddMinutes(15)
                 while ([DateTimeOffset]::UtcNow -lt $deadline) {
                     Start-Sleep -Seconds 2
-                    $pollRes = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $pollUrl -Scope $Scope
+                    $pollMeta = @{ Code = 0 }
+                    $pollRes = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $pollUrl -Scope $Scope -NoLro -StatusMeta $pollMeta
+                    if ($pollMeta['Code'] -eq 202) { continue }
                     $st = ''
                     if ($pollRes -is [System.Collections.IDictionary]) {
                         $st = [string](Get-DroverDictValue $pollRes @('status') '')
@@ -993,7 +998,7 @@ function Invoke-DroverClient {
                 $wsId = [string]$wsObj['properties']['customerId']
                 $t.WorkspaceId = $wsId
             }
-            $tiBase = if ($t.ManagementEndpoint -like '*usgov*') { 'https://api.ti.sentinel.azure.us' } else { 'https://api.ti.sentinel.azure.com' }
+            $tiBase = if ($t.ManagementEndpoint -like '*usgov*') { 'https://api.ti.sentinel.azure.us' } elseif ($t.ManagementEndpoint -like '*china*') { 'https://api.ti.sentinel.azure.cn' } else { 'https://api.ti.sentinel.azure.com' }
             $url = "$tiBase/workspaces/$([Uri]::EscapeDataString($wsId))/threat-intelligence-stix-objects:upload?api-version=2024-02-01-preview"
             $uploaded = 0
             $rejected = [System.Collections.Generic.List[string]]::new()
@@ -1075,7 +1080,7 @@ function Invoke-DroverClient {
                 }
                 return
             }
-            $pkgUrl = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentProductPackages/$([Uri]::EscapeDataString($cid))?api-version=$($t.SecurityInsightsApiVersion)"
+            $pkgUrl = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentProductPackages/$([Uri]::EscapeDataString($cid))?api-version=$($t.SecurityInsightsApiVersion)&`$expand=properties/packagedContent"
             $pkg = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $pkgUrl
             $packaged = $pkg['properties']['packagedContent']
             if (-not $packaged) { throw "Content Hub package '$cid' does not contain packagedContent." }
@@ -1108,7 +1113,7 @@ function Invoke-DroverClient {
                 $t.WorkspaceId = $wsId
             }
             $laEndpoint = if ($t.ManagementEndpoint -like '*usgov*') { 'https://api.loganalytics.us' } elseif ($t.ManagementEndpoint -like '*china*') { 'https://api.loganalytics.azure.cn' } else { 'https://api.loganalytics.io' }
-            $url = "$laEndpoint/v1/workspaces/$wsId/query"
+            $url = "$laEndpoint/v1/workspaces/$([Uri]::EscapeDataString($wsId))/query"
             $tsStr = [System.Xml.XmlConvert]::ToString($timespan)
             $res = Invoke-DroverHttp -Client $Client -Method 'POST' -Url $url -Body @{ query = $kql; timespan = $tsStr } -Scope "$laEndpoint/.default"
             $tbl = if ($res -and $res['tables'] -and $res['tables'].Count -gt 0) { $res['tables'][0] } else { $null }
@@ -1141,11 +1146,26 @@ function Invoke-DroverClient {
             $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
             return (@($raw | ForEach-Object {
                 $p = $_['properties']
+                $schema = if ($p -is [System.Collections.IDictionary]) { Get-DroverDictValue $p @('schema') } else { $null }
+                $seenCols = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                $colList = [System.Collections.Generic.List[object]]::new()
+                if ($schema -is [System.Collections.IDictionary]) {
+                    foreach ($colKey in @('standardColumns', 'columns')) {
+                        foreach ($col in (Get-DroverDictList $schema @($colKey))) {
+                            if ($col -is [System.Collections.IDictionary]) {
+                                $cn = [string](Get-DroverDictValue $col @('name') '')
+                                if (-not [string]::IsNullOrWhiteSpace($cn) -and $seenCols.Add($cn)) {
+                                    $colList.Add([PSCustomObject]@{ Name = $cn; Type = [string](Get-DroverDictValue $col @('type') 'string') })
+                                }
+                            }
+                        }
+                    }
+                }
                 [PSCustomObject]@{
                     Name    = [string]$_['name']
-                    Plan    = [string](Get-DroverCoalesce $p['plan'] 'Analytics')
-                    SubType = [string](Get-DroverCoalesce $p['schema']['tableSubType'] '')
-                    Columns = @($p['schema']['columns'] | ForEach-Object { [PSCustomObject]@{ Name = [string]$_['name']; Type = [string]$_['type'] } })
+                    Plan    = [string](Get-DroverCoalesce $(if ($p -is [System.Collections.IDictionary]) { Get-DroverDictValue $p @('plan') } else { $null }) 'Analytics')
+                    SubType = [string](Get-DroverCoalesce $(if ($schema -is [System.Collections.IDictionary]) { Get-DroverDictValue $schema @('tableSubType') } else { $null }) '')
+                    Columns = $colList.ToArray()
                 }
             }))
         }
@@ -1217,6 +1237,9 @@ function Invoke-DroverClient {
                 'watchlists'      { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsApiVersion)" }
                 'savedSearches'   { "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/$([Uri]::EscapeDataString($name))?api-version=$($t.OperationalInsightsApiVersion)" }
                 'workbooks'       { "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks/$([Uri]::EscapeDataString($name))?api-version=$($t.WorkbooksApiVersion)" }
+                'metadata'        { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/metadata/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsApiVersion)" }
+                'settings'        { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/settings/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsApiVersion)" }
+                'dataConnectors'  { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/dataConnectors/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsPreviewApiVersion)" }
                 'contentPackages' { "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentPackages/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsApiVersion)" }
                 default {
                     if ($kind -like 'watchlistItems:*') {
