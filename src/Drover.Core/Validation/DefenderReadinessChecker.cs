@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Drover.Core.Models;
 
 namespace Drover.Core.Validation;
@@ -31,19 +32,43 @@ public static class DefenderReadinessChecker
             }
         }
 
+        void CheckConditionProp(AutomationRuleDefinition a, string p, IEnumerable<string> values)
+        {
+            if (p.Equals("IncidentProviderName", StringComparison.OrdinalIgnoreCase))
+                Add(ValidationSeverity.Error, "DR-DEF-010", "AutomationRule", a.DisplayName, "Condition on IncidentProviderName: every incident's provider becomes 'Microsoft XDR', so this rule will start matching Defender XDR incidents too. Condition on IncidentRelatedAnalyticRuleIds instead.", a.SourcePath);
+            else if (p.Equals("IncidentDescription", StringComparison.OrdinalIgnoreCase))
+                Add(ValidationSeverity.Error, "DR-DEF-011", "AutomationRule", a.DisplayName, "Condition on IncidentDescription: SecurityIncident no longer has a Description after onboarding, so this rule stops matching.", a.SourcePath);
+            else if (p.Equals("IncidentTitle", StringComparison.OrdinalIgnoreCase))
+                Add(ValidationSeverity.Warning, "DR-DEF-012", "AutomationRule", a.DisplayName, "Condition on IncidentTitle: correlation can rename incidents in the Defender portal. Prefer IncidentRelatedAnalyticRuleIds plus incident tags.", a.SourcePath);
+            else if (p.Equals("IncidentUpdatedBySource", StringComparison.OrdinalIgnoreCase) && values.Any(v => v.Contains("365", StringComparison.Ordinal) || v.Contains("Defender", StringComparison.OrdinalIgnoreCase)))
+                Add(ValidationSeverity.Warning, "DR-DEF-013", "AutomationRule", a.DisplayName, "Updated-by value 'Microsoft 365 Defender' is replaced by 'Other' after onboarding.", a.SourcePath);
+        }
+
+        void WalkRawCondition(AutomationRuleDefinition a, JsonNode? node, int depth)
+        {
+            if (depth > 16 || node is not JsonObject obj) return;
+            var cp = obj["conditionProperties"] as JsonObject ?? obj;
+            if (cp["propertyName"] is JsonValue pv && pv.TryGetValue<string>(out var pn) && !string.IsNullOrWhiteSpace(pn))
+            {
+                var vals = cp["propertyValues"] is JsonArray arr
+                    ? arr.Select(x => x is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : null).OfType<string>()
+                    : [];
+                CheckConditionProp(a, pn, vals);
+            }
+            if (cp["innerConditions"] is JsonArray inner)
+                foreach (var child in inner) WalkRawCondition(a, child, depth + 1);
+        }
+
         foreach (var a in automation)
         {
             foreach (var c in a.Conditions)
             {
-                var p = c.PropertyName ?? "";
-                if (p.Equals("IncidentProviderName", StringComparison.OrdinalIgnoreCase))
-                    Add(ValidationSeverity.Error, "DR-DEF-010", "AutomationRule", a.DisplayName, "Condition on IncidentProviderName: every incident's provider becomes 'Microsoft XDR', so this rule will start matching Defender XDR incidents too. Condition on IncidentRelatedAnalyticRuleIds instead.", a.SourcePath);
-                else if (p.Equals("IncidentDescription", StringComparison.OrdinalIgnoreCase))
-                    Add(ValidationSeverity.Error, "DR-DEF-011", "AutomationRule", a.DisplayName, "Condition on IncidentDescription: SecurityIncident no longer has a Description after onboarding, so this rule stops matching.", a.SourcePath);
-                else if (p.Equals("IncidentTitle", StringComparison.OrdinalIgnoreCase))
-                    Add(ValidationSeverity.Warning, "DR-DEF-012", "AutomationRule", a.DisplayName, "Condition on IncidentTitle: correlation can rename incidents in the Defender portal. Prefer IncidentRelatedAnalyticRuleIds plus incident tags.", a.SourcePath);
-                else if (p.Equals("IncidentUpdatedBySource", StringComparison.OrdinalIgnoreCase) && c.PropertyValues.Any(v => v.Contains("365", StringComparison.Ordinal) || v.Contains("Defender", StringComparison.OrdinalIgnoreCase)))
-                    Add(ValidationSeverity.Warning, "DR-DEF-013", "AutomationRule", a.DisplayName, "Updated-by value 'Microsoft 365 Defender' is replaced by 'Other' after onboarding.", a.SourcePath);
+                if (!string.IsNullOrWhiteSpace(c.RawJson))
+                {
+                    try { WalkRawCondition(a, JsonNode.Parse(c.RawJson), 0); } catch { }
+                    continue;
+                }
+                CheckConditionProp(a, c.PropertyName ?? "", c.PropertyValues);
             }
             if (a.TriggersOn.Equals("Alerts", StringComparison.OrdinalIgnoreCase))
                 Add(ValidationSeverity.Info, "DR-DEF-014", "AutomationRule", a.DisplayName, "Alert-trigger automation only acts on Sentinel alerts in the Defender portal; use the Enhanced Alert Trigger for Defender XDR alerts.", a.SourcePath);

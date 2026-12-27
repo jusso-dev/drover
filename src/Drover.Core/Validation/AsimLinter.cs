@@ -32,14 +32,29 @@ public static partial class AsimLinter
 
     private static IEnumerable<string> SplitTopLevel(string s)
     {
-        int depth = 0, start = 0; char? quote = null;
+        int depth = 0, start = 0; char? quote = null; var verbatim = false;
         for (var i = 0; i < s.Length; i++)
         {
             var c = s[i];
-            if (quote is not null) { if (c == '\\' && i + 1 < s.Length) { i++; continue; } if (c == quote) quote = null; continue; }
-            if (c is '\'' or '"') quote = c;
-            else if (c is '(' or '[') depth++;
-            else if (c is ')' or ']') { if (depth > 0) depth--; }
+            if (quote is not null)
+            {
+                if (verbatim)
+                {
+                    if (c == quote)
+                    {
+                        if (i + 1 < s.Length && s[i + 1] == quote) { i++; continue; }
+                        quote = null; verbatim = false;
+                    }
+                    continue;
+                }
+                if (c == '\\' && i + 1 < s.Length) { i++; continue; }
+                if (c == quote) quote = null;
+                continue;
+            }
+            if (c == '@' && i + 1 < s.Length && s[i + 1] is '\'' or '"') { quote = s[++i]; verbatim = true; }
+            else if (c is '\'' or '"') { quote = c; verbatim = false; }
+            else if (c is '(' or '[' or '{') depth++;
+            else if (c is ')' or ']' or '}') { if (depth > 0) depth--; }
             else if (c == ',' && depth == 0) { yield return s[start..i]; start = i + 1; }
         }
         if (start < s.Length) yield return s[start..];

@@ -28,9 +28,7 @@ public static class AnalyticRuleOperations
         if (byId.Count > 0) return byId;
         var byName = list.Where(r => r.DisplayName.Trim().Equals(sel, StringComparison.OrdinalIgnoreCase)).ToList();
         if (byName.Count > 0 || sel.IndexOfAny(['*', '?']) < 0) return byName;
-        var rx = new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(sel).Replace(@"\*", ".*").Replace(@"\?", ".") + "$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
-        return list.Where(r => rx.IsMatch(r.DisplayName)).ToList();
+        return list.Where(r => Drover.Core.Converters.Sigma.SigmaConditionCompiler.WildcardMatch(sel, r.DisplayName)).ToList();
     }
 
     /// <summary>Resolves several selectors; de-duplicates by rule id. When <paramref name="allowMultiple"/> is false a selector matching &gt;1 rule is reported as ambiguous.</summary>

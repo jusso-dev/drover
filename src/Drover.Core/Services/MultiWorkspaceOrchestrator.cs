@@ -27,7 +27,14 @@ public sealed class MultiWorkspaceOrchestrator
                 return doc.Targets;
         }
         catch (YamlDotNet.Core.YamlException) { }
-        return DroverInternal.YamlCamel.Deserialize<List<WorkspaceTargetConfig>>(yaml) ?? [];
+        try
+        {
+            return DroverInternal.YamlCamel.Deserialize<List<WorkspaceTargetConfig>>(yaml) ?? [];
+        }
+        catch (YamlDotNet.Core.YamlException ex)
+        {
+            throw new InvalidDataException($"Invalid targets YAML '{targetsFilePath}': {ex.Message}", ex);
+        }
     }
 
     public async Task<List<WorkspaceRolloutOutcome>> ExecuteFleetAsync(DroverManifest manifest, string baseDir, List<WorkspaceTargetConfig> targets, Func<SentinelWorkspaceTarget, ISentinelClient> clientFactory, bool planOnly, DeployOptions deployOptions, string? canaryWorkspace = null, bool checkRbac = false, CancellationToken ct = default)
@@ -65,10 +72,10 @@ public sealed class MultiWorkspaceOrchestrator
     {
         var sw = Stopwatch.StartNew();
         var outcome = new WorkspaceRolloutOutcome { TargetName = string.IsNullOrWhiteSpace(cfg.Name) ? cfg.WorkspaceName : cfg.Name, SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, IsCanary = isCanary };
-        var wsTarget = new SentinelWorkspaceTarget { SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, Location = cfg.Location, ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(cfg.Cloud) };
         ISentinelClient? client = null;
         try
         {
+            var wsTarget = new SentinelWorkspaceTarget { SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, Location = cfg.Location, ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(cfg.Cloud) };
             var bundle = _orchestrator.LoadBundle(manifest, baseDir, cfg.Overlays);
             client = clientFactory(wsTarget);
             if (checkRbac)

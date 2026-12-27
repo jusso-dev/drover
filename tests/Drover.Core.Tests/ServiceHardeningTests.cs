@@ -2136,6 +2136,80 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public async Task Pass54_AsimDefenderUpstreamAndFleetHardening()
+    {
+        // 1. AsimLinter handles KQL verbatim string defaults with trailing backslashes and braces
+        var ps = AsimLinter.ParseFunctionParameters(@"path:string=@'c:\', cfg:dynamic=dynamic({'a':1,'b':2}), disabled:bool=false");
+        Assert.Equal(3, ps.Count);
+        Assert.Equal("path", ps[0].Name);
+        Assert.Equal("@'c:\\'", ps[0].Default);
+        Assert.Equal("cfg", ps[1].Name);
+        Assert.Equal("disabled", ps[2].Name);
+
+        // 2. DefenderReadinessChecker inspects nested RawJson Boolean automation conditions
+        var autoWithNested = new AutomationRuleDefinition
+        {
+            DisplayName = "Nested Defender Break",
+            Conditions =
+            [
+                new AutomationRuleCondition
+                {
+                    ConditionType = "Boolean",
+                    RawJson = """
+                    {
+                      "conditionType": "Boolean",
+                      "conditionProperties": {
+                        "operator": "Or",
+                        "innerConditions": [
+                          { "conditionType": "Property", "conditionProperties": { "propertyName": "IncidentProviderName", "operator": "Equals", "propertyValues": ["Azure Sentinel"] } },
+                          { "conditionType": "Property", "conditionProperties": { "propertyName": "IncidentDescription", "operator": "Contains", "propertyValues": ["phish"] } }
+                        ]
+                      }
+                    }
+                    """
+                }
+            ]
+        };
+        var defRep = DefenderReadinessChecker.Check([], [autoWithNested]);
+        Assert.Contains(defRep.Issues, i => i.Code == "DR-DEF-010");
+        Assert.Contains(defRep.Issues, i => i.Code == "DR-DEF-011");
+
+        // 3. UpstreamContentChecker treats ThreatIntelligenceIndicator / case-insensitive ThreatIntelIndicators as GCC-safe alongside Defender XDR tables
+        var tiJoinRule = new AnalyticRuleDefinition
+        {
+            Id = "gcc-ti-1",
+            DisplayName = "GCC TI Join",
+            Severity = "Medium",
+            Query = "DeviceNetworkEvents | join kind=inner (threatintelligenceindicator) on $left.RemoteIP == $right.NetworkIP"
+        };
+        var verdicts = UpstreamContentChecker.Check([tiJoinRule], null, new UpstreamContentChecker.Options { Gcc = true });
+        Assert.DoesNotContain(Assert.Single(verdicts).Issues, i => i.Code == "DR-UP-002");
+
+        // 4. MultiWorkspaceOrchestrator wraps bad targets YAML into InvalidDataException and isolates invalid target Cloud inside ExecuteFleetAsync
+        var dir = Directory.CreateTempSubdirectory("drover-pass54-").FullName;
+        try
+        {
+            var badTargets = Path.Combine(dir, "bad-targets.yaml");
+            await File.WriteAllTextAsync(badTargets, "targets: [unterminated");
+            Assert.Throws<InvalidDataException>(() => MultiWorkspaceOrchestrator.LoadTargetsFile(badTargets));
+
+            var fleet = new MultiWorkspaceOrchestrator();
+            var manifest = new DroverManifest { Name = "fleet-test" };
+            var targets = new List<WorkspaceTargetConfig>
+            {
+                new() { Name = "bad-cloud", SubscriptionId = "sub-1", ResourceGroupName = "rg-1", WorkspaceName = "ws-bad", Cloud = "MarsCloud" },
+                new() { Name = "good-ws", SubscriptionId = "sub-1", ResourceGroupName = "rg-1", WorkspaceName = "ws-good", Cloud = "AzurePublic" }
+            };
+            var outcomes = await fleet.ExecuteFleetAsync(manifest, dir, targets, t => new InMemorySentinelClient(t.SubscriptionId, t.ResourceGroupName, t.WorkspaceName), planOnly: true, new DeployOptions());
+            Assert.Equal(2, outcomes.Count);
+            Assert.False(outcomes.Single(o => o.WorkspaceName == "ws-bad").Succeeded);
+            Assert.Contains("Unknown", outcomes.Single(o => o.WorkspaceName == "ws-bad").ErrorMessage ?? "");
+            Assert.True(outcomes.Single(o => o.WorkspaceName == "ws-good").Succeeded);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

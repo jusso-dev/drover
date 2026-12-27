@@ -81,7 +81,7 @@ public static partial class UpstreamContentChecker
             foreach (var t in missingTables)
                 issues.Add(new(options.StrictTables ? ValidationSeverity.Error : ValidationSeverity.Warning, "DR-UP-001", "AnalyticRule", name,
                     $"Table '{t}' does not exist in this workspace. The rule would deploy but never fire until its connector is installed.", rule.SourcePath));
-            if (options.Gcc && deps.Tables.Any(DefenderXdrTables.Contains) && deps.Tables.Any(t => !DefenderXdrTables.Contains(t) && t is not ("ThreatIntelIndicators" or "Watchlist")))
+            if (options.Gcc && deps.Tables.Any(DefenderXdrTables.Contains) && deps.Tables.Any(t => !DefenderXdrTables.Contains(t) && !t.Equals("ThreatIntelIndicators", StringComparison.OrdinalIgnoreCase) && !t.Equals("ThreatIntelligenceIndicator", StringComparison.OrdinalIgnoreCase) && !t.Equals("Watchlist", StringComparison.OrdinalIgnoreCase)))
                 issues.Add(new(ValidationSeverity.Error, "DR-UP-002", "AnalyticRule", name,
                     $"Joins Defender XDR tables ({string.Join(", ", deps.Tables.Where(DefenderXdrTables.Contains))}) with Sentinel tables. Not supported in GCC environments.", rule.SourcePath));
             verdicts.Add(new(rule.ResolveRuleId(), name, rule.SourcePath, rule.TemplateVersion, issues.Any(i => i.Severity == ValidationSeverity.Error), issues));
