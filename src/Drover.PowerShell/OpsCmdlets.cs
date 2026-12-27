@@ -156,10 +156,19 @@ public sealed class UpdateDroverRuleTemplateCmdlet : DroverCmdletBase
         var items = TemplateUpgradeService.PlanAsync(client, null, new() { Overlays = overlays, AcceptTemplateQuery = AcceptTemplateQuery.IsPresent }, CancellationToken).GetAwaiter().GetResult();
         foreach (var it in items)
         {
+            if (it.Blocked is not null) { WriteWarning($"{it.Live.DisplayName}: not upgraded to v{it.ToVersion}. {it.Blocked}"); WriteObject(it); continue; }
+            if (it.Note is not null) WriteWarning($"{it.Live.DisplayName}: {it.Note}");
             if (it.Pinned) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} is held by solutions.lock; skipping upgrade."); WriteObject(it); continue; }
             if (it.GateFailed) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} failed schema gate ({it.GateIssues?.Count ?? 0} issue(s)); skipping upgrade."); WriteObject(it); continue; }
             if (it.QueryConflict && !AcceptTemplateQuery.IsPresent) { WriteWarning($"{it.Live.DisplayName}: live query differs from template v{it.ToVersion}; add an overlay queryAppend or pass -AcceptTemplateQuery."); WriteObject(it); continue; }
-            if (ShouldProcess(it.Live.DisplayName, $"Upgrade template v{it.FromVersion} -> v{it.ToVersion}")) client.UpsertAnalyticRuleAsync(it.Merged, CancellationToken).GetAwaiter().GetResult();
+            if (ShouldProcess(it.Live.DisplayName, $"Upgrade template v{it.FromVersion} -> v{it.ToVersion}"))
+                try { client.UpsertAnalyticRuleAsync(it.Merged, CancellationToken).GetAwaiter().GetResult(); }
+                catch (Exception ex) when (ex is not OperationCanceledException and not PipelineStoppedException)
+                {
+                    // The others are independent of this one, and it is picked up again next time
+                    WriteError(new ErrorRecord(ex, "TemplateUpgradeFailed", ErrorCategory.WriteError, it));
+                    continue;
+                }
             WriteObject(it);
         }
     }

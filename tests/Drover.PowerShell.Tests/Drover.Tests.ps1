@@ -4137,6 +4137,23 @@ rule YaraCommentSafety {
             finally { Remove-Item -LiteralPath $overlay -ErrorAction SilentlyContinue }
         }
 
+        It 'Leaves a rule alone when its template changed kind, and points out a lookback that is now too short' {
+            $resource = $script:TplMock.ContentTemplates[0].MainTemplate.resources[0]
+            $resource.kind = 'NRT'
+            $res = Update-DroverRuleTemplate -AcceptTemplateQuery -WarningAction SilentlyContinue
+            $res.Action | Should -Be 'Blocked'
+            $res.Message | Should -Match 'now a NRT rule'
+            $script:TplMock.WriteCalls.Count | Should -Be 0
+            $script:TplMock.AnalyticRules[0].TemplateVersion | Should -Be '1.0.0'
+
+            $resource.kind = 'Scheduled'; $resource.properties.queryPeriod = 'P14D'
+            $script:TplMock.AnalyticRules[0].QueryPeriod = 'PT1H'
+            $res = Update-DroverRuleTemplate -AcceptTemplateQuery -WarningVariable warned -WarningAction SilentlyContinue
+            $res.Action | Should -Be 'Upgraded'
+            "$warned" | Should -Match 'look back P14D, but this rule keeps its queryPeriod of PT1H'
+            $res.Message | Should -Match 'look back P14D'
+        }
+
         It 'Never raises the version of a rule it could not upgrade' {
             $script:TplMock.ContentTemplates[0].MainTemplate = $null
             (Update-DroverRuleTemplate -AcceptTemplateQuery).Action | Should -Be 'Skipped'

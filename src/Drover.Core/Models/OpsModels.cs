@@ -91,6 +91,10 @@ public sealed record TemplateUpgradeItem(AnalyticRuleDefinition Live, AnalyticRu
     /// <summary>Lock file pins this rule to its current version.</summary>
     public bool Pinned { get; init; }
     public bool GateFailed => GateIssues is { Count: > 0 };
+    /// <summary>Why this upgrade cannot be done at all, whatever options are given. Null when it can.</summary>
+    public string? Blocked { get; init; }
+    /// <summary>Something to check after the upgrade, which does not stop it.</summary>
+    public string? Note { get; init; }
 }
 
 /// <summary><c>solutions.lock</c>: Content Hub solution and rule-template versions a team has approved. Upgrades beyond a pin are held.</summary>

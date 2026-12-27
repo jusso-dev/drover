@@ -180,6 +180,7 @@ drover rules health --json                              # flagged rules; --flag 
 drover rules set --where-source contenthub --severity High --dry-run --json   # bulk patch; selectors and/or --where-* required
 drover templates outdated --json                        # Content Hub template upgrades; queryConflict=true means local query edits
 drover templates upgrade --overlays overlays.yaml --dry-run --json
+                                                       # action Blocked = template changed kind or is unreadable; read each item's note
 drover coverage --json                                  # MITRE coverage of the live workspace (or pass drover.yaml)
 drover lint --defender-portal --json                    # what breaks when moving to the Defender portal (exit 2 on errors)
 drover backup create --out ./snap.zip [--dry-run]       # or --storage-account X --container Y [--keep 30]

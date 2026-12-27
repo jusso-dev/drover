@@ -235,6 +235,14 @@ function Update-DroverRuleTemplate {
             & $report 'Skipped' @() $false 'The template content is not available, so the rule was left as it is.'
             continue
         }
+        $liveKind = if ($r.Kind) { $r.Kind } else { 'Scheduled' }; $newKind = if ($fresh.Kind) { $fresh.Kind } else { 'Scheduled' }
+        if ($liveKind -ine $newKind) {
+            # Taking only the query would mark the rule as current while it ran as a kind the query was not written for
+            $why = "The template is now a $newKind rule, and Sentinel cannot turn a $liveKind rule into one. Create a new rule from the template, then delete this one."
+            Write-Warning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $why"
+            & $report 'Blocked' @('kind') $false $why
+            continue
+        }
         $overlay = $null
         if ($overlays) { foreach ($key in (Get-DroverRuleKeys $r) + @($r.DisplayName)) { if ($key -and $overlays.Contains($key)) { $overlay = $overlays[$key]; if ($null -eq $overlay) { $overlay = @{} }; break } } }
         $merge = Merge-DroverTemplateRule -Live $r -Template $fresh -ToVersion $tpl.Version -Overlay $overlay
@@ -243,13 +251,18 @@ function Update-DroverRuleTemplate {
             & $report 'SkippedQueryConflict' $merge.Changes $true $merge.Note
             continue
         }
+        $note = $null; $wanted = [TimeSpan]::Zero; $kept = [TimeSpan]::Zero
+        if ($newKind -ieq 'Scheduled' -and $merge.Changes -contains 'query' -and (TryParse-DroverIsoDuration $fresh.QueryPeriod ([ref]$wanted)) -and (TryParse-DroverIsoDuration $merge.Rule.QueryPeriod ([ref]$kept)) -and $wanted -gt $kept) {
+            $note = "The new query was written to look back $($fresh.QueryPeriod), but this rule keeps its queryPeriod of $($merge.Rule.QueryPeriod), so it may miss detections. Set queryPeriod in an overlay, or change it afterwards."
+            Write-Warning "'$($r.DisplayName)': $note"
+        }
         if (-not $PSCmdlet.ShouldProcess($r.DisplayName, "Upgrade template v$oldVersion -> v$($tpl.Version)")) {
-            & $report 'WouldUpgrade' $merge.Changes $merge.QueryConflict
+            & $report 'WouldUpgrade' $merge.Changes $merge.QueryConflict $note
             continue
         }
         try {
             Invoke-DroverClient -Client $client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $merge.Rule }
-            & $report 'Upgraded' $merge.Changes $merge.QueryConflict
+            & $report 'Upgraded' $merge.Changes $merge.QueryConflict $note
         }
         catch {
             $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'TemplateUpgradeFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))

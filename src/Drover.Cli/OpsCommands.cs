@@ -343,6 +343,7 @@ public static partial class Program
               drover templates fingerprint <rule selector>          (sha256 of the live query, for an overlay's whenQuerySha256)
               Before upgrading, each new version is compiled against this workspace with your overlays applied; a version that
               would break the rule (unknown column, missing table it used to have, GCC join) is held as GateFailed.
+              Blocked means the template changed kind, which Sentinel cannot do to a live rule, or its content could not be read.
               Upgrade keeps name, enabled, severity, schedule, threshold, suppression and incident settings from the live rule, takes the
               query / MITRE / entity mappings from the new template, then applies the overlay file. Rules whose live query differs from the
               template are skipped unless an overlay 'queryAppend' owns the local change or --accept-template-query is given.
@@ -402,7 +403,8 @@ public static partial class Program
         {
             var blocked = it.QueryConflict && !opts.ContainsKey("accept-template-query");
             string action;
-            if (sub == "outdated") action = it.Pinned ? "Pinned" : it.GateFailed ? "GateFailed" : it.QueryConflict ? "NeedsReview" : "Upgradable";
+            if (it.Blocked is not null) action = "Blocked";
+            else if (sub == "outdated") action = it.Pinned ? "Pinned" : it.GateFailed ? "GateFailed" : it.QueryConflict ? "NeedsReview" : "Upgradable";
             else if (it.Pinned) action = "Pinned";
             else if (it.GateFailed) action = "GateFailed";
             else if (blocked) action = "SkippedQueryConflict";
@@ -412,16 +414,17 @@ public static partial class Program
                 try { await client.UpsertAnalyticRuleAsync(it.Merged, ct); action = "Upgraded"; }
                 catch (Exception ex) when (ex is not OperationCanceledException) { action = $"Failed: {ex.Message.Split('\n')[0]}"; failed++; }
             }
-            results.Add(new { id = it.Live.ResolveRuleId(), displayName = it.Live.DisplayName, template = it.Live.AlertRuleTemplateName, from = it.FromVersion, to = it.ToVersion, templateChanges = it.TemplateChanges, kept = it.KeptCustomisations, queryConflict = it.QueryConflict, pinned = it.Pinned, gateIssues = it.GateIssues?.Select(i => $"{i.Code}: {i.Message}"), action });
+            results.Add(new { id = it.Live.ResolveRuleId(), displayName = it.Live.DisplayName, template = it.Live.AlertRuleTemplateName, from = it.FromVersion, to = it.ToVersion, templateChanges = it.TemplateChanges, kept = it.KeptCustomisations, queryConflict = it.QueryConflict, pinned = it.Pinned, gateIssues = it.GateIssues?.Select(i => $"{i.Code}: {i.Message}"), note = it.Blocked ?? it.Note, action });
             if (!json)
             {
                 Console.WriteLine($"  [{action}] {it.Live.DisplayName}  v{it.FromVersion} -> v{it.ToVersion}  template: {(it.TemplateChanges.Count == 0 ? "metadata only" : string.Join(", ", it.TemplateChanges))}; kept: {(it.KeptCustomisations.Count == 0 ? "-" : string.Join(", ", it.KeptCustomisations))}");
                 foreach (var g in it.GateIssues ?? []) Console.WriteLine($"      {g.Code}: {g.Message}");
+                if ((it.Blocked ?? it.Note) is { } note) Console.WriteLine($"      {note}");
             }
         }
-        var held = items.Count(i => i.Pinned || i.GateFailed || (i.QueryConflict && !opts.ContainsKey("accept-template-query")));
+        var held = items.Count(i => i.Blocked is not null || i.Pinned || i.GateFailed || (i.QueryConflict && !opts.ContainsKey("accept-template-query")));
         if (json) PrintJson(new { dryRun, count = items.Count, held, results });
-        else Console.WriteLine($"{items.Count} rule(s) have a newer Content Hub template{(sub == "upgrade" ? $" ({(dryRun ? "DRY-RUN" : "LIVE")})" : "")}; {held} held (pinned, gate failed or needs review).");
+        else Console.WriteLine($"{items.Count} rule(s) have a newer Content Hub template{(sub == "upgrade" ? $" ({(dryRun ? "DRY-RUN" : "LIVE")})" : "")}; {held} held (blocked, pinned, gate failed or needs review).");
         // 1 = an upgrade failed; 2 = upgrade held for review (pinned / gate / conflict) so CI notices; 0 = clean.
         return failed > 0 ? 1 : sub == "upgrade" && held > 0 ? 2 : 0;
     }

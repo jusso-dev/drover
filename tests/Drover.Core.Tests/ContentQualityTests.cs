@@ -436,6 +436,30 @@ public sealed class ContentQualityTests
     }
 
     [Fact]
+    public async Task TemplateUpgrade_ReportsAChangedKindAnUnreadableTemplateAndAShortLookback()
+    {
+        var c = new InMemorySentinelClient();
+        foreach (var id in new[] { "tpl-kind", "tpl-gone", "tpl-long" }) { var r = Rule(id, "T | take 1", template: id); r.TemplateVersion = "1.0.0"; r.QueryPeriod = "PT1H"; c.AnalyticRules.Add(r); c.Templates.Add(Tpl(id, "2.0.0", "T | take 2")); }
+        void Edit(int template, Action<JsonNode> change) { var doc = JsonNode.Parse(c.Templates[template].RawMainTemplateJson!)!; change(doc["resources"]![0]!); c.Templates[template].RawMainTemplateJson = doc.ToJsonString(); }
+        Edit(0, r => r["kind"] = "NRT");
+        c.Templates[1].RawMainTemplateJson = null;
+        Edit(2, r => r["properties"]!["queryPeriod"] = "P14D");
+
+        var items = (await TemplateUpgradeService.PlanAsync(c, null, new() { Gate = false })).ToDictionary(i => i.Live.DisplayName);
+        Assert.Contains("now a NRT rule", items["tpl-kind"].Blocked);
+        Assert.Contains("content is not available", items["tpl-gone"].Blocked);
+        Assert.Null(items["tpl-long"].Blocked);
+        Assert.Contains("look back P14D, but this rule keeps its queryPeriod of PT1H", items["tpl-long"].Note);
+
+        // Accepting the template query does not override a block, and a held rule keeps its version so it is offered again
+        c.WriteCalls.Clear();
+        Assert.Equal(2, await Drover.Cli.Program.TemplatesCoreAsync(c, "upgrade", [], new(StringComparer.OrdinalIgnoreCase) { ["accept-template-query"] = "true", ["no-gate"] = "true", ["json"] = "true" }, default));
+        Assert.Equal(["AnalyticRule:tpl-long"], c.WriteCalls);
+        Assert.Equal(["1.0.0", "1.0.0", "2.0.0"], c.AnalyticRules.OrderBy(r => r.TemplateVersion).Select(r => r.TemplateVersion));
+        Assert.Equal(2, (await TemplateUpgradeService.PlanAsync(c, null, new() { Gate = false })).Count);
+    }
+
+    [Fact]
     public async Task TemplateUpgrade_OverlayDoesNotHideOtherLiveEdits()
     {
         var c = new InMemorySentinelClient();

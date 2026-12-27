@@ -49,16 +49,34 @@ public static class TemplateUpgradeService
             AnalyticRuleDefinition? fresh;
             try { fresh = ContentHubService.ExtractRuleFromMainTemplate(tpl, new ContentHubSolutionSpec { ContentId = tpl.PackageId }, client.Target); }
             catch (Exception ex) when (ex is InvalidOperationException or System.Text.Json.JsonException) { fresh = null; }
-            if (fresh is null) continue;
+            if (fresh is null)
+            {
+                items.Add(new(rule, rule, rule.TemplateVersion ?? "(unknown)", tpl.Version, [], [], false) { Blocked = "The template content is not available, so the rule was left as it is." });
+                continue;
+            }
+            if (!Kind(fresh).Equals(Kind(rule), StringComparison.OrdinalIgnoreCase))
+            {
+                // Taking only the query would mark the rule as current while it ran as a kind the query was not written for
+                items.Add(new(rule, rule, rule.TemplateVersion ?? "(unknown)", tpl.Version, ["kind"], [], false) { Blocked = $"The template is now a {Kind(fresh)} rule, and Sentinel cannot turn a {Kind(rule)} rule into one. Create a new rule from the template, then delete this one." });
+                continue;
+            }
             var item = Merge(rule, fresh, tpl.Version, FindOverlay(options.Overlays, rule));
             var pinned = options.Lock?.Templates.TryGetValue(rule.AlertRuleTemplateName, out var pin) == true && ParseVersion(tpl.Version) > ParseVersion(pin);
             List<ValidationIssue>? gate = null;
             if (options.Gate && schema is not null)
                 gate = Validation.UpstreamContentChecker.Check([item.Merged], schema, new() { Gcc = options.Gcc, Functions = functions })[0].Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
-            items.Add(item with { Pinned = pinned, GateIssues = gate });
+            items.Add(item with { Pinned = pinned, GateIssues = gate, Note = LookbackNote(item, fresh) });
         }
         return items;
     }
+
+    private static string Kind(AnalyticRuleDefinition rule) => string.IsNullOrWhiteSpace(rule.Kind) ? "Scheduled" : rule.Kind.Trim();
+
+    private static string? LookbackNote(TemplateUpgradeItem item, AnalyticRuleDefinition template) =>
+        Kind(template).Equals("Scheduled", StringComparison.OrdinalIgnoreCase) && item.TemplateChanges.Contains("query")
+        && Validation.ContentValidator.TryParseIsoDuration(template.QueryPeriod, out var wanted) && Validation.ContentValidator.TryParseIsoDuration(item.Merged.QueryPeriod, out var kept) && wanted > kept
+            ? $"The new query was written to look back {template.QueryPeriod}, but this rule keeps its queryPeriod of {item.Merged.QueryPeriod}, so it may miss detections. Set queryPeriod in an overlay, or change it afterwards."
+            : null;
 
     internal static RuleOverlay? FindOverlay(RuleOverlayFile? file, AnalyticRuleDefinition rule) => OverlayService.Find(file, rule, out _);
 
