@@ -18,7 +18,7 @@ severity: High                                 # Informational | Low | Medium | 
 kind: Scheduled                                # Scheduled | NRT
 queryFrequency: 15m                            # Scheduled only. 5m..14d. Accepts 15m/1h/1d or PT15M/PT1H/P1D
 queryPeriod: 1h                                # Scheduled only. 5m..14d, must be >= queryFrequency
-triggerOperator: gt                            # gt | lt | eq | ne (invalid values fail DR-AR-021)
+triggerOperator: gt                            # gt | lt | eq | ne (invalid values fail DR-AR-006)
 triggerThreshold: 0
 suppressionEnabled: false
 suppressionDuration: 5h
@@ -78,18 +78,23 @@ Fix every error, rerun until it prints `WouldUpsert`. Common codes:
 | DR-AR-003 | severity must be Informational/Low/Medium/High |
 | DR-AR-004 | `query` missing (Scheduled/NRT need KQL) |
 | DR-AR-005 | query over 10,000 chars - move lists to a watchlist or `externaldata` |
+| DR-AR-006 | invalid `triggerOperator` (`GreaterThan`, `LessThan`, `Equal`, `NotEqual`) |
 | DR-AR-007 / 008 / 011 / 012 | timing must be ISO-8601 or 15m/1h/1d, between 5m and 14d |
 | DR-AR-013 | queryFrequency is larger than queryPeriod |
 | DR-AR-009 / 010 | duplicate id / display name in the same import |
 | DR-AR-014 | warning: unknown tactic name (see list above) - fix it, Sentinel may reject it |
 | DR-AR-015..017 | too many entity mappings / unknown entityType / 1-3 fieldMappings |
 | DR-AR-018 | more than 20 customDetails |
-| DR-AR-021..023 | Scheduled `triggerOperator` invalid, negative `triggerThreshold`, or invalid `suppressionDuration` (must be `PT5M`..`P1D`) |
-| DR-AR-024..026 | invalid `groupingConfiguration.lookbackDuration`, `reopenClosedIncident` / `matchingMethod` mismatch, or invalid `eventGroupingSettings` |
-| DR-AR-027..029 | invalid `alertDetailsOverride` column reference, invalid `techniques`/`subTechniques` format (`T1234` / `T1234.001`), or unknown `fieldMapping` identifier / duplicate mapping column |
-| DR-WL-005..009 | watchlist blank/duplicate search key values, inconsistent row columns, or invalid `defaultDuration` / alias format |
-| DR-TI-004..008 | invalid STIX 2.1 `pattern` syntax, unsupported observable/property, bad hash length/hex, invalid IP/CIDR/URL/email/domain, or `valid_until <= valid_from` |
-| DR-AU-004..007 | automation rule missing actions, invalid `triggersOn`/`triggersWhen`, missing playbook `logicAppResourceId`, or out-of-range `order` |
+| DR-AR-019 | warning: MITRE ATT&CK technique/sub-technique format or tactic mismatch |
+| DR-AR-020 / 021 | missing `productFilter` on MSIC rule (`020`), or unsupported rule `kind` (`021`) |
+| DR-AR-022 / 023 | warning: `description` or `alertDetailsOverride` over length limit (`022`); `triggerThreshold` outside `0`..`10,000` (`023`) |
+| DR-AR-024 / 025 | invalid `eventGroupingSettings.aggregationKind` (`024`), or missing `entityType`/`identifier`/`columnName` in `entityMappings` (`025`) |
+| DR-AR-026 | invalid `suppressionDuration` (must be `PT5M`..`P1D` when suppression is enabled) |
+| DR-AR-027..029 | unrecognised `fieldMapping` identifier (`027`), invalid `customDetails` key/column (`028`), or invalid `groupingConfiguration` (`lookbackDuration` `PT5M`..`P7D` / `matchingMethod`) (`029`) |
+| DR-WL-001..009 | invalid watchlist alias or `defaultDuration`, missing/duplicate `itemsSearchKey`, blank search key rows, inconsistent columns, or >3.8 MB payload warning |
+| DR-TI-001..008 | invalid STIX 2.1 `pattern` syntax, unsupported observable/property, bad hash length/hex, invalid IP/CIDR/URL/email/domain/MAC, confidence outside 0..100, or `valid_until <= valid_from` |
+| DR-AU-001..008 | automation rule missing name/actions, out-of-range `order`, invalid `triggersOn`/`triggersWhen`, missing playbook `logicAppResourceId`, or invalid `conditions` (`propertyName`/`propertyValues`/`rawJson`) |
+| DR-CV-001 | warning: Sigma or YARA conversion warning (e.g. skipped binary hex, `wide`/`xor` modifier, clamped timeframe) |
 | DR-LD-001 | warning only - file skipped (e.g. retired placeholder with no query) |
 
 For bundle-level validation in CI or automation, run `drover validate drover.yaml --json` (exits `0` when valid, `2` on blocking errors or malformed YAML/JSON).

@@ -210,12 +210,14 @@
   <span class="tok-k">displayName</span>: Import Sentinel analytic rules
   <span class="tok-k">inputs</span>:
     <span class="tok-k">connectedServiceNameARM</span>: sc-sentinel-deploy
-    <span class="tok-k">command</span>: import-rules                <span class="tok-c"># validate | plan | apply | import-rules | export</span>
+    <span class="tok-k">command</span>: import-rules                <span class="tok-c"># validate | plan | apply | import-rules | import-watchlists | export</span>
     <span class="tok-k">rulesPath</span>: |
       analytic-rules/**/*.yaml
     <span class="tok-k">enableRules</span>: keep                    <span class="tok-c"># keep | true | false</span>
     <span class="tok-k">skipExistingEnabled</span>: true            <span class="tok-c"># leave rules already enabled in Sentinel alone</span>
     <span class="tok-k">checkRbac</span>: true                      <span class="tok-c"># fail fast if the connection lacks permissions</span>
+    <span class="tok-k">confirmDestructive</span>: false            <span class="tok-c"># require explicit true before Delete/Replace</span>
+    <span class="tok-k">cloud</span>: AzurePublic                   <span class="tok-c"># AzurePublic | AzureUSGovernment | AzureChina</span>
     <span class="tok-k">resourceGroupName</span>: $(SENTINEL_RESOURCE_GROUP)
     <span class="tok-k">workspaceName</span>: $(SENTINEL_WORKSPACE_NAME)
     <span class="tok-k">htmlReportPath</span>: $(Build.ArtifactStagingDirectory)/drover-deploy.html</code></pre>

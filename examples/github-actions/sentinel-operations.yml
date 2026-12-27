@@ -22,6 +22,7 @@ env:
   SENTINEL_SUBSCRIPTION_ID: ${{ vars.SENTINEL_SUBSCRIPTION_ID }}
   SENTINEL_RESOURCE_GROUP: ${{ vars.SENTINEL_RESOURCE_GROUP }}
   SENTINEL_WORKSPACE_NAME: ${{ vars.SENTINEL_WORKSPACE_NAME }}
+  SENTINEL_CLOUD: ${{ vars.SENTINEL_CLOUD }}
 
 jobs:
   backup-and-drift:
@@ -46,7 +47,10 @@ jobs:
           subscription-id: ${{ vars.SENTINEL_SUBSCRIPTION_ID }}
 
       - name: Back up to Azure Storage
-        run: drover backup create --storage-account "${{ vars.DROVER_BACKUP_STORAGE_ACCOUNT }}" --container "${{ vars.DROVER_BACKUP_CONTAINER }}" --keep 30
+        env:
+          BACKUP_STORAGE_ACCOUNT: ${{ vars.DROVER_BACKUP_STORAGE_ACCOUNT }}
+          BACKUP_CONTAINER: ${{ vars.DROVER_BACKUP_CONTAINER }}
+        run: drover backup create --storage-account "$BACKUP_STORAGE_ACCOUNT" --container "$BACKUP_CONTAINER" --keep 30
 
       - name: Drift check
         id: drift
