@@ -104,6 +104,17 @@ function Build-DroverOverlaySuffix {
     return @{ Suffix = ($parts -join "`n"); Problems = $problems.ToArray() }
 }
 
+function Get-DroverQueryBody {
+    <# The query up to its last real token. A trailing ';' or comment would otherwise cut off or swallow whatever is appended. #>
+    param([string]$Query)
+    $end = 0
+    $tokens = '//[^\n]*|@''(?:''''|[^''])*''|@"(?:""|[^"])*"|''(?:\\.|[^''\\])*''|"(?:\\.|[^"\\])*"|\S'
+    foreach ($m in [Regex]::Matches($Query, $tokens, 'Singleline')) {
+        if ($m.Value -ne ';' -and -not $m.Value.StartsWith('//')) { $end = $m.Index + $m.Length }
+    }
+    return $Query.Substring(0, $end)
+}
+
 function Merge-DroverOverlayQuery {
     param([string]$VendorQuery, [System.Collections.IDictionary]$Overlay)
     $sRes = Build-DroverOverlaySuffix $Overlay
@@ -117,7 +128,8 @@ function Merge-DroverOverlayQuery {
     if (-not [string]::IsNullOrWhiteSpace($rep)) {
         $normCur = Normalize-DroverQueryText $VendorQuery
         $normRep = Normalize-DroverQueryText $rep
-        if ($normCur -eq $normRep -or ($suffix -and $normCur.EndsWith((Normalize-DroverQueryText $suffix)))) {
+        $normMerged = if ($suffix) { "$normRep`n$(Normalize-DroverQueryText $suffix)" } else { $normRep }
+        if ($normCur -ceq $normMerged) {
             return @{ Query = $VendorQuery; Problem = if ($problems.Count -gt 0) { $problems -join ' ' } else { $null } }
         }
         if ([string]::IsNullOrWhiteSpace($sha)) {
@@ -137,7 +149,7 @@ function Merge-DroverOverlayQuery {
     if ($normBase.TrimEnd(';').TrimEnd().EndsWith($normSuf, [StringComparison]::Ordinal)) {
         return @{ Query = $baseQuery.TrimEnd(); Problem = $probStr }
     }
-    return @{ Query = "$($baseQuery.TrimEnd().TrimEnd(';').TrimEnd())`n$suffix"; Problem = $probStr }
+    return @{ Query = "$(Get-DroverQueryBody $baseQuery)`n$suffix"; Problem = $probStr }
 }
 
 function Remove-DroverOverlayFromQuery {
@@ -169,12 +181,10 @@ function Invoke-DroverApplyOverlays {
 
     $used = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($r in $Rules) {
-        $matchedKey = $null
-        foreach ($cand in (Get-DroverRuleKeys $r) + @($r.DisplayName)) {
-            if (-not [string]::IsNullOrWhiteSpace($cand) -and $OverlayMap.Contains($cand)) { $matchedKey = $cand; break }
-        }
-        if (-not $matchedKey) { continue }
-        [void]$used.Add($matchedKey)
+        $matchedKeys = @((Get-DroverRuleKeys $r) + @($r.DisplayName) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $OverlayMap.Contains($_) } | Select-Object -Unique)
+        if ($matchedKeys.Count -eq 0) { continue }
+        $matchedKey = $matchedKeys[0]
+        foreach ($k in $matchedKeys) { [void]$used.Add($k) }
         $o = $OverlayMap[$matchedKey]
         $changes = [System.Collections.Generic.List[string]]::new()
         $problem = $null
@@ -196,6 +206,14 @@ function Invoke-DroverApplyOverlays {
         $sd = Get-DroverDictValue $o @('suppressionDuration')
         if ($sd) { $r.SuppressionDuration = ConvertTo-DroverIsoDuration ([string]$sd); $changes.Add("suppressionDuration=$($r.SuppressionDuration)") }
 
+        $ci = Get-DroverDictValue $o @('createIncident')
+        if ($null -ne $ci) {
+            $create = ConvertTo-DroverBool $ci $true
+            $grouping = Get-DroverDictValue $r.IncidentConfiguration @('groupingConfiguration')
+            $r.IncidentConfiguration = [PSCustomObject]@{ CreateIncident = $create; GroupingConfiguration = $grouping }
+            $changes.Add("createIncident=$create")
+        }
+
         $hasQChange = (Get-DroverDictValue $o @('queryAppend')) -or (Get-DroverDictValue $o @('replaceQuery')) -or ((Get-DroverDictList $o @('excludeWatchlists')).Count -gt 0)
         if ($hasQChange -and -not [string]::IsNullOrWhiteSpace($r.Query)) {
             $m = Merge-DroverOverlayQuery -VendorQuery $r.Query -Overlay $o
@@ -204,6 +222,12 @@ function Invoke-DroverApplyOverlays {
         }
         $r.Metadata['droverOverlay'] = $matchedKey
         $results.Add([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; OverlayKey = $matchedKey; Changes = $changes.ToArray(); Problem = $problem })
+        foreach ($extra in @($matchedKeys | Select-Object -Skip 1)) {
+            $results.Add([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; OverlayKey = $extra; Changes = @(); Problem = "conflicts with overlay key '$matchedKey' for the same rule; only '$matchedKey' was applied (merge them under one key)." })
+        }
+    }
+    foreach ($k in @($OverlayMap.Keys | Where-Object { -not $used.Contains([string]$_) })) {
+        $results.Add([PSCustomObject]@{ RuleId = ''; DisplayName = [string]$k; OverlayKey = [string]$k; Changes = @(); Problem = 'overlay key matches no rule in the bundle (renamed or removed?).' })
     }
     return ,$results.ToArray()
 }

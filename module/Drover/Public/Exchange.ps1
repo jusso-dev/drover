@@ -261,6 +261,71 @@ function Get-DroverExchangeBlockedDomain {
     }
 }
 
+function Read-DroverExchangeEntries {
+    <#
+    Reads block entries from a file, honouring each row's own list type, notes, expiry and removal marker.
+    When a value appears more than once, a removal wins and the latest expiry is kept, as in the C# loader.
+    #>
+    param([string]$Path, [string]$ListType, [string]$Notes, [Nullable[DateTimeOffset]]$Expires = $null)
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $text = [System.IO.File]::ReadAllText($Path)
+
+    if ([System.IO.Path]::GetExtension($Path) -ieq '.csv') {
+        $valueColumns = @('domain', 'sender', 'entry', 'value', 'indicator', 'host', 'email', 'url', 'ioc')
+        $removeActions = @('remove', 'unblock', 'delete', 'allow', 'revoke', 'revoked', 'false')
+        $senderTypes = @('domain', 'domain-name', 'hostname', 'email', 'email-addr', 'email-src', 'email-dst', 'sender')
+        $lines = $text.TrimStart([char]0xFEFF) -replace "`r`n", "`n" -replace "`r", "`n"
+        $header = @((@($lines.Split("`n"))[0]).Split(',') | ForEach-Object { $_.Trim().Trim('"') })
+        $hasHeader = @($header | Where-Object { $valueColumns -contains $_ }).Count -gt 0
+        # Without a header the columns are taken as value, notes
+        $parsed = if ($hasHeader) { $lines | ConvertFrom-Csv } else { $lines | ConvertFrom-Csv -Header 'value', 'notes' }
+        foreach ($row in @($parsed)) {
+            $raw = ([string](Get-DroverDictValue $row @($valueColumns | Where-Object { ([string](Get-DroverDictValue $row @($_) '')).Trim() }) '')).Trim()
+            if (-not $raw -or $raw.StartsWith('#')) { continue }
+            $rowList = ([string](Get-DroverDictValue $row @('listType', 'list_type') '')).Trim()
+            $list = if ($rowList) { if ($rowList -ieq 'Url') { 'Url' } else { 'Sender' } } else { $ListType }
+            # In a shared threat feed, a URL or file row must not turn into a block on every sender at that host
+            $type = ([string](Get-DroverDictValue $row @('type', 'indicator_type', 'kind') '')).Trim()
+            if ($type -and $list -eq 'Sender' -and $senderTypes -notcontains $type) { continue }
+
+            $expiry = ConvertTo-DroverUtcTime ([string](Get-DroverDictValue $row @('expiration', 'expirationDate', 'expires', 'valid_until', 'validUntil') ''))
+            $days = 0
+            if (-not $expiry -and [int]::TryParse(([string](Get-DroverDictValue $row @('expirationDays', 'validDays', 'days') '')).Trim(), [ref]$days) -and $days -gt 0) { $expiry = [DateTimeOffset]::UtcNow.AddDays($days) }
+            $action = ([string](Get-DroverDictValue $row @('action', 'status', 'operation') '')).Trim()
+            $rowNotes = ([string](Get-DroverDictValue $row @('notes', 'reason', 'description', 'comment') '')).Trim()
+            $rows.Add(@{ Raw = $raw; ListType = $list; Notes = $rowNotes; Expires = $expiry; Remove = ($removeActions -contains $action) -or (ConvertTo-DroverBool (Get-DroverDictValue $row @('revoked')) $false) })
+        }
+    }
+    else {
+        foreach ($line in ($text -replace "`r`n", "`n" -replace "`r", "`n").Split("`n")) {
+            $line = $line.Trim()
+            if (-not $line -or $line -match '^(#|//|;)') { continue }
+            # A URL may contain '#', so only treat it as a comment there when it follows a space
+            $comment = if ($ListType -ieq 'Url') { [Regex]::Match($line, '\s#') } else { [Regex]::Match($line, '#') }
+            $inlineNote = ''
+            if ($comment.Success -and $comment.Index -gt 0) {
+                $inlineNote = $line.Substring($comment.Index).Trim().TrimStart('#').Trim()
+                $line = $line.Substring(0, $comment.Index).Trim()
+            }
+            $remove = $line -match '^-\S'
+            if ($remove) { $line = $line.Substring(1) }
+            if ($line) { $rows.Add(@{ Raw = $line; ListType = $ListType; Notes = $inlineNote; Expires = $null; Remove = $remove }) }
+        }
+    }
+
+    foreach ($r in $rows) {
+        $value = Format-DroverExchangeEntry -RawValue $r.Raw -ListType $r.ListType
+        if (-not $value) { continue }
+        [PSCustomObject]@{
+            Value    = $value
+            ListType = $r.ListType
+            Notes    = if ($r.Notes) { $r.Notes } else { $Notes }
+            Expires  = if ($r.Expires) { $r.Expires } else { $Expires }
+            Remove   = [bool]$r.Remove
+        }
+    }
+}
+
 function Import-DroverExchangeBlockedDomain {
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -272,45 +337,15 @@ function Import-DroverExchangeBlockedDomain {
         [switch]$SkipValidation
     )
     $files = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.txt', '.list', '.domains', '.csv')
-    $entries = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $removeActions = @('remove', 'unblock', 'delete', 'allow', 'revoke', 'revoked', 'false')
+    $defaultExpiry = if ($ExpiresDays -gt 0) { [DateTimeOffset]::UtcNow.AddDays($ExpiresDays) } else { $null }
+    $entries = [ordered]@{}
     foreach ($f in $files) {
-        if ([System.IO.Path]::GetExtension($f) -ieq '.csv') {
-            foreach ($row in (Import-Csv -LiteralPath $f)) {
-                $skipRow = $false
-                if ($row.PSObject.Properties['revoked'] -and (ConvertTo-DroverBool $row.revoked $false)) { $skipRow = $true }
-                if (-not $skipRow -and $row.PSObject.Properties['action']) {
-                    $act = ([string]$row.action).Trim().ToLowerInvariant()
-                    if ($removeActions -contains $act) { $skipRow = $true }
-                }
-                if ($skipRow) { continue }
-                $val = $null
-                foreach ($col in @('domain', 'sender', 'entry', 'value', 'indicator', 'host', 'email', 'url')) {
-                    if ($row.PSObject.Properties[$col] -and -not [string]::IsNullOrWhiteSpace([string]$row.$col)) { $val = [string]$row.$col; break }
-                }
-                if ($val) {
-                    $clean = Format-DroverExchangeEntry -RawValue $val -ListType $ListType
-                    if ($clean) { [void]$entries.Add($clean) }
-                }
-            }
-        }
-        else {
-            foreach ($raw in (Get-Content -LiteralPath $f)) {
-                $line = $raw.Trim()
-                if (-not $line -or $line.StartsWith('#') -or $line.StartsWith('//') -or $line.StartsWith(';')) { continue }
-                $hash = -1
-                if ($ListType -ieq 'Url') {
-                    for ($hi = 1; $hi -lt $line.Length; $hi++) {
-                        if ($line[$hi] -eq '#' -and [char]::IsWhiteSpace($line[$hi - 1])) { $hash = $hi; break }
-                    }
-                }
-                else { $hash = $line.IndexOf('#') }
-                if ($hash -gt 0) { $line = $line.Substring(0, $hash).Trim() }
-                if (-not $line) { continue }
-                if ($line.StartsWith('-') -and $line.Length -gt 1 -and -not [char]::IsWhiteSpace($line[1])) { continue }
-                $clean = Format-DroverExchangeEntry -RawValue $line -ListType $ListType
-                if ($clean) { [void]$entries.Add($clean) }
-            }
+        foreach ($e in (Read-DroverExchangeEntries -Path $f -ListType $ListType -Notes $Notes -Expires $defaultExpiry)) {
+            $key = "$($e.ListType):$($e.Value)".ToLowerInvariant()
+            if (-not $entries.Contains($key)) { $entries[$key] = $e; continue }
+            $known = $entries[$key]
+            if ($e.Remove) { $known.Remove = $true }
+            if ($e.Expires -and (-not $known.Expires -or $e.Expires -gt $known.Expires)) { $known.Expires = $e.Expires }
         }
     }
 
@@ -320,33 +355,63 @@ function Import-DroverExchangeBlockedDomain {
         if ($normPd) { [void]$protectedSet.Add($normPd) }
     }
 
-    $validList = [System.Collections.Generic.List[string]]::new()
-    foreach ($d in $entries) {
+    $valid = [System.Collections.Generic.List[object]]::new()
+    $removals = [System.Collections.Generic.List[string]]::new()
+    $expired = [System.Collections.Generic.List[string]]::new()
+    foreach ($e in $entries.Values) {
+        $id = "$($e.ListType):$($e.Value)"
+        if ($e.Remove) { $removals.Add($e.Value); continue }
+        if ($e.Expires -and $e.Expires -le [DateTimeOffset]::UtcNow) { $expired.Add($e.Value); continue }
         if (-not $SkipValidation) {
-            $err = Test-DroverExchangeEntry -Value $d -ListType $ListType -ProtectedSet $protectedSet
+            $err = Test-DroverExchangeEntry -Value $e.Value -ListType $e.ListType -ProtectedSet $protectedSet
             if ($err) {
-                $fullMsg = "Rejected Exchange $ListType entry '$d': $err"
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ExchangeEntryValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $d))
-                Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${ListType}:${d}" $d $false 'Failed' $fullMsg)
+                $fullMsg = "Rejected Exchange $($e.ListType) entry '$($e.Value)': $err"
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ExchangeEntryValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $e.Value))
+                Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' $id $e.Value $false 'Failed' $fullMsg)
                 continue
             }
         }
-        $validList.Add($d)
+        $valid.Add($e)
     }
 
-    $list = $validList.ToArray()
-    if ($list.Count -eq 0) { return }
-    if (-not $PSCmdlet.ShouldProcess("$($list.Count) Exchange $ListType entry/entries", 'Block in Exchange Online TABL')) {
-        foreach ($d in $list) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${ListType}:${d}" $d $true 'WhatIf' 'Skipped by -WhatIf') }
-        return
+    $sample = { param($list) "$(@($list | Select-Object -First 5) -join ', ')$(if ($list.Count -gt 5) { ', ...' })" }
+    if ($removals.Count -gt 0) { Write-Warning "$($removals.Count) entry/entries marked for removal were not blocked: $(& $sample $removals). To unblock them, use Remove-DroverExchangeBlockedDomain." }
+    if ($expired.Count -gt 0) { Write-Warning "$($expired.Count) expired entry/entries were not blocked: $(& $sample $expired)." }
+
+    # Each request carries one list type, note and expiry
+    $groups = [ordered]@{}
+    foreach ($e in $valid) {
+        $note = ([string]$e.Notes).Trim()
+        if ($note.Length -gt 255) { $note = $note.Substring(0, 255) }
+        $until = if ($e.Expires) { $e.Expires.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture) } else { '' }
+        $key = "$($e.ListType)`n$until`n$note"
+        if (-not $groups.Contains($key)) { $groups[$key] = @{ ListType = $e.ListType; Notes = $note; Until = $until; Values = [System.Collections.Generic.List[string]]::new() } }
+        $groups[$key].Values.Add($e.Value)
     }
-    for ($i = 0; $i -lt $list.Count; $i += 50) {
-        $chunk = @($list[$i..([Math]::Min($i + 49, $list.Count - 1))])
-        $params = @{ ListType = $ListType; Block = $true; Entries = $chunk; Notes = $Notes }
-        if ($ExpiresDays -gt 0) { $params['ExpirationDate'] = [DateTimeOffset]::UtcNow.AddDays($ExpiresDays).ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture) }
-        else { $params['NoExpiration'] = $true }
-        [void](Invoke-DroverExchangeCmdlet -CmdletName 'New-TenantAllowBlockListItems' -Parameters $params)
-        foreach ($d in $chunk) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${ListType}:${d}" $d $true 'Blocked' $Notes) }
+    foreach ($type in @($groups.Values | ForEach-Object { $_.ListType } | Select-Object -Unique)) {
+        $batches = @($groups.Values | Where-Object { $_.ListType -eq $type })
+        $total = 0
+        foreach ($g in $batches) { $total += $g.Values.Count }
+        if (-not $PSCmdlet.ShouldProcess("$total Exchange $type entry/entries", 'Block in Exchange Online TABL')) {
+            foreach ($g in $batches) { foreach ($d in $g.Values) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${type}:${d}" $d $true 'WhatIf' 'Skipped by -WhatIf') } }
+            continue
+        }
+        foreach ($g in $batches) {
+            for ($i = 0; $i -lt $g.Values.Count; $i += 50) {
+                $chunk = @($g.Values.GetRange($i, [Math]::Min(50, $g.Values.Count - $i)))
+                $params = @{ ListType = $type; Block = $true; Entries = $chunk }
+                if ($g.Notes) { $params['Notes'] = $g.Notes }
+                if ($g.Until) { $params['ExpirationDate'] = $g.Until } else { $params['NoExpiration'] = $true }
+                try {
+                    [void](Invoke-DroverExchangeCmdlet -CmdletName 'New-TenantAllowBlockListItems' -Parameters $params)
+                    foreach ($d in $chunk) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${type}:${d}" $d $true 'Blocked' $g.Notes) }
+                }
+                catch {
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'ExchangeBlockFailed', [System.Management.Automation.ErrorCategory]::WriteError, $chunk))
+                    foreach ($d in $chunk) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${type}:${d}" $d $false 'Failed' $_.Exception.Message) }
+                }
+            }
+        }
     }
 }
 

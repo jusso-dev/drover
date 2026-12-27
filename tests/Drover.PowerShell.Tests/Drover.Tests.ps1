@@ -2765,4 +2765,87 @@ rule YaraCommentSafety {
             }
         }
     }
+
+    It 'Honours list type, expiry, notes and removals in Exchange block files' {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "drover-exch-$([Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        try {
+            $csv = Join-Path $dir 'feed.csv'
+            [System.IO.File]::WriteAllText($csv, @(
+                'type,value,valid_until,notes,action,listType'
+                'domain,phish.example,2099-01-01T00:00:00Z,Campaign A,,'
+                'domain,forever.example,,,,'
+                'url,https://sharepoint.example/evil,,,,'
+                'ip,203.0.113.9,,,,'
+                'domain,old.example,2020-01-01T00:00:00Z,,,'
+                'domain,cleared.example,,,,'
+                'domain,cleared.example,,,unblock,'
+                'url,https://bad.example/x,,,,Url'
+            ) -join "`n")
+            $bare = Join-Path $dir 'bare.csv'
+            [System.IO.File]::WriteAllText($bare, "first.example,From mail team`nsecond.example`n")
+            $text = Join-Path $dir 'list.txt'
+            [System.IO.File]::WriteAllText($text, "keep.example # note`ngone.example`n-gone.example`n")
+
+            InModuleScope Drover -Parameters @{ Csv = $csv; Bare = $bare; Text = $text } {
+                param($Csv, $Bare, $Text)
+                $script:ExchangeCalls = [System.Collections.Generic.List[object]]::new()
+                Mock Invoke-DroverExchangeCmdlet {
+                    if ($Parameters.Entries -contains 'second.example') { throw 'Entry already exists' }
+                    $script:ExchangeCalls.Add($Parameters)
+                }
+                $notices = $null
+                $results = @(Import-DroverExchangeBlockedDomain -Path $Csv -ErrorAction SilentlyContinue -WarningVariable notices 3>$null)
+                $sent = @{}
+                foreach ($call in $script:ExchangeCalls) { foreach ($e in $call.Entries) { $sent[$e] = $call } }
+                @($sent.Keys | Sort-Object) | Should -Be @('forever.example', 'https://bad.example/x', 'phish.example')
+                $sent['phish.example'].ExpirationDate | Should -Be '2099-01-01T00:00:00Z'
+                $sent['phish.example'].ContainsKey('NoExpiration') | Should -BeFalse
+                $sent['phish.example'].Notes | Should -Be 'Campaign A'
+                $sent['forever.example'].NoExpiration | Should -BeTrue
+                $sent['https://bad.example/x'].ListType | Should -Be 'Url'
+                $results.Count | Should -Be 3
+                ($notices -join "`n") | Should -Match 'marked for removal were not blocked: cleared\.example'
+                ($notices -join "`n") | Should -Match 'expired entry/entries were not blocked: old\.example'
+
+                $script:ExchangeCalls.Clear()
+                $bareResults = @(Import-DroverExchangeBlockedDomain -Path $Bare -ErrorAction SilentlyContinue)
+                $script:ExchangeCalls[0].Entries | Should -Be @('first.example')
+                $script:ExchangeCalls[0].Notes | Should -Be 'From mail team'
+                ($bareResults | Where-Object DisplayName -eq 'second.example').Action | Should -Be 'Failed'
+
+                $script:ExchangeCalls.Clear()
+                [void]@(Import-DroverExchangeBlockedDomain -Path $Text)
+                @($script:ExchangeCalls | ForEach-Object { $_.Entries }) | Should -Be @('keep.example')
+            }
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Reports overlay keys that match nothing or clash, and applies createIncident and appends safely' {
+        InModuleScope Drover {
+            $rule = New-DroverAnalyticRuleObject -Id '55555555-5555-4555-8555-555555555555' -DisplayName 'Tuned' -Query "SecurityEvent | where A == 'x;//y'; // vendor note"
+            $map = [ordered]@{
+                '55555555-5555-4555-8555-555555555555' = @{ createIncident = $false; queryAppend = '| where B != 1' }
+                'Tuned' = @{ severity = 'Low' }
+                'Tunde' = @{ enabled = $false }
+            }
+            $results = Invoke-DroverApplyOverlays -Rules @($rule) -OverlayMap $map
+            $rule.Query | Should -BeExactly "SecurityEvent | where A == 'x;//y'`n| where B != 1"
+            (Build-DroverAnalyticRulePayload $rule).properties.incidentConfiguration.createIncident | Should -BeFalse
+            $rule.Severity | Should -Be 'Medium'
+            ($results | Where-Object OverlayKey -eq 'Tuned').Problem | Should -Match 'conflicts with overlay key'
+            ($results | Where-Object OverlayKey -eq 'Tunde').Problem | Should -Match 'matches no rule'
+
+            # Applying the same overlay again must change nothing
+            $before = $rule.Query
+            [void](Invoke-DroverApplyOverlays -Rules @($rule) -OverlayMap $map)
+            $rule.Query | Should -BeExactly $before
+
+            # A vendor query that already ends with the exclusion still gets its approved replacement
+            $vendor = "T | take 1`n| where B != 1"
+            $merged = Merge-DroverOverlayQuery -VendorQuery $vendor -Overlay @{ replaceQuery = 'T | take 2'; whenQuerySha256 = (Get-DroverQueryFingerprint $vendor); queryAppend = '| where B != 1' }
+            $merged.Query | Should -BeExactly "T | take 2`n| where B != 1"
+        }
+    }
 }
