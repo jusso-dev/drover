@@ -28,7 +28,7 @@ steps:
       if (-not $source) {
         $source = Join-Path $env:AGENT_TEMPDIRECTORY 'drover-src'
         if (Test-Path $source) { Remove-Item -Recurse -Force $source }
-        git clone --quiet --depth 1 --branch $env:DROVER_VERSION https://github.com/jusso-dev/drover.git $source
+        git clone --quiet --depth 1 --branch $env:DROVER_VERSION -- https://github.com/jusso-dev/drover.git $source
         if ($LASTEXITCODE -ne 0) { throw "Could not clone Drover at '$env:DROVER_VERSION'." }
       }
 

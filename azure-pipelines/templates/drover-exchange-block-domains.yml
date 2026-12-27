@@ -33,7 +33,7 @@ parameters:
     type: string
     default: ''
   - name: organization
-    displayName: Optional Exchange organization domain (e.g. contoso.onmicrosoft.com)
+    displayName: Optional Exchange organisation domain (e.g. contoso.onmicrosoft.com)
     type: string
     default: ''
   - name: cloud

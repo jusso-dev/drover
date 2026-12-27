@@ -118,6 +118,7 @@ jobs:
             if (-not $live) { Remove-Item Env:SENTINEL_* -ErrorAction SilentlyContinue }
 
             $isExchangeOnly = $false
+            $isManifest = $false
             $supportsSkipExisting = $false
             if ($env:DROVER_RULES) {
               $supportsSkipExisting = $true
@@ -135,6 +136,7 @@ jobs:
               $cli = @('exchange', 'plan') + $paths
               if (-not $live) { $cli += '--offline' }
             } else {
+              $isManifest = $true
               $supportsSkipExisting = $true
               $cli = @('plan', $env:DROVER_MANIFEST, '--diff')
               if (-not $live) { $cli += '--offline' }
@@ -154,7 +156,7 @@ jobs:
                 if ($env:DROVER_RESOURCE_GROUP)  { $cli += '--rg', $env:DROVER_RESOURCE_GROUP }
                 if ($env:DROVER_WORKSPACE)       { $cli += '--workspace', $env:DROVER_WORKSPACE }
                 if ($env:DROVER_CLOUD)           { $cli += '--cloud', $env:DROVER_CLOUD }
-                if ($env:DROVER_EXCHANGE_TENANT) { $cli += '--tenant', $env:DROVER_EXCHANGE_TENANT }
+                if ($isManifest -and $env:DROVER_EXCHANGE_TENANT) { $cli += '--tenant', $env:DROVER_EXCHANGE_TENANT }
               }
             }
             if ($supportsSkipExisting -and $env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cli += '--skip-existing-enabled' }

@@ -147,6 +147,7 @@ jobs:
                   New-Item -ItemType Directory -Force -Path $reports | Out-Null
 
                   $isExchangeOnly = $false
+                  $isManifest = $false
                   $supportsSkipExisting = $false
                   $supportsConfirmYes = $false
                   if ($env:DROVER_RULES) {
@@ -161,6 +162,7 @@ jobs:
                     $cli = @('import', 'threat-intel') + $paths
                     if ($env:DROVER_SYNC_REVOCATIONS -eq 'True') { $cli += '--sync-revocations' }
                   } elseif ($env:DROVER_WATCHLISTS) {
+                    $supportsConfirmYes = $true
                     $paths = $env:DROVER_WATCHLISTS -split '[\r\n,]+' | ForEach-Object Trim | Where-Object { $_ }
                     $cli = @('import', 'watchlists') + $paths
                   } elseif ($env:DROVER_EXCHANGE_DOMAINS) {
@@ -170,6 +172,7 @@ jobs:
                     $cli = @('exchange', 'block-domains') + $paths
                     if ($env:DROVER_PRUNE -eq 'True') { $cli += '--prune' }
                   } else {
+                    $isManifest = $true
                     $supportsSkipExisting = $true
                     $supportsConfirmYes = $true
                     $cli = @('apply', $env:DROVER_MANIFEST)
@@ -190,7 +193,7 @@ jobs:
                             '--rg', $env:DROVER_RESOURCE_GROUP,
                             '--workspace', $env:DROVER_WORKSPACE
                     if ($env:DROVER_CLOUD) { $cli += '--cloud', $env:DROVER_CLOUD }
-                    if ($env:DROVER_EXCHANGE_TENANT) { $cli += '--tenant', $env:DROVER_EXCHANGE_TENANT }
+                    if ($isManifest -and $env:DROVER_EXCHANGE_TENANT) { $cli += '--tenant', $env:DROVER_EXCHANGE_TENANT }
                     if ($env:DROVER_CHECK_RBAC -eq 'True') { $cli += '--check-rbac' }
                     if ($supportsSkipExisting -and $env:DROVER_SKIP_EXISTING_ENABLED -eq 'True') { $cli += '--skip-existing-enabled' }
                   }

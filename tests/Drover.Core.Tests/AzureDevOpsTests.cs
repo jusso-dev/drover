@@ -258,6 +258,16 @@ public sealed class AzureDevOpsTests
             Assert.DoesNotContain("EXCHANGE_ACCESS_TOKEN", content, StringComparison.OrdinalIgnoreCase);
             Assert.False(content.Contains('—'), $"{rel} must not contain em dashes.");
         }
+
+        // Verify drover-deploy.yml forwards --yes for watchlistsPath and gates --tenant to manifest mode only
+        var deployYml = File.ReadAllText(Path.Combine(pipelinesDir, "templates", "drover-deploy.yml"));
+        var validateYml = File.ReadAllText(Path.Combine(pipelinesDir, "templates", "drover-validate-plan.yml"));
+        Assert.Contains("$isManifest -and $env:DROVER_EXCHANGE_TENANT", deployYml);
+        Assert.Contains("$isManifest -and $env:DROVER_EXCHANGE_TENANT", validateYml);
+        var wlIdx = deployYml.IndexOf("elseif ($env:DROVER_WATCHLISTS)", StringComparison.Ordinal);
+        var exIdx = deployYml.IndexOf("elseif ($env:DROVER_EXCHANGE_DOMAINS)", StringComparison.Ordinal);
+        Assert.True(wlIdx > 0 && exIdx > wlIdx);
+        Assert.Contains("$supportsConfirmYes = $true", deployYml[wlIdx..exIdx]);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler

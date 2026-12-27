@@ -36,7 +36,7 @@ parameters:
     type: string
     default: ''
   - name: cloud
-    displayName: Optional Azure cloud environment (AzureCloud, AzureUSGovernment, AzureChinaCloud)
+    displayName: Optional Azure cloud environment (AzurePublic, AzureUSGovernment, or AzureChina)
     type: string
     default: ''
 

@@ -71,6 +71,6 @@ public sealed class PublishDroverAdoPrCommentCmdlet : DroverCmdletBase
         var content = Plan is not null ? AzureDevOpsReporter.RenderPlanMarkdown(Plan) : Deployment is not null ? AzureDevOpsReporter.RenderDeploymentMarkdown(Deployment) : Markdown;
         var env = AzureDevOpsEnvironment.FromEnvironmentVariables();
         if (!ShouldProcess($"PR #{env.PullRequestId ?? "unknown"}", "Post or update Azure DevOps PR comment")) { WriteObject("WhatIf: Would post Drover comment to Azure DevOps PR."); return; }
-        WriteObject(AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(env, content).GetAwaiter().GetResult());
+        WriteObject(AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(env, content, ct: CancellationToken).GetAwaiter().GetResult());
     }
 }

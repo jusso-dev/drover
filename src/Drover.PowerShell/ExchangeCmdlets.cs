@@ -74,7 +74,14 @@ public sealed class ImportDroverExchangeBlockedDomainCmdlet : DroverCmdletBase
             entries.AddRange(ExchangeDomainLoader.ParseContent(string.Join('\n', Domain), "txt", "ps", parseOpts));
         else
             foreach (var f in ResolveInputFiles(Path, ".txt", ".list", ".domains", ".csv", ".yaml", ".yml", ".json", ".stix"))
-                entries.AddRange(ExchangeDomainLoader.LoadFile(f, parseOpts));
+            {
+                try { entries.AddRange(ExchangeDomainLoader.LoadFile(f, parseOpts)); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    WriteError(new ErrorRecord(ex, "ExchangeDomainLoadFailed", ErrorCategory.ReadError, f));
+                    WriteObject(new ItemDeploymentResult("ExchangeBlockDomain", f, System.IO.Path.GetFileName(f), false, "Failed", ex.Message));
+                }
+            }
 
         entries = ExchangeDomainLoader.Deduplicate(entries);
         var isWhatIf = !ShouldProcess($"{entries.Count} Exchange {ListType} block entry/entries", "Sync Exchange Online Tenant Allow/Block List");

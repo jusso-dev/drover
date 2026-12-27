@@ -33,7 +33,7 @@ parameters:
   - name: workspaceName
     type: string
   - name: cloud
-    displayName: Optional Azure cloud environment (AzureCloud, AzureUSGovernment, AzureChinaCloud)
+    displayName: Optional Azure cloud environment (AzurePublic, AzureUSGovernment, or AzureChina)
     type: string
     default: ''
   - name: storageAccount

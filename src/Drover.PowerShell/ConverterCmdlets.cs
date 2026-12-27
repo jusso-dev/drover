@@ -37,7 +37,15 @@ public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
     }
     protected override void ProcessRecord()
     {
-        var rules = ParameterSetName == "Yaml" ? _converter.ConvertYaml(Yaml, _options) : ResolveInputFiles(Path, ".yaml", ".yml").SelectMany(f => _converter.ConvertFile(f, _options)).ToList();
+        var rules = new List<AnalyticRuleDefinition>();
+        if (ParameterSetName == "Yaml")
+            rules.AddRange(_converter.ConvertYaml(Yaml, _options));
+        else
+            foreach (var f in ResolveInputFiles(Path, ".yaml", ".yml"))
+            {
+                try { rules.AddRange(_converter.ConvertFile(f, _options)); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { WriteError(new ErrorRecord(ex, "SigmaConvertFailed", ErrorCategory.ReadError, f)); }
+            }
         if (!string.IsNullOrWhiteSpace(OutputDirectory)) WriteAnalyticRuleFiles(rules, ResolvePsPath(OutputDirectory), OutputFormat, _usedOutputNames);
         foreach (var r in rules)
         {
@@ -104,7 +112,15 @@ public sealed class ConvertFromYaraRuleCmdlet : DroverCmdletBase
 
     protected override void ProcessRecord()
     {
-        var results = ParameterSetName == "Source" ? [_converter.ConvertSource(Source, _options)] : ResolveInputFiles(Path, ".yar", ".yara").Select(f => _converter.ConvertFile(f, _options)).ToList();
+        var results = new List<YaraConversionResult>();
+        if (ParameterSetName == "Source")
+            results.Add(_converter.ConvertSource(Source, _options));
+        else
+            foreach (var f in ResolveInputFiles(Path, ".yar", ".yara"))
+            {
+                try { results.Add(_converter.ConvertFile(f, _options)); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { WriteError(new ErrorRecord(ex, "YaraConvertFailed", ErrorCategory.ReadError, f)); }
+            }
         if (!string.IsNullOrWhiteSpace(OutputDirectory))
         {
             var outDir = ResolvePsPath(OutputDirectory);
@@ -139,6 +155,15 @@ public sealed class ConvertToDroverThreatIntelCmdlet : DroverCmdletBase
     protected override void ProcessRecord()
     {
         var opts = new ThreatIntelParseOptions { Format = Format, Source = Source, TlpLevel = TlpLevel, DefaultConfidence = Confidence, DefaultValidDays = ValidDays, DefaultLabels = [.. Labels] };
-        foreach (var ind in ParameterSetName == "Indicator" ? _parser.ParseContent(string.Join('\n', Indicator), "Txt", opts) : ResolveInputFiles(Path, ".json", ".csv", ".txt", ".stix", ".ioc").SelectMany(f => _parser.ParseFile(f, opts))) WriteObject(ind);
+        if (ParameterSetName == "Indicator")
+        {
+            foreach (var ind in _parser.ParseContent(string.Join('\n', Indicator), "Txt", opts)) WriteObject(ind);
+            return;
+        }
+        foreach (var f in ResolveInputFiles(Path, ".json", ".csv", ".txt", ".stix", ".ioc"))
+        {
+            try { foreach (var ind in _parser.ParseFile(f, opts)) WriteObject(ind); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { WriteError(new ErrorRecord(ex, "ThreatIntelParseFailed", ErrorCategory.ReadError, f)); }
+        }
     }
 }
