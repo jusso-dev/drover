@@ -274,6 +274,23 @@ function Test-DroverKqlStatic {
             Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "Regex '$rxPat' is incompatible with KQL RE2: $reErr." $SourcePath
         }
     }
+    foreach ($em in [Regex]::Matches($noComments, "\b(extract|extract_all)\s*\(\s*(@?)(['""])([^'""]+)\3", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        $fnName = $em.Groups[1].Value
+        $rxPat = $em.Groups[4].Value
+        if ($em.Groups[2].Value -ne '@') { $rxPat = $rxPat.Replace('\\', '\') }
+        $reErr = Test-DroverRe2Incompatibility $rxPat
+        if ($reErr) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "KQL '$fnName()' regex '$rxPat' is incompatible with RE2: $reErr." $SourcePath
+        }
+    }
+    foreach ($rr in [Regex]::Matches($noComments, "\breplace_regex\s*\([^,]+,\s*(@?)(['""])([^'""]+)\2", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        $rxPat = $rr.Groups[3].Value
+        if ($rr.Groups[1].Value -ne '@') { $rxPat = $rxPat.Replace('\\', '\') }
+        $reErr = Test-DroverRe2Incompatibility $rxPat
+        if ($reErr) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "KQL 'replace_regex()' regex '$rxPat' is incompatible with RE2: $reErr." $SourcePath
+        }
+    }
 
     if ($SchemaCache -and $SchemaCache.Tables) {
         $deps = Get-DroverKqlDependencies $Query

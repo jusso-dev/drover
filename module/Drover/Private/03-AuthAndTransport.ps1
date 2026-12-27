@@ -51,7 +51,7 @@ function Resolve-DroverAuthorityHost {
     if ([string]::IsNullOrWhiteSpace($CloudOrEndpoint)) { return 'https://login.microsoftonline.com' }
     $v = $CloudOrEndpoint.Trim().ToLowerInvariant()
     if ($v.Contains('usgov') -or $v.Contains('.azure.us') -or $v.Contains('.office365.us') -or $v.Contains('.loganalytics.us') -or $v -in @('azureusgovernment', 'gcc', 'gcchigh', 'dod')) { return 'https://login.microsoftonline.us' }
-    if ($v.Contains('chinacloud') -or $v.Contains('.azure.cn') -or $v.Contains('china')) { return 'https://login.chinacloudapi.cn' }
+    if ($v.Contains('chinacloud') -or $v.Contains('.azure.cn') -or $v.Contains('.outlook.cn') -or $v.Contains('china')) { return 'https://login.chinacloudapi.cn' }
     return 'https://login.microsoftonline.com'
 }
 
@@ -427,7 +427,11 @@ function Invoke-DroverArmPagedList {
     $visited = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $next = $Url
     $pages = 0
-    while (-not [string]::IsNullOrWhiteSpace($next) -and $pages -lt 200 -and $visited.Add($next)) {
+    while (-not [string]::IsNullOrWhiteSpace($next) -and $pages -lt 200) {
+        if ($next.StartsWith('/') -and -not $next.StartsWith('//') -and $Client.Target -and $Client.Target.ManagementEndpoint) {
+            $next = $Client.Target.ManagementEndpoint.TrimEnd('/') + $next
+        }
+        if (-not $visited.Add($next)) { break }
         $pages++
         $page = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $next
         if ($page -and $page.ContainsKey('value') -and $page['value']) {

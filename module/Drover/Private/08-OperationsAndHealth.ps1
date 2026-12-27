@@ -64,6 +64,19 @@ function Invoke-DroverDriftDetect {
             $ridKey = $it.ResourceId.ToLowerInvariant()
             $lr = $liveById[$ridKey]
             if (-not $lr) { continue }
+            if (Test-Path -LiteralPath $it.SourcePath) {
+                $rawLines = [System.IO.File]::ReadAllLines($it.SourcePath)
+                $seenContent = $false; $isMultiDoc = $false
+                foreach ($rl in $rawLines) {
+                    $t = $rl.Trim()
+                    if ($t -eq '---') { if ($seenContent) { $isMultiDoc = $true; break } }
+                    elseif ($t.Length -gt 0 -and -not $t.StartsWith('#')) { $seenContent = $true }
+                }
+                if ($isMultiDoc) {
+                    $warnings.Add("Rule '$($lr.DisplayName)': skipped absorb because '$($it.SourcePath)' contains multiple YAML documents.")
+                    continue
+                }
+            }
             $toWrite = $lr.PSObject.Copy()
             if ($Bundle.Overlays -and $lr.Query) {
                 $ovKey = $null
@@ -291,7 +304,10 @@ function Invoke-DroverBackupRestore {
             foreach ($ro in $readOnlyTop) { [void]$obj.Remove($ro) }
             if ($obj['properties'] -is [System.Collections.IDictionary]) {
                 foreach ($rop in $readOnlyProps) { [void]$obj['properties'].Remove($rop) }
-                if ($DisableRules -and $kind -eq 'alertRules') { $obj['properties']['enabled'] = $false }
+                if ($DisableRules -and $kind -eq 'alertRules') {
+                    foreach ($ek in @($obj['properties'].Keys | Where-Object { $_ -ieq 'enabled' })) { [void]$obj['properties'].Remove($ek) }
+                    $obj['properties']['enabled'] = $false
+                }
             }
             if (-not $DryRun) {
                 Invoke-DroverClient -Client $Client -Action 'PutRawResource' -Payload @{ Kind = $kind; Name = $name; Body = $obj }

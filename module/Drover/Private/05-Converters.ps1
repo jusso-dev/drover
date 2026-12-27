@@ -160,18 +160,40 @@ function Build-DroverSigmaFieldPredicate {
     $useStarts = $mods -contains 'startswith'
     $useEnds = $mods -contains 'endswith'
     $useCs = $mods -contains 'cased'
+    $useFieldRef = $mods -contains 'fieldref'
     $reFlags = ''
     foreach ($m in $mods) {
-        if ($m -in 'all', 'windash', 'base64', 'base64offset', 'wide', 're', 'cidr', 'contains', 'startswith', 'endswith', 'cased') { continue }
+        if ($m -in 'all', 'windash', 'base64', 'base64offset', 'wide', 're', 'cidr', 'contains', 'startswith', 'endswith', 'cased', 'fieldref') { continue }
         if ($useRe -and $m -in 'i', 'm', 's') { $reFlags += $m; continue }
         throw "Unsupported Sigma modifier '|$m' on field '$rawField' cannot be safely translated to KQL."
     }
     if ($useWide -and -not ($useB64 -or $useB64Off)) {
         throw "Sigma modifier '|wide' on field '$rawField' requires '|base64' or '|base64offset' for KQL translation."
     }
+    if ($useFieldRef -and ($useRe -or $useCidr -or $useB64 -or $useB64Off -or $useWindash)) {
+        throw "Sigma modifier '|fieldref' on field '$rawField' cannot be combined with '|re', '|cidr', '|base64', '|base64offset', or '|windash'."
+    }
 
     $values = if ($RawValue -is [System.Collections.IEnumerable] -and -not ($RawValue -is [string])) { @($RawValue) } else { @($RawValue) }
     $groups = [System.Collections.Generic.List[string]]::new()
+
+    if ($useFieldRef) {
+        $fOp = if ($useContains) { if ($useCs) { 'contains_cs' } else { 'contains' } }
+               elseif ($useStarts) { if ($useCs) { 'startswith_cs' } else { 'startswith' } }
+               elseif ($useEnds) { if ($useCs) { 'endswith_cs' } else { 'endswith' } }
+               else { if ($useCs) { '==' } else { '=~' } }
+        foreach ($v in $values) {
+            $refRaw = if ($null -eq $v) { '' } else { ([string]$v).Trim() }
+            if ([string]::IsNullOrWhiteSpace($refRaw)) { throw "Sigma '|fieldref' on field '$rawField' received an empty target field name." }
+            $targetCol = if ($FieldMap.ContainsKey($refRaw)) { $FieldMap[$refRaw] } else { $refRaw }
+            $pred = "$col $fOp $targetCol"
+            if (-not $groups.Contains($pred)) { $groups.Add($pred) }
+        }
+        if ($groups.Count -eq 0) { return 'true' }
+        $joiner = if ($useAll) { ' and ' } else { ' or ' }
+        if ($groups.Count -eq 1) { return $groups[0] }
+        return '(' + ($groups -join $joiner) + ')'
+    }
 
     foreach ($v in $values) {
         if ($null -eq $v) {
@@ -769,12 +791,22 @@ function Convert-DroverYaraSource {
             $analyticRules.Add($ar)
         }
 
-        foreach ($hashKind in @('sha256', 'sha1', 'md5')) {
-            if ($meta.ContainsKey($hashKind) -and -not [string]::IsNullOrWhiteSpace($meta[$hashKind])) {
-                $hVal = $meta[$hashKind].Trim().ToLowerInvariant()
-                $expLen = switch ($hashKind) { 'sha256' { 64 } 'sha1' { 40 } 'md5' { 32 } }
+        $hashMetaSpecs = @(
+            @{ Kind = 'sha512'; Keys = @('sha512', 'sha512_hash'); Len = 128; Stix = 'SHA-512' }
+            @{ Kind = 'sha256'; Keys = @('sha256', 'sha256_hash'); Len = 64;  Stix = 'SHA-256' }
+            @{ Kind = 'sha1';   Keys = @('sha1', 'sha1_hash');     Len = 40;  Stix = 'SHA-1' }
+            @{ Kind = 'md5';    Keys = @('md5', 'md5_hash');       Len = 32;  Stix = 'MD5' }
+        )
+        $emittedHashes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $hasSha512 = $false
+        foreach ($spec in $hashMetaSpecs) {
+            foreach ($mk in $spec.Keys) {
+                if (-not $meta.ContainsKey($mk) -or [string]::IsNullOrWhiteSpace($meta[$mk])) { continue }
+                $hashKind = $spec.Kind
+                $expLen = $spec.Len
+                $hVal = $meta[$mk].Trim().ToLowerInvariant()
                 if ($hVal.Length -ne $expLen -or -not ($hVal -match '^[0-9a-f]+$')) {
-                    $ruleWarnings.Add("Skipped invalid YARA meta $hashKind hash '$hVal' (expected $expLen hex characters).")
+                    $ruleWarnings.Add("Skipped invalid YARA meta $mk hash '$hVal' (expected $expLen hex characters).")
                     if ($OutputKind -ieq 'HuntingQuery' -and $huntingQueries.Count -gt 0) {
                         $huntingQueries[$huntingQueries.Count - 1].Warnings = $ruleWarnings.ToArray()
                     }
@@ -783,9 +815,9 @@ function Convert-DroverYaraSource {
                     }
                     continue
                 }
-                if ($ExtractThreatIntel) {
-                    $stixHashKey = switch ($hashKind) { 'sha256' { 'SHA-256' } 'sha1' { 'SHA-1' } 'md5' { 'MD5' } }
-                    $pat = "[file:hashes.'$stixHashKey' = '$hVal']"
+                if ($hashKind -eq 'sha512') { $hasSha512 = $true }
+                if ($ExtractThreatIntel -and $emittedHashes.Add("${hashKind}:${hVal}")) {
+                    $pat = "[file:hashes.'$($spec.Stix)' = '$hVal']"
                     $now = [DateTimeOffset]::UtcNow
                     $extractedTi.Add([PSCustomObject]@{
                         PSTypeName    = 'Drover.ThreatIntelIndicator'
@@ -805,6 +837,15 @@ function Convert-DroverYaraSource {
                         SourcePath    = $SourcePath
                     })
                 }
+            }
+        }
+        if ($hasSha512) {
+            $ruleWarnings.Add('YARA meta SHA-512 hash(es) were extracted as STIX 2.1 Threat Intelligence indicators, but Defender XDR/Sentinel log tables do not carry a SHA512 column; pair with TI matching or SHA-256 hashes.')
+            if ($OutputKind -ieq 'HuntingQuery' -and $huntingQueries.Count -gt 0) {
+                $huntingQueries[$huntingQueries.Count - 1].Warnings = $ruleWarnings.ToArray()
+            }
+            elseif ($analyticRules.Count -gt 0) {
+                $analyticRules[$analyticRules.Count - 1].Warnings = $ruleWarnings.ToArray()
             }
         }
     }

@@ -2031,6 +2031,42 @@ rule YaraCommentSafety {
                 (@($driftRes.Warnings | Where-Object { $_ -like '*kept Git vendor query unchanged*' })).Count | Should -Be 1
                 (Get-Content -LiteralPath $absFile -Raw) | Should -Match 'SecurityEvent \| take 5'
                 (Get-Content -LiteralPath $absFile -Raw) | Should -Not -Match 'CustomManualEdit'
+
+                # 14. Pass 73: Sigma |fieldref, YARA SHA-512 extraction, KQL extract/extract_all/replace_regex RE2 check, multi-doc YAML absorb safety, and China Exchange authority host
+                (Resolve-DroverAuthorityHost 'https://partner.outlook.cn') | Should -Be 'https://login.chinacloudapi.cn'
+
+                $sigFrYaml = "title: FieldRefRule`nlogsource:`n  product: windows`n  category: process_creation`ndetection:`n  sel:`n    Image|fieldref: ParentImage`n    CommandLine|fieldref|contains|cased: Image`n  condition: sel`nlevel: high`n"
+                $sigFrRules = Convert-DroverSigmaYaml -YamlText $sigFrYaml -Profile 'DefenderXDR'
+                $sigFrRules.Count | Should -Be 1
+                $sigFrRules[0].Query | Should -Match 'FolderPath =~ InitiatingProcessFolderPath'
+                $sigFrRules[0].Query | Should -Match 'ProcessCommandLine contains_cs FolderPath'
+                { Convert-DroverSigmaYaml -YamlText "title: BadFR`nlogsource:`n  category: process_creation`ndetection:`n  sel:`n    Image|fieldref|re: ParentImage`n  condition: sel`n" } | Should -Throw '*fieldref*'
+
+                $y512 = 'd' * 128
+                $y512Res = Convert-DroverYaraSource -Source "rule YaraSha512 { meta: sha512 = `"$y512`" strings: `$a = `"needle`" condition: `$a }" -ExtractThreatIntel $true
+                $y512Res.ExtractedIndicators.Count | Should -Be 1
+                $y512Res.ExtractedIndicators[0].IndicatorKind | Should -Be 'sha512'
+                $y512Res.ExtractedIndicators[0].Pattern | Should -Be "[file:hashes.'SHA-512' = '$y512']"
+                ($y512Res.AnalyticRules[0].Warnings -join ' ') | Should -Match 'SHA-512'
+
+                $reFnRep = New-DroverValidationReport
+                Test-DroverKqlStatic -Query "SecurityEvent | extend a = extract(@'(?<=user=)\w+', 0, CommandLine) | extend b = extract_all(@'(?!adm)\w+', CommandLine) | extend c = replace_regex(CommandLine, @'(a+)\1', '`$1')" -ResourceType 'AnalyticRule' -ResourceName 'ReFnRule' -SourcePath 'r.yaml' -Report $reFnRep
+                (@($reFnRep.Issues | Where-Object { $_.Code -eq 'DR-KQL-006' })).Count | Should -Be 3
+
+                $multiAbsFile = Join-Path $TmpDir 'multi-doc.yaml'
+                $multiAbsText = "id: m1`nname: First`nquery: SecurityEvent | take 1`n---`nid: m2`nname: Second`nquery: SecurityEvent | take 2`n"
+                [System.IO.File]::WriteAllText($multiAbsFile, $multiAbsText)
+                $multiMock = New-DroverMockClient -WorkspaceName 'ws-multi'
+                $multiMock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id 'm1' -DisplayName 'First' -Severity 'High' -Query 'SecurityEvent | take 99'))
+                $multiBundle = [PSCustomObject]@{
+                    Name = 'm-b'
+                    AnalyticRules = @((New-DroverAnalyticRuleObject -Id 'm1' -DisplayName 'First' -Severity 'Low' -Query 'SecurityEvent | take 1' -SourcePath $multiAbsFile))
+                    HuntingQueries = @(); ThreatIntelIndicators = @(); ContentHubSolutions = @(); Watchlists = @(); AutomationRules = @(); Workbooks = @(); Parsers = @(); ExchangeBlockedDomains = @()
+                    Overlays = $null; LoadWarnings = @()
+                }
+                $multiDrift = Invoke-DroverDriftDetect -Bundle $multiBundle -Client $multiMock -Absorb $true
+                (@($multiDrift.Warnings | Where-Object { $_ -like '*multiple YAML documents*' })).Count | Should -Be 1
+                [System.IO.File]::ReadAllText($multiAbsFile) | Should -Be $multiAbsText
             }
         }
         finally {
