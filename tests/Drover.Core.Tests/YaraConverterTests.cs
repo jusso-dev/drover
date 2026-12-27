@@ -106,4 +106,51 @@ public sealed class YaraConverterTests
         Assert.Contains(rule.Warnings, w => w.Contains("UTF-16LE wide", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(rule.Warnings, w => w.Contains("RE2", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void ConvertSource_KeepsRepeatedAndNumberedMetaHashes()
+    {
+        string h1 = new('a', 64), h2 = new('b', 64), h3 = new('c', 64), m1 = new('d', 32);
+        var yara = $$"""
+            rule ManyHashes
+            {
+                meta:
+                    hash = "{{h1}}"
+                    hash = "{{h2}}"
+                    sha256_1 = "{{h3}}"
+                    md5_1 = "{{m1}}"
+                strings:
+                    $a = "needle"
+                condition:
+                    $a
+            }
+            """;
+        var result = new YaraToSentinelConverter().ConvertSource(yara, new YaraConversionOptions { ExtractThreatIntel = true });
+
+        Assert.Equal(new[] { h1, h2, h3, m1 }, result.ExtractedIndicators.Select(i => i.RawValue).Order(StringComparer.Ordinal));
+        Assert.Contains($"SHA256 in~ ('{h1}', '{h2}', '{h3}') or MD5 in~ ('{m1}')", result.AnalyticRules.Single().Query);
+    }
+
+    [Theory]
+    [InlineData("hash1", true)]
+    [InlineData("hash_2", true)]
+    [InlineData("sha2561", true)]
+    [InlineData("sha256_1", true)]
+    [InlineData("md5_hash", true)]
+    [InlineData("sha", false)]
+    [InlineData("sha25", false)]
+    [InlineData("version1", false)]
+    [InlineData("1", false)]
+    [InlineData("", false)]
+    public void IsExplicitHashMetaKey_RecognisesNumberedVariants(string key, bool expected) =>
+        Assert.Equal(expected, YaraToSentinelConverter.IsExplicitHashMetaKey(key));
+
+    [Fact]
+    public void ConvertSource_WarnsWhenTargetTableHasNoHashColumns()
+    {
+        var yara = $$"""rule H { meta: sha256 = "{{new string('a', 64)}}" strings: $a = "needle" condition: $a }""";
+        var converter = new YaraToSentinelConverter();
+        Assert.Contains(converter.ConvertSource(yara, new YaraConversionOptions { TargetMode = "SecurityEvent" }).AnalyticRules.Single().Warnings, w => w.Contains("no file hash columns"));
+        Assert.DoesNotContain(converter.ConvertSource(yara, new YaraConversionOptions { TargetMode = "DefenderXDR" }).AnalyticRules.Single().Warnings, w => w.Contains("no file hash columns"));
+    }
 }

@@ -16,6 +16,21 @@ function ConvertTo-DroverNormalizedVersion {
     return [version]::new(0, 0, 0, 0)
 }
 
+function Get-DroverAbsorbBlocker {
+    <# Says why a source file must not be overwritten with a live rule, or returns $null when it holds one native YAML rule. #>
+    param([string]$Path, [object[]]$BundleRules = @())
+    if ($Path -notmatch '\.ya?ml$') { return 'is not a YAML file' }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'does not exist' }
+    try { $text = [System.IO.File]::ReadAllText($Path) }
+    catch { return "could not be read ($($_.Exception.GetBaseException().Message))" }
+    if ($text -match '(?m)^logsource:' -and $text -match '(?m)^detection:') { return 'is a Sigma rule; edit the Sigma source instead' }
+    $parsed = ConvertFrom-DroverYamlDocuments -Yaml $text -CaptureError
+    if (-not $parsed.Succeeded) { return "could not be parsed as YAML ($($parsed.ErrorMessage))" }
+    if (@($parsed.Documents).Count -gt 1) { return 'contains multiple YAML documents' }
+    if (@($BundleRules | Where-Object { $_ -and $_.SourcePath -and $_.SourcePath -ceq $Path }).Count -gt 1) { return 'holds several rules' }
+    return $null
+}
+
 function Invoke-DroverDriftDetect {
     param(
         [PSCustomObject]$Bundle,
@@ -64,18 +79,10 @@ function Invoke-DroverDriftDetect {
             $ridKey = $it.ResourceId.ToLowerInvariant()
             $lr = $liveById[$ridKey]
             if (-not $lr) { continue }
-            if (Test-Path -LiteralPath $it.SourcePath) {
-                $rawLines = [System.IO.File]::ReadAllLines($it.SourcePath)
-                $seenContent = $false; $isMultiDoc = $false
-                foreach ($rl in $rawLines) {
-                    $t = $rl.Trim()
-                    if ($t -eq '---') { if ($seenContent) { $isMultiDoc = $true; break } }
-                    elseif ($t.Length -gt 0 -and -not $t.StartsWith('#')) { $seenContent = $true }
-                }
-                if ($isMultiDoc) {
-                    $warnings.Add("Rule '$($lr.DisplayName)': skipped absorb because '$($it.SourcePath)' contains multiple YAML documents.")
-                    continue
-                }
+            $blocker = Get-DroverAbsorbBlocker -Path $it.SourcePath -BundleRules @($Bundle.AnalyticRules)
+            if ($blocker) {
+                $warnings.Add("Rule '$($lr.DisplayName)': skipped absorb because '$($it.SourcePath)' $blocker.")
+                continue
             }
             $toWrite = $lr.PSObject.Copy()
             if ($Bundle.Overlays -and $lr.Query) {

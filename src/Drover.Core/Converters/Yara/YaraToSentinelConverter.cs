@@ -156,6 +156,8 @@ public sealed class YaraToSentinelConverter
             ? "union isfuzzy=true\n    (DeviceProcessEvents | extend TelemetryText = strcat(FileName, ' ', FolderPath, ' ', ProcessCommandLine, ' ', InitiatingProcessCommandLine)),\n    (DeviceFileEvents | extend TelemetryText = strcat(FileName, ' ', FolderPath, ' ', InitiatingProcessCommandLine)),\n    (DeviceEvents | extend TelemetryText = strcat(FileName, ' ', FolderPath, ' ', ProcessCommandLine, ' ', tostring(AdditionalFields)))"
             : "union isfuzzy=true\n    (SecurityEvent | where EventID in (4688, 4697, 7045) | extend TelemetryText = strcat(NewProcessName, ' ', CommandLine, ' ', EventData), SHA256 = '', SHA1 = '', MD5 = ''),\n    (Event | where EventID == 4104 | extend TelemetryText = RenderedDescription, CommandLine = RenderedDescription, SHA256 = '', SHA1 = '', MD5 = '')");
 
+        if (hasHashes && !isXdr)
+            warnings.Add($"YARA rule '{rule.Name}' has metadata file hashes, but the Sentinel SecurityEvent and Event tables carry no file hash columns, so they never match; use the DefenderXDR target or import the hashes as Threat Intelligence.");
         if (hasHashes)
         {
             sb.Append("| where (");
@@ -456,11 +458,14 @@ public sealed class YaraToSentinelConverter
     {
         var s = key.AsSpan().Trim();
         if (ExplicitHashMetaKeys.Contains(s.Length == key.Length ? key : s.ToString())) return true;
-        var end = s.Length;
-        while (end > 0 && char.IsAsciiDigit(s[end - 1])) end--;
-        if (end == s.Length || end == 0) return false;
-        var pfx = s[..end];
-        return pfx.Equals("hash", StringComparison.OrdinalIgnoreCase) || pfx.Equals("md5", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sha1", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sha256", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sha512", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sample_hash", StringComparison.OrdinalIgnoreCase);
+        // Numbered variants: hash1, hash_2, sha2561, sha256_1. Strip one digit at a time because md5, sha1 and sha256 end in digits.
+        for (var end = s.Length; end > 1 && char.IsAsciiDigit(s[end - 1]);)
+        {
+            end--;
+            var pfx = s[end - 1] == '_' ? s[..(end - 1)] : s[..end];
+            if (ExplicitHashMetaKeys.Contains(pfx.ToString())) return true;
+        }
+        return false;
     }
 
     private sealed record ExtractedHashes(List<string> Sha256, List<string> Sha1, List<string> Md5, List<string> Sha512);
@@ -469,7 +474,7 @@ public sealed class YaraToSentinelConverter
     private static ExtractedHashes ExtractHashes(YaraRule rule, List<string> warnings)
     {
         var sha256 = new List<string>(); var sha1 = new List<string>(); var md5 = new List<string>(); var sha512 = new List<string>();
-        foreach (var (k, raw) in rule.Meta)
+        foreach (var (k, raw) in rule.RepeatedMeta.Concat(rule.Meta))
         {
             if (!IsExplicitHashMetaKey(k)) continue;
             var v = raw.AsSpan().Trim();

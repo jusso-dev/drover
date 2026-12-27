@@ -560,6 +560,182 @@ function Strip-DroverYaraComments {
     return $sb.ToString()
 }
 
+function Get-DroverYaraMetaHashes {
+    <# Collects file hashes from YARA meta entries. The hash kind comes from the value's length, as in the C# converter. #>
+    param([object[]]$Entries = @())
+    $kinds = [ordered]@{ sha512 = 128; sha256 = 64; sha1 = 40; md5 = 32 }
+    $found = [ordered]@{}
+    foreach ($k in $kinds.Keys) { $found[$k] = [System.Collections.Generic.List[string]]::new() }
+    $invalid = [System.Collections.Generic.List[string]]::new()
+    foreach ($e in $Entries) {
+        if ($e.Key -notmatch '^(?:hash|sample_hash|file_hash|(?:md5|sha1|sha256|sha512)(?:_hash)?)(?:_?\d+)?$') { continue }
+        $val = ([string]$e.Value).Trim().ToLowerInvariant()
+        if (-not $val) { continue }
+        $kind = $null
+        if ($val -match '^[0-9a-f]+$') {
+            foreach ($k in $kinds.Keys) { if ($kinds[$k] -eq $val.Length) { $kind = $k; break } }
+        }
+        if (-not $kind) {
+            $invalid.Add("Skipped invalid YARA meta $($e.Key) hash '$val' (expected 32, 40, 64 or 128 hex characters).")
+            continue
+        }
+        if (-not $found[$kind].Contains($val)) { $found[$kind].Add($val) }
+    }
+    [PSCustomObject]@{ Hashes = $found; Warnings = $invalid.ToArray() }
+}
+
+function Convert-DroverYaraCondition {
+    <#
+    Compiles a YARA condition into a KQL predicate. Each token is read once, so KQL already emitted for one string is
+    never rewritten by another. Anything that cannot be evaluated in log telemetry throws instead of leaking into the query.
+    #>
+    param(
+        [string]$RuleName,
+        [string]$Condition,
+        [System.Collections.IDictionary]$Predicates,
+        [string[]]$HexSkipped = @()
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Condition)) { return '(' + (@($Predicates.Values) -join ' or ') + ')' }
+
+    $rank = @{ 'or' = 1; 'and' = 2; 'not' = 3 }
+    $values = [System.Collections.Generic.Stack[object]]::new()
+    $ops = [System.Collections.Generic.Stack[string]]::new()
+    $reduce = {
+        $op = $ops.Pop()
+        $right = $values.Pop()
+        if ($op -eq 'not') {
+            $inner = if ($right.Wrapped) { $right.Text } else { "($($right.Text))" }
+            $values.Push(@{ Text = "not$inner"; Rank = 4; Wrapped = $false })
+        }
+        else {
+            $left = $values.Pop()
+            $lt = if ($left.Rank -lt $rank[$op]) { "($($left.Text))" } else { $left.Text }
+            $rt = if ($right.Rank -lt $rank[$op]) { "($($right.Text))" } else { $right.Text }
+            $values.Push(@{ Text = "$lt $op $rt"; Rank = $rank[$op]; Wrapped = $false })
+        }
+    }
+
+    $tokenRx = '\G(?:(?<ws>\s+)|(?<quant>none|any|all|\d+%?)\s+of\s+(?:(?<them>them)\b|\((?<set>[^)]*)\))|(?<ref>\$[A-Za-z0-9_]*)|(?<word>[A-Za-z_][A-Za-z0-9_.]*)|(?<paren>[()]))'
+    $rx = [Regex]::new($tokenRx, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    $pos = 0
+    $needOperand = $true
+    while ($pos -lt $Condition.Length) {
+        $m = $rx.Match($Condition, $pos)
+        if (-not $m.Success) {
+            $near = $Condition.Substring($pos, [Math]::Min(20, $Condition.Length - $pos)).Trim()
+            throw "YARA rule '$RuleName' condition has an unsupported construct near '$near' that cannot be translated to KQL."
+        }
+        $pos += $m.Length
+        if ($m.Groups['ws'].Success) { continue }
+
+        $operand = $null
+        if ($m.Groups['quant'].Success) {
+            $patterns = @('*')
+            if ($m.Groups['set'].Success) {
+                $patterns = @($m.Groups['set'].Value.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                foreach ($p in $patterns) {
+                    if ($p -notmatch '^\$[A-Za-z0-9_]*\*?$') { throw "YARA rule '$RuleName' quantifier set contains unsupported item '$p'." }
+                }
+            }
+            $operand = @{ Text = (Expand-DroverYaraQuantifier -RuleName $RuleName -Quantifier $m.Groups['quant'].Value.ToLowerInvariant() -Patterns $patterns -Predicates $Predicates -HexSkipped $HexSkipped); Rank = 4; Wrapped = $false }
+        }
+        elseif ($m.Groups['ref'].Success) {
+            $ref = $m.Groups['ref'].Value
+            if (-not $Predicates.Contains($ref)) {
+                if ($HexSkipped -contains $ref) { throw "YARA rule '$RuleName' condition explicitly requires binary-only hex string '$ref' which cannot be evaluated in KQL telemetry." }
+                throw "YARA rule '$RuleName' condition references undefined string identifier '$ref'."
+            }
+            $operand = @{ Text = [string]$Predicates[$ref]; Rank = 4; Wrapped = $false }
+        }
+        elseif ($m.Groups['word'].Success) {
+            $word = $m.Groups['word'].Value.ToLowerInvariant()
+            if ($word -in 'true', 'false') { $operand = @{ Text = $word; Rank = 4; Wrapped = $false } }
+            elseif ($word -eq 'not') {
+                if (-not $needOperand) { throw "YARA rule '$RuleName' condition has a misplaced 'not'." }
+                $ops.Push('not')
+                continue
+            }
+            elseif ($word -in 'and', 'or') {
+                if ($needOperand) { throw "YARA rule '$RuleName' condition has a misplaced '$word'." }
+                while ($ops.Count -gt 0 -and $ops.Peek() -ne '(' -and $rank[$ops.Peek()] -ge $rank[$word]) { . $reduce }
+                $ops.Push($word)
+                $needOperand = $true
+                continue
+            }
+            else { throw "YARA rule '$RuleName' condition uses unsupported identifier '$($m.Groups['word'].Value)' that cannot be translated to KQL." }
+        }
+        elseif ($m.Value -eq '(') {
+            if (-not $needOperand) { throw "YARA rule '$RuleName' condition has a misplaced '('." }
+            $ops.Push('(')
+            continue
+        }
+        else {
+            if ($needOperand) { throw "YARA rule '$RuleName' condition has a misplaced ')'." }
+            while ($ops.Count -gt 0 -and $ops.Peek() -ne '(') { . $reduce }
+            if ($ops.Count -eq 0) { throw "YARA rule '$RuleName' condition has an unmatched ')'." }
+            [void]$ops.Pop()
+            $group = $values.Pop()
+            if (-not $group.Wrapped) { $group = @{ Text = "($($group.Text))"; Rank = 4; Wrapped = $true } }
+            $values.Push($group)
+            continue
+        }
+
+        if (-not $needOperand) { throw "YARA rule '$RuleName' condition is missing 'and' or 'or' before '$($m.Value)'." }
+        $values.Push($operand)
+        $needOperand = $false
+    }
+    if ($needOperand) { throw "YARA rule '$RuleName' condition ends unexpectedly." }
+    while ($ops.Count -gt 0) {
+        if ($ops.Peek() -eq '(') { throw "YARA rule '$RuleName' condition has an unclosed '('." }
+        . $reduce
+    }
+    return $values.Pop().Text
+}
+
+function Expand-DroverYaraQuantifier {
+    param(
+        [string]$RuleName,
+        [string]$Quantifier,
+        [string[]]$Patterns = @('*'),
+        [System.Collections.IDictionary]$Predicates,
+        [string[]]$HexSkipped = @()
+    )
+    $label = "$Quantifier of ($($Patterns -join ', '))"
+    $selected = [System.Collections.Generic.List[string]]::new()
+    foreach ($pat in $Patterns) {
+        $wc = [System.Management.Automation.WildcardPattern]::new($pat, [System.Management.Automation.WildcardOptions]::IgnoreCase)
+        if ($Quantifier -in 'all', '100%') {
+            foreach ($hx in $HexSkipped) {
+                if ($wc.IsMatch($hx)) { throw "YARA rule '$RuleName' quantifier '$label' requires binary-only hex string '$hx' which cannot be evaluated in KQL telemetry." }
+            }
+        }
+        foreach ($id in $Predicates.Keys) { if ($wc.IsMatch($id) -and -not $selected.Contains($id)) { $selected.Add($id) } }
+    }
+    $ps = @($selected | ForEach-Object { [string]$Predicates[$_] })
+    if ($ps.Count -eq 0) { throw "YARA rule '$RuleName' quantifier '$label' matched zero telemetry-translatable strings." }
+
+    if ($Quantifier -in 'none', '0') { return 'not(' + ($ps -join ' or ') + ')' }
+    if ($Quantifier -in 'all', '100%') { return '(' + ($ps -join ' and ') + ')' }
+    if ($Quantifier -eq 'any') { return '(' + ($ps -join ' or ') + ')' }
+
+    $n = 0
+    if (-not [int]::TryParse($Quantifier.TrimEnd('%'), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
+        throw "YARA rule '$RuleName' quantifier '$label' is out of range."
+    }
+    if ($Quantifier.EndsWith('%')) {
+        if ($n -gt 100) { throw "YARA rule '$RuleName' quantifier '$label' is out of range." }
+        if ($n -eq 0) { return 'true' }
+        $n = [Math]::Max(1, [int][Math]::Ceiling($ps.Count * $n / 100.0))
+    }
+    if ($n -gt $ps.Count) {
+        throw "YARA rule '$RuleName' quantifier '$label' requires $n matches, but only $($ps.Count) telemetry-translatable string(s) are available."
+    }
+    if ($n -eq 1) { return '(' + ($ps -join ' or ') + ')' }
+    if ($n -eq $ps.Count) { return '(' + ($ps -join ' and ') + ')' }
+    return '((' + (($ps | ForEach-Object { "toint($_)" }) -join ' + ') + ") >= $n)"
+}
+
 function Convert-DroverYaraSource {
     param(
         [string]$Source,
@@ -622,9 +798,11 @@ function Convert-DroverYaraSource {
         if ($ruleMod) { $ruleWarnings.Add("YARA '$ruleMod' rule modifier has no KQL equivalent.") }
 
         $meta = @{}
+        $metaEntries = [System.Collections.Generic.List[object]]::new()
         if ($body -match '(?s)meta\s*:(.*?)(?=strings\s*:|condition\s*:|$)') {
             foreach ($mm in [Regex]::Matches($Matches[1], '([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"')) {
                 $meta[$mm.Groups[1].Value.ToLowerInvariant()] = $mm.Groups[2].Value
+                $metaEntries.Add([PSCustomObject]@{ Key = $mm.Groups[1].Value.ToLowerInvariant(); Value = $mm.Groups[2].Value })
             }
         }
 
@@ -686,73 +864,35 @@ function Convert-DroverYaraSource {
             $predMap[$k] = "$col matches regex $(Escape-DroverKqlString ($prefix + $p))"
         }
 
-        # Compile YARA condition accurately when strings exist
-        $whereExpr = 'false'
-        if ($predMap.Count -gt 0) {
-            $expandYaraQuant = {
-                param([string]$q, [string[]]$ps, [string[]]$patterns = @('*'))
-                if ($q -eq 'all') {
-                    foreach ($hx in $hexSkipped) {
-                        foreach ($pat in $patterns) {
-                            $wc = [System.Management.Automation.WildcardPattern]::new($pat, [System.Management.Automation.WildcardOptions]::IgnoreCase)
-                            if ($pat -eq '*' -or $wc.IsMatch($hx)) {
-                                throw "YARA rule '$ruleName' quantifier 'all of ($($patterns -join ', '))' requires binary-only hex string '$hx' which cannot be evaluated in KQL telemetry."
-                            }
-                        }
-                    }
-                }
-                if ($ps.Count -eq 0) { throw "YARA rule '$ruleName' quantifier '$q of ($($patterns -join ', '))' matched zero telemetry-translatable strings." }
-                if ($q -eq 'none' -or $q -eq '0') { return 'not(' + ($ps -join ' or ') + ')' }
-                if ($q -eq 'all') { return '(' + ($ps -join ' and ') + ')' }
-                if ($q -eq 'any' -or $q -eq '1') { return '(' + ($ps -join ' or ') + ')' }
-                $n = 0
-                if ([int]::TryParse($q, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
-                    if ($n -gt $ps.Count) {
-                        throw "YARA rule '$ruleName' quantifier '$q of ($($patterns -join ', '))' requires $n matches, but only $($ps.Count) telemetry-translatable string(s) are available."
-                    }
-                    if ($n -eq $ps.Count) { return '(' + ($ps -join ' and ') + ')' }
-                    return '((' + (($ps | ForEach-Object { "toint($_)" }) -join ' + ') + ") >= $n)"
-                }
-                return '(' + ($ps -join ' or ') + ')'
+        # Fail closed on conditions that log telemetry cannot evaluate, then match any meta hashes alongside the strings
+        $whereExpr = if ($predMap.Count -gt 0) {
+            Convert-DroverYaraCondition -RuleName $ruleName -Condition $cond -Predicates $predMap -HexSkipped @($hexSkipped)
+        } else { $null }
+
+        $metaHashes = Get-DroverYaraMetaHashes -Entries $metaEntries.ToArray()
+        foreach ($hw in $metaHashes.Warnings) { $ruleWarnings.Add($hw) }
+        $hashClauses = [System.Collections.Generic.List[string]]::new()
+        foreach ($hk in @('sha256', 'sha1', 'md5')) {
+            if ($metaHashes.Hashes[$hk].Count -gt 0) {
+                $hashClauses.Add("$($hk.ToUpperInvariant()) in~ (" + ((@($metaHashes.Hashes[$hk]) | ForEach-Object { "'$_'" }) -join ', ') + ')')
             }
-            if ([string]::IsNullOrWhiteSpace($cond) -or $cond -imatch '^(any|1)\s+of\s+them$') {
-                $whereExpr = '(' + (($predMap.Values) -join ' or ') + ')'
-            }
-            elseif ($cond -imatch '^all\s+of\s+them$') {
-                $whereExpr = & $expandYaraQuant 'all' @($predMap.Values) @('*')
-            }
-            elseif ($cond -imatch '^(none|0)\s+of\s+them$') {
-                $whereExpr = 'not(' + (($predMap.Values) -join ' or ') + ')'
-            }
-            elseif ($cond -imatch '^(\d+)\s+of\s+them$') {
-                $whereExpr = & $expandYaraQuant $Matches[1] @($predMap.Values) @('*')
+        }
+        if ($hashClauses.Count -gt 0) {
+            if ($TargetMode -ieq 'DefenderXDR') {
+                $hashExpr = $hashClauses -join ' or '
+                $whereExpr = if ($whereExpr) { "($hashExpr) or ($whereExpr)" } else { $hashExpr }
             }
             else {
-                $expr = $cond
-                $expr = [Regex]::Replace($expr, '\b(none|any|all|\d+)\s+of\s+them\b', {
-                    param($m)
-                    return (& $expandYaraQuant $m.Groups[1].Value.ToLowerInvariant() @($predMap.Values) @('*'))
-                }, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-                $expr = [Regex]::Replace($expr, '\b(none|any|all|\d+)\s+of\s+\(([^)]+)\)', {
-                    param($m)
-                    $q = $m.Groups[1].Value.ToLowerInvariant()
-                    $targets = @($m.Groups[2].Value.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-                    $matched = [System.Collections.Generic.List[string]]::new()
-                    foreach ($t in $targets) {
-                        $wc = [System.Management.Automation.WildcardPattern]::new($t, [System.Management.Automation.WildcardOptions]::IgnoreCase)
-                        foreach ($pk in $predMap.Keys) { if ($wc.IsMatch($pk) -and -not $matched.Contains($pk)) { $matched.Add($pk) } }
-                    }
-                    $ps = @($matched | ForEach-Object { $predMap[$_] })
-                    return (& $expandYaraQuant $q $ps $targets)
-                }, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-
-                $sortedKeys = @($predMap.Keys | Sort-Object Length -Descending)
-                $alt = ($sortedKeys | ForEach-Object { [Regex]::Escape($_) }) -join '|'
-                $rx = [Regex]::new("($alt)(?![A-Za-z0-9_])")
-                $expr = $rx.Replace($expr, { param($m) $predMap[$m.Groups[1].Value] })
-                $expr = [Regex]::Replace($expr, '\bnot\s+\(', 'not(')
-                $whereExpr = $expr
+                $ruleWarnings.Add("YARA meta file hashes are not matched in $table because it has no file hash columns; use the DefenderXDR target or import the hashes as Threat Intelligence.")
             }
+        }
+        if ($metaHashes.Hashes['sha512'].Count -gt 0) {
+            $how = if ($ExtractThreatIntel) { 'were extracted as' } else { 'can be extracted as' }
+            $ruleWarnings.Add("YARA meta SHA-512 hash(es) $how STIX 2.1 Threat Intelligence indicators, but Defender XDR/Sentinel log tables do not carry a SHA512 column; pair with TI matching or SHA-256 hashes.")
+        }
+        if (-not $whereExpr) {
+            $whereExpr = 'false'
+            $ruleWarnings.Add("YARA rule '$ruleName' has no text, regex or file hash content that KQL can match, so the converted query never returns results. Add telemetry strings or hashes before deploying it.")
         }
         $kql = "// Converted from YARA rule: $ruleName`n$table`n| where $whereExpr"
 
@@ -791,33 +931,12 @@ function Convert-DroverYaraSource {
             $analyticRules.Add($ar)
         }
 
-        $hashMetaSpecs = @(
-            @{ Kind = 'sha512'; Keys = @('sha512', 'sha512_hash'); Len = 128; Stix = 'SHA-512' }
-            @{ Kind = 'sha256'; Keys = @('sha256', 'sha256_hash'); Len = 64;  Stix = 'SHA-256' }
-            @{ Kind = 'sha1';   Keys = @('sha1', 'sha1_hash');     Len = 40;  Stix = 'SHA-1' }
-            @{ Kind = 'md5';    Keys = @('md5', 'md5_hash');       Len = 32;  Stix = 'MD5' }
-        )
-        $emittedHashes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        $hasSha512 = $false
-        foreach ($spec in $hashMetaSpecs) {
-            foreach ($mk in $spec.Keys) {
-                if (-not $meta.ContainsKey($mk) -or [string]::IsNullOrWhiteSpace($meta[$mk])) { continue }
-                $hashKind = $spec.Kind
-                $expLen = $spec.Len
-                $hVal = $meta[$mk].Trim().ToLowerInvariant()
-                if ($hVal.Length -ne $expLen -or -not ($hVal -match '^[0-9a-f]+$')) {
-                    $ruleWarnings.Add("Skipped invalid YARA meta $mk hash '$hVal' (expected $expLen hex characters).")
-                    if ($OutputKind -ieq 'HuntingQuery' -and $huntingQueries.Count -gt 0) {
-                        $huntingQueries[$huntingQueries.Count - 1].Warnings = $ruleWarnings.ToArray()
-                    }
-                    elseif ($analyticRules.Count -gt 0) {
-                        $analyticRules[$analyticRules.Count - 1].Warnings = $ruleWarnings.ToArray()
-                    }
-                    continue
-                }
-                if ($hashKind -eq 'sha512') { $hasSha512 = $true }
-                if ($ExtractThreatIntel -and $emittedHashes.Add("${hashKind}:${hVal}")) {
-                    $pat = "[file:hashes.'$($spec.Stix)' = '$hVal']"
+        if ($ExtractThreatIntel) {
+            $stixAlgo = @{ sha512 = 'SHA-512'; sha256 = 'SHA-256'; sha1 = 'SHA-1'; md5 = 'MD5' }
+            $hashConfidence = @{ sha512 = 85; sha256 = 85; sha1 = 80; md5 = 75 }
+            foreach ($hashKind in $metaHashes.Hashes.Keys) {
+                foreach ($hVal in $metaHashes.Hashes[$hashKind]) {
+                    $pat = "[file:hashes.'$($stixAlgo[$hashKind])' = '$hVal']"
                     $now = [DateTimeOffset]::UtcNow
                     $extractedTi.Add([PSCustomObject]@{
                         PSTypeName    = 'Drover.ThreatIntelIndicator'
@@ -829,7 +948,7 @@ function Convert-DroverYaraSource {
                         Description   = (Get-DroverCoalesce $meta['description'] "Extracted from YARA rule $ruleName")
                         Source        = 'Drover-YARA'
                         TlpLevel      = 'TLP:AMBER'
-                        Confidence    = 85
+                        Confidence    = $hashConfidence[$hashKind]
                         ValidFrom     = $now
                         ValidUntil    = $now.AddDays(90)
                         Revoked       = $false
@@ -837,15 +956,6 @@ function Convert-DroverYaraSource {
                         SourcePath    = $SourcePath
                     })
                 }
-            }
-        }
-        if ($hasSha512) {
-            $ruleWarnings.Add('YARA meta SHA-512 hash(es) were extracted as STIX 2.1 Threat Intelligence indicators, but Defender XDR/Sentinel log tables do not carry a SHA512 column; pair with TI matching or SHA-256 hashes.')
-            if ($OutputKind -ieq 'HuntingQuery' -and $huntingQueries.Count -gt 0) {
-                $huntingQueries[$huntingQueries.Count - 1].Warnings = $ruleWarnings.ToArray()
-            }
-            elseif ($analyticRules.Count -gt 0) {
-                $analyticRules[$analyticRules.Count - 1].Warnings = $ruleWarnings.ToArray()
             }
         }
     }

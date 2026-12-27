@@ -2073,4 +2073,106 @@ rule YaraCommentSafety {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+
+    It 'Compiles YARA conditions fail-closed and matches every meta hash in native PowerShell' {
+        InModuleScope Drover {
+            $preds = [ordered]@{ '$a' = 'A'; '$b' = 'B'; '$c' = 'C' }
+            $compile = { param($c, $hex = @()) Convert-DroverYaraCondition -RuleName 'R' -Condition $c -Predicates $preds -HexSkipped $hex }
+            (& $compile '$a and $b or $c') | Should -BeExactly 'A and B or C'
+            (& $compile '$a and ($b or $c)') | Should -BeExactly 'A and (B or C)'
+            (& $compile '$a or $b and not $c') | Should -BeExactly 'A or B and not(C)'
+            (& $compile 'not ($a or $b)') | Should -BeExactly 'not(A or B)'
+            (& $compile 'any of them') | Should -BeExactly '(A or B or C)'
+            (& $compile 'none of ($a, $b)') | Should -BeExactly 'not(A or B)'
+            (& $compile '50% of them') | Should -BeExactly '((toint(A) + toint(B) + toint(C)) >= 2)'
+
+            { & $compile '$h and $a' @('$h') } | Should -Throw '*binary-only hex string*'
+            { & $compile 'all of them' @('$h') } | Should -Throw '*binary-only hex string*'
+            { & $compile '$a and $zz' } | Should -Throw '*undefined string identifier*'
+            { & $compile 'OtherRule and $a' } | Should -Throw '*unsupported identifier*'
+            foreach ($bad in '$a $b', '$a and', '($a', '$a)', 'and $a', '$a == 1', '4 of them', '101% of them', '99999999999 of them') {
+                { & $compile $bad } | Should -Throw "YARA rule 'R'*" -Because "'$bad' is not a translatable condition"
+            }
+
+            # A string value that looks like another identifier must survive untouched
+            $lit = Convert-DroverYaraSource -Source 'rule Lit { strings: $a = "needle" $b = "x $a y" condition: any of them }'
+            $lit.AnalyticRules[0].Query | Should -Match "contains_cs 'x \`$a y'"
+
+            $h1 = 'a' * 64; $h2 = 'b' * 64; $m1 = 'c' * 32
+            $many = Convert-DroverYaraSource -ExtractThreatIntel $true -Source "rule Many { meta: hash = `"$h1`" hash = `"$h2`" hash1 = `"$h1`" md5_1 = `"$m1`" strings: `$a = `"needle`" condition: `$a }"
+            $many.ExtractedIndicators.Count | Should -Be 3
+            ($many.ExtractedIndicators | Where-Object IndicatorKind -eq 'md5').Confidence | Should -Be 75
+            $many.AnalyticRules[0].Query | Should -Match "where \(SHA256 in~ \('$h1', '$h2'\) or MD5 in~ \('$m1'\)\) or \(ProcessCommandLine contains_cs 'needle'\)"
+
+            # Hash-only rules used to deploy as 'where false' without a word
+            $only = Convert-DroverYaraSource -Source "rule Only { meta: sha256 = `"$h1`" strings: `$h = { 4D 5A 90 } condition: `$h }"
+            $only.AnalyticRules[0].Query | Should -Match "where SHA256 in~ \('$h1'\)$"
+            $sec = Convert-DroverYaraSource -TargetMode 'SecurityEvent' -Source "rule Sec { meta: sha256 = `"$h1`" condition: false }"
+            ($sec.AnalyticRules[0].Warnings -join "`n") | Should -Match 'no file hash columns'
+            ($sec.AnalyticRules[0].Warnings -join "`n") | Should -Match 'never returns results'
+        }
+    }
+
+    It 'Decodes KQL string literals before checking RE2 compatibility' {
+        InModuleScope Drover {
+            $hits = {
+                param($q)
+                $rep = New-DroverValidationReport
+                Test-DroverKqlStatic -Query $q -ResourceType 'AnalyticRule' -ResourceName 'r' -SourcePath 'r.yaml' -Report $rep
+                @($rep.Issues | Where-Object { $_.Code -eq 'DR-KQL-006' }).Count
+            }
+            (& $hits 'T | extend a = extract(@"user=''(?<=x)\w+", 0, C)') | Should -Be 1
+            (& $hits 'T | extend a = replace_regex(strcat(A, ",", B), @"(a+)\1", "z")') | Should -Be 1
+            (& $hits 'T | where C matches regex "(a+)\\1"') | Should -Be 1
+            (& $hits 'T | where C matches regex h@"it''s (?!bad)"') | Should -Be 1
+            (& $hits 'T | extend a = extract(@"user=''(\w+)", 1, C), b = replace_regex(C, @"\s+", " ")') | Should -Be 0
+            (& $hits 'T | where C matches regex "C:\\\\1"') | Should -Be 0
+            (& $hits 'T | extend a = replace_regex(C') | Should -Be 0
+        }
+    }
+
+    It 'Never overwrites Sigma, YARA, JSON, multi-rule or unreadable sources during drift absorb' {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "drover-absorb-$([Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        try {
+            InModuleScope Drover -Parameters @{ Dir = $dir } {
+                param($Dir)
+                $sources = [ordered]@{
+                    'sigma.yml'    = "title: S`nlogsource:`n  category: process_creation`ndetection:`n  sel:`n    Image: a.exe`n  condition: sel`n"
+                    'rule.yar'     = 'rule Y { strings: $a = "needle" condition: $a }'
+                    'rule.json'    = '{ "resources": [] }'
+                    'multi.yaml'   = "id: r1`nname: One`n---`nid: r2`nname: Two`n"
+                    'broken.yaml'  = "id: r1`nname: `"unterminated`n"
+                    'native.yaml'  = "id: r1`nname: Native`ndescription: |`n  Heading`n  ---`n  Body`nquery: SecurityEvent | take 1`n"
+                }
+                foreach ($name in $sources.Keys) {
+                    $file = Join-Path $Dir $name
+                    [System.IO.File]::WriteAllText($file, $sources[$name])
+                    $mock = New-DroverMockClient -WorkspaceName 'ws-absorb'
+                    $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id 'r1' -DisplayName 'One' -Severity 'High' -Query 'SecurityEvent | take 99'))
+                    $bundle = [PSCustomObject]@{
+                        Name = 'b'
+                        AnalyticRules = @((New-DroverAnalyticRuleObject -Id 'r1' -DisplayName 'One' -Severity 'Low' -Query 'SecurityEvent | take 1' -SourcePath $file))
+                        HuntingQueries = @(); ThreatIntelIndicators = @(); ContentHubSolutions = @(); Watchlists = @(); AutomationRules = @(); Workbooks = @(); Parsers = @(); ExchangeBlockedDomains = @()
+                        Overlays = $null; LoadWarnings = @()
+                    }
+                    $report = Invoke-DroverDriftDetect -Bundle $bundle -Client $mock -Absorb $true
+                    $skipped = @($report.Warnings | Where-Object { $_ -like '*skipped absorb*' }).Count
+                    $after = [System.IO.File]::ReadAllText($file)
+                    if ($name -eq 'native.yaml') {
+                        $skipped | Should -Be 0 -Because 'an indented --- inside a block scalar is not a second document'
+                        $after | Should -Match 'take 99'
+                    }
+                    else {
+                        $skipped | Should -Be 1 -Because "$name must be reported"
+                        $after | Should -BeExactly $sources[$name] -Because "$name must be left alone"
+                    }
+                }
+                $shared = Join-Path $Dir 'native.yaml'
+                $two = @([PSCustomObject]@{ SourcePath = $shared }, [PSCustomObject]@{ SourcePath = $shared })
+                (Get-DroverAbsorbBlocker -Path $shared -BundleRules $two) | Should -Be 'holds several rules'
+            }
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }

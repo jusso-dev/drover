@@ -205,6 +205,47 @@ function Add-DroverValidationIssue {
     })
 }
 
+function Get-DroverKqlRegexLiterals {
+    <# Finds literal regex patterns used by 'matches regex', extract(), extract_all() and replace_regex(), decoded from KQL string syntax. #>
+    param([string]$Kql)
+    $found = [System.Collections.Generic.List[object]]::new()
+    if ([string]::IsNullOrEmpty($Kql)) { return , $found.ToArray() }
+    $literal = '[hH]?(?:@''(?<vs>(?:''''|[^''])*)''|@"(?<vd>(?:""|[^"])*)"|''(?<ss>(?:\\.|[^''\\])*)''|"(?<sd>(?:\\.|[^"\\])*)")'
+    $opts = [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, Singleline'
+    $decode = {
+        param($m)
+        if ($m.Groups['vs'].Success) { return $m.Groups['vs'].Value.Replace("''", "'") }
+        if ($m.Groups['vd'].Success) { return $m.Groups['vd'].Value.Replace('""', '"') }
+        $raw = if ($m.Groups['ss'].Success) { $m.Groups['ss'].Value } else { $m.Groups['sd'].Value }
+        return [Regex]::Replace($raw, '\\([\\''"])', '$1')
+    }
+    foreach ($m in [Regex]::Matches($Kql, "\bmatches\s+regex\s*$literal", $opts)) {
+        $found.Add([PSCustomObject]@{ Function = $null; Pattern = (& $decode $m) })
+    }
+    foreach ($m in [Regex]::Matches($Kql, "\b(?<fn>extract|extract_all)\s*\(\s*$literal", $opts)) {
+        $found.Add([PSCustomObject]@{ Function = $m.Groups['fn'].Value; Pattern = (& $decode $m) })
+    }
+    # replace_regex takes its pattern second, so step over a first argument that may hold nested calls or strings
+    $stepRx = [Regex]::new("\G(?:$literal|.)", $opts)
+    $secondRx = [Regex]::new("\G\s*$literal", $opts)
+    foreach ($m in [Regex]::Matches($Kql, '\breplace_regex\s*\(', $opts)) {
+        $depth = 0
+        $i = $m.Index + $m.Length
+        while ($i -lt $Kql.Length) {
+            $step = $stepRx.Match($Kql, $i)
+            if ($step.Value -eq ',' -and $depth -eq 0) {
+                $second = $secondRx.Match($Kql, $i + 1)
+                if ($second.Success) { $found.Add([PSCustomObject]@{ Function = 'replace_regex'; Pattern = (& $decode $second) }) }
+                break
+            }
+            if ($step.Value -in '(', '[', '{') { $depth++ }
+            elseif ($step.Value -in ')', ']', '}') { if ($depth -eq 0) { break }; $depth-- }
+            $i += $step.Length
+        }
+    }
+    return , $found.ToArray()
+}
+
 function Test-DroverKqlStatic {
     param(
         [string]$Query,
@@ -267,28 +308,11 @@ function Test-DroverKqlStatic {
         [void]$ncSb.Append($qc); $qi++
     }
     $noComments = $ncSb.ToString()
-    foreach ($rm in [Regex]::Matches($noComments, "matches\s+regex\s+@?['""]([^'""]+)['""]", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
-        $rxPat = $rm.Groups[1].Value
-        $reErr = Test-DroverRe2Incompatibility $rxPat
+    foreach ($rxUse in (Get-DroverKqlRegexLiterals $noComments)) {
+        $reErr = Test-DroverRe2Incompatibility $rxUse.Pattern
         if ($reErr) {
-            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "Regex '$rxPat' is incompatible with KQL RE2: $reErr." $SourcePath
-        }
-    }
-    foreach ($em in [Regex]::Matches($noComments, "\b(extract|extract_all)\s*\(\s*(@?)(['""])([^'""]+)\3", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
-        $fnName = $em.Groups[1].Value
-        $rxPat = $em.Groups[4].Value
-        if ($em.Groups[2].Value -ne '@') { $rxPat = $rxPat.Replace('\\', '\') }
-        $reErr = Test-DroverRe2Incompatibility $rxPat
-        if ($reErr) {
-            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "KQL '$fnName()' regex '$rxPat' is incompatible with RE2: $reErr." $SourcePath
-        }
-    }
-    foreach ($rr in [Regex]::Matches($noComments, "\breplace_regex\s*\([^,]+,\s*(@?)(['""])([^'""]+)\2", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
-        $rxPat = $rr.Groups[3].Value
-        if ($rr.Groups[1].Value -ne '@') { $rxPat = $rxPat.Replace('\\', '\') }
-        $reErr = Test-DroverRe2Incompatibility $rxPat
-        if ($reErr) {
-            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "KQL 'replace_regex()' regex '$rxPat' is incompatible with RE2: $reErr." $SourcePath
+            $what = if ($rxUse.Function) { "KQL '$($rxUse.Function)()' regex '$($rxUse.Pattern)' is incompatible with RE2" } else { "Regex '$($rxUse.Pattern)' is incompatible with KQL RE2" }
+            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "${what}: $reErr." $SourcePath
         }
     }
 

@@ -25,6 +25,8 @@ public sealed class YaraRule
     public List<string> Includes { get; set; } = [];
     public List<string> Tags { get; set; } = [];
     public Dictionary<string, string> Meta { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Earlier values of meta keys that YARA allows to repeat (for example several 'hash' lines); <see cref="Meta"/> keeps the last.</summary>
+    internal List<KeyValuePair<string, string>> RepeatedMeta { get; } = [];
     public List<YaraStringDef> Strings { get; set; } = [];
     public string Condition { get; set; } = string.Empty;
 }
@@ -175,15 +177,21 @@ public static class YaraParser
             var end = i + 1 < secCount ? sections[i + 1].Start : body.Length;
             var cStart = sections[i].ContentStart;
             var content = body[cStart..end];
-            if (sections[i].Kind == 0) ParseMeta(content.Trim(), rule.Meta);
+            if (sections[i].Kind == 0) ParseMeta(content.Trim(), rule);
             else if (sections[i].Kind == 1) ParseStrings(content, bodyStart + cStart, rule.Strings, materializeHex);
             else rule.Condition = CollapseWhitespace(content.Trim());
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void ParseMeta(ReadOnlySpan<char> content, Dictionary<string, string> meta)
+    private static void ParseMeta(ReadOnlySpan<char> content, YaraRule rule)
     {
+        void Set(string key, string value)
+        {
+            if (rule.Meta.TryGetValue(key, out var earlier)) rule.RepeatedMeta.Add(new(key, earlier));
+            rule.Meta[key] = value;
+        }
+
         for (var i = 0; i < content.Length;)
         {
             while (i < content.Length && char.IsWhiteSpace(content[i])) i++;
@@ -200,14 +208,14 @@ public static class YaraParser
             {
                 var end = SkipDelimited(content, i + 1, '"', false);
                 if (end < 0) break;
-                meta[key.ToString()] = UnescapeYaraString(content[(i + 1)..end]);
+                Set(key.ToString(), UnescapeYaraString(content[(i + 1)..end]));
                 i = end + 1;
             }
             else
             {
                 var vStart = i;
                 while (i < content.Length && !char.IsWhiteSpace(content[i])) i++;
-                meta[key.ToString()] = content[vStart..i].ToString();
+                Set(key.ToString(), content[vStart..i].ToString());
             }
         }
     }
