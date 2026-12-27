@@ -169,6 +169,27 @@ public sealed class InterruptedDeploymentTests : IDisposable
     }
 
     [Fact]
+    public async Task TwoDeployments_CannotUseOneStateFileAtOnce()
+    {
+        var orch = new BundleOrchestrator(); var started = new TaskCompletionSource(); var goOn = new TaskCompletionSource();
+        using var slow = Client(async (r, _) => { if (r.Method == HttpMethod.Put) { started.TrySetResult(); await goOn.Task; } return null; }, []);
+        var first = orch.DeployBundleAsync(Bundle(Rule(First)), slow, new DeployOptions { StatePath = StatePath });
+        await started.Task;
+        var client = new InMemorySentinelClient();
+        Assert.Contains("Another deployment is using the state file", (await Assert.ThrowsAsync<InvalidOperationException>(() => orch.DeployBundleAsync(Bundle(Rule(Second)), client, new DeployOptions { StatePath = StatePath }))).Message);
+        Assert.Empty(client.WriteCalls);
+        await orch.DeployBundleAsync(Bundle(Rule(Second)), client, new DeployOptions { StatePath = StatePath, DryRun = true }); // changes nothing, so it need not wait
+        goOn.SetResult();
+        await first;
+
+        Assert.False(File.Exists(StateLock.PathFor(StatePath)));
+        Assert.Equal([First], Tracked());
+        File.WriteAllText(StateLock.PathFor(StatePath), ""); // left behind by a run that was killed
+        await orch.DeployBundleAsync(Bundle(Rule(First), Rule(Second)), new InMemorySentinelClient("s", "r", "w"), new DeployOptions { StatePath = StatePath });
+        Assert.Equal([First, Second], Tracked());
+    }
+
+    [Fact]
     public async Task AReviewedDeletion_IsRefusedWhenTheResourceChangedSince()
     {
         var client = new InMemorySentinelClient(); var plan = Path.Combine(_dir, "plan.json"); var orch = new BundleOrchestrator();

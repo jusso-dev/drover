@@ -2308,6 +2308,29 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Refuses a state file that another deployment is using' {
+        InModuleScope Drover -Parameters @{ State = (Join-Path $TestDrive 'locked/state.json') } {
+            param($State)
+            $bundle = Load-DroverBundle -Manifest @{ name = 'b' } -BaseDir ([System.IO.Path]::GetTempPath())
+            $bundle.AnalyticRules = @(New-DroverAnalyticRuleObject -Id '11111111-1111-4111-8111-111111111111' -DisplayName 'R' -Query 'T' -Severity 'Low')
+            $client = New-DroverMockClient -WorkspaceName 'ws-lock'
+            $lock = Open-DroverStateLock $State
+            try {
+                { Invoke-DroverDeployBundle -Bundle $bundle -Client $client -StatePath $State } | Should -Throw '*Another deployment is using the state file*'
+                $client.WriteCalls.Count | Should -Be 0
+                (Invoke-DroverDeployBundle -Bundle $bundle -Client $client -StatePath $State -DryRun $true).FailedCount | Should -Be 0
+            }
+            finally { Close-DroverStateLock $lock }
+            (Invoke-DroverDeployBundle -Bundle $bundle -Client $client -StatePath $State).FailedCount | Should -Be 0
+            Test-Path -LiteralPath "$State.lock" | Should -BeFalse
+            @((Load-DroverState $State).Resources).Count | Should -Be 1
+            # A deployment that fails lets go of it too
+            Mock Build-DroverDeploymentPlan { throw 'no plan' }
+            { Invoke-DroverDeployBundle -Bundle $bundle -Client $client -StatePath $State } | Should -Throw '*no plan*'
+            Close-DroverStateLock (Open-DroverStateLock $State)
+        }
+    }
+
     It 'Builds the right command line in the pipeline templates' {
         # Runs the script of a template with a stand-in for the CLI
         $run = {

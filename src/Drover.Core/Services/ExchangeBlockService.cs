@@ -130,6 +130,7 @@ public static class ExchangeBlockService
         if (options.MaxChanges is < 0)
             throw new ArgumentOutOfRangeException(nameof(options), $"MaxChanges must be a non-negative integer (got {options.MaxChanges.Value}).");
         var summary = new DeploymentSummary { DryRun = options.DryRun, StartedAt = DateTimeOffset.UtcNow };
+        using var stateLock = options.DryRun ? null : StateLock.Acquire(options.StatePath);
         var state = !string.IsNullOrWhiteSpace(options.StatePath) ? ReconciliationEngine.LoadState(options.StatePath) : null;
         var plan = await BuildPlanAsync(entries, client, state, options, ct);
 

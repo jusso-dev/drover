@@ -571,6 +571,31 @@ function Load-DroverSignedPlan {
     return $raw
 }
 
+function Open-DroverStateLock {
+    <#
+    Keeps two deployments from using one state file at the same time: the one that finished last would drop what the other had
+    recorded. The lock is an open file next to the state file, so it ends with the process that holds it. The CLI uses the same one.
+    #>
+    param([string]$StatePath)
+    $path = "$([System.IO.Path]::GetFullPath($StatePath)).lock"
+    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($path))
+    $onWindows = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+    $options = if ($onWindows) { [System.IO.FileOptions]::DeleteOnClose } else { [System.IO.FileOptions]::None }
+    try { return [System.IO.FileStream]::new($path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None, 8, $options) }
+    catch {
+        if (-not (Test-Path -LiteralPath $path)) { throw }
+        throw "Another deployment is using the state file '$StatePath', so nothing was deployed. Run this one again when the other has finished."
+    }
+}
+
+function Close-DroverStateLock {
+    param([object]$Lock)
+    if ($null -eq $Lock) { return }
+    # Outside Windows an open file can be deleted. Doing so before letting go means no other run can have it open
+    if ([System.IO.Path]::DirectorySeparatorChar -ne '\') { try { [System.IO.File]::Delete($Lock.Name) } catch { Write-Verbose "Could not delete '$($Lock.Name)': $($_.Exception.Message)" } }
+    $Lock.Dispose()
+}
+
 function Load-DroverState {
     param([string]$StatePath)
     if ([string]::IsNullOrWhiteSpace($StatePath) -or -not (Test-Path -LiteralPath $StatePath)) {
@@ -1151,6 +1176,27 @@ function New-DroverDeploymentSummary {
 }
 
 function Invoke-DroverDeployBundle {
+    param(
+        [PSCustomObject]$Bundle,
+        [object]$Client,
+        [bool]$DryRun = $false,
+        [bool]$Force = $false,
+        [bool]$Prune = $false,
+        [string]$StatePath = $null,
+        [Nullable[int]]$MaxChanges = $null,
+        [bool]$SkipExistingEnabled = $false,
+        [bool]$SyncRevocations = $false,
+        [object]$ReviewedPlan = $null
+    )
+
+    $deploy = @{} + $PSBoundParameters
+    if ($DryRun -or -not $StatePath) { return Invoke-DroverLockedDeployment @deploy }
+    $lock = Open-DroverStateLock $StatePath
+    try { return Invoke-DroverLockedDeployment @deploy } finally { Close-DroverStateLock $lock }
+}
+
+function Invoke-DroverLockedDeployment {
+    <# The deployment itself. Call Invoke-DroverDeployBundle, which holds the lock on the state file meanwhile. #>
     param(
         [PSCustomObject]$Bundle,
         [object]$Client,

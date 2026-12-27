@@ -549,7 +549,11 @@ public static partial class Program
     /// <summary>Both work from what the state file says was deployed before, so without one they do nothing.</summary>
     internal static void WarnWithoutState(Dictionary<string, string> opts)
     {
-        if (!string.IsNullOrWhiteSpace(opts.GetValueOrDefault("state"))) return;
+        if (opts.GetValueOrDefault("state") is { } state && !string.IsNullOrWhiteSpace(state))
+        {
+            if (opts.ContainsKey("prune") && !opts.ContainsKey("targets-file") && !File.Exists(state)) Warn($"state file '{state}' does not exist, so there is nothing for --prune to remove yet.", opts);
+            return;
+        }
         if (opts.ContainsKey("prune") && !opts.ContainsKey("prune-unmanaged")) Warn("--prune has no effect without --state <file>: Drover only removes what the state file says it deployed.", opts);
         if (opts.ContainsKey("sync-revocations")) Warn("--sync-revocations has no effect without --state <file>: the state file lists the indicators each feed had before.", opts);
     }

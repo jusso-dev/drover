@@ -360,6 +360,7 @@ public sealed class BundleOrchestrator
         if (options.MaxChanges is < 0)
             throw new ArgumentOutOfRangeException(nameof(options), $"MaxChanges must be a non-negative integer (got {options.MaxChanges.Value}).");
         var summary = new DeploymentSummary { DryRun = options.DryRun, StartedAt = DateTimeOffset.UtcNow };
+        using var stateLock = options.DryRun ? null : StateLock.Acquire(options.StatePath);
         var state = !string.IsNullOrWhiteSpace(options.StatePath) ? ReconciliationEngine.LoadState(options.StatePath) : null;
         ReconciliationEngine.EnsureStateMatches(state, client.Target);
         DeploymentPlan? plan = options.ReviewedPlan; List<AnalyticRuleDefinition>? liveRules = null;
