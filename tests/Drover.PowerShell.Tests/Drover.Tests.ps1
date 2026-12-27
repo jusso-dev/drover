@@ -1796,6 +1796,54 @@ rule/*c*/BlockCommentAndFlags {
                 "rules:`n`tbad: 1`n" | Set-Content -LiteralPath $badOvFile
                 { Load-DroverOverlayFiles -Paths @($badOvFile) } | Should -Throw '*Invalid overlay YAML*bad-overlay.yaml*'
             }
+
+            # 7. Per-file load error isolation in bulk Import-Drover* cmdlets (corrupt file reports failure while valid sibling still imports)
+            $mock = New-DroverMockClient -WorkspaceName 'ws-ps52'
+            Set-DroverTestClient -Client $mock
+
+            $wbDir = Join-Path $tmp 'wbs'; New-Item -ItemType Directory -Path $wbDir -Force | Out-Null
+            '{broken' | Set-Content -LiteralPath (Join-Path $wbDir '01-bad.json')
+            '{"version":"Notebook/1.0","items":[]}' | Set-Content -LiteralPath (Join-Path $wbDir '02-good.json')
+            $wbErrs = $null
+            $wbRes = @(Import-DroverWorkbook -Path $wbDir -ErrorVariable wbErrs -ErrorAction SilentlyContinue)
+            (@($wbRes | Where-Object Succeeded)).Count | Should -Be 1
+            (@($wbRes | Where-Object { -not $_.Succeeded })).Count | Should -Be 1
+            (@($wbErrs | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'WorkbookLoadFailed*' })).Count | Should -Be 1
+
+            $wlDir = Join-Path $tmp 'wls'; New-Item -ItemType Directory -Path $wlDir -Force | Out-Null
+            '{broken' | Set-Content -LiteralPath (Join-Path $wlDir '01-bad.json')
+            "User,Dept`nalice,SecOps`n" | Set-Content -LiteralPath (Join-Path $wlDir '02-good.csv')
+            $wlErrs = $null
+            $wlRes = @(Import-DroverWatchlist -Path $wlDir -ErrorVariable wlErrs -ErrorAction SilentlyContinue)
+            (@($wlRes | Where-Object Succeeded)).Count | Should -Be 1
+            (@($wlRes | Where-Object { -not $_.Succeeded })).Count | Should -Be 1
+            (@($wlErrs | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'WatchlistLoadFailed*' })).Count | Should -Be 1
+
+            $tiDir = Join-Path $tmp 'tis'; New-Item -ItemType Directory -Path $tiDir -Force | Out-Null
+            '{broken' | Set-Content -LiteralPath (Join-Path $tiDir '01-bad.json')
+            "198.51.100.42`n" | Set-Content -LiteralPath (Join-Path $tiDir '02-good.txt')
+            $tiErrs = $null
+            $tiRes = @(Import-DroverThreatIntel -Path $tiDir -ErrorVariable tiErrs -ErrorAction SilentlyContinue)
+            (@($tiRes | Where-Object Succeeded)).Count | Should -Be 1
+            (@($tiRes | Where-Object { -not $_.Succeeded })).Count | Should -Be 1
+            (@($tiErrs | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'ThreatIntelLoadFailed*' })).Count | Should -Be 1
+
+            # 8. Multi-file Exchange import and Get-DroverFalsePositiveFix filtering/export work without comma-array double-wrapping
+            $exDir = Join-Path $tmp 'ex-multi'; New-Item -ItemType Directory -Path $exDir -Force | Out-Null
+            "one.example`n" | Set-Content -LiteralPath (Join-Path $exDir 'a.txt')
+            "two.example`n" | Set-Content -LiteralPath (Join-Path $exDir 'b.txt')
+            $exMultiRes = @(Import-DroverExchangeBlockedDomain -Path $exDir -WhatIf)
+            $exMultiRes.Count | Should -Be 2
+
+            $allFp = @(Get-DroverFalsePositiveFix)
+            $allFp.Count | Should -BeGreaterThan 0
+            $firstFpId = $allFp[0].Id
+            $oneFp = @(Get-DroverFalsePositiveFix -Id $firstFpId)
+            $oneFp.Count | Should -Be 1
+            $oneFp[0].Id | Should -Be $firstFpId
+            $fpExport = Join-Path $tmp 'fp-out.yaml'
+            Get-DroverFalsePositiveFix -Id $firstFpId -ExportPath $fpExport | Out-Null
+            Test-Path -LiteralPath $fpExport | Should -BeTrue
         }
         finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

@@ -219,7 +219,14 @@ function Import-DroverHuntingQuery {
         $items = if ($PSCmdlet.ParameterSetName -eq 'Object') { $InputObject } else {
             $loaded = [System.Collections.Generic.List[object]]::new()
             foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.kql', '.yaml', '.yml', '.json'))) {
-                foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-Warning $w })) { $loaded.Add($h) }
+                try {
+                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-Warning $w })) { $loaded.Add($h) }
+                }
+                catch {
+                    $fullMsg = "Cannot import hunting query from '$f': $($_.Exception.Message)"
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'HuntingQueryLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                    Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+                }
             }
             $loaded
         }
@@ -290,7 +297,14 @@ function Import-DroverThreatIntel {
         }
         else {
             foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc'))) {
-                foreach ($i in (Parse-DroverThreatIntel -Content ([System.IO.File]::ReadAllText($f)) -Format $Format -Source $Source -TlpLevel $TlpLevel -Confidence $Confidence -ValidDays $ValidDays -Labels $Labels -SourcePath $f)) { $inds.Add($i) }
+                try {
+                    foreach ($i in (Parse-DroverThreatIntel -Content ([System.IO.File]::ReadAllText($f)) -Format $Format -Source $Source -TlpLevel $TlpLevel -Confidence $Confidence -ValidDays $ValidDays -Labels $Labels -SourcePath $f)) { $inds.Add($i) }
+                }
+                catch {
+                    $fullMsg = "Cannot import threat intelligence from '$f': $($_.Exception.Message)"
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'ThreatIntelLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                    Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+                }
             }
         }
     }
@@ -321,8 +335,14 @@ function Import-DroverThreatIntel {
             Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($validInds.Count) indicator(s)" $true 'WhatIf' 'Skipped by -WhatIf')
             return
         }
-        [void](Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UploadThreatIntel' -Payload @{ Indicators = $validInds.ToArray(); SourceSystem = $Source })
-        Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($validInds.Count) indicator(s)" $true 'Uploaded')
+        try {
+            [void](Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UploadThreatIntel' -Payload @{ Indicators = $validInds.ToArray(); SourceSystem = $Source })
+            Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($validInds.Count) indicator(s)" $true 'Uploaded')
+        }
+        catch {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UploadThreatIntelFailed', [System.Management.Automation.ErrorCategory]::WriteError, $validInds))
+            Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($validInds.Count) indicator(s)" $false 'Failed' $_.Exception.Message)
+        }
     }
 }
 
@@ -338,7 +358,7 @@ function Import-DroverWatchlist {
         [string[]]$Labels = @(),
         [switch]$SkipValidation
     )
-    $files = @(Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.csv', '.json'))
+    $files = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.csv', '.json')
     if ($files.Count -eq 0) {
         Write-Warning "No watchlist files (.csv, .json) matched: $($Path -join ', ')"
         return
@@ -380,7 +400,15 @@ function Import-DroverWatchlist {
         $effLabels = @($Labels)
         if ($sidecar -and (Get-DroverDictValue $sidecar @('labels'))) { $effLabels = @($effLabels + @(Get-DroverDictValue $sidecar @('labels'))) | Select-Object -Unique }
 
-        $wl = Load-DroverWatchlistFromFile -Config @{ alias = $effAlias; displayName = $effDisplay; description = $effDesc; itemsSearchKey = $effKey; provider = $effProvider; labels = $effLabels } -ResolvedPath $resolved
+        try {
+            $wl = Load-DroverWatchlistFromFile -Config @{ alias = $effAlias; displayName = $effDisplay; description = $effDesc; itemsSearchKey = $effKey; provider = $effProvider; labels = $effLabels } -ResolvedPath $resolved
+        }
+        catch {
+            $fullMsg = "Cannot import watchlist from '$resolved': $($_.Exception.Message)"
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'WatchlistLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $resolved))
+            Write-Output (New-DroverItemDeploymentResult 'Watchlist' $effAlias $effDisplay $false 'Failed' $fullMsg ([timespan]::Zero) $resolved)
+            continue
+        }
         if ([string]::IsNullOrWhiteSpace($wl.ItemsSearchKey) -and $wl.Items.Count -gt 0) {
             $firstRow = $wl.Items[0]
             if ($firstRow -is [System.Collections.IDictionary] -and $firstRow.Keys.Count -gt 0) {
@@ -406,8 +434,14 @@ function Import-DroverWatchlist {
             Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
             continue
         }
-        Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
-        Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $true "Upserted ($($wl.Items.Count) items)")
+        try {
+            Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
+            Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $true "Upserted ($($wl.Items.Count) items)")
+        }
+        catch {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertWatchlistFailed', [System.Management.Automation.ErrorCategory]::WriteError, $wl))
+            Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $resolved)
+        }
     }
 }
 
@@ -418,7 +452,15 @@ function Import-DroverAutomationRule {
         [switch]$SkipValidation
     )
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {
-        $r = Load-DroverAutomationRuleFromFile -FilePath $f
+        try {
+            $r = Load-DroverAutomationRuleFromFile -FilePath $f
+        }
+        catch {
+            $fullMsg = "Cannot import automation rule from '$f': $($_.Exception.Message)"
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'AutomationRuleLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+            Write-Output (New-DroverItemDeploymentResult 'AutomationRule' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+            continue
+        }
         $id = Resolve-DroverRuleId $r
         if (-not $SkipValidation) {
             $valRep = New-DroverValidationReport
@@ -436,8 +478,14 @@ function Import-DroverAutomationRule {
             Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
             continue
         }
-        Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertAutomationRule' -Payload @{ Rule = $r }
-        Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'Upserted')
+        try {
+            Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertAutomationRule' -Payload @{ Rule = $r }
+            Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'Upserted')
+        }
+        catch {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertAutomationRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
+            Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
+        }
     }
 }
 
@@ -448,7 +496,15 @@ function Import-DroverWorkbook {
         [switch]$SkipValidation
     )
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.json'))) {
-        $wb = Load-DroverWorkbookFromFile -FilePath $f
+        try {
+            $wb = Load-DroverWorkbookFromFile -FilePath $f
+        }
+        catch {
+            $fullMsg = "Cannot import workbook from '$f': $($_.Exception.Message)"
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'WorkbookLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+            Write-Output (New-DroverItemDeploymentResult 'Workbook' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+            continue
+        }
         $id = Resolve-DroverWorkbookId $wb
         if (-not $SkipValidation) {
             $valRep = New-DroverValidationReport
@@ -466,8 +522,14 @@ function Import-DroverWorkbook {
             Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
             continue
         }
-        Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertWorkbook' -Payload @{ Workbook = $wb }
-        Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'Upserted')
+        try {
+            Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertWorkbook' -Payload @{ Workbook = $wb }
+            Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'Upserted')
+        }
+        catch {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertWorkbookFailed', [System.Management.Automation.ErrorCategory]::WriteError, $wb))
+            Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
+        }
     }
 }
 
@@ -478,7 +540,15 @@ function Import-DroverParser {
         [switch]$SkipValidation
     )
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.kql'))) {
-        $p = Load-DroverParserFromFile -FilePath $f
+        try {
+            $p = Load-DroverParserFromFile -FilePath $f
+        }
+        catch {
+            $fullMsg = "Cannot import KQL parser from '$f': $($_.Exception.Message)"
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'ParserLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+            Write-Output (New-DroverItemDeploymentResult 'KqlParser' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+            continue
+        }
         $id = Resolve-DroverSearchId $p 'parser'
         if (-not $SkipValidation) {
             $valRep = New-DroverValidationReport
@@ -496,7 +566,13 @@ function Import-DroverParser {
             Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $true 'WhatIf' 'Skipped by -WhatIf')
             continue
         }
-        Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertParser' -Payload @{ Parser = $p }
-        Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $true 'Upserted')
+        try {
+            Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertParser' -Payload @{ Parser = $p }
+            Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $true 'Upserted')
+        }
+        catch {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertParserFailed', [System.Management.Automation.ErrorCategory]::WriteError, $p))
+            Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
+        }
     }
 }

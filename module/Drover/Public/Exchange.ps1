@@ -271,7 +271,7 @@ function Import-DroverExchangeBlockedDomain {
         [string[]]$ProtectedDomains = @(),
         [switch]$SkipValidation
     )
-    $files = @(Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.txt', '.list', '.domains', '.csv'))
+    $files = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.txt', '.list', '.domains', '.csv')
     $entries = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $removeActions = @('remove', 'unblock', 'delete', 'allow', 'revoke', 'revoked', 'false')
     foreach ($f in $files) {

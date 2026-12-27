@@ -117,7 +117,7 @@ function ConvertTo-DroverPs5Hashtable {
 function ConvertFrom-DroverJson {
     param([Parameter(Mandatory)][string]$Json)
     if ($PSVersionTable.PSVersion.Major -ge 6) {
-        return ($Json | ConvertFrom-Json -AsHashtable -Depth 64)
+        return ($Json | ConvertFrom-Json -AsHashtable -Depth 64 -ErrorAction Stop)
     }
     Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
     $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
@@ -129,9 +129,9 @@ function ConvertFrom-DroverJson {
 function ConvertFrom-DroverJsonObject {
     param([Parameter(Mandatory)][string]$Json)
     if ($PSVersionTable.PSVersion.Major -ge 6) {
-        return ($Json | ConvertFrom-Json -Depth 64)
+        return ($Json | ConvertFrom-Json -Depth 64 -ErrorAction Stop)
     }
-    return ($Json | ConvertFrom-Json)
+    return ($Json | ConvertFrom-Json -ErrorAction Stop)
 }
 
 function Get-DroverRelativePath {

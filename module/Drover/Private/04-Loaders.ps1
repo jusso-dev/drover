@@ -1041,7 +1041,7 @@ function Invoke-DroverRuleDiscovery {
         $hasMarker = @($keys | Where-Object { $markerKeys -contains $_ }).Count -gt 0 -or ($validKinds -contains $kind)
         if (-not $hasMarker) { $skipped.Add($relPath); continue }
 
-        $rules = @(Load-DroverAnalyticRulesFromFile -FilePath $file.FullName)
+        $rules = Load-DroverAnalyticRulesFromFile -FilePath $file.FullName
         if ($rules.Count -eq 0) { $skipped.Add($relPath); continue }
 
         $r = $rules[0]

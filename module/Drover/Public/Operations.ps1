@@ -339,7 +339,8 @@ function Test-DroverWorkspaceDoctor {
 function Get-DroverFalsePositiveFix {
     [CmdletBinding()]
     param([Parameter(Position = 0)][string[]]$Id = @(), [string]$ExportPath)
-    $entries = @(Load-DroverFpCatalog | Where-Object { $Id.Count -eq 0 -or ($Id -contains $_.Id) })
+    $allEntries = Load-DroverFpCatalog
+    $entries = @($allEntries | Where-Object { $Id.Count -eq 0 -or ($Id -contains $_.Id) })
     if (-not [string]::IsNullOrWhiteSpace($ExportPath)) {
         $rulesMap = [ordered]@{}
         foreach ($e in $entries) { $rulesMap[$e.TemplateId] = $e.Overlay }
