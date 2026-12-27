@@ -168,9 +168,9 @@ Get-DroverPlan -ManifestPath ./examples/drover.yaml -SkipExistingEnabled | Show-
 Import-DroverBundle -ManifestPath ./examples/drover.yaml -SkipExistingEnabled -WhatIf
 ```
 
----
-
 The PowerShell module and the CLI give the same content the same resource ID, so you can use both on one repository. Content that an earlier PowerShell release (up to 0.3.0) deployed under a different ID keeps it: both tools find the live copy and update it in place. If both copies are already live, the plan reports `DR-ID-001` and leaves the older one for you to review.
+
+---
 
 ## Standalone C# CLI Usage (CI/CD Ready)
 

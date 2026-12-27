@@ -112,4 +112,34 @@ public sealed class ThreatIntelParserTests
 
         Assert.Equal("https://evil.example/a", ThreatIntelParser.Refang("hxxps[:]//evil[.]example/a"));
     }
+
+    [Theory]
+    [InlineData("{0}")]
+    [InlineData("{{\"response\":[{0}]}}")]
+    [InlineData("[{0}]")]
+    public void ParseMisp_ReadsWrappedEventsAndBothHalvesOfDomainIp(string wrapper)
+    {
+        const string ev = """{"Event":{"info":"E","Attribute":[{"type":"domain|ip","value":"d.example|203.0.113.52","to_ids":true},{"type":"text","value":"free text","to_ids":true}],"Object":[{"Attribute":[{"type":"ip-dst|port","value":"203.0.113.51|443"}]}]}}""";
+        var parsed = new ThreatIntelParser().ParseContent(string.Format(System.Globalization.CultureInfo.InvariantCulture, wrapper, ev), "misp");
+        Assert.Equal(["203.0.113.51", "203.0.113.52", "d.example"], parsed.Select(i => i.RawValue).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("indicator;type\n203.0.113.20;ipv4\n")]
+    [InlineData("203.0.113.30\nfoo.example\n")]
+    public void ParseCsv_WithoutAnIndicatorColumnFailsInsteadOfReturningAnEmptyFeed(string csv) =>
+        Assert.Contains("no indicator column", Assert.Throws<InvalidDataException>(() => new ThreatIntelParser().ParseContent(csv, "csv")).Message);
+
+    [Fact]
+    public void ParseText_StripsPortsAndReportsLinesThatAreNotIndicators()
+    {
+        const string text = "203.0.113.7:8080\n[2001:db8::2]:443\ninvoice.exe\nnot an indicator\n999.1.1.1\n";
+        var warnings = new List<string>();
+        var parsed = new ThreatIntelParser().ParseContent(text, "txt", new ThreatIntelParseOptions { Warn = warnings.Add });
+        Assert.Equal(["203.0.113.7", "2001:db8::2", "invoice.exe"], parsed.Select(i => i.RawValue));
+        Assert.Contains("Skipped 2 ", Assert.Single(warnings));
+
+        // Without a listener nothing is dropped, so 'drover ti add' can still name each rejected value
+        Assert.Equal(5, new ThreatIntelParser().ParseContent(text, "txt").Count);
+    }
 }

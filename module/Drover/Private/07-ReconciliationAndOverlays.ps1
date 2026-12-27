@@ -558,7 +558,7 @@ function Load-DroverBundle {
         $days = [int](Get-DroverDictValue $src @('validDays') $defTiDays)
         $lbls = ConvertTo-DroverStringList (Get-DroverDictValue $src @('labels'))
         foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($tp) -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc'))) {
-            foreach ($ind in (Parse-DroverThreatIntel -Content ([System.IO.File]::ReadAllText($f)) -Format $fmt -Source $sName -TlpLevel $tlp -Confidence $conf -ValidDays $days -Labels $lbls -SourcePath $f)) {
+            foreach ($ind in (Parse-DroverThreatIntel -Warnings $warnings -Content ([System.IO.File]::ReadAllText($f)) -Format $fmt -Source $sName -TlpLevel $tlp -Confidence $conf -ValidDays $days -Labels $lbls -SourcePath $f)) {
                 $tis.Add($ind)
             }
         }

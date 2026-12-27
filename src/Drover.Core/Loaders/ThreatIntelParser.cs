@@ -19,6 +19,8 @@ public sealed class ThreatIntelParseOptions
     public int DefaultConfidence { get; set; } = 75;
     public int DefaultValidDays { get; set; } = 90;
     public List<string> DefaultLabels { get; set; } = [];
+    /// <summary>Receives a message about text lines that are not indicators. When set, those lines are skipped instead of becoming file-name indicators.</summary>
+    [System.Text.Json.Serialization.JsonIgnore, YamlDotNet.Serialization.YamlIgnore] public Action<string>? Warn { get; set; }
 }
 
 public sealed class ThreatIntelParser
@@ -348,9 +350,21 @@ public sealed class ThreatIntelParser
         try { doc = JsonDocument.Parse(content); }
         catch (JsonException ex) { throw new InvalidDataException($"Invalid MISP JSON: {ex.Message}", ex); }
         using var docScope = doc;
-        if (doc.RootElement.ValueKind != JsonValueKind.Object) return results;
-        var ev = doc.RootElement.TryGetProperty("Event", out var e) ? e : doc.RootElement;
-        if (ev.ValueKind != JsonValueKind.Object) return results;
+        foreach (var ev in MispEvents(doc.RootElement)) AddMispEvent(ev, options, results);
+        return results;
+    }
+
+    /// <summary>Finds events in a single-event export, a REST search response ({"response": [{"Event": ...}]}) or a plain array.</summary>
+    private static IEnumerable<JsonElement> MispEvents(JsonElement node)
+    {
+        if (node.ValueKind == JsonValueKind.Array) return node.EnumerateArray().SelectMany(MispEvents);
+        if (node.ValueKind != JsonValueKind.Object) return [];
+        if (node.TryGetProperty("response", out var response)) return MispEvents(response);
+        return node.TryGetProperty("Event", out var ev) ? MispEvents(ev) : [node];
+    }
+
+    private static void AddMispEvent(JsonElement ev, ThreatIntelParseOptions options, List<ThreatIntelIndicator> results)
+    {
         var info = GetJsonStr(ev, "info") ?? "MISP Event"; var now = DateTimeOffset.UtcNow; var until = now.AddDays(options.DefaultValidDays);
         var labels = options.DefaultLabels.Concat(["misp"]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var attrs = new List<JsonElement>();
@@ -363,12 +377,28 @@ public sealed class ThreatIntelParser
             var value = GetJsonStr(attr, "value");
             if (string.IsNullOrWhiteSpace(value) || IsMispToIdsDisabled(attr)) continue;
             var mispType = GetJsonStr(attr, "type");
-            if (value.Contains('|') && mispType?.Contains('|') == true) { var p = value.Split('|', 2); var tp = mispType.Split('|', 2); (value, mispType) = tp[1].Equals("port", StringComparison.OrdinalIgnoreCase) ? (p[0], tp[0]) : (p[1], tp[1]); }
-            var refanged = Refang(value); var (kind, pattern) = InferStixPatternRefanged(refanged, MapMispType(mispType), out _); var comment = GetJsonStr(attr, "comment");
+            foreach (var (partValue, partType) in SplitMispComposite(value, mispType)) AddMispAttribute(attr, partValue, partType);
+        }
+
+        void AddMispAttribute(JsonElement attr, string value, string? mispType)
+        {
+            var refanged = Refang(value); var (kind, pattern) = InferStixPatternRefanged(refanged, MapMispType(mispType), out _);
+            // Free text, comments and other unmapped types are not observables
+            if (kind == "filename" && MapMispType(mispType).IsEmpty && !LooksLikeFileName(refanged)) return;
+            var comment = GetJsonStr(attr, "comment");
             results.Add(new(now, until) { IndicatorKind = kind, RawValue = refanged, Pattern = pattern, Name = $"{info}: {refanged}", Description = string.IsNullOrWhiteSpace(comment) ? info : $"{info} - {comment}", Confidence = options.DefaultConfidence, Source = options.Source, FeedName = options.FeedName, TlpLevel = options.TlpLevel, Labels = [.. labels] });
         }
-        return results;
     }
+
+    /// <summary>domain|ip carries two indicators. For ip|port and filename|hash only the address or the hash is worth matching.</summary>
+    private static IEnumerable<(string Value, string? Type)> SplitMispComposite(string value, string? type)
+    {
+        if (!value.Contains('|') || type?.Contains('|') != true) return [(value, type)];
+        var v = value.Split('|', 2); var t = type.Split('|', 2);
+        if (t[0].Equals("domain", StringComparison.OrdinalIgnoreCase) && t[1].Equals("ip", StringComparison.OrdinalIgnoreCase)) return [(v[0], t[0]), (v[1], t[1])];
+        return [t[1].Equals("port", StringComparison.OrdinalIgnoreCase) ? (v[0], t[0]) : (v[1], t[1])];
+    }
+
 
     private static bool IsMispToIdsDisabled(JsonElement attr)
     {
@@ -453,7 +483,12 @@ public sealed class ThreatIntelParser
         if (hdr is null || hdr.Count == 0) return [];
         int Col(params string[] names) { for (var n = 0; n < names.Length; n++) for (var c = 0; c < hdr.Count; c++) if (hdr[c].Trim().Trim('\uFEFF').Equals(names[n], StringComparison.OrdinalIgnoreCase)) return c; return -1; }
         var cols = new CsvCols(Col("indicator", "value", "ioc", "observable", "ip", "domain", "hash", "url"), Col("type", "indicator_type", "kind"), Col("confidence"), Col("tlp", "tlp_level"), Col("source", "feed"), Col("description", "comment", "notes"), Col("name", "title"), Col("valid_from", "validFrom"), Col("valid_until", "validUntil", "expiration"), Col("tags", "labels"), Col("revoked"), hdr.Count);
-        if (cols.Val < 0) return [];
+        if (cols.Val < 0)
+        {
+            // An empty result here would look like a feed that was cleared, and revocation sync would then revoke all of it
+            if (content.AsSpan(pos).Trim().IsEmpty && hdr.Count > 1) return [];
+            throw new InvalidDataException($"Threat intelligence CSV has no indicator column. Expected a comma-separated header with one of: indicator, value, ioc, observable, ip, domain, hash, url. Found: {string.Join(", ", hdr.Take(8))}.");
+        }
 
         if (content.AsSpan(pos).IndexOf('"') < 0)
         {
@@ -646,7 +681,7 @@ public sealed class ThreatIntelParser
 
     private static List<ThreatIntelIndicator> ParsePlainText(string content, ThreatIntelParseOptions options)
     {
-        var results = new List<ThreatIntelIndicator>(); var now = DateTimeOffset.UtcNow; var until = now.AddDays(options.DefaultValidDays); var span = content.AsSpan();
+        var results = new List<ThreatIntelIndicator>(); var skipped = new List<string>(); var now = DateTimeOffset.UtcNow; var until = now.AddDays(options.DefaultValidDays); var span = content.AsSpan();
         for (var i = 0; i < span.Length;)
         {
             var start = i; while (i < span.Length && span[i] is not ('\r' or '\n')) i++;
@@ -654,12 +689,29 @@ public sealed class ThreatIntelParser
             if (line.IsEmpty || line[0] == '#' || line.StartsWith("//")) continue;
             string? comment = null; var ci = line.IndexOf(" #", StringComparison.Ordinal); if (ci > 0) { comment = line[(ci + 2)..].Trim().ToString(); line = line[..ci].Trim(); }
             if (line.IsEmpty) continue;
-            var refanged = RefangSpan(line); var (kind, pattern) = InferStixPatternRefanged(refanged, default, out _);
+            var refanged = StripPort(RefangSpan(line)); var (kind, pattern) = InferStixPatternRefanged(refanged, default, out _);
+            if (kind == "filename" && options.Warn is not null && !LooksLikeFileName(refanged)) { skipped.Add(refanged); continue; }
             var ind = new ThreatIntelIndicator(now, until) { IndicatorKind = kind, RawValue = refanged, Pattern = pattern, Name = refanged, Description = comment ?? $"Imported {kind} indicator from {options.Source}", Confidence = options.DefaultConfidence, Source = options.Source, FeedName = options.FeedName, TlpLevel = options.TlpLevel };
             if (options.DefaultLabels.Count > 0) ind.Labels = [.. options.DefaultLabels];
             results.Add(ind);
         }
+        if (skipped.Count > 0)
+            options.Warn!($"Skipped {skipped.Count} threat intelligence line(s) from '{options.Source}' that are not an IP, CIDR, domain, URL, hash, email or file name: {string.Join(", ", skipped.Take(3).Select(x => $"'{(x.Length > 60 ? x[..60] + "..." : x)}'"))}{(skipped.Count > 3 ? ", ..." : "")}");
         return results;
+    }
+
+    /// <summary>Reduces 203.0.113.7:8080 and [2001:db8::1]:443 to the address, which is what log tables can match.</summary>
+    private static string StripPort(string value)
+    {
+        if (value.StartsWith('[') && value.IndexOf(']') is > 0 and var end && (end == value.Length - 1 || value[end + 1] == ':') && TryClassifyStrictIp(value.AsSpan(1, end - 1), out _)) return value[1..end];
+        var colon = value.IndexOf(':');
+        return colon > 0 && colon == value.LastIndexOf(':') && value.Length - colon is > 1 and <= 6 && value.AsSpan(colon + 1).IndexOfAnyExceptInRange('0', '9') < 0 && TryClassifyStrictIp(value.AsSpan(0, colon), out _) ? value[..colon] : value;
+    }
+
+    private static bool LooksLikeFileName(string value)
+    {
+        var dot = value.LastIndexOf('.');
+        return dot > 0 && value.AsSpan().IndexOfAny(@"\/:*?""<>|") < 0 && FileExtSpan.Contains(value.AsSpan(dot + 1));
     }
 
     private static string? GetJsonStr(JsonElement el, string prop) => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;

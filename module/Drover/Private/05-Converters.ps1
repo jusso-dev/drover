@@ -1054,6 +1054,41 @@ function Convert-DroverYaraSource {
     }
 }
 
+function ConvertTo-DroverUtcTime {
+    <# Reads a date from JSON or CSV as UTC, or returns $null. PowerShell 7 turns JSON dates into local DateTime values, so text parsing alone loses the offset. #>
+    param([object]$Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [DateTimeOffset]) { return $Value.ToUniversalTime() }
+    if ($Value -is [DateTime]) {
+        if ($Value.Kind -eq [DateTimeKind]::Unspecified) { $Value = [DateTime]::SpecifyKind($Value, [DateTimeKind]::Utc) }
+        return [DateTimeOffset]::new($Value.ToUniversalTime())
+    }
+    $parsed = [DateTimeOffset]::MinValue
+    $styles = [System.Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
+    if ([DateTimeOffset]::TryParse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) { return $parsed }
+    return $null
+}
+
+function Get-DroverMispAttributes {
+    <# Finds attributes in a single-event export, a REST search response ({"response": [{"Event": ...}]}) or a plain array of events. #>
+    param([object]$Node)
+    if ($Node -is [System.Collections.IDictionary]) {
+        if ($Node.Contains('response')) { Get-DroverMispAttributes $Node['response']; return }
+        if ($Node.Contains('Event')) { Get-DroverMispAttributes $Node['Event']; return }
+        $info = if ($Node['info']) { [string]$Node['info'] } else { 'MISP Event' }
+        $attributes = @($Node['Attribute']) + @(foreach ($o in @($Node['Object'])) { if ($o -is [System.Collections.IDictionary]) { $o['Attribute'] } })
+        foreach ($a in $attributes) { if ($a -is [System.Collections.IDictionary]) { $a['_event'] = $info; $a } }
+    }
+    elseif ($Node -is [System.Collections.IEnumerable] -and -not ($Node -is [string])) { foreach ($n in $Node) { Get-DroverMispAttributes $n } }
+}
+
+function Remove-DroverIndicatorPort {
+    <# Reduces 203.0.113.7:8080 and [2001:db8::1]:443 to the address, which is what log tables can match. #>
+    param([string]$Value)
+    if ($Value -match '^((?:\d{1,3}\.){3}\d{1,3}):\d{1,5}$' -or $Value -match '^\[([0-9A-Fa-f:.]+)\](?::\d{1,5})?$') { return $Matches[1] }
+    return $Value
+}
+
 function Convert-DroverRefangIndicator {
     param([string]$Raw)
     $v = $Raw.Trim()
@@ -1135,7 +1170,8 @@ function Parse-DroverThreatIntel {
         [string[]]$Labels = @(),
         [string]$SourcePath = $null,
         [string]$FeedName = $null,
-        [bool]$AllowFilenames = $false
+        [bool]$AllowFilenames = $false,
+        [System.Collections.Generic.List[string]]$Warnings = $null
     )
 
     $effFmt = $Format
@@ -1152,17 +1188,23 @@ function Parse-DroverThreatIntel {
     if ($effFmt -ieq 'Csv') {
         $normCsv = $Content -replace "`r`n", "`n" -replace "`r", "`n"
         $rows = @($normCsv | ConvertFrom-Csv)
+        $valueColumns = @('indicator', 'value', 'ioc', 'observable', 'ip', 'domain', 'hash', 'url')
+        $columns = @((@($normCsv.Trim([char]0xFEFF, ' ', "`n").Split("`n"))[0]).Split(',') | ForEach-Object { $_.Trim().Trim('"') })
+        if (@($columns | Where-Object { $valueColumns -contains $_ }).Count -eq 0 -and ($rows.Count -gt 0 -or $columns.Count -eq 1) -and $normCsv.Trim()) {
+            # An empty result here would look like a feed that was cleared
+            throw "Threat intelligence CSV has no indicator column. Expected a comma-separated header with one of: $($valueColumns -join ', '). Found: $(@($columns | Select-Object -First 8) -join ', ')."
+        }
         foreach ($r in $rows) {
-            $val = [string](Get-DroverDictValue $r @('indicator', 'value', 'ioc') '')
+            $val = [string](Get-DroverDictValue $r $valueColumns '')
             if ([string]::IsNullOrWhiteSpace($val)) { continue }
-            $typeHint = [string](Get-DroverDictValue $r @('type', 'kind') '')
+            $typeHint = [string](Get-DroverDictValue $r @('type', 'indicator_type', 'kind') '')
             $resolved = Resolve-DroverIndicatorPattern -RawValue $val -Hint $typeHint -AllowFilenames $AllowFilenames
             if (-not $resolved) { continue }
             $rawConf = [string](Get-DroverDictValue $r @('confidence') '')
             $parsedConf = 0
             $conf = if (-not [string]::IsNullOrWhiteSpace($rawConf) -and [int]::TryParse($rawConf.Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedConf)) { $parsedConf } else { $Confidence }
-            $tlp = [string](Get-DroverDictValue $r @('tlp', 'tlpLevel') $TlpLevel)
-            $desc = [string](Get-DroverDictValue $r @('description') '')
+            $tlp = [string](Get-DroverDictValue $r @('tlp', 'tlpLevel', 'tlp_level') $TlpLevel)
+            $desc = [string](Get-DroverDictValue $r @('description', 'comment', 'notes') '')
             $vfRaw = [string](Get-DroverDictValue $r @('valid_from', 'validFrom') '')
             $vfParsed = [DateTimeOffset]::MinValue
             $vf = if ($vfRaw -and [DateTimeOffset]::TryParse($vfRaw, [System.Globalization.CultureInfo]::InvariantCulture, ([System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal), [ref]$vfParsed)) { $vfParsed } else { $now }
@@ -1205,30 +1247,37 @@ function Parse-DroverThreatIntel {
         if ($doc -is [System.Collections.IDictionary]) {
             if ($doc.Contains('objects') -and $null -ne $doc['objects']) { foreach ($x in @($doc['objects'])) { $objs.Add($x) } }
             elseif ($doc.Contains('indicators') -and $null -ne $doc['indicators']) { foreach ($x in @($doc['indicators'])) { $objs.Add($x) } }
-            elseif ($doc.Contains('Event') -and $doc['Event'] -is [System.Collections.IDictionary]) {
-                $evObj = $doc['Event']
-                if ($evObj.Contains('Attribute') -and $null -ne $evObj['Attribute']) { foreach ($x in @($evObj['Attribute'])) { $objs.Add($x) } }
-                if ($evObj.Contains('Object') -and $null -ne $evObj['Object']) {
-                    foreach ($mo in @($evObj['Object'])) {
-                        if ($mo -is [System.Collections.IDictionary] -and $mo.Contains('Attribute') -and $null -ne $mo['Attribute']) {
-                            foreach ($x in @($mo['Attribute'])) { $objs.Add($x) }
-                        }
-                    }
-                }
-            }
+            elseif ($doc.Contains('Event') -or $doc.Contains('response') -or $doc.Contains('Attribute')) { foreach ($x in @(Get-DroverMispAttributes $doc)) { $objs.Add($x) } }
             else { $objs.Add($doc) }
         }
-        elseif ($doc -is [System.Collections.IEnumerable] -and -not ($doc -is [string])) { foreach ($x in @($doc)) { $objs.Add($x) } }
+        elseif ($doc -is [System.Collections.IEnumerable] -and -not ($doc -is [string])) {
+            foreach ($x in @($doc)) {
+                if ($x -is [System.Collections.IDictionary] -and ($x.Contains('Event') -or $x.Contains('Attribute'))) { foreach ($at in @(Get-DroverMispAttributes $x)) { $objs.Add($at) } }
+                else { $objs.Add($x) }
+            }
+        }
+        # domain|ip carries two indicators; the other composite types carry one worth matching
+        $objs = @(foreach ($o in $objs) {
+            if ($o -is [System.Collections.IDictionary] -and [string]$o['type'] -ieq 'domain|ip' -and ([string]$o['value']).Contains('|')) {
+                $pair = ([string]$o['value']).Split([char[]]@('|'), 2)
+                foreach ($part in @{ type = 'domain'; value = $pair[0] }, @{ type = 'ip'; value = $pair[1] }) {
+                    $copy = @{}; foreach ($k in $o.Keys) { $copy[$k] = $o[$k] }
+                    $copy['type'] = $part.type; $copy['value'] = $part.value
+                    $copy
+                }
+            }
+            else { $o }
+        })
         foreach ($o in $objs) {
             if (-not ($o -is [System.Collections.IDictionary])) { continue }
             if ($o.Contains('pattern') -and -not [string]::IsNullOrWhiteSpace([string]$o['pattern'])) {
                 if ($o.Contains('type') -and -not [string]::IsNullOrWhiteSpace([string]$o['type']) -and [string]$o['type'] -ine 'indicator') { continue }
                 $pat = [string]$o['pattern']
                 $stixId = if ($o.Contains('id') -and ([string]$o['id']).Trim() -match '^indicator--[0-9a-fA-F-]{36}$') { ([string]$o['id']).Trim() } else { "indicator--$((Get-DroverDeterministicGuid "stix:$pat").ToString('D'))" }
-                $vfParsed = [DateTimeOffset]::MinValue
-                $vf = if ($o.Contains('valid_from') -and $null -ne $o['valid_from'] -and [DateTimeOffset]::TryParse([string]$o['valid_from'], [System.Globalization.CultureInfo]::InvariantCulture, ([System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal), [ref]$vfParsed)) { $vfParsed } else { $now }
-                $vuParsed = [DateTimeOffset]::MinValue
-                $vu = if ($o.Contains('valid_until') -and $null -ne $o['valid_until'] -and [DateTimeOffset]::TryParse([string]$o['valid_until'], [System.Globalization.CultureInfo]::InvariantCulture, ([System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal), [ref]$vuParsed)) { $vuParsed } else { $vf.AddDays($ValidDays) }
+                $vf = ConvertTo-DroverUtcTime $o['valid_from']
+                if (-not $vf) { $vf = $now }
+                $vu = ConvertTo-DroverUtcTime $o['valid_until']
+                if (-not $vu) { $vu = $vf.AddDays($ValidDays) }
                 $rawConfVal = if ($o.Contains('confidence') -and $null -ne $o['confidence']) { [string]$o['confidence'] } else { '' }
                 $parsedConf = 0
                 $effConf = if (-not [string]::IsNullOrWhiteSpace($rawConfVal) -and [int]::TryParse($rawConfVal.Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedConf)) { $parsedConf } else { $Confidence }
@@ -1250,7 +1299,12 @@ function Parse-DroverThreatIntel {
                     ValidFrom     = $vf
                     ValidUntil    = $vu
                     Revoked       = (ConvertTo-DroverBool $(if ($o.Contains('revoked')) { $o['revoked'] } else { $null }) $false)
-                    Labels        = (ConvertTo-DroverStringList $(if ($o.Contains('labels')) { $o['labels'] } else { $null }))
+                    Labels        = @(@(ConvertTo-DroverStringList $o['labels'] | ForEach-Object { $_ }) + @($Labels) | Where-Object { $_ } | Select-Object -Unique)
+                    PatternType   = if ($o['pattern_type']) { [string]$o['pattern_type'] } else { 'stix' }
+                    IndicatorTypes = @(ConvertTo-DroverStringList $o['indicator_types'] | ForEach-Object { $_ })
+                    ObjectMarkingRefs = @(ConvertTo-DroverStringList $stixMarkings | ForEach-Object { $_ })
+                    Created       = ConvertTo-DroverUtcTime $o['created']
+                    Modified      = ConvertTo-DroverUtcTime $o['modified']
                     SourcePath    = $SourcePath
                 })
             }
@@ -1278,14 +1332,16 @@ function Parse-DroverThreatIntel {
                 }
                 $resolved = Resolve-DroverIndicatorPattern -RawValue $mVal -Hint $mHint -AllowFilenames $AllowFilenames
                 if ($resolved) {
+                    $mEvent = [string]$o['_event']
+                    $mComment = [string]$o['comment']
                     $rawList.Add([PSCustomObject]@{
                         PSTypeName    = 'Drover.ThreatIntelIndicator'
                         StixId        = "indicator--$((Get-DroverDeterministicGuid "stix:$($resolved.Pattern)").ToString('D'))"
                         IndicatorKind = $resolved.Kind
                         RawValue      = $resolved.Value
                         Pattern       = $resolved.Pattern
-                        Name          = $resolved.Value
-                        Description   = [string](Get-DroverCoalesce $(if ($o.Contains('comment')) { $o['comment'] } else { $null }) '')
+                        Name          = if ($mEvent) { "${mEvent}: $($resolved.Value)" } else { $resolved.Value }
+                        Description   = if ($mEvent -and $mComment) { "$mEvent - $mComment" } elseif ($mEvent) { $mEvent } else { $mComment }
                         Source        = $Source
                         FeedName      = (Get-DroverCoalesce $FeedName $Source)
                         TlpLevel      = $TlpLevel.ToUpperInvariant()
@@ -1293,7 +1349,7 @@ function Parse-DroverThreatIntel {
                         ValidFrom     = $now
                         ValidUntil    = $now.AddDays($ValidDays)
                         Revoked       = $false
-                        Labels        = @($Labels)
+                        Labels        = @(@($Labels) + 'misp' | Where-Object { $_ } | Select-Object -Unique)
                         SourcePath    = $SourcePath
                     })
                 }
@@ -1301,11 +1357,12 @@ function Parse-DroverThreatIntel {
         }
     }
     else {
+        $skipped = [System.Collections.Generic.List[string]]::new()
         foreach ($line in (($Content -replace "`r`n", "`n" -replace "`r", "`n").Split("`n"))) {
             $stripped = ($line -replace '\s+#.*$', '').Trim()
             if ([string]::IsNullOrWhiteSpace($stripped) -or $stripped.StartsWith('#')) { continue }
-            $resolved = Resolve-DroverIndicatorPattern -RawValue $stripped -AllowFilenames $AllowFilenames
-            if (-not $resolved) { continue }
+            $resolved = Resolve-DroverIndicatorPattern -RawValue (Remove-DroverIndicatorPort (Convert-DroverRefangIndicator $stripped)) -AllowFilenames $AllowFilenames
+            if (-not $resolved) { $skipped.Add($stripped); continue }
             $rawList.Add([PSCustomObject]@{
                 PSTypeName    = 'Drover.ThreatIntelIndicator'
                 StixId        = "indicator--$((Get-DroverDeterministicGuid "stix:$($resolved.Pattern)").ToString('D'))"
@@ -1325,6 +1382,12 @@ function Parse-DroverThreatIntel {
                 SourcePath    = $SourcePath
             })
         }
+    }
+
+    if ($effFmt -notin 'Csv', 'Stix', 'Misp' -and $skipped.Count -gt 0) {
+        $shown = @($skipped | Select-Object -First 3 | ForEach-Object { "'$(if ($_.Length -gt 60) { $_.Substring(0, 60) + '...' } else { $_ })'" }) -join ', '
+        $note = "Skipped $($skipped.Count) threat intelligence line(s) from '$Source' that are not an IP, CIDR, domain, URL, hash or email: $shown$(if ($skipped.Count -gt 3) { ', ...' })"
+        if ($null -ne $Warnings) { $Warnings.Add($note) } else { Write-Warning $note }
     }
 
     # Deduplicate by Pattern while preserving Revoked=$true regardless of input order

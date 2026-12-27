@@ -316,6 +316,7 @@ public static partial class Program
             if (!inputPath.Contains('*') && !inputPath.Contains('?') && !File.Exists(Path.GetFullPath(inputPath)) && !Directory.Exists(Path.GetFullPath(inputPath)))
                 return Err($"Input path not found: {inputPath}");
             var pOpts = new ThreatIntelParseOptions { Format = tiFmt, Source = opts.GetValueOrDefault("source") ?? "Drover", TlpLevel = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER" };
+            pOpts.Warn = message => Console.Error.WriteLine($"  warning: {message}");
             var inds = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".json", ".csv", ".txt", ".stix", ".ioc").SelectMany(f => new ThreatIntelParser().ParseFile(f, pOpts)).ToList();
             var payload = SentinelPayloadBuilder.BuildThreatIntelUploadPayload(inds, pOpts.Source).ToJsonString(IndentedJson);
             if (opts.TryGetValue("out", out var outFile))

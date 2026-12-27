@@ -2643,4 +2643,38 @@ rule YaraCommentSafety {
             }
         }
     }
+
+    It 'Parses threat feeds without losing labels, offsets, STIX fields or wrapped MISP events' {
+        InModuleScope Drover {
+            $stix = '{"type":"bundle","objects":[{"type":"indicator","id":"indicator--11111111-1111-4111-8111-111111111111","name":"A","pattern":"[ipv4-addr:value = ''203.0.113.40'']","valid_from":"2026-12-01T10:00:00+10:00","created":"2026-11-01T00:00:00Z","labels":["x","y"],"indicator_types":["anomalous-activity"],"object_marking_refs":["marking-definition--5e57c739-391a-4eb3-b6be-7d15ca92d5ed","marking-definition--99999999-9999-4999-8999-999999999999"]},{"type":"indicator","id":"indicator--22222222-2222-4222-8222-222222222222","pattern":"alert tcp any any","pattern_type":"snort"}]}'
+            $parsed = Parse-DroverThreatIntel -Content $stix -Format 'Stix' -Labels @('feed')
+            $body = (Build-DroverThreatIntelUploadPayload -Indicators $parsed).stixobjects
+            (ConvertTo-Json -InputObject $body[0].labels -Compress) | Should -BeExactly '["x","y","feed"]'
+            $body[0].valid_from | Should -Match '^2026-12-01T00:00:00'
+            $body[0].created | Should -Match '^2026-11-01T00:00:00'
+            @($body[0].indicator_types) | Should -Be @('anomalous-activity')
+            foreach ($ref in '5e57c739-391a-4eb3-b6be-7d15ca92d5ed', '99999999-9999-4999-8999-999999999999') { $body[0].object_marking_refs | Should -Contain "marking-definition--$ref" }
+            $body[1].pattern_type | Should -Be 'snort'
+            (ConvertTo-Json -InputObject (Build-DroverThreatIntelUploadPayload -Indicators @([PSCustomObject]@{ Pattern = "[ipv4-addr:value = '203.0.113.1']"; Labels = @() })).stixobjects[0].labels -Compress) | Should -BeExactly '[]'
+
+            $event = '{"Event":{"info":"E","Attribute":[{"type":"domain|ip","value":"d.example|203.0.113.52","to_ids":true},{"type":"text","value":"free text","to_ids":true}],"Object":[{"Attribute":[{"type":"ip-dst|port","value":"203.0.113.51|443"}]}]}}'
+            foreach ($wrapped in $event, "{`"response`":[$event]}", "[$event]") {
+                $misp = Parse-DroverThreatIntel -Content $wrapped -Format 'Misp'
+                @($misp | ForEach-Object { $_.RawValue } | Sort-Object) | Should -Be @('203.0.113.51', '203.0.113.52', 'd.example') -Because $wrapped
+                $misp[0].Name | Should -Be 'E: d.example'
+                $misp[0].Labels | Should -Contain 'misp'
+            }
+
+            foreach ($csv in "indicator;type`n203.0.113.20;ipv4", "203.0.113.30`nfoo.example") {
+                { Parse-DroverThreatIntel -Content $csv -Format 'Csv' } | Should -Throw '*no indicator column*'
+            }
+            (Parse-DroverThreatIntel -Content "ip,notes`n203.0.113.8,seen" -Format 'Csv')[0].Description | Should -Be 'seen'
+
+            $notes = [System.Collections.Generic.List[string]]::new()
+            $txt = Parse-DroverThreatIntel -Content "203.0.113.7:8080`n[2001:db8::2]:443`nnot an indicator`n999.1.1.1" -Format 'Txt' -Warnings $notes
+            @($txt | ForEach-Object { $_.RawValue }) | Should -Be @('203.0.113.7', '2001:db8::2')
+            $notes.Count | Should -Be 1
+            $notes[0] | Should -Match "Skipped 2 .*'not an indicator'"
+        }
+    }
 }
