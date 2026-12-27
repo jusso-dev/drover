@@ -534,4 +534,41 @@ public sealed class CliHelpAndErrorTests
         }
         finally { Directory.Delete(dir, true); }
     }
+
+    [Fact]
+    public async Task Pass46_CliSubcommandCaseProfileValidationRuleEditAndFilterGuards()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-cli-p46-").FullName;
+        try
+        {
+            var sigmaFile = Path.Combine(dir, "s.yaml");
+            await File.WriteAllTextAsync(sigmaFile, "title: S\nlogsource:\n  product: windows\n  category: process_creation\ndetection:\n  sel:\n    CommandLine|contains: whoami\n  condition: sel\n");
+
+            // 1. Unknown --profile on convert sigma fails clearly instead of silently falling back
+            var (rcBadProf, outBadProf, _) = RunCliProcess(["convert", "sigma", sigmaFile, "--profile", "BogusProfile", "--json"]);
+            Assert.Equal(1, rcBadProf);
+            using (var doc = JsonDocument.Parse(outBadProf))
+                Assert.Contains("Invalid --profile", doc.RootElement.GetProperty("error").GetString());
+
+            // 2. Case-insensitive subcommands on tuning catalog list
+            var (rcCase, outCase, _) = RunCliProcess(["tuning", "CATALOG", "LIST", "--json"]);
+            Assert.Equal(0, rcCase);
+            using (var doc = JsonDocument.Parse(outCase))
+                Assert.Equal(JsonValueKind.Array, doc.RootElement.ValueKind);
+
+            // 3. BuildRuleFilter rejects conflicting --enabled-only and --disabled-only
+            Drover.Cli.Program.BuildRuleFilter(new(StringComparer.OrdinalIgnoreCase) { ["enabled-only"] = "true", ["disabled-only"] = "true" }, out var filterErr);
+            Assert.NotNull(filterErr);
+            Assert.Contains("not both", filterErr, StringComparison.OrdinalIgnoreCase);
+
+            // 4. BuildRuleEdit rejects syntactically invalid KQL --append-query before Azure call
+            Drover.Cli.Program.BuildRuleEdit(new(StringComparer.OrdinalIgnoreCase) { ["append-query"] = "| where (" }, out var editErr);
+            Assert.NotNull(editErr);
+            Assert.Contains("Invalid --append-query", editErr);
+
+            // 5. HandleUnhandledException maps InvalidDataException to exit code 2
+            Assert.Equal(2, Drover.Cli.Program.HandleUnhandledException(new InvalidDataException("corrupt manifest"), false));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

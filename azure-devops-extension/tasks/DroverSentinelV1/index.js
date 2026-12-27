@@ -87,7 +87,8 @@ function assertSecureTokenUrl(rawUrl, label) {
 }
 
 function resolveCloudEndpoints(cloudInput, endpointEnvironment) {
-  const raw = String(cloudInput || endpointEnvironment || '').trim().toLowerCase();
+  const explicit = String(cloudInput || '').trim();
+  const raw = (explicit || String(endpointEnvironment || '').trim()).toLowerCase();
   if (raw.includes('usgov') || raw === 'gcc' || raw === 'gcchigh' || raw === 'dod') {
     return {
       cloud: 'AzureUSGovernment',
@@ -106,13 +107,50 @@ function resolveCloudEndpoints(cloudInput, endpointEnvironment) {
       exchangeScope: 'https://outlook.office365.com/.default'
     };
   }
+  if (explicit && !['azurepublic', 'azurecloud', 'commercial', 'public'].includes(raw)) {
+    throw new Error(`Unknown Azure cloud '${explicit}'. Expected: AzurePublic, AzureUSGovernment, or AzureChina.`);
+  }
   return {
-    cloud: cloudInput ? 'AzurePublic' : '',
+    cloud: explicit ? 'AzurePublic' : '',
     exchangeCloud: 'Commercial',
     authorityHost: 'https://login.microsoftonline.com',
     armScope: 'https://management.azure.com/.default',
     exchangeScope: 'https://outlook.office365.com/.default'
   };
+}
+
+async function fetchJsonWithRetry(url, init, label, maxRetries = 2) {
+  for (let attempt = 0; ; attempt++) {
+    let resp;
+    try {
+      resp = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
+    } catch (err) {
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 300 * (1 << attempt)));
+        continue;
+      }
+      throw new Error(`${label} request failed: ${err && err.message ? err.message : err}`);
+    }
+    const transient = resp.status === 429 || resp.status === 408 || resp.status >= 500;
+    if (transient && attempt < maxRetries) {
+      const ra = resp.headers.get('retry-after');
+      let delayMs = 300 * (1 << attempt);
+      if (ra) {
+        const secs = Number(ra);
+        if (Number.isFinite(secs) && secs > 0) delayMs = Math.min(10_000, secs * 1000);
+      }
+      await new Promise((r) => setTimeout(r, delayMs));
+      continue;
+    }
+    if (!resp.ok) {
+      throw new Error(`${label} failed (HTTP ${resp.status}).`);
+    }
+    try {
+      return await resp.json();
+    } catch {
+      throw new Error(`${label} returned invalid JSON.`);
+    }
+  }
 }
 
 async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput) {
@@ -145,22 +183,15 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
     assertSecureTokenUrl(oidcUri, 'Azure Pipelines OIDC');
     const sep = oidcUri.includes('?') ? '&' : '?';
     const oidcUrl = `${oidcUri}${sep}api-version=7.1&serviceConnectionId=${encodeURIComponent(endpointId)}`;
-    const oidcResp = await fetch(oidcUrl, {
+    const oidcJson = await fetchJsonWithRetry(oidcUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${systemToken}`,
         'Content-Type': 'application/json'
       },
-      body: '{}',
-      signal: AbortSignal.timeout(30_000)
-    });
-
-    if (!oidcResp.ok) {
-      throw new Error(`Failed to request Azure Pipelines OIDC assertion (HTTP ${oidcResp.status}).`);
-    }
-
-    const oidcJson = await oidcResp.json();
-    const assertion = oidcJson.oidcToken;
+      body: '{}'
+    }, 'Azure Pipelines OIDC assertion');
+    const assertion = oidcJson && oidcJson.oidcToken;
     if (!assertion) {
       throw new Error('Azure Pipelines OIDC endpoint returned an empty oidcToken.');
     }
@@ -175,19 +206,12 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
       client_assertion: assertion
     });
 
-    const tokenResp = await fetch(tokenUrl, {
+    const tokenJson = await fetchJsonWithRetry(tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form.toString(),
-      signal: AbortSignal.timeout(30_000)
-    });
-
-    if (!tokenResp.ok) {
-      throw new Error(`Entra ID WIF token exchange failed (HTTP ${tokenResp.status}).`);
-    }
-
-    const tokenJson = await tokenResp.json();
-    if (!tokenJson.access_token) {
+      body: form.toString()
+    }, 'Entra ID WIF token exchange');
+    if (!tokenJson || !tokenJson.access_token) {
       throw new Error('Entra ID WIF token response did not contain access_token.');
     }
 
@@ -210,19 +234,12 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
       scope
     });
 
-    const tokenResp = await fetch(tokenUrl, {
+    const tokenJson = await fetchJsonWithRetry(tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form.toString(),
-      signal: AbortSignal.timeout(30_000)
-    });
-
-    if (!tokenResp.ok) {
-      throw new Error(`Entra ID Service Principal token exchange failed (HTTP ${tokenResp.status}).`);
-    }
-
-    const tokenJson = await tokenResp.json();
-    if (!tokenJson.access_token) {
+      body: form.toString()
+    }, 'Entra ID Service Principal token exchange');
+    if (!tokenJson || !tokenJson.access_token) {
       throw new Error('Entra ID Service Principal token response did not contain access_token.');
     }
 
@@ -435,7 +452,16 @@ async function main() {
       if (exchangeTenantId) cliArgs.push('--tenant', exchangeTenantId);
       if (exchangeOrganization) cliArgs.push('--organization', exchangeOrganization);
       if (resolvedCloud) cliArgs.push('--cloud', authRes.endpoints.exchangeCloud);
-      if (exchangeExpiresDays && Number(exchangeExpiresDays) > 0) cliArgs.push('--expires-days', exchangeExpiresDays);
+      if (exchangeExpiresDays) {
+        if (!/^\d+$/.test(exchangeExpiresDays)) {
+          throw new Error(`Invalid exchangeExpiresDays '${exchangeExpiresDays}'. Expected 0 (no expiration) or an integer between 1 and 3650.`);
+        }
+        const expDays = Number(exchangeExpiresDays);
+        if (expDays > 3650) {
+          throw new Error(`Invalid exchangeExpiresDays '${exchangeExpiresDays}'. Expected 0 (no expiration) or an integer between 1 and 3650.`);
+        }
+        if (expDays > 0) cliArgs.push('--expires-days', String(expDays));
+      }
       if (exchangeProtectedDomains) cliArgs.push('--protect', exchangeProtectedDomains);
       if (statePath) cliArgs.push('--state', statePath);
       if (prune) cliArgs.push('--prune');
@@ -485,6 +511,7 @@ function escapeVso(value) {
     .replace(/%/g, '%AZP25')
     .replace(/\r/g, '%0D')
     .replace(/\n/g, '%0A')
+    .replace(/\[/g, '%5B')
     .replace(/]/g, '%5D')
     .replace(/;/g, '%3B');
 }

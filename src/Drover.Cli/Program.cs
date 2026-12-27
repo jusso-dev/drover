@@ -231,7 +231,10 @@ public static partial class Program
                 return Err($"Invalid --frequency value '{opts.GetValueOrDefault("frequency")}'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d).");
             if (!ContentValidator.TryParseIsoDuration(period, out _))
                 return Err($"Invalid --period value '{opts.GetValueOrDefault("period")}'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d).");
-            var convOpts = new SigmaConversionOptions { Profile = opts.GetValueOrDefault("profile") ?? "SentinelNative", CustomMappingYaml = opts.TryGetValue("mapping", out var mf) ? File.ReadAllText(mf) : null, Enabled = !opts.ContainsKey("disabled"), QueryFrequency = freq, QueryPeriod = period, NamePrefix = opts.GetValueOrDefault("prefix") };
+            var profile = opts.GetValueOrDefault("profile") ?? "SentinelNative";
+            if (!profile.Equals("SentinelNative", StringComparison.OrdinalIgnoreCase) && !profile.Equals("DefenderXDR", StringComparison.OrdinalIgnoreCase) && !profile.Equals("MDE", StringComparison.OrdinalIgnoreCase) && !profile.Equals("Defender", StringComparison.OrdinalIgnoreCase) && !profile.Equals("ASIM", StringComparison.OrdinalIgnoreCase))
+                return Err($"Invalid --profile value '{profile}'. Expected: SentinelNative, DefenderXDR, or ASIM.");
+            var convOpts = new SigmaConversionOptions { Profile = profile, CustomMappingYaml = opts.TryGetValue("mapping", out var mf) ? File.ReadAllText(mf) : null, Enabled = !opts.ContainsKey("disabled"), QueryFrequency = freq, QueryPeriod = period, NamePrefix = opts.GetValueOrDefault("prefix") };
             var rules = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".yaml", ".yml").SelectMany(f => new SigmaToSentinelConverter().ConvertFile(f, convOpts)).ToList();
             var json = opts.ContainsKey("json");
             var fileFormatIsJson = fmt.Equals("json", StringComparison.OrdinalIgnoreCase);
@@ -431,11 +434,12 @@ public static partial class Program
             return plan.Validation.IsValid ? 0 : 2;
         }
         Console.WriteLine($"Drover Plan ({(plan.OfflineMode ? "OFFLINE" : plan.WorkspaceName)})");
+        var redactKql = HtmlOpts(opts, adoMode).RedactKql;
         foreach (var item in plan.Items)
         {
             Console.WriteLine($"  {(item.Operation switch { PlanOperation.Create => "+", PlanOperation.Update => "~", PlanOperation.Replace => "!", PlanOperation.Delete => "-", PlanOperation.Upload => "^", PlanOperation.Unchanged => "=", _ => "." })} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
             if ((showDiff || item.Operation is PlanOperation.Replace or PlanOperation.Delete) && item.Changes is { Count: > 0 })
-                foreach (var line in ReconciliationEngine.FormatFieldDiffLines(item.Changes)) Console.WriteLine(line);
+                foreach (var line in ReconciliationEngine.FormatFieldDiffLines(item.Changes, redactKql: redactKql)) Console.WriteLine(line);
         }
         if (plan.HasDestructiveChanges)
             Console.WriteLine($"Note: Plan includes destructive changes (!{plan.ReplaceCount} replace, -{plan.DeleteCount} delete). Live apply requires --yes or --plan-in.");

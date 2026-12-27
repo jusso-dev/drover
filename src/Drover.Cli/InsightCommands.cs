@@ -43,8 +43,10 @@ public static partial class Program
               drover doctor install <content-id> [--json]    Content Hub install preflight: RBAC, duplicate install, parameters Drover cannot
                                                              fill, missing location, function name collisions.
             """;
-        if (args.Length == 0 || args[0] is not ("unified" or "install")) return Err(usage);
-        var sub = args[0]; var id = sub == "install" && args.Length > 1 && !args[1].StartsWith("--") ? args[1] : null;
+        if (args.Length == 0) return Err(usage);
+        var sub = args[0].ToLowerInvariant();
+        if (sub is not ("unified" or "install")) return Err(usage);
+        var id = sub == "install" && args.Length > 1 && !args[1].StartsWith("--") ? args[1] : null;
         if (sub == "install" && id is null) return Err(usage);
         var opts = ParseOptions(args[(id is null ? 1 : 2)..], ["json"], WsOpts);
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
@@ -68,12 +70,12 @@ public static partial class Program
                        rule-reads-empty-column, no-detections, rules-on-non-analytics-plan, silent-connector, connector-failing.
                 Exit 2 when any --fail-on flag is present (default: stale, parse-failure, silent-connector, connector-failing).
             """;
-        if (args.Length == 0 || args[0] != "health") return Err(usage);
+        if (args.Length == 0 || !args[0].Equals("health", StringComparison.OrdinalIgnoreCase)) return Err(usage);
         var opts = ParseOptions(args[1..], ["json", "deep-all", "all"], [.. WsOpts, "table", "new-since", "days", "fail-on", "junit", "summary"]);
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
         var o = new SourceHealthOptions { DeepAll = opts.ContainsKey("deep-all"), Tables = opts.TryGetValue("table", out var t) ? [.. t.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)] : [] };
-        if (opts.TryGetValue("new-since", out var ns)) { if (!int.TryParse(ns, out var n) || n is < 1 or > 89) return Err("--new-since must be 1-89 days."); o.NewSinceDays = n; }
-        if (opts.TryGetValue("days", out var ds)) { if (!int.TryParse(ds, out var d) || d is < 2 or > 90) return Err("--days must be 2-90."); o.LookbackDays = d; }
+        if (opts.TryGetValue("new-since", out var ns)) { if (!int.TryParse(ns, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n) || n is < 1 or > 89) return Err("--new-since must be 1-89 days."); o.NewSinceDays = n; }
+        if (opts.TryGetValue("days", out var ds)) { if (!int.TryParse(ds, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var d) || d is < 2 or > 90) return Err("--days must be 2-90."); o.LookbackDays = d; }
         if (o.LookbackDays <= o.NewSinceDays) return Err($"--days ({o.LookbackDays}) must be greater than --new-since ({o.NewSinceDays}); otherwise every table looks new.");
         using var client = CreateClient(target, opts);
         return SourcesHealthOutput(await SourceHealthService.BuildAsync(client, o, null, ct), opts);
@@ -135,13 +137,13 @@ public static partial class Program
                 Which analytic rules, hunting queries, parsers and workbooks read each table (through parsers), with plan and MB/day.
                 Use it before moving a table to Basic/Auxiliary or dropping columns in a DCR: analytics rules can only query Analytics-plan tables.
             """;
-        if (args.Length == 0 || args[0] != "usage") return Err(usage);
+        if (args.Length == 0 || !args[0].Equals("usage", StringComparison.OrdinalIgnoreCase)) return Err(usage);
         var opts = ParseOptions(args[1..], ["json", "no-workbooks"], [.. WsOpts, "table", "days", "csv"]);
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
         var days = 30;
         if (opts.TryGetValue("days", out var d))
         {
-            if (!int.TryParse(d, out days) || days is < 1 or > 90) return Err("--days must be 1-90.");
+            if (!int.TryParse(d, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out days) || days is < 1 or > 90) return Err("--days must be 1-90.");
         }
         using var client = CreateClient(target, opts);
         var index = await DependencyIndex.BuildAsync(client, days, !opts.ContainsKey("no-workbooks"), ct);
@@ -223,9 +225,9 @@ public static partial class Program
         var opts = ParseOptions(args[1..], ["json", "allow-no-data"], [.. WsOpts, "days", "max-per-day", "max-windows"]);
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
         var o = new BacktestOptions { RequireData = !opts.ContainsKey("allow-no-data") };
-        if (opts.TryGetValue("days", out var d)) { if (!int.TryParse(d, out var dd) || dd is < 1 or > 30) return Err("--days must be 1-30."); o.Days = dd; }
-        if (opts.TryGetValue("max-per-day", out var m)) { if (!double.TryParse(m, System.Globalization.CultureInfo.InvariantCulture, out var mm) || !double.IsFinite(mm) || mm < 0) return Err("--max-per-day must be a non-negative finite number."); o.MaxAlertsPerDay = mm; }
-        if (opts.TryGetValue("max-windows", out var w)) { if (!int.TryParse(w, out var ww) || ww is < 1 or > 500) return Err("--max-windows must be 1-500."); o.MaxWindowsPerRule = ww; }
+        if (opts.TryGetValue("days", out var d)) { if (!int.TryParse(d, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var dd) || dd is < 1 or > 30) return Err("--days must be 1-30."); o.Days = dd; }
+        if (opts.TryGetValue("max-per-day", out var m)) { if (!double.TryParse(m, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mm) || !double.IsFinite(mm) || mm < 0) return Err("--max-per-day must be a non-negative finite number."); o.MaxAlertsPerDay = mm; }
+        if (opts.TryGetValue("max-windows", out var w)) { if (!int.TryParse(w, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var ww) || ww is < 1 or > 500) return Err("--max-windows must be 1-500."); o.MaxWindowsPerRule = ww; }
         using var client = CreateClient(target, opts);
         var rules = await LoadRulesForBacktestAsync(client, source, ct);
         if (rules.Count == 0) return Err($"No analytic rules found in '{source}'.");
@@ -265,12 +267,12 @@ public static partial class Program
         var candidates = templates.Where(t => !byTemplate.TryGetValue(t.AlertRuleTemplateName!, out var l) || !l.Enabled).ToList();
         var profile = (opts.GetValueOrDefault("profile") ?? "baseline").Trim().ToLowerInvariant();
         var days = 7;
-        if (opts.TryGetValue("days", out var dRaw) && (!int.TryParse(dRaw, out days) || days is < 1 or > 30)) return Err("--days must be 1-30.");
+        if (opts.TryGetValue("days", out var dRaw) && (!int.TryParse(dRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out days) || days is < 1 or > 30)) return Err("--days must be 1-30.");
         if (profile is not ("baseline" or "all")) return Err("--profile must be 'baseline' (High/Medium, only tables with data, backtest-clean) or 'all'.");
         var results = new List<ItemDeploymentResult>(); var held = new List<BacktestResult>();
         if (profile == "baseline")
         {
-            candidates = candidates.Where(r => r.Severity is "High" or "Medium").ToList();
+            candidates = candidates.Where(r => r.Severity.Equals("High", StringComparison.OrdinalIgnoreCase) || r.Severity.Equals("Medium", StringComparison.OrdinalIgnoreCase)).ToList();
             // Backtest what would actually run: the existing (possibly tuned) rule when one is deployed, else the template.
             var toTest = candidates.Select(c => byTemplate.TryGetValue(c.AlertRuleTemplateName!, out var ex) ? ex : c).ToList();
             var bt = await BacktestService.RunAsync(client, toTest, new() { Days = days, MaxAlertsPerDay = 20, MaxWindowsPerRule = 12 }, null, ct);
@@ -312,7 +314,8 @@ public static partial class Program
               drover tuning catalog match [--json]                        Which catalogue fixes apply to rules in the live workspace.
             """;
         if (args.Length == 0) return Err(usage);
-        if (args[0] == "show" && args.Length > 1)
+        var sub0 = args[0].ToLowerInvariant();
+        if (sub0 == "show" && args.Length > 1)
         {
             var opts = ParseOptions(args[2..], ["json", "full"], []);
             var bundle = new BundleOrchestrator().LoadBundleFromManifest(args[1]);
@@ -326,9 +329,9 @@ public static partial class Program
             Console.WriteLine($"{rows.Count(r => r.Problem is null)} overlay(s) applied, {rows.Count(r => r.Problem is not null)} problem(s).");
             return rows.Any(r => r.Problem is not null) ? 2 : 0;
         }
-        if (args[0] != "catalog" || args.Length < 2) return Err(usage);
+        if (sub0 != "catalog" || args.Length < 2) return Err(usage);
         var catalog = FpCatalogService.Load();
-        switch (args[1])
+        switch (args[1].ToLowerInvariant())
         {
             case "list":
             {
@@ -408,7 +411,7 @@ public static partial class Program
         {
             var normRoot = Path.TrimEndingDirectorySeparator(root);
             var normCandidate = Path.TrimEndingDirectorySeparator(candidate);
-            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             return normCandidate.Equals(normRoot, cmp) || normCandidate.StartsWith(normRoot + Path.DirectorySeparatorChar, cmp);
         }
         var covered = manifest.AnalyticRules.Any(p => { if (p.Contains('*')) return true; var full = Path.GetFullPath(Path.IsPathRooted(p) ? p : Path.Combine(baseDir, p)); return IsSameOrSubPath(intoFull, full); });

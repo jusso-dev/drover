@@ -50,22 +50,28 @@ public static partial class Program
                 if (store is null && !opts.ContainsKey("out")) return Err($"Provide --out <file.zip> or --storage-account/--container.\n{BackupUsage}");
                 using var client = CreateClient(target, opts);
                 if (!json) Console.WriteLine($"Backing up workspace '{target.WorkspaceName}'...");
+                var dryRun = opts.ContainsKey("dry-run");
                 var (zip, manifest) = await BackupService.CreateAsync(client, DroverVersion, json ? null : Console.WriteLine, ct);
                 var written = new List<string>(); List<string> pruned = [];
-                if (opts.TryGetValue("out", out var outPath)) { WriteBytes(outPath, zip); written.Add(Path.GetFullPath(outPath)); }
+                if (opts.TryGetValue("out", out var outPath))
+                {
+                    if (!dryRun) WriteBytes(outPath, zip);
+                    written.Add(Path.GetFullPath(outPath));
+                }
                 if (store is not null)
                 {
                     var name = BackupService.BlobName(target, opts.GetValueOrDefault("prefix"), manifest.CreatedAt);
-                    await store.UploadAsync(name, zip, "application/zip", ct); written.Add(store.Describe(name));
+                    if (!dryRun) await store.UploadAsync(name, zip, "application/zip", ct);
+                    written.Add(store.Describe(name));
                     if (keepCount is { } keep)
-                        pruned = await BackupService.PruneAsync(store, BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")), keep, false, ct);
+                        pruned = await BackupService.PruneAsync(store, BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")), keep, dryRun, ct);
                 }
-                if (json) PrintJson(new { workspace = target.WorkspaceName, sizeBytes = zip.Length, sha256 = BackupService.Sha256(zip), counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
+                if (json) PrintJson(new { dryRun, workspace = target.WorkspaceName, sizeBytes = zip.Length, sha256 = BackupService.Sha256(zip), counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
                 else
                 {
                     foreach (var w in manifest.Warnings) Console.Error.WriteLine($"  warning: {w}");
-                    foreach (var w in written) Console.WriteLine($"Wrote backup ({zip.Length:N0} bytes, {manifest.Files.Count} files) -> {w}");
-                    foreach (var p in pruned) Console.WriteLine($"  pruned old backup {p}");
+                    foreach (var w in written) Console.WriteLine($"{(dryRun ? "Would write" : "Wrote")} backup ({zip.Length:N0} bytes, {manifest.Files.Count} files) -> {w}");
+                    foreach (var p in pruned) Console.WriteLine($"  {(dryRun ? "would prune" : "pruned")} old backup {p}");
                 }
                 return 0;
             }
@@ -79,7 +85,7 @@ public static partial class Program
                 var prefix = target.IsConfigured ? BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")) : (opts.GetValueOrDefault("prefix") ?? "");
                 var items = (await store.ListAsync(prefix, ct)).Where(b => b.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)).OrderByDescending(b => b.Name, StringComparer.Ordinal).ToList();
                 if (json) { PrintJson(items.Select(i => new { name = i.Name, sizeBytes = i.Size, lastModified = i.LastModified })); return 0; }
-                foreach (var i in items) Console.WriteLine($"  {i.LastModified:yyyy-MM-dd HH:mm}  {i.Size,12:N0}  {i.Name}");
+                foreach (var i in items) Console.WriteLine($"  {(i.LastModified.HasValue ? i.LastModified.Value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "                ")}  {i.Size,12:N0}  {i.Name}");
                 Console.WriteLine($"{items.Count} backup(s) under '{prefix}'.");
                 return 0;
             }
@@ -92,7 +98,7 @@ public static partial class Program
                 {
                     var (m, _) = BackupService.Open(zip!);
                     if (json) PrintJson(new { valid = true, m.WorkspaceName, m.CreatedAt, m.DroverVersion, m.Counts, files = m.Files.Count, m.Warnings });
-                    else { Console.WriteLine($"VALID backup of '{m.WorkspaceName}' taken {m.CreatedAt:u} by drover {m.DroverVersion}: {m.Files.Count} files, all SHA-256 hashes match."); foreach (var (k, v) in m.Counts) Console.WriteLine($"  {k,-16} {v}"); }
+                    else { Console.WriteLine($"VALID backup of '{m.WorkspaceName}' taken {m.CreatedAt.ToUniversalTime().ToString("u", CultureInfo.InvariantCulture)} by drover {m.DroverVersion}: {m.Files.Count} files, all SHA-256 hashes match."); foreach (var (k, v) in m.Counts) Console.WriteLine($"  {k,-16} {v}"); }
                     return 0;
                 }
                 catch (InvalidDataException ex)
@@ -237,7 +243,7 @@ public static partial class Program
     internal static async Task<int> RunRulesHealthAsync(ISentinelClient client, Dictionary<string, string> opts, CancellationToken ct)
     {
         var o = new RuleHealthOptions { CheckDataDependencies = !opts.ContainsKey("no-deps") };
-        if (opts.TryGetValue("days", out var d)) { if (!int.TryParse(d, out var days) || days is < 1 or > 365) return Err("--days must be 1-365."); o.LookbackDays = days; }
+        if (opts.TryGetValue("days", out var d)) { if (!int.TryParse(d, NumberStyles.Integer, CultureInfo.InvariantCulture, out var days) || days is < 1 or > 365) return Err("--days must be 1-365."); o.LookbackDays = days; }
         var report = await RuleHealthService.BuildAsync(client, o, ct);
         var rows = report.Rules.AsEnumerable();
         if (opts.TryGetValue("flag", out var flag)) rows = rows.Where(r => r.Flags.Contains(flag, StringComparer.OrdinalIgnoreCase));
@@ -258,7 +264,7 @@ public static partial class Program
         static string Q(string? s) => s is null ? "" : s.IndexOfAny([',', '"', '\n', '\r']) >= 0 ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
         var sb = new System.Text.StringBuilder("ruleId,displayName,kind,enabled,severity,runs,failures,alerts,lastAlert,closedIncidents,truePositives,falsePositives,falsePositiveRate,flags,tablesWithoutData,missing\n");
         foreach (var r in rows)
-            sb.AppendLine(string.Join(',', Q(r.RuleId), Q(r.DisplayName), Q(r.Kind), r.Enabled, Q(r.Severity), r.Runs, r.Failures, r.Alerts, Q(r.LastAlert?.ToString("u")), r.ClosedIncidents, r.TruePositives, r.FalsePositives, r.FalsePositiveRate?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", Q(string.Join(';', r.Flags)), Q(string.Join(';', r.TablesWithoutData)), Q(string.Join(';', r.MissingTables.Concat(r.MissingFunctions).Concat(r.MissingWatchlists)))));
+            sb.AppendLine(string.Join(',', Q(r.RuleId), Q(r.DisplayName), Q(r.Kind), r.Enabled, Q(r.Severity), r.Runs, r.Failures, r.Alerts, Q(r.LastAlert?.ToUniversalTime().ToString("u", CultureInfo.InvariantCulture)), r.ClosedIncidents, r.TruePositives, r.FalsePositives, r.FalsePositiveRate?.ToString(CultureInfo.InvariantCulture) ?? "", Q(string.Join(';', r.Flags)), Q(string.Join(';', r.TablesWithoutData)), Q(string.Join(';', r.MissingTables.Concat(r.MissingFunctions).Concat(r.MissingWatchlists)))));
         return sb.ToString();
     }
 
@@ -266,8 +272,9 @@ public static partial class Program
     {
         error = null;
         var f = new RuleFilter { Severity = opts.GetValueOrDefault("where-severity"), Kind = opts.GetValueOrDefault("where-kind"), Tactic = opts.GetValueOrDefault("where-tactic"), Technique = opts.GetValueOrDefault("where-technique"), Source = opts.GetValueOrDefault("where-source"), QueryContains = opts.GetValueOrDefault("where-query") };
-        if (opts.ContainsKey("enabled-only")) f.Enabled = true; else if (opts.ContainsKey("disabled-only")) f.Enabled = false;
-        if (f.Source is not null && !f.Source.Equals("contenthub", StringComparison.OrdinalIgnoreCase) && !f.Source.Equals("custom", StringComparison.OrdinalIgnoreCase))
+        if (opts.ContainsKey("enabled-only") && opts.ContainsKey("disabled-only")) error = "Specify either --enabled-only or --disabled-only, not both.";
+        else if (opts.ContainsKey("enabled-only")) f.Enabled = true; else if (opts.ContainsKey("disabled-only")) f.Enabled = false;
+        if (error is null && f.Source is not null && !f.Source.Equals("contenthub", StringComparison.OrdinalIgnoreCase) && !f.Source.Equals("custom", StringComparison.OrdinalIgnoreCase))
             error = "--where-source must be 'contenthub' or 'custom'.";
         return f;
     }
@@ -299,7 +306,13 @@ public static partial class Program
         if (opts.TryGetValue("add-tactic", out var at)) e.AddTactics = [.. at.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
         if (opts.TryGetValue("remove-tactic", out var rt)) e.RemoveTactics = [.. rt.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
         foreach (var t in e.AddTactics) if (!ContentValidator.IsValidTactic(t)) { error = $"Unknown tactic '{t}'."; return e; }
-        if (opts.TryGetValue("append-query", out var aq)) { if (!aq.TrimStart().StartsWith('|')) { error = "--append-query must start with '|' (for example: \"| where Account !in (_GetWatchlist('Exclusions') | project SearchKey)\")."; return e; } e.QueryAppend = aq; }
+        if (opts.TryGetValue("append-query", out var aq))
+        {
+            if (!aq.TrimStart().StartsWith('|')) { error = "--append-query must start with '|' (for example: \"| where Account !in (_GetWatchlist('Exclusions') | project SearchKey)\")."; return e; }
+            var (_, problems) = OverlayService.BuildSuffixChecked(new RuleOverlay { QueryAppend = aq });
+            if (problems.Count > 0) { error = $"Invalid --append-query: {string.Join(" ", problems)}"; return e; }
+            e.QueryAppend = aq;
+        }
         if (e.IsEmpty) error = "Nothing to change: pass at least one of --severity, --frequency, --period, --suppression, --suppression-duration, --create-incident, --add-tactic, --remove-tactic, --append-query.";
         return e;
     }
