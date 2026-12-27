@@ -157,7 +157,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     private string WsUrl(string rel, string? ver = null) => BuildUrl($"{Target.WorkspaceResourcePath}/{rel}", ver ?? Target.OperationalInsightsApiVersion);
     private string WbUrl(string suffix = "", string extra = "") => BuildUrl($"/subscriptions/{Target.SubscriptionId}/resourceGroups/{Target.ResourceGroupName}/providers/Microsoft.Insights/workbooks{suffix}", Target.WorkbooksApiVersion, extra);
     private static string? Str(JsonObject? o, string k) => o?[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-    private static int? Int(JsonObject? o, string k) => o?[k] is JsonValue v && v.TryGetValue<int>(out var i) ? i : null;
+    private static int? Int(JsonObject? o, string k) => o?[k] is JsonValue v && (v.TryGetValue<int>(out var i) || (v.TryGetValue<string>(out var s) && int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out i))) ? i : null;
     private static bool? Bool(JsonObject? o, string k) => o?[k] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
     private static List<string> StrArr(JsonNode? n) => n is JsonArray a ? a.Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).OfType<string>().Where(x => !string.IsNullOrWhiteSpace(x)).ToList() : [];
 
@@ -410,22 +410,25 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             };
             if (logic?["conditions"] is JsonArray conds) foreach (var c in conds.OfType<JsonObject>()) rule.Conditions.Add(ParseAutomationCondition(c));
             if (p["actions"] is JsonArray acts)
-                foreach (var a in acts.OfType<JsonObject>())
-                {
-                    var cfg = a["actionConfiguration"] as JsonObject;
-                    rule.Actions.Add(new()
-                    {
-                        Order = Int(a, "order") ?? 1, ActionType = Str(a, "actionType") ?? "ModifyProperties",
-                        Severity = Str(cfg, "severity"), Status = Str(cfg, "status"), Classification = Str(cfg, "classification"),
-                        ClassificationReason = Str(cfg, "classificationReason"), ClassificationComment = Str(cfg, "classificationComment"),
-                        OwnerObjectId = Str(cfg?["owner"] as JsonObject, "objectId"), LogicAppResourceId = Str(cfg, "logicAppResourceId"),
-                        TenantId = Str(cfg, "tenantId"), TaskTitle = Str(cfg, "title"), TaskDescription = Str(cfg, "description"),
-                        Labels = (cfg?["labels"] as JsonArray)?.OfType<JsonObject>().Select(l => Str(l, "labelName")).OfType<string>().Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? []
-                    });
-                }
+                foreach (var a in acts.OfType<JsonObject>()) rule.Actions.Add(ParseAutomationAction(a));
             rules.Add(rule);
         }
         return DeployedNames.MarkLive(rules, Target);
+    }
+
+    /// <summary>Reads an action in ARM form, with its settings under <c>actionConfiguration</c>.</summary>
+    public static AutomationRuleAction ParseAutomationAction(JsonObject a)
+    {
+        var cfg = a["actionConfiguration"] as JsonObject;
+        return new()
+        {
+            Order = Int(a, "order") ?? 1, ActionType = Str(a, "actionType") ?? "ModifyProperties",
+            Severity = Str(cfg, "severity"), Status = Str(cfg, "status"), Classification = Str(cfg, "classification"),
+            ClassificationReason = Str(cfg, "classificationReason"), ClassificationComment = Str(cfg, "classificationComment"),
+            OwnerObjectId = Str(cfg?["owner"] as JsonObject, "objectId"), LogicAppResourceId = Str(cfg, "logicAppResourceId"),
+            TenantId = Str(cfg, "tenantId"), TaskTitle = Str(cfg, "title"), TaskDescription = Str(cfg, "description"),
+            Labels = (cfg?["labels"] as JsonArray)?.OfType<JsonObject>().Select(l => Str(l, "labelName")).OfType<string>().Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? []
+        };
     }
 
     /// <summary>Models Property / PropertyChanged conditions; anything else is kept verbatim so a round trip never widens the rule.</summary>

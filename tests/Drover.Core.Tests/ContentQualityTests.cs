@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Drover.Core.Client;
+using Drover.Core.Loaders;
 using Drover.Core.Models;
 using Drover.Core.Services;
 using Drover.Core.Validation;
@@ -23,6 +24,61 @@ public sealed class ContentQualityTests
     private static KqlQueryResult Table(string[] cols, params string?[][] rows) => new() { Columns = [.. cols], Rows = rows.Select(r => cols.Zip(r).ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase)).ToList() };
 
     // ---------- 1. upstream QA gate ----------
+    [Theory]
+    [InlineData("false", false)] [InlineData("no", false)] [InlineData("Off", false)] [InlineData("n", false)] [InlineData("0", false)] [InlineData("'no'", false)] [InlineData("no # paused", false)]
+    [InlineData("true", true)] [InlineData("yes", true)] [InlineData("on", true)] [InlineData("1", true)] [InlineData("", true)] [InlineData("~", true)]
+    public void Enabled_ReadsEveryYamlSpelling(string text, bool expected)
+    {
+        // The second form cannot use the fast YAML reader, so both paths are covered
+        foreach (var extra in new[] { "", "\nentityMappings:\n  - entityType: Account\n    fieldMappings:\n      - identifier: Name\n        columnName: Account" })
+            Assert.Equal(expected, ContentLoaders.ParseAnalyticRuleYaml($"name: R\nkind: Scheduled\nquery: SecurityEvent\nenabled: {text}{extra}").Enabled);
+    }
+
+    [Fact]
+    public void Enabled_RefusesAValueItCannotRead()
+    {
+        // Falling back to a default would deploy the rule switched on
+        Assert.Contains("'maybe'", Assert.Throws<InvalidDataException>(() => ContentLoaders.ParseAnalyticRuleYaml("name: R\nkind: Scheduled\nquery: SecurityEvent\nenabled: maybe")).Message);
+        Assert.Contains("'maybe'", Assert.Throws<InvalidDataException>(() => ContentLoaders.ParseAnalyticRuleJson("""{"properties":{"displayName":"R","enabled":"maybe","query":"T"}}""")).Message);
+        Assert.False(ContentLoaders.ParseAnalyticRuleJson("""{"properties":{"displayName":"R","enabled":"no","query":"T"}}""")[0].Enabled);
+        Assert.True(ContentLoaders.ParseAnalyticRuleJson("""{"properties":{"displayName":"R","enabled":"[parameters('on')]","query":"T"}}""")[0].Enabled);
+    }
+
+    [Fact]
+    public void AutomationRules_LoadFromPortalExportsAndArmForms()
+    {
+        var export = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "portal-automation-rules.json"));
+        var rules = ContentLoaders.LoadAutomationRules(export);
+        Assert.Equal(["Close test incidents", "Second"], rules.Select(r => r.DisplayName));
+        Assert.Equal("11111111-1111-4111-8111-111111111111", rules[0].Id);
+        Assert.Equal("IncidentTitle", Assert.Single(rules[0].Conditions).PropertyName);
+        Assert.Equal(("Closed", "22222222-2222-4222-8222-222222222222"), (rules[0].Actions[0].Status, rules[0].Actions[0].OwnerObjectId));
+        Assert.False(rules[1].Enabled);
+        Assert.StartsWith("/subscriptions/", rules[1].Actions[0].LogicAppResourceId);
+        Assert.True(new ContentValidator().ValidateBundle(new DroverBundle { AutomationRules = rules }).IsValid);
+        Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadAutomationRule(export)); // more than one
+
+        var dir = Directory.CreateTempSubdirectory("drover-auto-").FullName;
+        try
+        {
+            string Write(string name, string text) { var f = Path.Combine(dir, name); File.WriteAllText(f, text); return f; }
+            var mixed = ContentLoaders.LoadAutomationRule(Write("arm.yaml", "displayName: Mixed\norder: 3\nenabled: no\nconditions:\n  - conditionType: Property\n    conditionProperties:\n      propertyName: IncidentTitle\n      operator: Contains\n      propertyValues: [x, '5']\nactions:\n  - order: 2\n    actionType: AddIncidentTask\n    actionConfiguration:\n      title: Check\n"));
+            Assert.Equal((3, false, "Check", 2), (mixed.Order, mixed.Enabled, mixed.Actions[0].TaskTitle, mixed.Actions[0].Order));
+            Assert.Equal(["x", "5"], mixed.Conditions[0].PropertyValues);
+
+            var templated = ContentLoaders.LoadAutomationRule(Write("params.json", """
+                {"parameters":{"playbook":{"type":"string","defaultValue":"/subscriptions/s/w"}},"resources":[{"type":"Microsoft.Logic/workflows","name":"w"},
+                 {"type":"Microsoft.SecurityInsights/automationRules","name":"x","properties":{"displayName":"[[Draft]","actions":[{"actionType":"RunPlaybook","actionConfiguration":{"logicAppResourceId":"[parameters('playbook')]"}}]}}]}
+                """));
+            Assert.Equal(("[Draft]", "/subscriptions/s/w"), (templated.DisplayName, templated.Actions[0].LogicAppResourceId));
+
+            foreach (var bad in new[] { "displayName: x\nenabled: maybe", "displayName: x\norder: abc", "", "displayName: x\nexpirationTimeUtc: soon" })
+                Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadAutomationRules(Write("bad.yaml", bad)));
+            Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadAutomationRules(Write("none.json", """{"resources":[]}""")));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public void Schema_AcceptsOtherWorkspacesTablesButStillChecksLocalColumns()
     {

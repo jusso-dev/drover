@@ -8,6 +8,18 @@ namespace Drover.Core;
 
 internal static class DroverInternal
 {
+    /// <summary>
+    /// Reads the usual YAML spellings of true and false. Anything else throws, because falling back to a default could switch on
+    /// a rule that was meant to be off. Blank text gives the default.
+    /// </summary>
+    public static bool ReadFlag(string? text, string field, bool fallback) => text?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "~" or "null" => fallback,
+        "true" or "yes" or "y" or "on" or "1" => true,
+        "false" or "no" or "n" or "off" or "0" => false,
+        _ => throw new InvalidDataException($"Field '{field}' has invalid boolean value '{text.Trim()}' (expected true or false).")
+    };
+
     public static readonly JsonSerializerOptions JsonIndented = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     public static readonly JsonSerializerOptions JsonCaseInsensitive = new() { PropertyNameCaseInsensitive = true };
     public static readonly JsonSerializerOptions JsonCamel = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };

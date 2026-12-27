@@ -597,7 +597,7 @@ function Load-DroverBundle {
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('automationRules')))) {
         foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.yaml', '.yml', '.json'))) {
-            $autos.Add((Load-DroverAutomationRuleFromFile -FilePath $f))
+            foreach ($auto in (Load-DroverAutomationRuleFromFile -FilePath $f)) { $autos.Add($auto) }
         }
     }
 

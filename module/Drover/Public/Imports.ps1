@@ -456,7 +456,7 @@ function Import-DroverAutomationRule {
     )
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {
         try {
-            $r = Load-DroverAutomationRuleFromFile -FilePath $f
+            $loaded = @(Load-DroverAutomationRuleFromFile -FilePath $f)
         }
         catch {
             $fullMsg = "Cannot import automation rule from '$f': $($_.Exception.Message)"
@@ -464,30 +464,32 @@ function Import-DroverAutomationRule {
             Write-Output (New-DroverItemDeploymentResult 'AutomationRule' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
             continue
         }
-        $id = Resolve-DroverImportId $r 'AutomationRule'
-        if (-not $SkipValidation) {
-            $valRep = New-DroverValidationReport
-            Invoke-DroverValidateAutomationRule -Rule $r -Report $valRep
-            $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
-            if ($errs.Count -gt 0) {
-                $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
-                $fullMsg = "Cannot import automation rule '$($r.DisplayName)' from '$f': $reasons."
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AutomationRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
-                Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+        foreach ($r in $loaded) {
+            $id = Resolve-DroverImportId $r 'AutomationRule'
+            if (-not $SkipValidation) {
+                $valRep = New-DroverValidationReport
+                Invoke-DroverValidateAutomationRule -Rule $r -Report $valRep
+                $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
+                if ($errs.Count -gt 0) {
+                    $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                    $fullMsg = "Cannot import automation rule '$($r.DisplayName)' from '$f': $reasons."
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AutomationRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                    Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+                    continue
+                }
+            }
+            if (-not $PSCmdlet.ShouldProcess("$($r.DisplayName) ($id)", 'Upsert Sentinel Automation Rule')) {
+                Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
                 continue
             }
-        }
-        if (-not $PSCmdlet.ShouldProcess("$($r.DisplayName) ($id)", 'Upsert Sentinel Automation Rule')) {
-            Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
-            continue
-        }
-        try {
-            Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertAutomationRule' -Payload @{ Rule = $r }
-            Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'Upserted')
-        }
-        catch {
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertAutomationRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
-            Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
+            try {
+                Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertAutomationRule' -Payload @{ Rule = $r }
+                Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'Upserted')
+            }
+            catch {
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertAutomationRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
+                Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
+            }
         }
     }
 }

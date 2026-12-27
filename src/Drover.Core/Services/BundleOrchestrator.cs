@@ -116,7 +116,7 @@ public sealed class BundleOrchestrator
         foreach (var p in manifest.AutomationRules)
             foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json"))
                 if (seenAutoFiles.Add(Path.GetFullPath(f)))
-                    bundle.AutomationRules.Add(ContentLoaders.LoadAutomationRule(f));
+                    bundle.AutomationRules.AddRange(ContentLoaders.LoadAutomationRules(f));
         var seenWorkbookFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.Workbooks)
             foreach (var f in ResolveFiles(baseDir, p, ".json"))

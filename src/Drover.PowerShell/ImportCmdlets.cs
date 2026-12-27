@@ -261,8 +261,8 @@ public sealed class ImportDroverAutomationRuleCmdlet : DroverCmdletBase
         var validator = new ContentValidator();
         foreach (var f in ResolveInputFiles(Path, ".yaml", ".yml", ".json"))
         {
-            AutomationRuleDefinition r;
-            try { r = ContentLoaders.LoadAutomationRule(f); }
+            List<AutomationRuleDefinition> loaded;
+            try { loaded = ContentLoaders.LoadAutomationRules(f); }
             catch (Exception ex)
             {
                 var fullMsg = $"Cannot import automation rule from '{f}': {ex.GetType().Name}: {ex.Message}";
@@ -270,21 +270,24 @@ public sealed class ImportDroverAutomationRuleCmdlet : DroverCmdletBase
                 WriteObject(new ItemDeploymentResult("AutomationRule", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
                 continue;
             }
-            var id = r.ResolveRuleId();
-            if (!SkipValidation.IsPresent)
+            foreach (var r in loaded)
             {
-                var report = validator.ValidateBundle(new DroverBundle { AutomationRules = [r] });
-                foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {r.DisplayName}: {w.Message}");
-                var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
-                if (errs.Count > 0)
+                var id = r.ResolveRuleId();
+                if (!SkipValidation.IsPresent)
                 {
-                    var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
-                    WriteError(new ErrorRecord(new InvalidOperationException($"Cannot import automation rule '{r.DisplayName}': {reasons}"), "AutomationRuleValidationFailed", ErrorCategory.InvalidData, r));
-                    WriteObject(new ItemDeploymentResult("AutomationRule", id, r.DisplayName, false, "Failed", reasons));
-                    continue;
+                    var report = validator.ValidateBundle(new DroverBundle { AutomationRules = [r] });
+                    foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {r.DisplayName}: {w.Message}");
+                    var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+                    if (errs.Count > 0)
+                    {
+                        var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
+                        WriteError(new ErrorRecord(new InvalidOperationException($"Cannot import automation rule '{r.DisplayName}': {reasons}"), "AutomationRuleValidationFailed", ErrorCategory.InvalidData, r));
+                        WriteObject(new ItemDeploymentResult("AutomationRule", id, r.DisplayName, false, "Failed", reasons));
+                        continue;
+                    }
                 }
+                ExecuteUpsert("AutomationRule", id, r.DisplayName, $"{r.DisplayName} ({id})", "Upsert Sentinel Automation Rule", "UpsertAutomationRuleFailed", r, async () => { await DroverSession.RequireClient().UpsertAutomationRuleAsync(r, CancellationToken); return "Upserted"; });
             }
-            ExecuteUpsert("AutomationRule", id, r.DisplayName, $"{r.DisplayName} ({id})", "Upsert Sentinel Automation Rule", "UpsertAutomationRuleFailed", r, async () => { await DroverSession.RequireClient().UpsertAutomationRuleAsync(r, CancellationToken); return "Upserted"; });
         }
     }
 }

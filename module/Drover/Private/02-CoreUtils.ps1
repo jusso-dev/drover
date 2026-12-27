@@ -13,9 +13,21 @@ function ConvertTo-DroverBool {
     if ($null -eq $Value) { return $Default }
     if ($Value -is [bool]) { return $Value }
     $s = ([string]$Value).Trim()
-    if ($s -ieq 'true' -or $s -eq '1') { return $true }
-    if ($s -ieq 'false' -or $s -eq '0') { return $false }
+    if ($s -in 'true', 'yes', 'y', 'on', '1') { return $true }
+    if ($s -in 'false', 'no', 'n', 'off', '0') { return $false }
     return $Default
+}
+
+function Read-DroverFlag {
+    <#
+    A setting from a content file. Unlike ConvertTo-DroverBool it throws on a value it cannot read, because falling back to
+    the default could switch on a rule that was meant to be off.
+    #>
+    param([object]$Value, [string]$Field, [bool]$Default)
+    $s = ([string]$Value).Trim()
+    if ($s -in '', '~', 'null') { return $Default }
+    if ($s -notin 'true', 'yes', 'y', 'on', '1', 'false', 'no', 'n', 'off', '0') { throw "[DR-AR-022] Field '$Field' has invalid boolean value '$s' (expected true or false)." }
+    return (ConvertTo-DroverBool $s $Default)
 }
 
 function Get-DroverSha256Bytes {

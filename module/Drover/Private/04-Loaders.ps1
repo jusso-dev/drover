@@ -100,8 +100,9 @@ function ConvertFrom-DroverArmAnalyticRule {
     $id = if ($rawName.Contains('/')) { $rawName.Split('/')[-1] } else { $rawName }
     $kind = [string](Get-DroverDictValue $resolved @('kind') 'Scheduled')
     $displayName = [string](Get-DroverDictValue $props @('displayName', 'name') '')
-    $enabledVal = Get-DroverDictValue $props @('enabled') $DefaultEnabled
-    $enabled = if ($enabledVal -is [bool]) { $enabledVal } elseif ([string]$enabledVal -ieq 'false') { $false } elseif ([string]$enabledVal -ieq 'true') { $true } else { $DefaultEnabled }
+    $enabledVal = Get-DroverDictValue $props @('enabled')
+    # An ARM expression that could not be resolved is not a value to refuse
+    $enabled = if (([string]$enabledVal).TrimStart().StartsWith('[')) { $DefaultEnabled } else { Read-DroverFlag $enabledVal 'enabled' $DefaultEnabled }
 
     $evGrp = Get-DroverDictValue $props @('eventGroupingSettings')
     $aggKind = [string](Get-DroverDictValue $evGrp @('aggregationKind') 'SingleAlert')
@@ -314,24 +315,10 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
         }
     }
 
-    # Parse booleans safely
-    $enabled = $true
-    $enabledRaw = Get-DroverDictValue $Doc @('enabled')
-    if ($null -ne $enabledRaw) {
-        if ($enabledRaw -is [bool]) { $enabled = $enabledRaw }
-        elseif ([string]$enabledRaw -ieq 'true') { $enabled = $true }
-        elseif ([string]$enabledRaw -ieq 'false') { $enabled = $false }
-        else { $fieldErrors.Add("[DR-AR-022] Field 'enabled' has invalid boolean value '$enabledRaw' (expected true or false).") }
-    }
-
-    $suppEnabled = $false
-    $suppRaw = Get-DroverDictValue $Doc @('suppressionEnabled')
-    if ($null -ne $suppRaw) {
-        if ($suppRaw -is [bool]) { $suppEnabled = $suppRaw }
-        elseif ([string]$suppRaw -ieq 'true') { $suppEnabled = $true }
-        elseif ([string]$suppRaw -ieq 'false') { $suppEnabled = $false }
-        else { $fieldErrors.Add("[DR-AR-022] Field 'suppressionEnabled' has invalid boolean value '$suppRaw' (expected true or false).") }
-    }
+    # A caller without -OnError (bundles) must not get a rule whose switch could not be read
+    $enabled = $true; $suppEnabled = $false
+    try { $enabled = Read-DroverFlag (Get-DroverDictValue $Doc @('enabled')) 'enabled' $true } catch { if (-not $OnError) { throw }; $fieldErrors.Add($_.Exception.Message) }
+    try { $suppEnabled = Read-DroverFlag (Get-DroverDictValue $Doc @('suppressionEnabled')) 'suppressionEnabled' $false } catch { if (-not $OnError) { throw }; $fieldErrors.Add($_.Exception.Message) }
 
     # Parse triggerThreshold safely
     $threshold = 0
@@ -822,10 +809,37 @@ function Load-DroverWatchlistFromFile {
 }
 
 function Load-DroverAutomationRuleFromFile {
+    <#
+    Automation rules in a file: Drover's short form, a single ARM resource, or an ARM template such as the Sentinel portal's
+    Export button writes. A template can hold several, so this can return more than one rule.
+    #>
     param([string]$FilePath)
     $full = [System.IO.Path]::GetFullPath($FilePath)
     $text = [System.IO.File]::ReadAllText($full)
     $doc = if ($full.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) { ConvertFrom-DroverJson $text } else { ConvertFrom-DroverYaml $text }
+    $resources = Get-DroverDictValue $doc @('resources')
+    if ($null -eq $resources) {
+        $found = @(foreach ($one in $doc) { if ($one -is [System.Collections.IDictionary] -and $one.Count -gt 0) { ConvertTo-DroverAutomationRule $one $full } })
+        if ($found.Count -eq 0) { throw "Invalid automation rule '$full'." }
+        return $found
+    }
+    $defaults = @{}; $variables = @{}
+    $declared = Get-DroverDictValue $doc @('parameters')
+    if ($declared -is [System.Collections.IDictionary]) { foreach ($k in $declared.Keys) { if ($declared[$k] -is [System.Collections.IDictionary] -and $declared[$k].Contains('defaultValue')) { $defaults[$k] = $declared[$k]['defaultValue'] } } }
+    $declared = Get-DroverDictValue $doc @('variables')
+    if ($declared -is [System.Collections.IDictionary]) { foreach ($k in $declared.Keys) { $variables[$k] = $declared[$k] } }
+    $found = $false
+    foreach ($res in $resources) {
+        if ([string](Get-DroverDictValue $res @('type') '') -notlike '*automationRules') { continue }
+        $found = $true
+        ConvertTo-DroverAutomationRule (Resolve-DroverArmValue -Value $res -Parameters $defaults -Variables $variables) $full
+    }
+    if (-not $found) { throw "No automation rules found in ARM template '$full'." }
+}
+
+function ConvertTo-DroverAutomationRule {
+    param([object]$Doc, [string]$SourcePath)
+    $full = $SourcePath
     $props = Get-DroverDictValue $doc @('properties')
     $src = if ($props -is [System.Collections.IDictionary]) { $props } else { $doc }
     $tl = Get-DroverDictValue $src @('triggeringLogic')
@@ -851,7 +865,7 @@ function Load-DroverAutomationRuleFromFile {
         Id           = $rawId
         DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
         Order        = [int](Get-DroverDictValue $src @('order') 1)
-        Enabled      = ConvertTo-DroverBool $enabledRaw $true
+        Enabled      = if (([string]$enabledRaw).TrimStart().StartsWith('[')) { $true } else { Read-DroverFlag $enabledRaw 'enabled' $true }
         TriggersOn   = $triggersOn
         TriggersWhen = $triggersWhen
         ExpirationTimeUtc = Get-DroverDictValue $src @('expirationTimeUtc') (Get-DroverDictValue $tl @('expirationTimeUtc'))

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Drover.Core.Client;
 using Drover.Core.Models;
@@ -226,14 +227,14 @@ public static partial class ContentLoaders
             else if (key.Equals("description", StringComparison.OrdinalIgnoreCase)) r.Description = rest.ToString();
             else if (key.Equals("kind", StringComparison.OrdinalIgnoreCase)) r.Kind = NormalizeKind(rest.ToString());
             else if (key.Equals("severity", StringComparison.OrdinalIgnoreCase)) r.Severity = SentinelPayloadBuilder.NormalizeSeverity(rest.ToString());
-            else if (key.Equals("enabled", StringComparison.OrdinalIgnoreCase)) { if (bool.TryParse(rest, out var eb)) r.Enabled = eb; }
+            else if (key.Equals("enabled", StringComparison.OrdinalIgnoreCase)) r.Enabled = DroverInternal.ReadFlag(rest.ToString(), "enabled", true);
             else if (key.Equals("query", StringComparison.OrdinalIgnoreCase)) r.Query = rest.ToString();
             else if (key.Equals("queryFrequency", StringComparison.OrdinalIgnoreCase)) r.QueryFrequency = NormalizeDuration(rest.ToString(), "PT1H");
             else if (key.Equals("queryPeriod", StringComparison.OrdinalIgnoreCase)) r.QueryPeriod = NormalizeDuration(rest.ToString(), "PT1H");
             else if (key.Equals("triggerOperator", StringComparison.OrdinalIgnoreCase)) r.TriggerOperator = NormalizeTriggerOp(rest.ToString());
             else if (key.Equals("triggerThreshold", StringComparison.OrdinalIgnoreCase)) { if (int.TryParse(rest, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tt)) r.TriggerThreshold = tt; }
             else if (key.Equals("suppressionDuration", StringComparison.OrdinalIgnoreCase)) r.SuppressionDuration = NormalizeDuration(rest.ToString(), "PT5H");
-            else if (key.Equals("suppressionEnabled", StringComparison.OrdinalIgnoreCase)) { if (bool.TryParse(rest, out var sb2)) r.SuppressionEnabled = sb2; }
+            else if (key.Equals("suppressionEnabled", StringComparison.OrdinalIgnoreCase)) r.SuppressionEnabled = DroverInternal.ReadFlag(rest.ToString(), "suppressionEnabled", false);
             else if (key.Equals("alertRuleTemplateName", StringComparison.OrdinalIgnoreCase)) r.AlertRuleTemplateName = rest.ToString();
             else if (key.Equals("version", StringComparison.OrdinalIgnoreCase) || key.Equals("templateVersion", StringComparison.OrdinalIgnoreCase)) r.TemplateVersion = rest.ToString();
             else if (key.Equals("productFilter", StringComparison.OrdinalIgnoreCase)) r.ProductFilter = rest.ToString();
@@ -706,15 +707,23 @@ public static partial class ContentLoaders
         };
     }
 
-    public static AutomationRuleDefinition LoadAutomationRule(string filePath)
+    /// <summary>Loads a file that holds exactly one automation rule. See <see cref="LoadAutomationRules"/>.</summary>
+    public static AutomationRuleDefinition LoadAutomationRule(string filePath) =>
+        LoadAutomationRules(filePath) is [var only] ? only : throw new InvalidDataException($"Expected one automation rule in '{filePath}'.");
+
+    /// <summary>
+    /// Automation rules in a file: Drover's short form, a single ARM resource, or an ARM template such as the Sentinel portal's
+    /// Export button writes, which can hold several.
+    /// </summary>
+    public static List<AutomationRuleDefinition> LoadAutomationRules(string filePath)
     {
         var content = File.ReadAllText(filePath);
-        AutomationRuleDefinition? rule;
+        JsonNode? doc;
         try
         {
-            rule = Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase)
-                ? JsonSerializer.Deserialize<AutomationRuleDefinition>(content, DroverInternal.JsonCaseInsensitive)
-                : DroverInternal.YamlCamel.Deserialize<AutomationRuleDefinition>(content);
+            doc = Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase)
+                ? JsonNode.Parse(content, new JsonNodeOptions { PropertyNameCaseInsensitive = true })
+                : YamlToJson(DroverInternal.YamlCamel.Deserialize<object?>(content));
         }
         catch (JsonException ex)
         {
@@ -724,9 +733,78 @@ public static partial class ContentLoaders
         {
             throw new InvalidDataException($"Invalid automation rule YAML '{filePath}': {ex.Message}", ex);
         }
-        if (rule is null) throw new InvalidDataException($"Invalid automation rule '{filePath}'.");
-        rule.SourcePath = filePath; return rule;
+
+        var rules = new List<AutomationRuleDefinition>();
+        try
+        {
+            if (doc is JsonObject template && template["resources"] is JsonArray resources)
+            {
+                var (p, v) = ExtractArmTemplateContext(template);
+                foreach (var res in resources.OfType<JsonObject>())
+                    if ((GetJsonStr(res["type"], p, v) ?? "").EndsWith("automationRules", StringComparison.OrdinalIgnoreCase))
+                        rules.Add(ParseAutomationRule((JsonObject)ResolveArmTree(res, p, v)!));
+                if (rules.Count == 0) throw new InvalidDataException($"No automation rules found in ARM template '{filePath}'.");
+            }
+            else if (doc is JsonArray list) rules.AddRange(list.OfType<JsonObject>().Select(ParseAutomationRule));
+            else if (doc is JsonObject single) rules.Add(ParseAutomationRule(single));
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid automation rule '{filePath}': {ex.Message}", ex);
+        }
+        if (rules.Count == 0) throw new InvalidDataException($"Invalid automation rule '{filePath}'.");
+        foreach (var r in rules) r.SourcePath = filePath;
+        return rules;
     }
+
+    private static AutomationRuleDefinition ParseAutomationRule(JsonObject obj)
+    {
+        var props = obj["properties"] as JsonObject; var body = props ?? obj; var logic = body["triggeringLogic"] as JsonObject;
+        var expires = GetJsonStr(logic?["expirationTimeUtc"] ?? body["expirationTimeUtc"], null, null);
+        DateTimeOffset? expiry = null;
+        if (!string.IsNullOrWhiteSpace(expires))
+            expiry = DateTimeOffset.TryParse(expires, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var when)
+                ? when : throw new JsonException($"'{expires}' is not a valid expirationTimeUtc.");
+        var rule = new AutomationRuleDefinition
+        {
+            // In an ARM resource 'name' holds the rule's ID, and 'id' its full path
+            Id = (props is null ? GetJsonStr(obj["id"], null, null) : ExtractArmResourceLeafName(GetJsonStr(obj["name"], null, null) ?? GetJsonStr(obj["id"], null, null))) ?? "",
+            DisplayName = GetJsonStr(body["displayName"], null, null) ?? "", Order = Number(body["order"], 1), Etag = props is null ? GetJsonStr(obj["etag"], null, null) : null,
+            Enabled = GetJsonBool(logic?["isEnabled"] ?? body["enabled"], true, null, null),
+            TriggersOn = GetJsonStr(logic?["triggersOn"] ?? body["triggersOn"], null, null) ?? "Incidents",
+            TriggersWhen = GetJsonStr(logic?["triggersWhen"] ?? body["triggersWhen"], null, null) ?? "Created",
+            ExpirationTimeUtc = expiry
+        };
+        if ((logic?["conditions"] ?? body["conditions"]) is JsonArray conditions)
+            foreach (var c in conditions.OfType<JsonObject>())
+                rule.Conditions.Add(c["conditionProperties"] is JsonObject ? Client.SentinelRestClient.ParseAutomationCondition(c)
+                    : c.Deserialize<AutomationRuleCondition>(AutomationJson)!);
+        if (body["actions"] is JsonArray actions)
+            foreach (var a in actions.OfType<JsonObject>())
+                rule.Actions.Add(a["actionConfiguration"] is JsonObject ? Client.SentinelRestClient.ParseAutomationAction(a) : a.Deserialize<AutomationRuleAction>(AutomationJson)!);
+        return rule;
+
+        static int Number(JsonNode? n, int def) => GetJsonStr(n, null, null) is not { Length: > 0 } s ? def
+            : int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) ? i : throw new JsonException($"'{s}' is not a whole number.");
+    }
+
+    // YAML scalars arrive as text, so let "5" fill a number
+    private static readonly JsonSerializerOptions AutomationJson = new(DroverInternal.JsonCaseInsensitive) { NumberHandling = JsonNumberHandling.AllowReadingFromString };
+
+    private static JsonNode? YamlToJson(object? value) => value switch
+    {
+        null => null,
+        IDictionary<object, object?> map => new JsonObject(map.Where(kv => kv.Key is not null).Select(kv => KeyValuePair.Create(kv.Key.ToString()!, YamlToJson(kv.Value))), new JsonNodeOptions { PropertyNameCaseInsensitive = true }),
+        IEnumerable<object?> list => new JsonArray([.. list.Select(YamlToJson)]),
+        _ => JsonValue.Create(value.ToString())
+    };
+
+    private static JsonNode? ResolveArmTree(JsonNode? node, Dictionary<string, JsonNode?> p, Dictionary<string, JsonNode?> v) => node switch
+    {
+        JsonObject o => new JsonObject(o.Select(kv => KeyValuePair.Create(kv.Key, ResolveArmTree(kv.Value, p, v))), new JsonNodeOptions { PropertyNameCaseInsensitive = true }),
+        JsonArray a => new JsonArray([.. a.Select(x => ResolveArmTree(x, p, v))]),
+        _ => ResolveArmNode(node, p, v)?.DeepClone()
+    };
 
     public static WorkbookDefinition LoadWorkbook(string filePath)
     {
@@ -842,7 +920,7 @@ public static partial class ContentLoaders
     }
 
     private static string? GetStr(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) ? v?.ToString() : null;
-    private static bool GetBool(Dictionary<string, object?> d, string k, bool def) => d.TryGetValue(k, out var v) && v is not null && bool.TryParse(v.ToString(), out var b) ? b : def;
+    private static bool GetBool(Dictionary<string, object?> d, string k, bool def) => d.TryGetValue(k, out var v) ? DroverInternal.ReadFlag(v?.ToString(), k, def) : def;
     private static int GetInt(Dictionary<string, object?> d, string k, int def) => d.TryGetValue(k, out var v) && v is not null && int.TryParse(v.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : def;
     private static List<string> GetStrList(Dictionary<string, object?> d, string k)
     {
@@ -880,13 +958,14 @@ public static partial class ContentLoaders
             }
             return ResolveArmNode(rv, armParams, armVars, depth + 1);
         }
-        return node;
+        // "[[text]" is how a template writes the literal "[text]"
+        return armParams is not null && trimmed.StartsWith("[[", StringComparison.Ordinal) ? JsonValue.Create(trimmed[1..]) : node;
     }
 
     private static string? GetJsonStr(JsonNode? node, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
         ResolveArmNode(node, p, v) is not JsonValue val ? null : val.TryGetValue<string>(out var s) ? s : val.TryGetValue<bool>(out var b) ? (b ? "true" : "false") : val.TryGetValue<int>(out var i) ? i.ToString(CultureInfo.InvariantCulture) : val.TryGetValue<long>(out var l) ? l.ToString(CultureInfo.InvariantCulture) : val.ToString();
     private static bool GetJsonBool(JsonNode? node, bool def, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
-        ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<bool>(out var b) ? b : val.TryGetValue<string>(out var s) && bool.TryParse(s.Trim(), out b) ? b : def) : def;
+        GetJsonStr(node, p, v) is not { } s || s.TrimStart().StartsWith('[') ? def : DroverInternal.ReadFlag(s, node!.GetPropertyName(), def);
     private static int GetJsonInt(JsonNode? node, int def, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
         ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<int>(out var i) ? i : val.TryGetValue<long>(out var l) && l is >= int.MinValue and <= int.MaxValue ? (int)l : val.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pi) ? pi : def) : def;
 

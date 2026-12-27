@@ -3146,6 +3146,49 @@ rule YaraCommentSafety {
         }
     }
 
+    Context 'Settings that turn content on or off' {
+        It 'Reads every YAML spelling of enabled and refuses what it cannot read' {
+            InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
+                param($Dir)
+                $load = { param([string]$Text) Set-Content -LiteralPath "$Dir/flag.yaml" -Value "name: R`nkind: Scheduled`nquery: SecurityEvent`nenabled: $Text"; (Load-DroverAnalyticRulesFromFile "$Dir/flag.yaml" | ForEach-Object { $_ }).Enabled }
+                foreach ($off in 'false', 'no', 'Off', 'n', '0', "'no'", 'no # paused') { & $load $off | Should -BeFalse -Because $off }
+                foreach ($on in 'true', 'yes', 'on', '1', '', '~') { & $load $on | Should -BeTrue -Because "'$on'" }
+                # Falling back to a default would deploy the rule switched on
+                { & $load 'maybe' } | Should -Throw "*'maybe'*"
+                $script:Seen = $null
+                Load-DroverAnalyticRulesFromFile "$Dir/flag.yaml" -OnError { param($Code, $Label, $Message) $script:Seen = $Message } | Out-Null
+                $script:Seen | Should -BeLike "*DR-AR-022*'maybe'*"
+            }
+        }
+
+        It 'Loads automation rules from a portal export and other ARM forms' {
+            $export = Join-Path $PSScriptRoot '../shared/portal-automation-rules.json'
+            InModuleScope Drover -Parameters @{ Dir = "$TestDrive"; Export = $export } {
+                param($Dir, $Export)
+                $rules = @(Load-DroverAutomationRuleFromFile $Export)
+                $rules.DisplayName -join ',' | Should -Be 'Close test incidents,Second'
+                $rules[0].Id | Should -Be '11111111-1111-4111-8111-111111111111'
+                $rules[1].Enabled | Should -BeFalse
+                (ConvertTo-DroverAutomationRulePayload $rules[0]).properties.actions[0].actionConfiguration.status | Should -Be 'Closed'
+
+                Set-Content -LiteralPath "$Dir/auto.yaml" -Value "displayName: Off`nenabled: no`nactions:`n  - actionType: ModifyProperties`n    status: Active"
+                (Load-DroverAutomationRuleFromFile "$Dir/auto.yaml").Enabled | Should -BeFalse
+                foreach ($bad in "displayName: x`nenabled: maybe", '') { Set-Content -LiteralPath "$Dir/bad.yaml" -Value $bad; { Load-DroverAutomationRuleFromFile "$Dir/bad.yaml" } | Should -Throw }
+                Set-Content -LiteralPath "$Dir/none.json" -Value '{"resources":[]}'
+                { Load-DroverAutomationRuleFromFile "$Dir/none.json" } | Should -Throw '*No automation rules found*'
+
+                # A manifest and the import command both take every rule in the file
+                Copy-Item -LiteralPath $Export -Destination "$Dir/export.json"
+                Set-Content -LiteralPath "$Dir/drover.yaml" -Value "version: 1`nname: b`nautomationRules:`n  - export.json"
+                (Load-DroverBundleFromManifest "$Dir/drover.yaml").AutomationRules.Count | Should -Be 2
+                $mock = New-DroverMockClient -WorkspaceName 'ws-auto'
+                Mock Get-DroverRequiredClient { $mock }
+                @(Import-DroverAutomationRule -Path "$Dir/export.json" | Where-Object Succeeded).Count | Should -Be 2
+                $mock.AutomationRules.Count | Should -Be 2
+            }
+        }
+    }
+
     Context 'Upgrading rules from Content Hub templates' {
         BeforeEach {
             $script:TplMock = New-DroverMockClient -WorkspaceName 'ws-upgrade-tpl'
