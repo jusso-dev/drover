@@ -135,6 +135,26 @@ drover export ./snapshot [--json]                      # dump the live workspace
 drover schema export ./schema.json [--json]            # export workspace table/column schema cache
 ```
 
+### Several workspaces at once
+
+`--targets-file <file.yaml>` (or a `targets` list in `drover.yaml`) plans or applies to **every** workspace listed:
+
+```yaml
+targets:
+  - { name: test, subscriptionId: <id>, resourceGroupName: <rg>, workspaceName: <ws>, canary: true }
+  - { name: prod, subscriptionId: <id>, resourceGroupName: <rg>, workspaceName: <ws> }
+```
+
+```bash
+drover plan  drover.yaml --targets-file targets.yaml --diff [--json]
+drover apply drover.yaml --targets-file targets.yaml [--canary <name>] [--max-changes <N>]  # canaries first; a failed canary stops the rest
+```
+
+- `--rg` and `--workspace` do not narrow the list and are refused. To deploy to one workspace, use a targets file that names only that one.
+- `--plan-out` and `--plan-in` are refused: a reviewed plan belongs to one workspace.
+- `--max-changes` applies to each workspace separately. Exchange blocked domains are not deployed in this mode.
+- An empty targets file, an unknown key, a missing ID or a repeated workspace is an error, and nothing is deployed.
+
 ### Content Hub and conversion
 
 ```bash

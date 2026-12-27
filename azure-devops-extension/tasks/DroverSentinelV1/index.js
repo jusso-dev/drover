@@ -354,6 +354,14 @@ async function main() {
   const cliArgs = [...prefixArgs];
 
   const appendWorkspaceArgs = () => {
+    if (targetsFile && (command === 'plan' || command === 'apply')) {
+      // Each target names its own workspace, and the CLI refuses to be given another one as well.
+      if (resourceGroupName || workspaceName) {
+        console.log("##vso[task.logissue type=warning]'resourceGroupName' and 'workspaceName' are not used with 'targetsFile': the rollout goes to every workspace in that file.");
+      }
+      if (resolvedCloud) cliArgs.push('--cloud', resolvedCloud);
+      return;
+    }
     if (subscriptionId) cliArgs.push('--subscription', subscriptionId);
     if (resourceGroupName) cliArgs.push('--rg', resourceGroupName);
     if (workspaceName) cliArgs.push('--workspace', workspaceName);
@@ -374,6 +382,7 @@ async function main() {
       if (targetsFile) {
         cliArgs.push('--targets-file', targetsFile);
         if (canary) cliArgs.push('--canary', canary);
+        appendWorkspaceArgs();
       } else if (!subscriptionId || !resourceGroupName || !workspaceName) {
         cliArgs.push('--offline');
       } else {

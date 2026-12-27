@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Drover.Core.Client;
 using Drover.Core.Models;
+using Drover.Core.Services;
 
 namespace Drover.Core.AzureDevOps;
 
@@ -190,6 +191,42 @@ public static class AzureDevOpsReporter
         WriteSummary(summaryMarkdownPath, () => RenderDeploymentMarkdown(summary), output);
     }
 
+    /// <summary>One set of pipeline messages and variables for the whole rollout. Findings shared by several workspaces are reported once.</summary>
+    public static void WriteFleetLoggingCommands(string bundleName, IReadOnlyList<WorkspaceRolloutOutcome> outcomes, bool planOnly, TextWriter output, string? summaryMarkdownPath = null, bool redactKql = false, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
+    {
+        foreach (var o in outcomes.Where(x => !x.Succeeded)) output.WriteLine($"##vso[task.logissue type=error]{EscapeVsoData($"{o.TargetName} ({o.WorkspaceName}): {o.ErrorMessage ?? "Rollout failed"}")}");
+        if (planOnly)
+        {
+            var plans = outcomes.Where(o => o.Plan is not null).Select(o => o.Plan!).ToList();
+            var findings = new ValidationReport();
+            findings.Issues.AddRange(plans.SelectMany(p => p.Validation.Issues).DistinctBy(i => (i.Severity, i.Code, i.ResourceType, i.ResourceName, i.Message)));
+            WriteValidationLoggingCommands(findings, output, sensitiveThreatIntelNames);
+            foreach (var (name, count) in new[] { ("CREATE", plans.Sum(p => p.CreateCount)), ("UPDATE", plans.Sum(p => p.UpdateCount)), ("REPLACE", plans.Sum(p => p.ReplaceCount)), ("DELETE", plans.Sum(p => p.DeleteCount)), ("UPLOAD", plans.Sum(p => p.UploadCount)), ("UNCHANGED", plans.Sum(p => p.UnchangedCount)) })
+                output.WriteLine($"##vso[task.setvariable variable=DROVER_{name}_COUNT;isOutput=true]{count}");
+        }
+        else
+        {
+            output.WriteLine($"##vso[task.setvariable variable=DROVER_SUCCEEDED_COUNT;isOutput=true]{outcomes.Sum(o => o.Summary?.SucceededCount ?? 0)}");
+            // A workspace that was never deployed to counts as one failure, so the variable is not 0 when the rollout stopped early.
+            output.WriteLine($"##vso[task.setvariable variable=DROVER_FAILED_COUNT;isOutput=true]{outcomes.Sum(o => o.Summary?.FailedCount ?? (o.Succeeded ? 0 : 1))}");
+        }
+        WriteSummary(summaryMarkdownPath, () => RenderFleetMarkdown(bundleName, outcomes, planOnly, redactKql, sensitiveThreatIntelNames), output);
+    }
+
+    public static string RenderFleetMarkdown(string bundleName, IReadOnlyList<WorkspaceRolloutOutcome> outcomes, bool planOnly, bool redactKql = false, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
+    {
+        var ok = outcomes.Count(o => o.Succeeded);
+        var sb = new StringBuilder().AppendLine(PrCommentMarker)
+            .AppendLine($"## Drover Sentinel {(planOnly ? "Plan" : "Deployment")}: {EscapeMd(bundleName)} ({outcomes.Count} workspaces)").AppendLine()
+            .AppendLine($"- **Succeeded**: `{ok}` | **Failed**: `{outcomes.Count - ok}` | **Changes**: `{outcomes.Sum(o => o.ChangeCount)}`").AppendLine()
+            .AppendLine($"| Status | Target | Workspace | Changes | {(planOnly ? "Unchanged" : "Skipped")} | Message |").AppendLine("| :--- | :--- | :--- | :--- | :--- | :--- |");
+        foreach (var o in outcomes)
+            sb.AppendLine($"| {(o.Succeeded ? "OK" : o.ConfirmationRequired ? "CONFIRM" : "FAILED")}{(o.IsCanary ? " (canary)" : "")} | {EscapeMd(o.TargetName)} | {EscapeMd(o.WorkspaceName)} | {o.ChangeCount} | {o.SkippedCount} | {EscapeMd(o.ErrorMessage ?? "")} |");
+        foreach (var o in outcomes.Where(o => o.Plan is not null && (planOnly || o.ConfirmationRequired)))
+            sb.AppendLine().Append(RenderPlanMarkdown(o.Plan!, redactKql, sensitiveThreatIntelNames).Replace(PrCommentMarker + Environment.NewLine, "", StringComparison.Ordinal));
+        return sb.ToString();
+    }
+
     private static void WriteSummary(string? path, Func<string> render, TextWriter output)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
@@ -292,6 +329,26 @@ public static class AzureDevOpsReporter
         var fails = cases.Count(tc => tc.Element("failure") is not null);
         var suite = new XElement("testsuite", new XAttribute("name", XmlText($"DroverValidation:{bundle.Name}")), new XAttribute("tests", cases.Count), new XAttribute("failures", fails), new XAttribute("errors", 0), cases);
         return new XDocument(new XDeclaration("1.0", "utf-8", "yes"), new XElement("testsuites", new XAttribute("tests", cases.Count), new XAttribute("failures", fails), new XAttribute("errors", 0), suite)).ToString();
+    }
+
+    /// <summary>One test suite for each workspace, because overlays can make the same content valid in one and not in another.</summary>
+    public static string BuildFleetJUnitXml(IReadOnlyList<WorkspaceRolloutOutcome> outcomes, bool redactThreatIntel = false)
+    {
+        var suites = new List<XElement>();
+        foreach (var o in outcomes)
+        {
+            var name = XmlText($"DroverValidation:{o.TargetName} ({o.WorkspaceName})");
+            if (o is { Bundle: not null, Plan: not null })
+            {
+                var suite = XDocument.Parse(BuildJUnitXml(o.Bundle, o.Plan.Validation, redactThreatIntel)).Root!.Element("testsuite")!;
+                suite.SetAttributeValue("name", name); suites.Add(suite);
+            }
+            else
+                suites.Add(new XElement("testsuite", new XAttribute("name", name), new XAttribute("tests", 1), new XAttribute("failures", 1), new XAttribute("errors", 0),
+                    new XElement("testcase", new XAttribute("classname", "Drover.Workspace"), new XAttribute("name", XmlText(o.TargetName)), new XElement("failure", new XAttribute("message", XmlText(o.ErrorMessage ?? "No plan was produced"))))));
+        }
+        int Total(string attribute) => suites.Sum(s => (int)s.Attribute(attribute)!);
+        return new XDocument(new XDeclaration("1.0", "utf-8", "yes"), new XElement("testsuites", new XAttribute("tests", Total("tests")), new XAttribute("failures", Total("failures")), new XAttribute("errors", 0), suites)).ToString();
     }
 
     public static async Task<string> PostOrUpdatePullRequestCommentAsync(AzureDevOpsEnvironment env, string markdownContent, HttpClient? httpClient = null, CancellationToken ct = default)

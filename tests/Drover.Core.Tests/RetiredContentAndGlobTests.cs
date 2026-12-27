@@ -6,6 +6,7 @@ using Xunit;
 
 namespace Drover.Core.Tests;
 
+[Collection("ConsoleCapture")]
 public sealed class RetiredContentAndGlobTests
 {
     // Verbatim from Azure-Sentinel Solutions/Microsoft 365/Analytic Rules/ForestBlizzardCredHarvesting.yaml.

@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Drover.Core.Client;
 using Drover.Core.Models;
 using Drover.Core.Validation;
+using YamlDotNet.RepresentationModel;
 
 namespace Drover.Core.Services;
 
@@ -10,6 +12,8 @@ public sealed class WorkspaceRolloutOutcome
     public string TargetName { get; set; } = ""; public string SubscriptionId { get; set; } = ""; public string ResourceGroupName { get; set; } = ""; public string WorkspaceName { get; set; } = "";
     public bool IsCanary { get; set; } public bool Succeeded { get; set; } public bool ConfirmationRequired { get; set; } public int ChangeCount { get; set; } public int SkippedCount { get; set; }
     public string? ErrorMessage { get; set; } public TimeSpan Duration { get; set; } public DeploymentPlan? Plan { get; set; } public DeploymentSummary? Summary { get; set; } public RbacPreflightResult? RbacPreflight { get; set; }
+    /// <summary>The content for this workspace, after its overlays. Null when it could not be loaded or the target was never reached.</summary>
+    public DroverBundle? Bundle { get; set; }
 }
 
 public sealed class TargetsFileDocument { public List<WorkspaceTargetConfig> Targets { get; set; } = []; }
@@ -18,18 +22,31 @@ public sealed class MultiWorkspaceOrchestrator
 {
     private readonly BundleOrchestrator _orchestrator = new();
 
+    private static readonly HashSet<string> TargetKeys = KeysOf(typeof(WorkspaceTargetConfig)), OverlayKeys = KeysOf(typeof(WorkspaceOverlayConfig));
+    private static HashSet<string> KeysOf(Type type) => type.GetProperties().Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name)).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Reads a targets file: a list of workspaces, or a mapping with a 'targets' list. A file that names no workspaces is an error,
+    /// because the caller would otherwise deploy to the manifest's own workspace, and so is a key that would be ignored.
+    /// </summary>
     public static List<WorkspaceTargetConfig> LoadTargetsFile(string targetsFilePath)
     {
         var yaml = File.ReadAllText(targetsFilePath);
         try
         {
-            if (DroverInternal.YamlCamel.Deserialize<TargetsFileDocument>(yaml) is { Targets.Count: > 0 } doc)
-                return doc.Targets;
-        }
-        catch (YamlDotNet.Core.YamlException) { }
-        try
-        {
-            return DroverInternal.YamlCamel.Deserialize<List<WorkspaceTargetConfig>>(yaml) ?? [];
+            var stream = new YamlStream();
+            using (var reader = new StringReader(yaml)) stream.Load(reader);
+            var root = stream.Documents.Count > 0 ? stream.Documents[0].RootNode : null;
+            var list = root as YamlSequenceNode ?? (root as YamlMappingNode)?.Children.FirstOrDefault(c => c.Key is YamlScalarNode { Value: "targets" }).Value as YamlSequenceNode;
+            if (list is null || list.Children.Count == 0)
+                throw new InvalidDataException($"Targets file '{targetsFilePath}' lists no workspaces. Expected a list of workspaces, or a 'targets:' key holding one.");
+            foreach (var target in list.Children)
+            {
+                if (target is not YamlMappingNode map) throw new InvalidDataException($"Targets file '{targetsFilePath}' has an entry on line {target.Start.Line} that is not a workspace. Each entry needs subscriptionId, resourceGroupName and workspaceName.");
+                RejectUnknownKeys(map, TargetKeys, "", targetsFilePath);
+                if (map.Children.FirstOrDefault(c => c.Key is YamlScalarNode { Value: "overlays" }).Value is YamlMappingNode overlays) RejectUnknownKeys(overlays, OverlayKeys, "overlays.", targetsFilePath);
+            }
+            return root is YamlSequenceNode ? DroverInternal.YamlCamel.Deserialize<List<WorkspaceTargetConfig>>(yaml) : DroverInternal.YamlCamel.Deserialize<TargetsFileDocument>(yaml).Targets;
         }
         catch (YamlDotNet.Core.YamlException ex)
         {
@@ -37,7 +54,32 @@ public sealed class MultiWorkspaceOrchestrator
         }
     }
 
-    public async Task<List<WorkspaceRolloutOutcome>> ExecuteFleetAsync(DroverManifest manifest, string baseDir, List<WorkspaceTargetConfig> targets, Func<SentinelWorkspaceTarget, ISentinelClient> clientFactory, bool planOnly, DeployOptions deployOptions, string? canaryWorkspace = null, bool checkRbac = false, CancellationToken ct = default)
+    private static void RejectUnknownKeys(YamlMappingNode map, HashSet<string> known, string prefix, string path)
+    {
+        foreach (var key in map.Children.Keys)
+            if (key is not YamlScalarNode { Value: { } name } || !known.Contains(name))
+                throw new InvalidDataException($"Targets file '{path}' has an unknown key '{prefix}{key}' on line {key.Start.Line}. Known keys: {string.Join(", ", known.Order(StringComparer.Ordinal))}.");
+    }
+
+    /// <summary>Stops a rollout before anything is written if a target is incomplete, or if two targets are the same workspace.</summary>
+    public static void EnsureUsable(IReadOnlyList<WorkspaceTargetConfig> targets, string source)
+    {
+        var problems = new List<string>();
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var t = targets[i];
+            string[] missing = t is null ? ["subscriptionId", "resourceGroupName", "workspaceName"]
+                : [.. new[] { ("subscriptionId", t.SubscriptionId), ("resourceGroupName", t.ResourceGroupName), ("workspaceName", t.WorkspaceName) }.Where(f => string.IsNullOrWhiteSpace(f.Item2)).Select(f => f.Item1)];
+            if (missing.Length > 0) problems.Add($"target {i + 1}{(t is null || Label(t).Length == 0 ? "" : $" ({Label(t)})")} has no {string.Join(", ", missing)}");
+        }
+        foreach (var g in targets.Where(t => t is not null && !string.IsNullOrWhiteSpace(t.WorkspaceName)).GroupBy(t => $"{t.SubscriptionId}/{t.ResourceGroupName}/{t.WorkspaceName}", StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            problems.Add($"workspace '{g.First().WorkspaceName}' is listed {g.Count()} times ({string.Join(", ", g.Select(Label))})");
+        if (problems.Count > 0) throw new InvalidDataException($"{source} cannot be used: {string.Join("; ", problems)}.");
+    }
+
+    private static string Label(WorkspaceTargetConfig t) => string.IsNullOrWhiteSpace(t.Name) ? t.WorkspaceName ?? "" : t.Name;
+
+    public async Task<List<WorkspaceRolloutOutcome>> ExecuteFleetAsync(DroverManifest manifest, string baseDir, List<WorkspaceTargetConfig> targets, Func<SentinelWorkspaceTarget, ISentinelClient> clientFactory, bool planOnly, DeployOptions deployOptions, string? canaryWorkspace = null, bool checkRbac = false, CancellationToken ct = default, bool previewPlans = false)
     {
         var outcomes = new List<WorkspaceRolloutOutcome>(targets.Count);
         if (targets.Count == 0) return outcomes;
@@ -50,11 +92,11 @@ public sealed class MultiWorkspaceOrchestrator
         foreach (var cfg in canaries)
         {
             ct.ThrowIfCancellationRequested();
-            var outcome = await ExecuteSingleWorkspaceAsync(manifest, baseDir, cfg, clientFactory, planOnly, deployOptions, true, checkRbac, dupWsNames.Contains(cfg.WorkspaceName), ct);
+            var outcome = await ExecuteSingleWorkspaceAsync(manifest, baseDir, cfg, clientFactory, planOnly, deployOptions, true, checkRbac, dupWsNames.Contains(cfg.WorkspaceName), previewPlans, ct);
             outcomes.Add(outcome);
             if (!outcome.Succeeded)
             {
-                foreach (var sk in remaining) outcomes.Add(new() { TargetName = string.IsNullOrWhiteSpace(sk.Name) ? sk.WorkspaceName : sk.Name, SubscriptionId = sk.SubscriptionId, ResourceGroupName = sk.ResourceGroupName, WorkspaceName = sk.WorkspaceName, Succeeded = false, ErrorMessage = $"Aborted: canary workspace '{outcome.WorkspaceName}' failed ({outcome.ErrorMessage})." });
+                foreach (var sk in canaries.Skip(outcomes.Count).Concat(remaining).ToList()) outcomes.Add(new() { TargetName = string.IsNullOrWhiteSpace(sk.Name) ? sk.WorkspaceName : sk.Name, SubscriptionId = sk.SubscriptionId, ResourceGroupName = sk.ResourceGroupName, WorkspaceName = sk.WorkspaceName, Succeeded = false, ErrorMessage = $"Aborted: canary workspace '{outcome.WorkspaceName}' failed ({outcome.ErrorMessage})." });
                 return outcomes;
             }
         }
@@ -62,13 +104,13 @@ public sealed class MultiWorkspaceOrchestrator
         {
             var results = new WorkspaceRolloutOutcome[remaining.Count];
             var pOpts = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(deployOptions.MaxConcurrency, remaining.Count)), CancellationToken = ct };
-            await Parallel.ForEachAsync(Enumerable.Range(0, remaining.Count), pOpts, async (idx, token) => results[idx] = await ExecuteSingleWorkspaceAsync(manifest, baseDir, remaining[idx], clientFactory, planOnly, deployOptions, false, checkRbac, dupWsNames.Contains(remaining[idx].WorkspaceName), token));
+            await Parallel.ForEachAsync(Enumerable.Range(0, remaining.Count), pOpts, async (idx, token) => results[idx] = await ExecuteSingleWorkspaceAsync(manifest, baseDir, remaining[idx], clientFactory, planOnly, deployOptions, false, checkRbac, dupWsNames.Contains(remaining[idx].WorkspaceName), previewPlans, token));
             outcomes.AddRange(results);
         }
         return outcomes;
     }
 
-    private async Task<WorkspaceRolloutOutcome> ExecuteSingleWorkspaceAsync(DroverManifest manifest, string baseDir, WorkspaceTargetConfig cfg, Func<SentinelWorkspaceTarget, ISentinelClient> clientFactory, bool planOnly, DeployOptions baseOpts, bool isCanary, bool checkRbac, bool disambiguateState, CancellationToken ct)
+    private async Task<WorkspaceRolloutOutcome> ExecuteSingleWorkspaceAsync(DroverManifest manifest, string baseDir, WorkspaceTargetConfig cfg, Func<SentinelWorkspaceTarget, ISentinelClient> clientFactory, bool planOnly, DeployOptions baseOpts, bool isCanary, bool checkRbac, bool disambiguateState, bool previewPlans, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         var outcome = new WorkspaceRolloutOutcome { TargetName = string.IsNullOrWhiteSpace(cfg.Name) ? cfg.WorkspaceName : cfg.Name, SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, IsCanary = isCanary };
@@ -76,7 +118,7 @@ public sealed class MultiWorkspaceOrchestrator
         try
         {
             var wsTarget = new SentinelWorkspaceTarget { SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, Location = cfg.Location, ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(cfg.Cloud) };
-            var bundle = _orchestrator.LoadBundle(manifest, baseDir, cfg.Overlays);
+            var bundle = outcome.Bundle = _orchestrator.LoadBundle(manifest, baseDir, cfg.Overlays);
             client = clientFactory(wsTarget);
             if (checkRbac)
             {
@@ -104,10 +146,11 @@ public sealed class MultiWorkspaceOrchestrator
                     }
                 }
                 DeploymentPlan? reviewedPlan = null;
-                if (!baseOpts.DryRun && baseOpts.RequireConfirmationForDestructive)
+                var needsConfirmation = !baseOpts.DryRun && baseOpts.RequireConfirmationForDestructive;
+                if (needsConfirmation || previewPlans)
                 {
                     var preview = outcome.Plan = await _orchestrator.BuildPlanAsync(bundle, client, wsStatePath is not null ? ReconciliationEngine.LoadState(wsStatePath) : null, baseOpts.Prune, baseOpts.SkipExistingEnabledAnalyticRules, ct);
-                    if (preview.HasDestructiveChanges)
+                    if (needsConfirmation && preview.HasDestructiveChanges)
                     {
                         outcome.ConfirmationRequired = true;
                         outcome.Succeeded = false;

@@ -41,12 +41,14 @@ public static partial class Program
               Compute a read-only drift and deployment plan against a Sentinel workspace (or --offline).
               Pass --diff to show field-level and unified KQL diffs. Destructive Replace/Delete diffs are always shown.
               Pass --plan-out to save a SHA-256 / HMAC-signed plan artefact for review-gated apply.
+              With --targets-file (or 'targets' in the manifest) every listed workspace is planned; --rg, --workspace and --plan-out are refused.
             """,
         "apply" => """
             Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--skip-existing-enabled] [--skip-validation] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
               Deploy a validated bundle to Microsoft Sentinel.
               Safety: if live apply detects destructive changes (Delete or Replace) without --yes or a verified --plan-in,
               Drover defaults to a safe dry-run preview, makes zero writes, and exits with code 6.
+              With --targets-file (or 'targets' in the manifest) every listed workspace is deployed to, canaries first; --rg, --workspace and --plan-in are refused.
             """,
         "import" => """
             Usage:

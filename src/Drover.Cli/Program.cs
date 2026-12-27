@@ -393,7 +393,7 @@ public static partial class Program
         var json = opts.ContainsKey("json"); var showDiff = opts.ContainsKey("diff");
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         var fleet = ResolveFleetTargets(manifest, opts);
-        if (fleet.Count > 0 && !opts.ContainsKey("offline"))
+        if (fleet.Count > 0)
             return await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, true, new() { DryRun = true, Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled") }, ct);
 
         var bundle = orch.LoadBundle(manifest, baseDir);
@@ -655,16 +655,42 @@ public static partial class Program
         return summary.AllSucceeded ? 0 : 1;
     }
 
-    private static async Task<int> RunFleetAsync(DroverManifest manifest, string manifestPath, string baseDir, List<WorkspaceTargetConfig> targets, Dictionary<string, string> opts, bool planOnly, DeployOptions deployOpts, CancellationToken ct)
+    internal static async Task<int> RunFleetAsync(DroverManifest manifest, string manifestPath, string baseDir, List<WorkspaceTargetConfig> targets, Dictionary<string, string> opts, bool planOnly, DeployOptions deployOpts, CancellationToken ct, Func<SentinelWorkspaceTarget, ISentinelClient>? clientFactory = null)
     {
-        var json = opts.ContainsKey("json");
-        var outcomes = await new MultiWorkspaceOrchestrator().ExecuteFleetAsync(manifest, baseDir, targets, ws => CreateClient(ws, opts), planOnly, deployOpts, opts.GetValueOrDefault("canary"), opts.ContainsKey("check-rbac"), ct);
+        var json = opts.ContainsKey("json"); var showDiff = opts.ContainsKey("diff") && !json;
+        var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables(); var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado"); var htmlOpts = HtmlOpts(opts, adoMode);
+        var warnings = new List<string>();
+        if (opts.ContainsKey("subscription")) warnings.Add("--subscription is not used here: each target names its own subscription.");
+        if (manifest.ExchangeBlockedDomains.Count > 0) warnings.Add("Exchange blocked domains belong to a tenant, not a workspace, so a multi-workspace rollout does not deploy them. Use 'drover exchange block-domains'.");
+        foreach (var w in warnings) Console.Error.WriteLine($"Warning: {w}");
+        var outcomes = await new MultiWorkspaceOrchestrator().ExecuteFleetAsync(manifest, baseDir, targets, clientFactory ?? (ws => CreateClient(ws, opts)), planOnly, deployOpts, opts.GetValueOrDefault("canary"), opts.ContainsKey("check-rbac"), ct, showDiff);
+        var sensitiveTi = htmlOpts.RedactThreatIntel ? outcomes.Where(o => o.Bundle is not null).SelectMany(o => AzureDevOpsReporter.CollectSensitiveThreatIntelNames(o.Bundle!)).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+        if (sensitiveTi is { Count: > 0 })
+            foreach (var o in outcomes.Where(o => o.ErrorMessage is not null))
+                foreach (var name in sensitiveTi.OrderByDescending(n => n.Length)) o.ErrorMessage = o.ErrorMessage!.Replace(name, "[REDACTED - sensitive TLP]", StringComparison.OrdinalIgnoreCase);
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildFleetJUnitXml(outcomes, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderMultiWorkspaceReport(manifest.Name, outcomes, planOnly, manifestPath), json ? null : $"multi-workspace HTML {(planOnly ? "plan" : "deployment")} report");
         var needsConfirm = outcomes.Any(o => o.ConfirmationRequired);
+        var summaryPath = opts.GetValueOrDefault("summary");
+        if (adoMode && !json) AzureDevOpsReporter.WriteFleetLoggingCommands(manifest.Name, outcomes, planOnly, Console.Out, summaryPath, htmlOpts.RedactKql, sensitiveTi);
+        else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi));
+        if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
+        {
+            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi), ct: ct);
+            if (!json) Console.WriteLine($"Azure DevOps PR: {prRes}");
+        }
         if (json)
-            PrintJson(new { bundleName = manifest.Name, planOnly, confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, errorMessage = o.ErrorMessage }) });
+            PrintJson(new { bundleName = manifest.Name, planOnly, warnings, confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, errorMessage = o.ErrorMessage }) });
         else
-            foreach (var o in outcomes) Console.WriteLine($"  [{(o.Succeeded ? "OK" : (o.ConfirmationRequired ? "CONFIRM" : "FAIL"))}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} {(planOnly ? "unchanged" : "skipped")}{(o.ErrorMessage is null ? "" : $" - {o.ErrorMessage}")}");
+            foreach (var o in outcomes)
+            {
+                Console.WriteLine($"  [{(o.Succeeded ? "OK" : (o.ConfirmationRequired ? "CONFIRM" : "FAIL"))}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} {(planOnly ? "unchanged" : "skipped")}{(o.ErrorMessage is null ? "" : $" - {o.ErrorMessage}")}");
+                foreach (var item in (o.Plan?.Items ?? []).Where(i => i.Changes is { Count: > 0 } && (showDiff || (o.ConfirmationRequired || planOnly) && i.Operation is PlanOperation.Replace or PlanOperation.Delete)))
+                {
+                    Console.WriteLine($"    {(item.Operation switch { PlanOperation.Create => "+", PlanOperation.Update => "~", PlanOperation.Replace => "!", PlanOperation.Delete => "-", PlanOperation.Upload => "^", _ => "." })} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
+                    foreach (var line in ReconciliationEngine.FormatFieldDiffLines(item.Changes!, redactKql: htmlOpts.RedactKql)) Console.WriteLine(line);
+                }
+            }
         if (needsConfirm) return ExitConfirmationRequired;
         return outcomes.All(o => o.Succeeded) ? 0 : (planOnly ? 2 : 1);
     }
@@ -1035,7 +1061,28 @@ public static partial class Program
         Err($"Invalid --concurrency value '{raw}'. Expected an integer between 1 and 16."); return false;
     }
 
-    private static List<WorkspaceTargetConfig> ResolveFleetTargets(DroverManifest m, Dictionary<string, string> opts) => opts.TryGetValue("targets-file", out var p) ? MultiWorkspaceOrchestrator.LoadTargetsFile(p) : m.Targets ?? [];
+    /// <summary>
+    /// The workspaces of a multi-workspace rollout, or none for a single workspace. Options that only make sense for one workspace are
+    /// refused rather than ignored: ignoring --workspace would deploy to every target, and ignoring --plan-in would deploy without the review.
+    /// </summary>
+    internal static List<WorkspaceTargetConfig> ResolveFleetTargets(DroverManifest m, Dictionary<string, string> opts)
+    {
+        var fromFile = opts.TryGetValue("targets-file", out var path);
+        if (opts.ContainsKey("offline"))
+            return fromFile ? throw new ArgumentException("--offline plans the bundle without any workspace, so it cannot be combined with --targets-file.") : [];
+        var targets = fromFile ? MultiWorkspaceOrchestrator.LoadTargetsFile(path!) : m.Targets ?? [];
+        if (targets.Count == 0)
+            return opts.ContainsKey("canary") ? throw new ArgumentException("--canary needs several workspaces: pass --targets-file, or list 'targets' in the manifest.") : [];
+        var source = fromFile ? $"Targets file '{path}'" : "The manifest's 'targets' list";
+        MultiWorkspaceOrchestrator.EnsureUsable(targets, source);
+        foreach (var single in new[] { "rg", "workspace" })
+            if (opts.ContainsKey(single)) throw new ArgumentException($"--{single} picks one workspace, but {(fromFile ? "--targets-file was also given" : "the manifest lists 'targets'")}, so all {targets.Count} would be used. Remove --{single}, or pass --targets-file with only the workspaces you want.");
+        foreach (var plan in new[] { "plan-in", "plan-out" })
+            if (opts.ContainsKey(plan)) throw new ArgumentException($"--{plan} works with one workspace at a time, because a reviewed plan belongs to the workspace it was made for. {source} has {targets.Count}.");
+        var cloud = FirstNonEmpty(opts.GetValueOrDefault("cloud"), Environment.GetEnvironmentVariable("SENTINEL_CLOUD")); var location = FirstNonEmpty(opts.GetValueOrDefault("location"));
+        foreach (var t in targets) { t.Cloud = FirstNonEmpty(t.Cloud, cloud); t.Location = FirstNonEmpty(t.Location, location); }
+        return targets;
+    }
     private static List<FieldDiff>? RedactChanges(List<FieldDiff>? changes, bool redactKql)
     {
         if (!redactKql || changes is not { Count: > 0 }) return changes;

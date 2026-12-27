@@ -97,3 +97,31 @@ test('inputs that are an undefined pipeline variable are refused', () => {
   process.env.INPUT_WORKSPACENAME = 'law-$(env)';
   try { assert.equal(getInput('workspaceName'), 'law-$(env)'); } finally { delete process.env.INPUT_WORKSPACENAME; }
 });
+
+test('a targets file is never combined with a single workspace', { skip: process.platform === 'win32' }, () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drover-task-'));
+  try {
+    const stub = path.join(dir, 'drover-stub');
+    fs.writeFileSync(stub, '#!/bin/sh\necho "ARGS $*"\n', { mode: 0o755 });
+    const run = (inputs) => spawnSync(process.execPath, [path.join(__dirname, '../../azure-devops-extension/tasks/DroverSentinelV1/index.js')], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH, AGENT_TEMPDIRECTORY: dir, DROVER_BINARY_PATH: stub,
+        INPUT_SUBSCRIPTIONID: 'sub', INPUT_RESOURCEGROUPNAME: 'rg', INPUT_WORKSPACENAME: 'ws', INPUT_CLOUD: 'AzureUSGovernment', ...inputs
+      }
+    }).stdout;
+    for (const command of ['plan', 'apply']) {
+      const fleet = run({ INPUT_COMMAND: command, INPUT_TARGETSFILE: 'targets.yaml' });
+      assert.match(fleet, /ARGS .*--targets-file targets\.yaml.*--cloud AzureUSGovernment/);
+      assert.doesNotMatch(fleet, /--workspace|--rg|--subscription/);
+      assert.match(fleet, /type=warning.*not used with 'targetsFile'/);
+      assert.match(run({ INPUT_COMMAND: command }), /ARGS .*--subscription sub --rg rg --workspace ws/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
