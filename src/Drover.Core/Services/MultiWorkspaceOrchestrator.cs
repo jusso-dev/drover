@@ -117,7 +117,7 @@ public sealed class MultiWorkspaceOrchestrator
         ISentinelClient? client = null;
         try
         {
-            var wsTarget = new SentinelWorkspaceTarget { SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, Location = cfg.Location, ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(cfg.Cloud) };
+            var wsTarget = new SentinelWorkspaceTarget { SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, Location = cfg.Location, TenantId = string.IsNullOrWhiteSpace(cfg.TenantId) ? null : cfg.TenantId.Trim(), ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(cfg.Cloud) };
             var bundle = outcome.Bundle = _orchestrator.LoadBundle(manifest, baseDir, cfg.Overlays);
             client = clientFactory(wsTarget);
             if (checkRbac)

@@ -108,6 +108,16 @@ public sealed class FleetRolloutTests : IDisposable
     }
 
     [Fact]
+    public async Task EachTarget_SignsInToItsOwnTenant()
+    {
+        var targets = MultiWorkspaceOrchestrator.LoadTargetsFile(Write("targets.yaml", "- { subscriptionId: s, resourceGroupName: r, workspaceName: a, tenantId: tenant-a }\n- { subscriptionId: s, resourceGroupName: r, workspaceName: b }\n"));
+        var tenants = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+        await new MultiWorkspaceOrchestrator().ExecuteFleetAsync(new() { Name = "fleet", AnalyticRules = [WriteRule()] }, _dir, targets, t => { tenants[t.WorkspaceName] = t.TenantId ?? "(own)"; return new InMemorySentinelClient(t.SubscriptionId, t.ResourceGroupName, t.WorkspaceName); }, true, new() { DryRun = true });
+        Assert.Equal("tenant-a", tenants["a"]);
+        Assert.Equal("(own)", tenants["b"]);
+    }
+
+    [Fact]
     public async Task PipelineOutput_CoversEveryWorkspaceAndHidesSensitiveIndicators()
     {
         WriteRule();

@@ -725,6 +725,46 @@ public static partial class Program
           (workspace: --subscription --rg --workspace, or SENTINEL_SUBSCRIPTION_ID / SENTINEL_RESOURCE_GROUP / SENTINEL_WORKSPACE_NAME)
         """;
 
+    private static readonly string[] RuleFilterOpts = ["where-severity", "where-kind", "where-tactic", "where-technique", "where-source", "where-query", "enabled-only", "disabled-only"];
+    private static readonly string[] BlobOpts = ["storage-account", "container", "prefix", "blob-endpoint"];
+    private static readonly string[] TemplatePlanOpts = ["overlays", "lock", "no-gate", "gcc", "accept-template-query"];
+
+    /// <summary>What each subcommand reads, for commands whose subcommands share one option list.</summary>
+    private static readonly Dictionary<string, string[]> SubcommandOpts = new(StringComparer.Ordinal)
+    {
+        ["rules list"] = ["filter", "enabled-only", "disabled-only"],
+        ["rules show"] = [],
+        ["rules enable"] = ["from-solution", "profile", "days"],
+        ["rules disable"] = [],
+        ["rules delete"] = ["backup-dir", "no-backup"],
+        ["rules health"] = ["days", "flag", "all", "no-deps", "csv"],
+        ["rules set"] = [.. RuleFilterOpts, "severity", "frequency", "period", "suppression", "suppression-duration", "create-incident", "add-tactic", "remove-tactic", "append-query"],
+        ["ti add"] = ["file", "source", "tlp", "confidence", "valid-days", "description", "label", "allow-filenames", "skip-validation"],
+        ["ti revoke"] = ["file", "source", "tlp", "label", "reason", "allow-filenames", "skip-validation"],
+        ["backup create"] = [.. BlobOpts, "out", "keep"],
+        ["backup list"] = BlobOpts,
+        ["backup verify"] = BlobOpts,
+        ["templates outdated"] = TemplatePlanOpts,
+        ["templates upgrade"] = TemplatePlanOpts,
+        ["templates lock"] = ["out", "lock"],
+        ["templates fingerprint"] = [],
+    };
+    // Harmless wherever they are not needed: none of them widens what a command acts on without a selector that matched it.
+    private static readonly string[] AnySubcommandOpts = [.. WsOpts, "json", "dry-run", "yes", "all-matches"];
+
+    /// <summary>
+    /// An error for the first option the subcommand would ignore, or null. Ignoring one is not safe: 'rules delete "*" --where-severity Low'
+    /// would delete rules of every severity.
+    /// </summary>
+    internal static string? FindIgnoredOption(string command, string sub, Dictionary<string, string> opts)
+    {
+        if (!SubcommandOpts.TryGetValue($"{command} {sub}", out var used)) return null;
+        var ignored = opts.Keys.FirstOrDefault(k => !used.Contains(k, StringComparer.OrdinalIgnoreCase) && !AnySubcommandOpts.Contains(k, StringComparer.OrdinalIgnoreCase));
+        if (ignored is null) return null;
+        var others = SubcommandOpts.Where(e => e.Key.StartsWith(command + " ", StringComparison.Ordinal) && e.Value.Contains(ignored, StringComparer.OrdinalIgnoreCase)).Select(e => $"'drover {e.Key}'").ToList();
+        return $"'drover {command} {sub}' does not use --{ignored}, so nothing was done.{(others.Count == 0 ? "" : $" It works with {string.Join(", ", others)}.")}";
+    }
+
     private static async Task<int> RunRulesAsync(string[] args, CancellationToken ct)
     {
         if (args.Length == 0) return Err(RulesUsage);
@@ -734,6 +774,9 @@ public static partial class Program
             "where-severity", "where-kind", "where-tactic", "where-technique", "where-source", "where-query", "from-solution", "profile",
             "severity", "frequency", "period", "suppression", "suppression-duration", "create-incident", "add-tactic", "remove-tactic", "append-query"]);
         if (sub is not ("list" or "show" or "enable" or "disable" or "delete" or "health" or "set")) return Err($"Unknown rules subcommand '{sub}'.\n{RulesUsage}");
+        if (FindIgnoredOption("rules", sub, opts) is { } ignored) return Err(ignored);
+        if (sub is "list" or "health" && selectors.Count > 0) return Err($"'drover rules {sub}' does not take rule names.{(sub == "list" ? $" Use --filter \"{selectors[0]}\"." : "")}");
+        if (sub == "enable" && !opts.ContainsKey("from-solution") && (opts.ContainsKey("profile") || opts.ContainsKey("days"))) return Err("--profile and --days only work with 'drover rules enable --from-solution'.");
         if (sub == "enable" && opts.TryGetValue("from-solution", out var fromSolution))
         {
             if (selectors.Count > 0) return Err("Use either rule selectors or --from-solution, not both.");
@@ -836,6 +879,7 @@ public static partial class Program
         while (idx < args.Length && !args[idx].StartsWith("--")) values.Add(args[idx++]);
         var opts = ParseOptions(args[idx..], ["dry-run", "json", "allow-filenames", "skip-validation"], [.. WsOpts, "file", "source", "tlp", "confidence", "valid-days", "description", "label", "reason"]);
         if (sub is not ("add" or "revoke")) return Err($"Unknown ti subcommand '{sub}'.\n{TiUsage}");
+        if (FindIgnoredOption("ti", sub, opts) is { } ignored) return Err(ignored);
         var dryRun = opts.ContainsKey("dry-run");
         var target = BuildTarget(null, opts);
         if (!dryRun && !target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars), or use --dry-run.");
@@ -1112,7 +1156,7 @@ public static partial class Program
     private static IAccessTokenProvider CreateTokenProvider(Dictionary<string, string> opts, SentinelWorkspaceTarget? target, bool forStorage = false)
     {
         var token = forStorage ? null : opts.GetValueOrDefault("token") ?? Environment.GetEnvironmentVariable("AZURE_ACCESS_TOKEN");
-        return !string.IsNullOrWhiteSpace(token) ? new StaticAccessTokenProvider(token) : new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(target?.ManagementEndpoint), subscriptionId: string.IsNullOrWhiteSpace(target?.SubscriptionId) ? null : target.SubscriptionId);
+        return !string.IsNullOrWhiteSpace(token) ? new StaticAccessTokenProvider(token) : new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(target?.ManagementEndpoint), subscriptionId: string.IsNullOrWhiteSpace(target?.SubscriptionId) ? null : target.SubscriptionId, tenantId: target?.TenantId);
     }
 
     internal static Dictionary<string, string> ParseOptions(string[] args, string[]? allowedFlags = null, string[]? allowedValueOptions = null)

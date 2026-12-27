@@ -32,6 +32,8 @@ public static partial class Program
         var positional = args.Length > 1 && !args[1].StartsWith("--") ? args[1] : null;
         var opts = ParseOptions(args[(positional is null ? 1 : 2)..], ["json", "dry-run"], [.. WsOpts, "out", "storage-account", "container", "prefix", "keep", "blob-endpoint"]);
         var json = opts.ContainsKey("json");
+        if (FindIgnoredOption("backup", sub, opts) is { } ignored) return Err(ignored);
+        if (sub is "create" or "list" && positional is not null) return Err($"'drover backup {sub}' does not take '{positional}'.{(sub == "create" ? " Use --out <file.zip>." : "")}");
         switch (sub)
         {
             case "create":
@@ -48,6 +50,7 @@ public static partial class Program
                 if (storeErr is not null) return Err(storeErr);
                 using var storeLease = store as IDisposable;
                 if (store is null && !opts.ContainsKey("out")) return Err($"Provide --out <file.zip> or --storage-account/--container.\n{BackupUsage}");
+                if (store is null && keepCount is not null) return Err("--keep removes older backups from blob storage, so it needs --storage-account and --container.");
                 using var client = CreateClient(target, opts);
                 if (!json) Console.WriteLine($"Backing up workspace '{target.WorkspaceName}'...");
                 var dryRun = opts.ContainsKey("dry-run");
@@ -345,6 +348,8 @@ public static partial class Program
         while (idx < args.Length && !args[idx].StartsWith("--")) selectors.Add(args[idx++]);
         var opts = ParseOptions(args[idx..], ["json", "dry-run", "accept-template-query", "all-matches", "no-gate", "gcc"], [.. WsOpts, "overlays", "lock", "out"]);
         if (sub is not ("outdated" or "upgrade" or "lock" or "fingerprint")) return Err(usage);
+        if (FindIgnoredOption("templates", sub, opts) is { } ignored) return Err(ignored);
+        if (sub == "lock" && selectors.Count > 0) return Err("'drover templates lock' pins every template in the workspace and does not take rule names.");
         var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars).");
         using var client = CreateClient(target, opts);
         return await TemplatesCoreAsync(client, sub, selectors, opts, ct);

@@ -32,6 +32,28 @@ public sealed class CliHelpAndErrorTests
         return (proc.ExitCode, stdoutTask.Result, stderrTask.Result);
     }
 
+    // Each of these used to run as if the option or name had not been given
+    [Theory]
+    [InlineData("'drover rules disable' does not use --where-severity", "rules", "disable", "*", "--all-matches", "--where-severity", "Low")]
+    [InlineData("'drover rules delete' does not use --disabled-only", "rules", "delete", "*", "--all-matches", "--yes", "--disabled-only")]
+    [InlineData("'drover rules enable' does not use --filter", "rules", "enable", "*", "--filter", "brute")]
+    [InlineData("'drover rules set' does not use --filter", "rules", "set", "--filter", "brute", "--where-kind", "NRT", "--severity", "Low")]
+    [InlineData("'drover rules list' does not take rule names", "rules", "list", "brute")]
+    [InlineData("--profile and --days only work with", "rules", "enable", "x", "--days", "7")]
+    [InlineData("It works with 'drover ti revoke'", "ti", "add", "198.51.100.7", "--reason", "x")]
+    [InlineData("'drover ti revoke' does not use --description", "ti", "revoke", "198.51.100.7", "--description", "x")]
+    [InlineData("does not take 'snap.zip'", "backup", "create", "snap.zip")]
+    [InlineData("--keep removes older backups from blob storage", "backup", "create", "--out", "snap.zip", "--keep", "3")]
+    [InlineData("'drover templates upgrade' does not use --out", "templates", "upgrade", "--out", "x")]
+    [InlineData("does not take rule names", "templates", "lock", "brute")]
+    public void Subcommands_RefuseWhatTheyWouldIgnore(string expected, params string[] args)
+    {
+        var (code, _, stdErr) = RunCliProcess([.. args, "--subscription", "s", "--rg", "r", "--workspace", "w", "--token", "fake"],
+            new() { ["DROVER_BACKUP_STORAGE_ACCOUNT"] = "", ["DROVER_BACKUP_CONTAINER"] = "" });
+        Assert.Equal(1, code);
+        Assert.Contains(expected, stdErr);
+    }
+
     [Theory]
     [InlineData("init")]
     [InlineData("discover")]

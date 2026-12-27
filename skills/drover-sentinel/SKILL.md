@@ -77,6 +77,9 @@ drover rules delete  "<selector>" --dry-run --json
 drover rules delete  "<selector>" --yes --json          # --yes is mandatory; backs up YAML first
 ```
 
+`enable`, `disable` and `delete` act on every rule the selector matches. They do not take `--where-*`, `--filter` or
+`--enabled-only`, and refuse them. To act on a filtered set, get the ids from `rules list` and pass those.
+
 `delete` writes each rule to `./drover-backups/<UTC timestamp>/` (or `--backup-dir <dir>`) as re-importable YAML before
 deleting. Restore with `drover import analytic-rules <backup-dir> --enable`. Only use `--no-backup` if the user asks.
 Prefer `disable` over `delete` during an incident - it is instantly reversible and keeps rule history.

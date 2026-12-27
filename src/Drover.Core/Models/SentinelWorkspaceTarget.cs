@@ -10,6 +10,8 @@ public sealed class SentinelWorkspaceTarget
     public string WorkspaceName { get; set; } = string.Empty;
     public string? WorkspaceId { get; set; }
     public string? Location { get; set; }
+    /// <summary>The Entra tenant to sign in to. Null uses the tenant of the signed-in identity.</summary>
+    public string? TenantId { get; set; }
     public string ManagementEndpoint { get; set; } = "https://management.azure.com";
     public string SecurityInsightsApiVersion { get; set; } = "2024-09-01";
     public string SecurityInsightsPreviewApiVersion { get; set; } = "2024-10-01-preview";
