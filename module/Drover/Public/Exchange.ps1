@@ -115,11 +115,39 @@ function Invoke-DroverExchangeHttp {
 
             $resp.Dispose(); $req.Dispose()
             if ($code -lt 200 -or $code -ge 300) {
-                $snippet = if ($respText.Length -gt 500) { $respText.Substring(0, 500) + '...' } else { $respText }
-                throw [System.InvalidOperationException]::new("Exchange Online Admin API $Method $Uri failed (HTTP $code): $snippet")
+                $detailMsg = $respText
+                if (-not [string]::IsNullOrWhiteSpace($respText) -and $respText.TrimStart().StartsWith('{')) {
+                    try {
+                        $errDoc = ConvertFrom-DroverJson $respText
+                        $innerErr = Get-DroverDictValue $errDoc @('error')
+                        $errObj = if ($innerErr -is [System.Collections.IDictionary]) { $innerErr } else { $errDoc }
+                        if ($errObj -is [System.Collections.IDictionary]) {
+                            $eCode = [string](Get-DroverDictValue $errObj @('code') '')
+                            $eMsg  = [string](Get-DroverDictValue $errObj @('message') '')
+                            if ($eCode -or $eMsg) {
+                                $detailMsg = if ($eCode -and $eMsg) { "[$eCode] $eMsg" } elseif ($eMsg) { $eMsg } else { "[$eCode]" }
+                            }
+                        }
+                    } catch { }
+                }
+                if ($detailMsg.Length -gt 500) { $detailMsg = $detailMsg.Substring(0, 500) + '...' }
+                $hint = switch ($code) {
+                    401 { " Hint: verify your Exchange Online access token for scope $($script:DroverExchangeSession.Endpoint)/.default." }
+                    403 { " Hint: ensure the app/principal has Exchange.ManageAsApp and the Exchange Administrator or Security Administrator role." }
+                    404 { " Hint: verify the Exchange TenantId and Organization values." }
+                    429 { " Hint: Exchange Online Admin API throttled requests after retries; retry after a short pause." }
+                    default { '' }
+                }
+                throw [System.InvalidOperationException]::new("Exchange Online Admin API $Method $Uri failed (HTTP $code): $detailMsg$hint")
             }
             if ([string]::IsNullOrWhiteSpace($respText)) { return $null }
-            return (ConvertFrom-DroverJsonObject $respText)
+            try {
+                return (ConvertFrom-DroverJsonObject $respText)
+            }
+            catch {
+                $preview = if ($respText.Length -le 240) { $respText } else { $respText.Substring(0, 240) + '...' }
+                throw [System.InvalidOperationException]::new("Exchange Online Admin API $Method $Uri returned invalid JSON ($($_.Exception.Message)): $preview", $_.Exception)
+            }
         }
         catch [System.Net.Http.HttpRequestException] {
             $req.Dispose()
@@ -169,6 +197,12 @@ function Format-DroverExchangeEntry {
     if ($refanged.StartsWith('@') -and $refanged.Length -gt 1 -and -not $refanged.Substring(1).Contains('@')) {
         $refanged = $refanged.Substring(1).Trim()
     }
+    if ($refanged.StartsWith('http://', [StringComparison]::OrdinalIgnoreCase) -or $refanged.StartsWith('https://', [StringComparison]::OrdinalIgnoreCase)) {
+        $parsedUri = $null
+        if ([Uri]::TryCreate($refanged, [UriKind]::Absolute, [ref]$parsedUri) -and -not [string]::IsNullOrWhiteSpace($parsedUri.Host)) {
+            $refanged = $parsedUri.Host
+        }
+    }
     return $refanged.TrimEnd('.').ToLowerInvariant()
 }
 
@@ -200,7 +234,7 @@ function Test-DroverExchangeEntry {
         }
         $domainPart = $atParts[1]
     }
-    if ($domainPart.Length -gt 253 -or -not ($domainPart -match '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$')) {
+    if ($domainPart.Length -gt 253 -or -not ($domainPart -match '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$')) {
         return "Invalid domain '$Value'."
     }
     if ($ProtectedSet -and ($ProtectedSet.Contains($Value) -or $ProtectedSet.Contains($domainPart))) {
@@ -273,6 +307,7 @@ function Import-DroverExchangeBlockedDomain {
                 else { $hash = $line.IndexOf('#') }
                 if ($hash -gt 0) { $line = $line.Substring(0, $hash).Trim() }
                 if (-not $line) { continue }
+                if ($line.StartsWith('-') -and $line.Length -gt 1 -and -not [char]::IsWhiteSpace($line[1])) { continue }
                 $clean = Format-DroverExchangeEntry -RawValue $line -ListType $ListType
                 if ($clean) { [void]$entries.Add($clean) }
             }

@@ -201,8 +201,41 @@ function Test-DroverKqlStatic {
     if ($clean -match '(?i)\bsearch\s+\*') {
         Add-DroverValidationIssue $Report 'Warning' 'DR-KQL-005' $ResourceType $ResourceName "Query uses 'search *', which scans all workspace tables and hurts performance." $SourcePath
     }
-    # RE2 incompatibility check (lookaround / backreferences inside matches regex)
-    foreach ($rm in [Regex]::Matches($Query, "matches\s+regex\s+@?['""]([^'""]+)['""]", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+    # RE2 incompatibility check (lookaround / backreferences inside matches regex), ignoring // comments outside strings
+    $ncSb = [System.Text.StringBuilder]::new($Query.Length)
+    $qi = 0; $qn = $Query.Length
+    while ($qi -lt $qn) {
+        $qc = $Query[$qi]
+        if ($qc -eq '/' -and $qi + 1 -lt $qn -and $Query[$qi + 1] -eq '/') {
+            while ($qi -lt $qn -and $Query[$qi] -ne "`n") { $qi++ }
+            continue
+        }
+        if ($qc -eq '@' -and $qi + 1 -lt $qn -and ($Query[$qi + 1] -eq "'" -or $Query[$qi + 1] -eq '"')) {
+            $qq = $Query[$qi + 1]; [void]$ncSb.Append($qc); [void]$ncSb.Append($qq); $qi += 2
+            while ($qi -lt $qn) {
+                [void]$ncSb.Append($Query[$qi])
+                if ($Query[$qi] -eq $qq) {
+                    if ($qi + 1 -lt $qn -and $Query[$qi + 1] -eq $qq) { [void]$ncSb.Append($Query[$qi + 1]); $qi += 2; continue }
+                    $qi++; break
+                }
+                $qi++
+            }
+            continue
+        }
+        if ($qc -eq "'" -or $qc -eq '"') {
+            $qq = $qc; [void]$ncSb.Append($qq); $qi++
+            while ($qi -lt $qn) {
+                if ($Query[$qi] -eq '\' -and $qi + 1 -lt $qn) { [void]$ncSb.Append($Query[$qi]); [void]$ncSb.Append($Query[$qi + 1]); $qi += 2; continue }
+                [void]$ncSb.Append($Query[$qi])
+                if ($Query[$qi] -eq $qq) { $qi++; break }
+                $qi++
+            }
+            continue
+        }
+        [void]$ncSb.Append($qc); $qi++
+    }
+    $noComments = $ncSb.ToString()
+    foreach ($rm in [Regex]::Matches($noComments, "matches\s+regex\s+@?['""]([^'""]+)['""]", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
         $rxPat = $rm.Groups[1].Value
         if ($rxPat -match '\(\?[=!<]|\\[1-9]') {
             Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "Regex '$rxPat' uses lookaround or backreferences unsupported by KQL RE2." $SourcePath
@@ -390,7 +423,7 @@ function Invoke-DroverValidateThreatIntel {
             $prefix = 0
             $cidrOk = $parts[1].Length -gt 0 -and -not ($parts[1].Length -gt 1 -and $parts[1].StartsWith('0')) -and [int]::TryParse($parts[1], [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$prefix) -and $prefix -ge 0 -and $prefix -le 128
         } elseif ($parts.Length -gt 2) { $cidrOk = $false }
-        if (-not $cidrOk -or -not ([System.Net.IPAddress]::TryParse($parts[0], [ref]$parsedIp) -and $parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)) {
+        if (-not $cidrOk -or $parts[0].Contains('%') -or -not ([System.Net.IPAddress]::TryParse($parts[0], [ref]$parsedIp) -and $parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)) {
             Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid IPv6 address '$ipVal' in STIX pattern." $indSrc
         }
     }

@@ -13,6 +13,11 @@ public sealed class GetDroverSourceHealthCmdlet : DroverCmdletBase
     [Parameter] public SwitchParameter IncludeConnectors { get; set; }
     protected override void EndProcessing()
     {
+        if (Days <= NewSinceDays)
+        {
+            ThrowTerminatingError(new ErrorRecord(new ArgumentException($"-Days ({Days}) must be greater than -NewSinceDays ({NewSinceDays}), otherwise every table looks new."), "InvalidLookbackWindow", ErrorCategory.InvalidArgument, Days));
+            return;
+        }
         var rep = SourceHealthService.BuildAsync(DroverSession.RequireClient(), new() { Tables = [.. Table], NewSinceDays = NewSinceDays, LookbackDays = Days, DeepAll = DeepAll.IsPresent }, null, CancellationToken).GetAwaiter().GetResult();
         foreach (var w in rep.Warnings) WriteWarning(w);
         foreach (var s in rep.Sources) WriteObject(s);

@@ -1759,6 +1759,25 @@ rule/*c*/BlockCommentAndFlags {
                 $mispInds.Count | Should -Be 2
                 ($mispInds | ForEach-Object { $_.RawValue }) | Should -Contain 'top.example'
                 ($mispInds | ForEach-Object { $_.RawValue }) | Should -Contain 'nested.example'
+
+                # 5. Exchange entry normalization/validation, KQL comment-safe RE2 check, and STIX IPv6 zone-ID rejection
+                (Format-DroverExchangeEntry -RawValue 'https://phish.example/login' -ListType 'Sender') | Should -Be 'phish.example'
+                (Test-DroverExchangeEntry -Value 'evil.xn--p1ai-' -ListType 'Sender') | Should -Match 'Invalid domain'
+                (Test-DroverExchangeEntry -Value 'evil.xn--p1ai' -ListType 'Sender') | Should -BeNullOrEmpty
+
+                $exTxt = Join-Path $tmp 'ex-domains.txt'
+                "https://phish.example/a`n-unblock.example`n" | Set-Content -LiteralPath $exTxt
+                $exRes = @(Import-DroverExchangeBlockedDomain -Path $exTxt -WhatIf)
+                $exRes.Count | Should -Be 1
+                $exRes[0].DisplayName | Should -Be 'phish.example'
+
+                $kqlRep = New-DroverValidationReport
+                Test-DroverKqlStatic -Query "SecurityEvent | where Url == 'https://a.example' // matches regex '(?=foo)'" -ResourceType 'AnalyticRule' -ResourceName 'CommentOk' -SourcePath 'r.yaml' -Report $kqlRep
+                @($kqlRep.Issues | Where-Object { $_.Code -eq 'DR-KQL-006' }).Count | Should -Be 0
+
+                $tiZoneRep = New-DroverValidationReport
+                Invoke-DroverValidateThreatIntel -Indicator ([PSCustomObject]@{ Name = 'ZoneIp'; Pattern = "[ipv6-addr:value = 'fe80::1%eth0']"; PatternType = 'stix'; Confidence = 80 }) -Report $tiZoneRep
+                @($tiZoneRep.Issues | Where-Object { $_.Code -eq 'DR-TI-004' }).Count | Should -Be 1
             }
         }
         finally {

@@ -19,7 +19,7 @@ public sealed class GetDroverDriftCmdlet : DroverCmdletBase
     }
 }
 
-[Cmdlet(VerbsData.Backup, "DroverWorkspace"), OutputType(typeof(BackupManifest))]
+[Cmdlet(VerbsData.Backup, "DroverWorkspace", SupportsShouldProcess = true), OutputType(typeof(BackupManifest))]
 public sealed class BackupDroverWorkspaceCmdlet : DroverCmdletBase
 {
     [Parameter(ParameterSetName = "File", Mandatory = true)] public string OutputPath { get; set; } = "";
@@ -33,14 +33,25 @@ public sealed class BackupDroverWorkspaceCmdlet : DroverCmdletBase
         var version = typeof(BackupService).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
         var (zip, manifest) = BackupService.CreateAsync(client, version, m => WriteVerbose(m), CancellationToken).GetAwaiter().GetResult();
         foreach (var w in manifest.Warnings) WriteWarning(w);
-        if (ParameterSetName == "File") { var p = ResolvePsPath(OutputPath); WriteBytesEnsuringDir(p, zip); WriteHostInfo($"Wrote backup -> {p}"); }
+        if (ParameterSetName == "File")
+        {
+            var p = ResolvePsPath(OutputPath);
+            if (ShouldProcess(p, "Write Sentinel workspace backup zip"))
+            {
+                WriteBytesEnsuringDir(p, zip);
+                WriteHostInfo($"Wrote backup -> {p}");
+            }
+        }
         else
         {
-            using var store = new AzureBlobStore(AzureBlobStore.BuildContainerUri(StorageAccount, Container, client.Target.ManagementEndpoint), new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(client.Target.ManagementEndpoint), subscriptionId: client.Target.SubscriptionId));
             var name = BackupService.BlobName(client.Target, Prefix, manifest.CreatedAt);
-            store.UploadAsync(name, zip, "application/zip", CancellationToken).GetAwaiter().GetResult();
-            WriteHostInfo($"Wrote backup -> {store.Describe(name)}");
-            if (Keep is { } k) foreach (var gone in BackupService.PruneAsync(store, BackupService.BlobPrefix(client.Target, Prefix), k, false, CancellationToken).GetAwaiter().GetResult()) WriteVerbose($"Pruned {gone}");
+            if (ShouldProcess($"{StorageAccount}/{Container}/{name}", "Upload Sentinel workspace backup zip"))
+            {
+                using var store = new AzureBlobStore(AzureBlobStore.BuildContainerUri(StorageAccount, Container, client.Target.ManagementEndpoint), new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(client.Target.ManagementEndpoint), subscriptionId: client.Target.SubscriptionId));
+                store.UploadAsync(name, zip, "application/zip", CancellationToken).GetAwaiter().GetResult();
+                WriteHostInfo($"Wrote backup -> {store.Describe(name)}");
+                if (Keep is { } k) foreach (var gone in BackupService.PruneAsync(store, BackupService.BlobPrefix(client.Target, Prefix), k, false, CancellationToken).GetAwaiter().GetResult()) WriteVerbose($"Pruned {gone}");
+            }
         }
         WriteObject(manifest);
     }
@@ -102,7 +113,12 @@ public sealed class SetDroverAnalyticRuleCmdlet : DroverCmdletBase
         if (normFreq is not null && !ContentValidator.TryParseIsoDuration(normFreq, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryFrequency '{QueryFrequency}'."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryFrequency)); return; }
         if (normPeriod is not null && !ContentValidator.TryParseIsoDuration(normPeriod, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryPeriod '{QueryPeriod}'."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryPeriod)); return; }
         if (normSupp is not null && !ContentValidator.TryParseIsoDuration(normSupp, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -SuppressionDuration '{SuppressionDuration}'."), "InvalidDuration", ErrorCategory.InvalidArgument, SuppressionDuration)); return; }
-        if (!string.IsNullOrWhiteSpace(AppendQuery) && !AppendQuery.TrimStart().StartsWith('|')) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("-AppendQuery must start with a KQL pipe '|', e.g. \"| where Account !in~ ('svc-ci')\"."), "InvalidAppendQuery", ErrorCategory.InvalidArgument, AppendQuery)); return; }
+        if (!string.IsNullOrWhiteSpace(AppendQuery))
+        {
+            if (!AppendQuery.TrimStart().StartsWith('|')) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("-AppendQuery must start with a KQL pipe '|', e.g. \"| where Account !in~ ('svc-ci')\"."), "InvalidAppendQuery", ErrorCategory.InvalidArgument, AppendQuery)); return; }
+            var (_, suffixErr) = OverlayService.BuildSuffixChecked(new RuleOverlay { QueryAppend = AppendQuery });
+            if (suffixErr is not null) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -AppendQuery KQL: {suffixErr}"), "InvalidAppendQuery", ErrorCategory.InvalidArgument, AppendQuery)); return; }
+        }
         foreach (var t in AddTactic) if (!ContentValidator.IsValidTactic(t)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid MITRE tactic '{t}' passed to -AddTactic."), "InvalidTactic", ErrorCategory.InvalidArgument, t)); return; }
         var filter = new RuleFilter { Severity = WhereSeverity, Tactic = WhereTactic, Technique = WhereTechnique, Source = WhereSource, Kind = WhereKind, Enabled = EnabledOnly.IsPresent ? true : DisabledOnly.IsPresent ? false : null };
         var edit = new RuleEdit { Severity = Severity, QueryFrequency = normFreq, QueryPeriod = normPeriod, SuppressionEnabled = SuppressionEnabled, SuppressionDuration = normSupp, CreateIncident = CreateIncident, AddTactics = [.. AddTactic], RemoveTactics = [.. RemoveTactic], QueryAppend = AppendQuery };
