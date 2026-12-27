@@ -211,7 +211,7 @@ function Test-DroverKqlStatic {
 
     if ($SchemaCache -and $SchemaCache.Tables) {
         $deps = Get-DroverKqlDependencies $Query
-        $tblKeys = @($SchemaCache.Tables.Keys)
+        $tblKeys = if ($SchemaCache.Tables -is [System.Collections.IDictionary]) { @($SchemaCache.Tables.Keys) } else { @($SchemaCache.Tables.PSObject.Properties.Name) }
         foreach ($tbl in $deps.Tables) {
             if (-not ($tblKeys -contains $tbl)) {
                 Add-DroverValidationIssue $Report 'Error' 'DR-KQL-003' $ResourceType $ResourceName "Table '$tbl' not found in workspace schema cache." $SourcePath
@@ -257,8 +257,8 @@ function Invoke-DroverValidateAnalyticRule {
         if (-not $script:DroverValidTriggerOps.Contains($Rule.TriggerOperator)) {
             Add-DroverValidationIssue $Report 'Error' 'DR-AR-006' 'AnalyticRule' $name "Invalid triggerOperator '$($Rule.TriggerOperator)' (allowed: GreaterThan, LessThan, Equal, NotEqual)." $p
         }
-        if ($Rule.TriggerThreshold -lt 0) {
-            Add-DroverValidationIssue $Report 'Error' 'DR-AR-023' 'AnalyticRule' $name "triggerThreshold ($($Rule.TriggerThreshold)) cannot be negative." $p
+        if ($Rule.TriggerThreshold -lt 0 -or $Rule.TriggerThreshold -gt 10000) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-023' 'AnalyticRule' $name "triggerThreshold ($($Rule.TriggerThreshold)) must be between 0 and 10,000." $p
         }
         $freq = [TimeSpan]::Zero; $period = [TimeSpan]::Zero
         $fOk = TryParse-DroverIsoDuration $Rule.QueryFrequency ([ref]$freq)
@@ -276,6 +276,9 @@ function Invoke-DroverValidateAnalyticRule {
         $suppTs = [TimeSpan]::Zero
         if (-not (TryParse-DroverIsoDuration $Rule.SuppressionDuration ([ref]$suppTs))) {
             Add-DroverValidationIssue $Report 'Error' 'DR-AR-026' 'AnalyticRule' $name "Invalid ISO-8601 suppressionDuration '$($Rule.SuppressionDuration)' (examples: PT5M, PT5H, P1D)." $p
+        }
+        elseif ($Rule.SuppressionEnabled -and ($suppTs -lt [TimeSpan]::FromMinutes(5) -or $suppTs -gt [TimeSpan]::FromDays(1))) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-026' 'AnalyticRule' $name "suppressionDuration '$($Rule.SuppressionDuration)' must be between PT5M and P1D when suppression is enabled." $p
         }
     }
 
@@ -345,7 +348,7 @@ function Invoke-DroverValidateThreatIntel {
         $cidrOk = $true
         if ($parts.Length -eq 2) {
             $prefix = 0
-            $cidrOk = [int]::TryParse($parts[1], [ref]$prefix) -and $prefix -ge 0 -and $prefix -le 32
+            $cidrOk = $parts[1].Length -gt 0 -and -not ($parts[1].Length -gt 1 -and $parts[1].StartsWith('0')) -and [int]::TryParse($parts[1], [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$prefix) -and $prefix -ge 0 -and $prefix -le 32
         } elseif ($parts.Length -gt 2) { $cidrOk = $false }
         if (-not $cidrOk -or -not ($ipPart -match '^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$')) {
             Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid IPv4 address '$ipVal' in STIX pattern." $indSrc
@@ -358,7 +361,7 @@ function Invoke-DroverValidateThreatIntel {
         $cidrOk = $true
         if ($parts.Length -eq 2) {
             $prefix = 0
-            $cidrOk = [int]::TryParse($parts[1], [ref]$prefix) -and $prefix -ge 0 -and $prefix -le 128
+            $cidrOk = $parts[1].Length -gt 0 -and -not ($parts[1].Length -gt 1 -and $parts[1].StartsWith('0')) -and [int]::TryParse($parts[1], [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$prefix) -and $prefix -ge 0 -and $prefix -le 128
         } elseif ($parts.Length -gt 2) { $cidrOk = $false }
         if (-not $cidrOk -or -not ([System.Net.IPAddress]::TryParse($parts[0], [ref]$parsedIp) -and $parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)) {
             Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid IPv6 address '$ipVal' in STIX pattern." $indSrc
@@ -464,7 +467,12 @@ function Invoke-DroverValidateWorkbook {
         Add-DroverValidationIssue $Report 'Error' 'DR-WB-002' 'Workbook' $wbName 'Workbook serializedData is required.' $wbSrc
     }
     else {
-        try { [void](ConvertFrom-DroverJson $sd) }
+        try {
+            $parsedWb = ConvertFrom-DroverJson $sd
+            if (-not ($parsedWb -is [System.Collections.IDictionary])) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-WB-002' 'Workbook' $wbName 'Workbook serializedData must be a JSON object.' $wbSrc
+            }
+        }
         catch { Add-DroverValidationIssue $Report 'Error' 'DR-WB-002' 'Workbook' $wbName "Workbook serializedData is not valid JSON: $($_.Exception.Message)" $wbSrc }
     }
 }
@@ -572,7 +580,10 @@ function Invoke-DroverUpstreamCheck {
         [string[]]$Functions = @()
     )
     $tblSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    if ($SchemaCache -and $SchemaCache.Tables) { foreach ($k in $SchemaCache.Tables.Keys) { [void]$tblSet.Add([string]$k) } }
+    if ($SchemaCache -and $SchemaCache.Tables) {
+        $tNames = if ($SchemaCache.Tables -is [System.Collections.IDictionary]) { @($SchemaCache.Tables.Keys) } else { @($SchemaCache.Tables.PSObject.Properties.Name) }
+        foreach ($k in $tNames) { [void]$tblSet.Add([string]$k) }
+    }
     $fnSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$Functions, [StringComparer]::OrdinalIgnoreCase)
 
     $verdicts = [System.Collections.Generic.List[object]]::new()

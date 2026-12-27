@@ -1388,4 +1388,46 @@ rule Yara_Count_Op {
             }
         }
     }
+
+    It 'Handles noisy STIX/MISP arrays, CIDR/punycode/filename TI classification, Sigma timeframe clamping, YARA quantifier bounds, and workbook JSON object validation' {
+        InModuleScope Drover {
+            # 1. STIX top-level JSON array + noisy null elements + non-numeric confidence + MISP to_ids=false filtering
+            $stixArr = '[null, {"type":"indicator","pattern":"[ipv4-addr:value = ''198.51.100.50'']","confidence":"high"}]'
+            $parsedStix = Parse-DroverThreatIntel -Content $stixArr -Format 'Stix'
+            $parsedStix.Count | Should -Be 1
+            $parsedStix[0].Confidence | Should -Be 75
+
+            $misp = '{"Event":{"Attribute":[{"value":"evil.example","to_ids":true},{"value":"info.example","to_ids":false}]}}'
+            $parsedMisp = Parse-DroverThreatIntel -Content $misp -Format 'Misp'
+            $parsedMisp.Count | Should -Be 1
+            $parsedMisp[0].RawValue | Should -Be 'evil.example'
+
+            # 2. CIDR & punycode recognized; .exe not misclassified as domain
+            (Resolve-DroverIndicatorPattern -RawValue '198.51.100.0/24').Kind | Should -Be 'cidr'
+            (Resolve-DroverIndicatorPattern -RawValue 'evil.xn--p1ai').Kind | Should -Be 'domain'
+            (Resolve-DroverIndicatorPattern -RawValue 'payload.exe' -AllowFilenames $false) | Should -BeNullOrEmpty
+
+            # 3. Sigma short timeframe clamps queryFrequency <= queryPeriod and warns on <5m
+            $sigmaShort = "title: Short TF`nlogsource:`n  category: process_creation`ndetection:`n  sel:`n    CommandLine|contains: 'x'`n  condition: sel`n  timeframe: 30s`n"
+            $sr = (Convert-DroverSigmaYaml -YamlText $sigmaShort -QueryFrequency 'PT1H' -QueryPeriod 'PT1H')[0]
+            $sr.QueryPeriod | Should -Be 'PT5M'
+            $sr.QueryFrequency | Should -Be 'PT5M'
+            ($sr.Warnings -join "`n") | Should -Match 'clamped to PT5M'
+
+            # 4. YARA quantifier fails closed when binary hex omission makes N-of unsatisfiable
+            $badYara = "rule BadQuant { strings: `$a = `"hello`" `$h = { 4D 5A 90 00 } condition: 2 of them }"
+            { Convert-DroverYaraSource -Source $badYara } | Should -Throw '*only 1 telemetry-translatable*'
+
+            # 5. Workbook validator rejects non-object JSON and analytic rule checks triggerThreshold upper bound & suppression range
+            $rep = New-DroverValidationReport
+            Invoke-DroverValidateWorkbook -Workbook ([PSCustomObject]@{ DisplayName = 'ArrWb'; SerializedData = '[1,2,3]' }) -Report $rep
+            @($rep.Issues | Where-Object { $_.Code -eq 'DR-WB-002' }).Count | Should -Be 1
+
+            $ruleRep = New-DroverValidationReport
+            $badRule = New-DroverAnalyticRuleObject -DisplayName 'Bounds' -Query 'SecurityEvent' -TriggerThreshold 20000 -SuppressionEnabled $true -SuppressionDuration 'P3D'
+            Invoke-DroverValidateAnalyticRule -Rule $badRule -Report $ruleRep
+            @($ruleRep.Issues | Where-Object { $_.Code -eq 'DR-AR-023' }).Count | Should -Be 1
+            @($ruleRep.Issues | Where-Object { $_.Code -eq 'DR-AR-026' }).Count | Should -Be 1
+        }
+    }
 }
