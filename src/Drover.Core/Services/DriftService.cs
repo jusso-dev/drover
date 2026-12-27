@@ -79,7 +79,7 @@ public static class DriftService
 
     internal static async Task<(string? Detail, List<FieldDiff>? Changes)> DiffWatchlistItemsDetailedAsync(ISentinelClient client, WatchlistDefinition desired, CancellationToken ct)
     {
-        static string Canon(Dictionary<string, object?> row) => string.Join("\u001f", row.Where(kv => !kv.Key.StartsWith('_')).OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key.ToLowerInvariant()}={kv.Value?.ToString()?.Trim()}"));
+        static string Canon(Dictionary<string, object?> row) => string.Join("\u001f", row.Where(kv => !kv.Key.StartsWith('_')).OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key.ToLowerInvariant()}={Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture)?.Trim()}"));
         var live = await client.ListWatchlistItemsAsync(desired.Alias, ct);
         var want = desired.Items.Select(Canon).ToHashSet(StringComparer.Ordinal); var have = live.Select(Canon).ToHashSet(StringComparer.Ordinal);
         if (want.SetEquals(have)) return (null, null);
@@ -129,7 +129,7 @@ public static class DriftService
             else if (item.ResourceType == "HuntingQuery" && huntsById.TryGetValue(item.ResourceId, out var hunt)) { var h = Clone(hunt); h.SourcePath = null; yaml = DroverInternal.YamlCamelSerializer.Serialize(h); }
             else note = $"not absorbed: {item.ResourceType} absorb is not supported";
 
-            if (yaml is not null) { File.WriteAllText(path, yaml); report.Items[idx] = item with { AbsorbedTo = path, Detail = note is null ? item.Detail : $"{item.Detail} ({note})" }; }
+            if (yaml is not null) { DroverInternal.AtomicWriteAllText(path, yaml); report.Items[idx] = item with { AbsorbedTo = path, Detail = note is null ? item.Detail : $"{item.Detail} ({note})" }; }
             else if (note is not null) report.Items[idx] = item with { Detail = $"{item.Detail} ({note})" };
         }
     }

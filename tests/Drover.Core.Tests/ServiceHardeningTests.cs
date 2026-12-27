@@ -1021,6 +1021,124 @@ public sealed class ServiceHardeningTests
         Assert.NotEmpty(findings);
     }
 
+    [Fact]
+    public async Task CoreServices_AvoidFalsePositiveRuleHealthHandleDeepJsonCaseCollisionsAndOverflow()
+    {
+        // 1. RuleHealthService must NOT falsely flag missing-dependency when ListParsers/ListWatchlistAliases fail
+        var failingClient = new ThrowingPlaybookSentinelClient("sub-1", "rg-1", "ws-1")
+        {
+            ThrowOnListParsers = true,
+            ThrowOnListWatchlistAliases = true
+        };
+        failingClient.Inner.AnalyticRules.Add(new AnalyticRuleDefinition
+        {
+            Id = "11111111-1111-1111-1111-111111111111",
+            DisplayName = "Watchlist Parser Rule",
+            Kind = "Scheduled",
+            Enabled = true,
+            Severity = "High",
+            Query = "SecurityEvent | join kind=inner (_GetWatchlist('VIPUsers')) on Account | extend x = CustomHelper(Account)"
+        });
+        var health = await RuleHealthService.BuildAsync(failingClient, new RuleHealthOptions());
+        var rh = Assert.Single(health.Rules);
+        Assert.Empty(rh.MissingWatchlists);
+        Assert.Empty(rh.MissingFunctions);
+        Assert.DoesNotContain(RuleHealthService.FlagMissingDependency, rh.Flags);
+        Assert.Contains(health.Warnings, w => w.Contains("Saved-search functions unavailable", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(health.Warnings, w => w.Contains("Watchlists unavailable", StringComparison.OrdinalIgnoreCase));
+
+        // 2. BackupService handles deeply nested JSON rewrite (> 64 levels) and case-colliding watchlist row keys
+        JsonObject deepObj = new() { ["val"] = "old-ws" };
+        for (var i = 0; i < 80; i++) deepObj = new JsonObject { ["nested"] = deepObj };
+        BackupService.Rewrite(deepObj, [new("old-ws", "new-ws")]);
+
+        var src = new InMemorySentinelClient("sub-a", "rg-a", "ws-a");
+        src.RawResources[RawResourceKinds.Watchlists] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Hosts"] = JsonNode.Parse("""{"name":"Hosts","properties":{"watchlistAlias":"Hosts","displayName":"Hosts","itemsSearchKey":"Host"}}""")!.AsObject()
+        };
+        src.RawResources[RawResourceKinds.WatchlistItems("Hosts")] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["row1"] = JsonNode.Parse("""{"name":"row1","properties":{"itemsKeyValue":{"Host":"srv01","host":"srv01-dup","Owner":"sec"}}}""")!.AsObject()
+        };
+        var (zip, _) = await BackupService.CreateAsync(src, "1.0.0");
+        var dst = new InMemorySentinelClient("sub-b", "rg-b", "ws-b");
+        var restoreResults = await BackupService.RestoreAsync(zip, dst, new RestoreOptions { Kinds = new([RawResourceKinds.Watchlists], StringComparer.OrdinalIgnoreCase) });
+        Assert.Contains(restoreResults, r => r.ResourceType == "Watchlist" && r.Succeeded);
+
+        // 3. ContentHubService handles non-string resource type and deeply nested properties
+        JsonObject deepProp = new() { ["leaf"] = "plain" };
+        for (var i = 0; i < 50; i++) deepProp = new JsonObject { ["child"] = deepProp };
+        var mainTpl = new JsonObject
+        {
+            ["resources"] = new JsonArray
+            {
+                new JsonObject { ["type"] = 42 },
+                new JsonObject
+                {
+                    ["type"] = "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+                    ["kind"] = "Scheduled",
+                    ["properties"] = new JsonObject
+                    {
+                        ["displayName"] = "Deep Template Rule",
+                        ["severity"] = "Medium",
+                        ["query"] = "SigninLogs | take 1",
+                        ["customDetails"] = deepProp
+                    }
+                }
+            }
+        };
+        var extracted = ContentHubService.ExtractRuleFromMainTemplate(
+            new ContentTemplateInfo { ContentId = "tpl-deep", PackageId = "pkg-1", ContentKind = "AnalyticsRule", Version = "1.0.0", RawMainTemplateJson = mainTpl.ToJsonString() },
+            new ContentHubSolutionSpec { ContentId = "pkg-1" });
+        Assert.NotNull(extracted);
+        Assert.Equal("Deep Template Rule", extracted!.DisplayName);
+
+        // 4. SourceHealthService handles duplicate/case-colliding table names and malformed template JSON
+        var shClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        shClient.Tables.Add(new TableInfo { Name = "SecurityEvent", Plan = "Analytics" });
+        shClient.Tables.Add(new TableInfo { Name = "securityevent", Plan = "Analytics" });
+        shClient.Templates.Add(new ContentTemplateInfo { ContentId = "bad-json", PackageId = "pkg", ContentKind = "AnalyticsRule", RawMainTemplateJson = "{ invalid json" });
+        var shReport = await SourceHealthService.BuildAsync(shClient, new SourceHealthOptions());
+        Assert.NotNull(shReport);
+
+        // 5. BacktestService guards MaxWindowsPerRule <= 0 and tiny frequency without divide-by-zero/overflow
+        var btClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1")
+        {
+            QueryResponder = _ => new KqlQueryResult { Rows = [new() { ["Count"] = "2" }] }
+        };
+        var btRule = new AnalyticRuleDefinition
+        {
+            Id = "22222222-2222-2222-2222-222222222222",
+            DisplayName = "Fast Rule",
+            Kind = "Scheduled",
+            Query = "SecurityEvent | take 5",
+            QueryFrequency = "PT1S",
+            QueryPeriod = "PT5M",
+            TriggerThreshold = 0
+        };
+        var btResults = await BacktestService.RunAsync(btClient, [btRule], new BacktestOptions { Days = 7, RequireData = false, MaxWindowsPerRule = 0 });
+        var btSingle = Assert.Single(btResults);
+        Assert.Equal(1, btSingle.Windows);
+
+        // 6. DriftService Absorb writes atomically leaving no .tmp files
+        var dir = Directory.CreateTempSubdirectory("drover-absorb-atomic-").FullName;
+        try
+        {
+            var rulePath = Path.Combine(dir, "rule.yaml");
+            var rId = "33333333-3333-3333-3333-333333333333";
+            File.WriteAllText(rulePath, $"id: {rId}\nname: Atomic Rule\nseverity: Low\nkind: Scheduled\nquery: \"SecurityEvent | take 1\"\n");
+            var driftClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+            driftClient.AnalyticRules.Add(new AnalyticRuleDefinition { Id = rId, DisplayName = "Atomic Rule", Severity = "High", Kind = "Scheduled", Query = "SecurityEvent | take 10" });
+            var bundle = new DroverBundle { AnalyticRules = ContentLoaders.LoadAnalyticRules(rulePath) };
+            var driftReport = await DriftService.DetectAsync(bundle, driftClient, new DriftOptions { Absorb = true });
+            Assert.Contains(driftReport.Items, i => i.AbsorbedTo == rulePath);
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+            Assert.Contains("take 10", File.ReadAllText(rulePath));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
@@ -1030,6 +1148,9 @@ public sealed class ServiceHardeningTests
     private sealed class ThrowingPlaybookSentinelClient : ISentinelClient
     {
         private readonly InMemorySentinelClient _inner;
+        public InMemorySentinelClient Inner => _inner;
+        public bool ThrowOnListParsers { get; set; }
+        public bool ThrowOnListWatchlistAliases { get; set; }
         public List<WatchlistDefinition> UpsertedWatchlists { get; } = [];
         public ThrowingPlaybookSentinelClient(string sub, string rg, string ws) => _inner = new InMemorySentinelClient(sub, rg, ws);
         public SentinelWorkspaceTarget Target => _inner.Target;
@@ -1038,10 +1159,12 @@ public sealed class ServiceHardeningTests
         public Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default) => _inner.DeleteAnalyticRuleAsync(ruleId, ct);
         public Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => _inner.ListHuntingQueriesAsync(ct);
         public Task UpsertHuntingQueryAsync(HuntingQueryDefinition h, CancellationToken ct = default) => _inner.UpsertHuntingQueryAsync(h, ct);
-        public Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => _inner.ListParsersAsync(ct);
+        public Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) =>
+            ThrowOnListParsers ? throw new InvalidOperationException("403 Forbidden listing saved searches") : _inner.ListParsersAsync(ct);
         public Task UpsertParserAsync(KqlParserDefinition p, CancellationToken ct = default) => _inner.UpsertParserAsync(p, ct);
         public Task<int> UploadThreatIntelIndicatorsAsync(IEnumerable<ThreatIntelIndicator> indicators, string? sourceSystem = null, CancellationToken ct = default) => _inner.UploadThreatIntelIndicatorsAsync(indicators, sourceSystem, ct);
-        public Task<List<string>> ListWatchlistAliasesAsync(CancellationToken ct = default) => _inner.ListWatchlistAliasesAsync(ct);
+        public Task<List<string>> ListWatchlistAliasesAsync(CancellationToken ct = default) =>
+            ThrowOnListWatchlistAliases ? throw new InvalidOperationException("403 Forbidden listing watchlists") : _inner.ListWatchlistAliasesAsync(ct);
         public Task<List<WatchlistMetadataInfo>> ListWatchlistsAsync(CancellationToken ct = default) => _inner.ListWatchlistsAsync(ct);
         public Task UpsertWatchlistAsync(WatchlistDefinition wl, CancellationToken ct = default) { UpsertedWatchlists.Add(wl); return _inner.UpsertWatchlistAsync(wl, ct); }
         public Task<List<AutomationRuleDefinition>> ListAutomationRulesAsync(CancellationToken ct = default) => _inner.ListAutomationRulesAsync(ct);

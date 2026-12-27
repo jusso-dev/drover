@@ -51,7 +51,7 @@ public sealed partial class ContentHubService(ISentinelClient client)
         var variables = BuildVariableValues(root["variables"] as JsonObject, parameters);
         foreach (var res in resources.OfType<JsonObject>())
         {
-            if (!(res["type"]?.GetValue<string>() ?? "").Contains("alertRule", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!(res["type"] is JsonValue tv && tv.TryGetValue<string>(out var tStr) ? tStr : "").Contains("alertRule", StringComparison.OrdinalIgnoreCase)) continue;
             var cloned = (JsonObject)res.DeepClone();
             if (cloned["properties"] is JsonObject props) ResolveNode(props, parameters, variables, template.ContentId);
             if (cloned["kind"] is JsonValue kv && kv.TryGetValue<string>(out var ks)) cloned["kind"] = EvaluateArmString(ks, parameters, variables, "kind", template.ContentId);
@@ -90,19 +90,20 @@ public sealed partial class ContentHubService(ISentinelClient client)
         return raw;
     }
 
-    private static void ResolveNode(JsonNode node, Dictionary<string, string> p, Dictionary<string, string> v, string tplId)
+    private static void ResolveNode(JsonNode node, Dictionary<string, string> p, Dictionary<string, string> v, string tplId, int depth = 0)
     {
+        if (depth > 64) return;
         if (node is JsonObject obj)
         {
             foreach (var k in obj.Select(x => x.Key).ToList())
                 if (obj[k] is JsonValue jv && jv.TryGetValue<string>(out var s)) obj[k] = EvaluateArmString(s, p, v, k, tplId);
-                else if (obj[k] is { } c) ResolveNode(c, p, v, tplId);
+                else if (obj[k] is { } c) ResolveNode(c, p, v, tplId, depth + 1);
         }
         else if (node is JsonArray arr)
         {
             for (var i = 0; i < arr.Count; i++)
                 if (arr[i] is JsonValue jv && jv.TryGetValue<string>(out var s)) arr[i] = EvaluateArmString(s, p, v, $"[{i}]", tplId);
-                else if (arr[i] is { } c) ResolveNode(c, p, v, tplId);
+                else if (arr[i] is { } c) ResolveNode(c, p, v, tplId, depth + 1);
         }
     }
 

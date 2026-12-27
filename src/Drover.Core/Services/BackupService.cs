@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -43,6 +44,7 @@ public static class BackupService
     };
 
     public static string Sha256(byte[] data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
+    private static string? TryStr(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
     private static string SafeSegment(string name)
     {
@@ -68,7 +70,7 @@ public static class BackupService
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var o in items)
             {
-                var name = o["name"]?.GetValue<string>();
+                var name = TryStr(o["name"]);
                 if (string.IsNullOrWhiteSpace(name)) continue;
                 var unique = seen.Add(SafeSegment(name)) ? name : $"{name}-{DeterministicGuid.FromString(name).ToString("N")[..6]}";
                 Add(kind, unique, o);
@@ -81,7 +83,7 @@ public static class BackupService
                 var total = 0;
                 foreach (var wl in items)
                 {
-                    var alias = (wl["properties"] as JsonObject)?["watchlistAlias"]?.GetValue<string>() ?? wl["name"]?.GetValue<string>();
+                    var alias = TryStr((wl["properties"] as JsonObject)?["watchlistAlias"]) ?? TryStr(wl["name"]);
                     if (string.IsNullOrWhiteSpace(alias)) continue;
                     try
                     {
@@ -174,20 +176,20 @@ public static class BackupService
     }
 
     /// <summary>Literal, case-insensitive replacement in every string value of the JSON tree.</summary>
-    internal static void Rewrite(JsonNode? node, IReadOnlyList<KeyValuePair<string, string>> rewrites)
+    internal static void Rewrite(JsonNode? node, IReadOnlyList<KeyValuePair<string, string>> rewrites, int depth = 0)
     {
-        if (rewrites.Count == 0 || node is null) return;
+        if (rewrites.Count == 0 || node is null || depth > 64) return;
         switch (node)
         {
             case JsonObject obj:
                 foreach (var k in obj.Select(x => x.Key).ToList())
                     if (obj[k] is JsonValue v && v.TryGetValue<string>(out var s)) obj[k] = ApplyRewrites(s, rewrites);
-                    else Rewrite(obj[k], rewrites);
+                    else Rewrite(obj[k], rewrites, depth + 1);
                 break;
             case JsonArray arr:
                 for (var i = 0; i < arr.Count; i++)
                     if (arr[i] is JsonValue v && v.TryGetValue<string>(out var s)) arr[i] = ApplyRewrites(s, rewrites);
-                    else Rewrite(arr[i], rewrites);
+                    else Rewrite(arr[i], rewrites, depth + 1);
                 break;
         }
     }
@@ -215,7 +217,7 @@ public static class BackupService
         List<(string Name, JsonObject Body)> Load(string kind) =>
             files.Where(f => f.Key.StartsWith($"raw/{kind}/", StringComparison.Ordinal)).OrderBy(f => f.Key, StringComparer.Ordinal)
                 .Select(f => JsonNode.Parse(f.Value) as JsonObject).OfType<JsonObject>()
-                .Select(o => (o["name"]?.GetValue<string>() ?? "", o)).Where(x => x.Item1.Length > 0).ToList();
+                .Select(o => (TryStr(o["name"]) ?? "", o)).Where(x => x.Item1.Length > 0).ToList();
 
         foreach (var kind in RawResourceKinds.All)
         {
@@ -224,7 +226,7 @@ public static class BackupService
             var items = Load(kind);
             if (items.Count == 0) continue;
             HashSet<string> existing;
-            try { existing = (await client.ListRawResourcesAsync(kind, ct)).Select(o => o["name"]?.GetValue<string>() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase); }
+            try { existing = (await client.ListRawResourcesAsync(kind, ct)).Select(o => TryStr(o["name"]) ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase); }
             catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new(kind, "*", kind, false, "Failed", $"Cannot read target collection: {FirstLine(ex.Message)}")); continue; }
 
             if (kind == RawResourceKinds.ContentPackages)
@@ -232,7 +234,7 @@ public static class BackupService
                 foreach (var (name, body) in items)
                 {
                     var p = body["properties"] as JsonObject;
-                    var contentId = p?["contentId"]?.GetValue<string>() ?? name; var display = p?["displayName"]?.GetValue<string>() ?? contentId;
+                    var contentId = TryStr(p?["contentId"]) ?? name; var display = TryStr(p?["displayName"]) ?? contentId;
                     if (existing.Contains(name)) { results.Add(new("ContentHubSolution", contentId, display, true, "Skipped", "Already installed")); continue; }
                     await RunAsync(results, "ContentHubSolution", contentId, display, options.DryRun ? "WouldInstall" : "Installed", options.DryRun, () => client.InstallContentHubSolutionAsync(contentId, null, ct));
                 }
@@ -255,7 +257,7 @@ public static class BackupService
                 var body = CleanForPut(raw);
                 Rewrite(body, rewrites);
                 var name = origName;
-                var display = (body["properties"] as JsonObject)?["displayName"]?.GetValue<string>() ?? name;
+                var display = TryStr((body["properties"] as JsonObject)?["displayName"]) ?? name;
                 if (kind == RawResourceKinds.Workbooks)
                 {
                     // Workbook names are unique per resource group, so a cross-workspace copy into the same RG needs its own id.
@@ -284,11 +286,11 @@ public static class BackupService
     private static WatchlistDefinition ToWatchlist(JsonObject rawBody, Dictionary<string, byte[]> files, IReadOnlyList<KeyValuePair<string, string>> rewrites)
     {
         var body = (JsonObject)rawBody.DeepClone();
-        var origAlias = (rawBody["properties"] as JsonObject)?["watchlistAlias"]?.GetValue<string>() ?? rawBody["name"]?.GetValue<string>() ?? "";
+        var origAlias = TryStr((rawBody["properties"] as JsonObject)?["watchlistAlias"]) ?? TryStr(rawBody["name"]) ?? "";
         Rewrite(body, rewrites);
         var p = body["properties"] as JsonObject;
-        string? S(string k) => p?[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-        var alias = S("watchlistAlias") ?? body["name"]?.GetValue<string>() ?? origAlias;
+        string? S(string k) => TryStr(p?[k]);
+        var alias = S("watchlistAlias") ?? TryStr(body["name"]) ?? origAlias;
         var wl = new WatchlistDefinition
         {
             Alias = alias, DisplayName = S("displayName") ?? alias, Description = S("description") ?? "", Provider = S("provider") ?? "Drover",
@@ -301,7 +303,12 @@ public static class BackupService
             if (doc["items"] is JsonArray rows)
                 foreach (var r in rows.OfType<JsonObject>())
                     if ((r["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
-                        wl.Items.Add(kvp.ToDictionary(k => k.Key, v => (object?)(v.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : v.Value?.ToJsonString()), StringComparer.OrdinalIgnoreCase));
+                    {
+                        var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var kv in kvp)
+                            row[kv.Key] = kv.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : kv.Value?.ToJsonString();
+                        wl.Items.Add(row);
+                    }
         }
         return wl;
     }
@@ -313,7 +320,7 @@ public static class BackupService
         foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/automationRules/", StringComparison.Ordinal)))
             if (JsonNode.Parse(data)?["properties"]?["actions"] is JsonArray acts)
                 foreach (var a in acts.OfType<JsonObject>())
-                    if (a["actionConfiguration"]?["logicAppResourceId"]?.GetValue<string>() is { Length: > 0 } la)
+                    if (TryStr(a["actionConfiguration"]?["logicAppResourceId"]) is { Length: > 0 } la)
                         playbooks.Add(ApplyRewrites(la, rewrites));
         foreach (var pb in playbooks)
         {
@@ -329,7 +336,7 @@ public static class BackupService
         }
         foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/alertRules/", StringComparison.Ordinal) || f.Key.StartsWith("raw/savedSearches/", StringComparison.Ordinal)))
         {
-            var q = JsonNode.Parse(data)?["properties"]?["query"]?.GetValue<string>();
+            var q = TryStr(JsonNode.Parse(data)?["properties"]?["query"]);
             if (q is not null && (q.Contains($"workspace(\"{manifest.WorkspaceName}\")", StringComparison.OrdinalIgnoreCase) || q.Contains($"workspace('{manifest.WorkspaceName}')", StringComparison.OrdinalIgnoreCase)))
                 results.Add(new("Query", path, path, true, "Warning", $"KQL still references source workspace('{manifest.WorkspaceName}'); review cross-workspace queries."));
         }
@@ -337,7 +344,7 @@ public static class BackupService
 
     /// <summary>Blob layout: <c>[prefix/]&lt;subscription&gt;/&lt;rg&gt;/&lt;workspace&gt;/&lt;yyyyMMddTHHmmssZ&gt;.zip</c>.</summary>
     public static string BlobPrefix(SentinelWorkspaceTarget t, string? prefix) => $"{(string.IsNullOrWhiteSpace(prefix) ? "" : prefix.Trim('/') + "/")}{t.SubscriptionId}/{t.ResourceGroupName}/{t.WorkspaceName}/".ToLowerInvariant();
-    public static string BlobName(SentinelWorkspaceTarget t, string? prefix, DateTimeOffset at) => $"{BlobPrefix(t, prefix)}{at.UtcDateTime:yyyyMMdd'T'HHmmss'Z'}.zip";
+    public static string BlobName(SentinelWorkspaceTarget t, string? prefix, DateTimeOffset at) => $"{BlobPrefix(t, prefix)}{at.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)}.zip";
 
     /// <summary>Deletes all but the newest <paramref name="keep"/> backups under the workspace prefix. Returns deleted names.</summary>
     public static async Task<List<string>> PruneAsync(IBlobStore store, string workspacePrefix, int keep, bool dryRun, CancellationToken ct = default)

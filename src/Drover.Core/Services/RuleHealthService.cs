@@ -103,9 +103,22 @@ public static class RuleHealthService
     {
         var byId = new Dictionary<string, RuleHealthEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in report.Rules) byId[entry.RuleId] = entry;
-        var functions = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var watchlists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try { foreach (var p in await client.ListParsersAsync(ct)) functions.Add(p.FunctionAlias); } catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"Saved-search functions unavailable: {ex.Message.Split('\n')[0]}"); }
-        try { foreach (var w in await client.ListWatchlistAliasesAsync(ct)) watchlists.Add(w); } catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"Watchlists unavailable: {ex.Message.Split('\n')[0]}"); }
+        HashSet<string>? functions = null;
+        HashSet<string>? watchlists = null;
+        try
+        {
+            var fnSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in await client.ListParsersAsync(ct)) fnSet.Add(p.FunctionAlias);
+            functions = fnSet;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"Saved-search functions unavailable: {ex.Message.Split('\n')[0]}"); }
+        try
+        {
+            var wlSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var w in await client.ListWatchlistAliasesAsync(ct)) wlSet.Add(w);
+            watchlists = wlSet;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"Watchlists unavailable: {ex.Message.Split('\n')[0]}"); }
         HashSet<string>? knownTables = null;
         try { var schema = await client.ExportWorkspaceSchemaAsync(ct); if (schema.Tables.Count > 0) knownTables = schema.Tables.Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase); }
         catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"Workspace table list unavailable: {ex.Message.Split('\n')[0]}"); }
@@ -119,7 +132,7 @@ public static class RuleHealthService
             foreach (var t in deps.Tables)
             {
                 if (remoteOnly.Contains(t)) continue; // cross-workspace table: not validated against local workspace schema/freshness
-                if (t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) || t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase) || functions.Contains(t)) continue;
+                if (t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) || t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase) || functions?.Contains(t) == true) continue;
                 if (t.EndsWith('*'))
                 {
                     var prefix = t[..^1];
@@ -135,8 +148,10 @@ public static class RuleHealthService
                 e.Tables.Add(t); allTables.Add(t);
             }
             // Functions starting with '_' are Sentinel built-ins (_GetWatchlist, _ASim_*, _Im_*), always present.
-            e.MissingFunctions.AddRange(deps.Functions.Where(f => !f.StartsWith('_') && !functions.Contains(f) && knownTables?.Contains(f) != true));
-            if (watchlists.Count > 0 || deps.Watchlists.Count > 0) e.MissingWatchlists.AddRange(deps.Watchlists.Where(w => !watchlists.Contains(w)));
+            if (functions is not null)
+                e.MissingFunctions.AddRange(deps.Functions.Where(f => !f.StartsWith('_') && !functions.Contains(f) && knownTables?.Contains(f) != true));
+            if (watchlists is not null)
+                e.MissingWatchlists.AddRange(deps.Watchlists.Where(w => !watchlists.Contains(w)));
         }
 
         HashSet<string>? withData = null;
@@ -169,6 +184,6 @@ public static class RuleHealthService
         return d;
     }
 
-    private static int Int(Dictionary<string, string?> row, string k) => int.TryParse(row.GetValueOrDefault(k), out var v) ? v : (double.TryParse(row.GetValueOrDefault(k), System.Globalization.CultureInfo.InvariantCulture, out var dv) ? (int)dv : 0);
+    private static int Int(Dictionary<string, string?> row, string k) => int.TryParse(row.GetValueOrDefault(k), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : (double.TryParse(row.GetValueOrDefault(k), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) ? (int)dv : 0);
     private static DateTimeOffset? Date(Dictionary<string, string?> row, string k) => DateTimeOffset.TryParse(row.GetValueOrDefault(k), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var v) && v.Year > 1970 ? v : null;
 }

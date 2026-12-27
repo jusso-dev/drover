@@ -1,3 +1,4 @@
+using System.Globalization;
 using Drover.Core.Client;
 using Drover.Core.Models;
 using Drover.Core.Validation;
@@ -64,13 +65,14 @@ public static class BacktestService
             var freq = nrt ? TimeSpan.FromHours(1) : Parse(r.QueryFrequency, TimeSpan.FromHours(1));
             var period = nrt ? TimeSpan.FromHours(1) : Parse(r.QueryPeriod, freq);
             var span = TimeSpan.FromDays(o.Days);
-            var total = Math.Max(1, (int)(span.Ticks / freq.Ticks));
-            var stride = Math.Max(1, (int)Math.Ceiling(total / (double)o.MaxWindowsPerRule));
+            var total = Math.Max(1L, span.Ticks / freq.Ticks);
+            var maxWindows = Math.Max(1, o.MaxWindowsPerRule);
+            var stride = Math.Max(1L, (long)Math.Ceiling(total / (double)maxWindows));
             int windows = 0, alerts = 0, rows = 0; string? error = null;
-            for (var i = 0; i < total; i += stride)
+            for (long i = 0; i < total; i += stride)
             {
                 ct.ThrowIfCancellationRequested();
-                var wEnd = end - freq * i; var wStart = wEnd - period;
+                var wEnd = end - TimeSpan.FromTicks(freq.Ticks * i); var wStart = wEnd - period;
                 try
                 {
                     var body = KqlText.TrimTail(KqlText.PinNow(r.Query, wEnd));
@@ -78,17 +80,17 @@ public static class BacktestService
                     {
                         var res = await client.QueryLogsRangeAsync($"{body}\n| summarize _n = count() by _m = bin(TimeGenerated, 1m)\n| summarize Minutes = count(), Rows = sum(_n)", wStart, wEnd, ct);
                         var row = res.Rows.FirstOrDefault();
-                        var minutes = row is not null && long.TryParse(row.GetValueOrDefault("Minutes"), out var mm) ? (int)mm : 0;
-                        var nr = row is not null && long.TryParse(row.GetValueOrDefault("Rows"), out var rr) ? (int)Math.Min(rr, int.MaxValue) : 0;
-                        windows++; rows += nr;
-                        alerts += r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? nr : minutes;
+                        var minutes = row is not null && long.TryParse(row.GetValueOrDefault("Minutes"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var mm) ? (int)Math.Min(mm, int.MaxValue) : 0;
+                        var nr = row is not null && long.TryParse(row.GetValueOrDefault("Rows"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rr) ? (int)Math.Min(rr, int.MaxValue) : 0;
+                        windows++; rows = (int)Math.Min((long)rows + nr, int.MaxValue);
+                        alerts = (int)Math.Min((long)alerts + (r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? nr : minutes), int.MaxValue);
                     }
                     else
                     {
                         var res = await client.QueryLogsRangeAsync($"{body}\n| count", wStart, wEnd, ct);
-                        var n = res.Rows.Count > 0 && long.TryParse(res.Rows[0].Values.FirstOrDefault(), out var c) ? (int)Math.Min(c, int.MaxValue) : 0;
-                        windows++; rows += n;
-                        if (Fires(n, r.TriggerOperator, r.TriggerThreshold)) alerts += r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? Math.Max(1, n) : 1;
+                        var n = res.Rows.Count > 0 && long.TryParse(res.Rows[0].Values.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var c) ? (int)Math.Min(c, int.MaxValue) : 0;
+                        windows++; rows = (int)Math.Min((long)rows + n, int.MaxValue);
+                        if (Fires(n, r.TriggerOperator, r.TriggerThreshold)) alerts = (int)Math.Min((long)alerts + (r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? Math.Max(1, n) : 1), int.MaxValue);
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException) { error = ex.Message.Split('\n')[0]; break; }

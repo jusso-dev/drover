@@ -102,7 +102,7 @@ public static class SourceHealthService
     public static async Task<SourceHealthReport> BuildAsync(ISentinelClient client, SourceHealthOptions o, DateTimeOffset? now = null, CancellationToken ct = default)
     {
         var at = now ?? DateTimeOffset.UtcNow;
-        if (o.LookbackDays <= o.NewSinceDays) throw new ArgumentException($"Lookback ({o.LookbackDays}d) must be longer than the new-source window ({o.NewSinceDays}d), or every table looks new.");
+        if (o.LookbackDays < 1 || o.NewSinceDays < 0 || o.LookbackDays <= o.NewSinceDays) throw new ArgumentException($"Lookback ({o.LookbackDays}d) must be longer than the new-source window ({o.NewSinceDays}d), or every table looks new.");
         var report = new SourceHealthReport { WorkspaceName = client.Target.WorkspaceName };
         var span = TimeSpan.FromDays(o.LookbackDays + 1);
         async Task<KqlQueryResult?> Q(string label, string kql, TimeSpan window)
@@ -111,7 +111,9 @@ public static class SourceHealthService
             catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"{label}: {ex.Message.Split('\n')[0]}"); return null; }
         }
 
-        var tables = (await Safe(() => client.ListTablesAsync(ct), [])).ToDictionary(t => t.Name, StringComparer.OrdinalIgnoreCase);
+        var tables = new Dictionary<string, TableInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in await Safe(() => client.ListTablesAsync(ct), []))
+            if (!string.IsNullOrWhiteSpace(t.Name)) tables[t.Name] = t;
         var summary = await Q("Usage table", UsageSummaryQuery(o.LookbackDays), span);
         var daily = await Q("Usage daily volume", UsageDailyQuery(o.LookbackDays), span);
         var perDay = new Dictionary<string, SortedDictionary<DateTime, double>>(StringComparer.OrdinalIgnoreCase);
@@ -158,7 +160,7 @@ public static class SourceHealthService
         foreach (var t in templates.Where(t => t.ContentKind.Equals("AnalyticsRule", StringComparison.OrdinalIgnoreCase) && !usedTemplates.Contains(t.ContentId)))
         {
             try { if (ContentHubService.ExtractRuleFromMainTemplate(t, new ContentHubSolutionSpec { ContentId = t.PackageId }, client.Target) is { } r) templateTables.Add((r.DisplayName, KqlDependencyExtractor.Extract(r.Query).Tables)); }
-            catch (InvalidOperationException) { }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Text.Json.JsonException) { }
         }
 
         foreach (var e in bySource.Values)
