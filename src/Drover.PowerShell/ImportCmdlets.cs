@@ -183,19 +183,20 @@ public sealed class ImportDroverThreatIntelCmdlet : DroverCmdletBase
     protected override void EndProcessing()
     {
         if (_indicators.Count == 0) return;
+        var deduped = ThreatIntelParser.Deduplicate(_indicators);
         if (!SkipValidation.IsPresent)
         {
-            var report = new ContentValidator().ValidateBundle(new DroverBundle { ThreatIntelIndicators = _indicators });
+            var report = new ContentValidator().ValidateBundle(new DroverBundle { ThreatIntelIndicators = deduped });
             foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {w.ResourceName}: {w.Message}");
             var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
             if (errs.Count > 0)
             {
                 foreach (var e in errs) WriteError(new ErrorRecord(new InvalidOperationException($"[{e.Code}] {e.ResourceName}: {e.Message}"), e.Code, ErrorCategory.InvalidData, e));
-                WriteObject(new ItemDeploymentResult("ThreatIntel", "stix-upload", $"{_indicators.Count} indicator(s)", false, "Failed", $"Validation failed with {errs.Count} error(s)."));
+                WriteObject(new ItemDeploymentResult("ThreatIntel", "stix-upload", $"{deduped.Count} indicator(s)", false, "Failed", $"Validation failed with {errs.Count} error(s)."));
                 return;
             }
         }
-        ExecuteUpsert("ThreatIntel", "stix-upload", $"{_indicators.Count} indicator(s)", $"{_indicators.Count} STIX 2.1 indicator(s)", "Upload Sentinel Threat Intelligence", "UploadThreatIntelFailed", _indicators, async () => { await DroverSession.RequireClient().UploadThreatIntelIndicatorsAsync(_indicators, Source, CancellationToken); return "Uploaded"; });
+        ExecuteUpsert("ThreatIntel", "stix-upload", $"{deduped.Count} indicator(s)", $"{deduped.Count} STIX 2.1 indicator(s)", "Upload Sentinel Threat Intelligence", "UploadThreatIntelFailed", deduped, async () => { await DroverSession.RequireClient().UploadThreatIntelIndicatorsAsync(deduped, Source, CancellationToken); return "Uploaded"; });
     }
 }
 
@@ -223,7 +224,12 @@ public sealed class ImportDroverWatchlistCmdlet : DroverCmdletBase
             Provider = Provider,
             Labels = [.. Labels]
         };
-        var watchlists = ContentLoaders.LoadWatchlistsFromFiles(files, defaults, WriteWarning);
+        var watchlists = ContentLoaders.LoadWatchlistsFromFiles(files, defaults, WriteWarning, (failedFile, ex) =>
+        {
+            var fullMsg = $"Cannot import watchlist from '{failedFile}': {ex.GetType().Name}: {ex.Message}";
+            WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "WatchlistLoadFailed", ErrorCategory.InvalidData, failedFile));
+            WriteObject(new ItemDeploymentResult("Watchlist", "", System.IO.Path.GetFileName(failedFile), false, "Failed", fullMsg));
+        });
         var validator = new ContentValidator();
         foreach (var wl in watchlists)
         {

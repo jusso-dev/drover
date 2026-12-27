@@ -65,6 +65,11 @@ public sealed class RestoreDroverWorkspaceCmdlet : DroverCmdletBase
     [Parameter] public System.Collections.Hashtable? Rewrite { get; set; }
     protected override void EndProcessing()
     {
+        if (Path.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        {
+            ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Refusing insecure backup URL '{Path}' (HTTPS required)."), "InsecureBackupUrl", ErrorCategory.InvalidArgument, Path));
+            return;
+        }
         byte[] zip;
         if (Path.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
@@ -116,8 +121,8 @@ public sealed class SetDroverAnalyticRuleCmdlet : DroverCmdletBase
         if (!string.IsNullOrWhiteSpace(AppendQuery))
         {
             if (!AppendQuery.TrimStart().StartsWith('|')) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("-AppendQuery must start with a KQL pipe '|', e.g. \"| where Account !in~ ('svc-ci')\"."), "InvalidAppendQuery", ErrorCategory.InvalidArgument, AppendQuery)); return; }
-            var (_, suffixErr) = OverlayService.BuildSuffixChecked(new RuleOverlay { QueryAppend = AppendQuery });
-            if (suffixErr is not null) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -AppendQuery KQL: {suffixErr}"), "InvalidAppendQuery", ErrorCategory.InvalidArgument, AppendQuery)); return; }
+            var (_, suffixProblems) = OverlayService.BuildSuffixChecked(new RuleOverlay { QueryAppend = AppendQuery });
+            if (suffixProblems.Count > 0) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -AppendQuery KQL: {string.Join(" ", suffixProblems)}"), "InvalidAppendQuery", ErrorCategory.InvalidArgument, AppendQuery)); return; }
         }
         foreach (var t in AddTactic) if (!ContentValidator.IsValidTactic(t)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid MITRE tactic '{t}' passed to -AddTactic."), "InvalidTactic", ErrorCategory.InvalidArgument, t)); return; }
         var filter = new RuleFilter { Severity = WhereSeverity, Tactic = WhereTactic, Technique = WhereTechnique, Source = WhereSource, Kind = WhereKind, Enabled = EnabledOnly.IsPresent ? true : DisabledOnly.IsPresent ? false : null };

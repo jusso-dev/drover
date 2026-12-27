@@ -3010,6 +3010,31 @@ public sealed class ServiceHardeningTests
         Assert.Contains(docFindings, f => f.Code == "DR-INS-001" && f.Message.Contains("catalogue"));
     }
 
+    [Fact]
+    public void Pass68_WatchlistBulkLoaderIsolatesPerFileErrorsWhenCallbackSupplied()
+    {
+        var tmpDir = Directory.CreateTempSubdirectory("drover-pass68-").FullName;
+        try
+        {
+            var badJson = Path.Combine(tmpDir, "01-bad.json");
+            var goodCsv = Path.Combine(tmpDir, "02-good.csv");
+            File.WriteAllText(badJson, "{broken");
+            File.WriteAllText(goodCsv, "User,Tier\nalice@example.com,1\n");
+
+            var errors = new List<(string File, Exception Ex)>();
+            var loaded = ContentLoaders.LoadWatchlistsFromFiles([badJson, goodCsv], onError: (f, ex) => errors.Add((f, ex)));
+            var ok = Assert.Single(loaded);
+            Assert.Equal("w_02_good", ok.Alias);
+            var err = Assert.Single(errors);
+            Assert.Contains("01-bad.json", err.File);
+            Assert.IsType<InvalidDataException>(err.Ex);
+
+            // Without onError callback, malformed watchlist JSON still fails fast with InvalidDataException
+            Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadWatchlistsFromFiles([badJson, goodCsv]));
+        }
+        finally { Directory.Delete(tmpDir, true); }
+    }
+
     private sealed class TrackingTokenProvider(Action onInvalidate) : IAccessTokenProvider
     {
         public Task<string> GetAccessTokenAsync(string scope, CancellationToken ct = default) => Task.FromResult("fake-token");

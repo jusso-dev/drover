@@ -100,6 +100,7 @@ public sealed class ConvertFromYaraRuleCmdlet : DroverCmdletBase
     private readonly YaraToSentinelConverter _converter = new();
     private YaraConversionOptions _options = new();
     private readonly HashSet<string> _usedOutputNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<ThreatIntelIndicator> _extractedIndicators = [];
 
     protected override void BeginProcessing()
     {
@@ -126,8 +127,8 @@ public sealed class ConvertFromYaraRuleCmdlet : DroverCmdletBase
             var outDir = ResolvePsPath(OutputDirectory);
             ConvertFromSigmaRuleCmdlet.WriteAnalyticRuleFiles(results.SelectMany(r => r.AnalyticRules), outDir, "Yaml", _usedOutputNames);
             ConvertFromSigmaRuleCmdlet.WriteHuntingQueryFiles(results.SelectMany(r => r.HuntingQueries), outDir, _usedOutputNames);
-            ConvertFromSigmaRuleCmdlet.WriteThreatIntelFile(results.SelectMany(r => r.ExtractedIndicators).ToList(), outDir, "Drover-YARA");
         }
+        _extractedIndicators.AddRange(results.SelectMany(r => r.ExtractedIndicators));
         foreach (var res in results)
         {
             foreach (var a in res.AnalyticRules)
@@ -137,6 +138,15 @@ public sealed class ConvertFromYaraRuleCmdlet : DroverCmdletBase
             if (IncludeExtractedThreatIntel.IsPresent) WriteObject(res);
             else if (OutputKind.Equals("HuntingQuery", StringComparison.OrdinalIgnoreCase)) foreach (var h in res.HuntingQueries) WriteObject(h);
             else foreach (var a in res.AnalyticRules) WriteObject(a);
+        }
+    }
+
+    protected override void EndProcessing()
+    {
+        if (!string.IsNullOrWhiteSpace(OutputDirectory) && _extractedIndicators.Count > 0)
+        {
+            var deduped = ThreatIntelParser.Deduplicate(_extractedIndicators);
+            ConvertFromSigmaRuleCmdlet.WriteThreatIntelFile(deduped, ResolvePsPath(OutputDirectory), "Drover-YARA");
         }
     }
 }

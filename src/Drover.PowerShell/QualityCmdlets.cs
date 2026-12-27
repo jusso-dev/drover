@@ -105,14 +105,19 @@ public sealed class TestDroverWorkspaceDoctorCmdlet : DroverCmdletBase
     }
 }
 
-[Cmdlet(VerbsCommon.Get, "DroverFalsePositiveFix"), OutputType(typeof(FpCatalogEntry))]
+[Cmdlet(VerbsCommon.Get, "DroverFalsePositiveFix", SupportsShouldProcess = true), OutputType(typeof(FpCatalogEntry))]
 public sealed class GetDroverFalsePositiveFixCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0)] public string[] Id { get; set; } = []; [Parameter] public string? ExportPath { get; set; }
     protected override void EndProcessing()
     {
         var entries = FpCatalogService.Load().Entries.Where(e => Id.Length == 0 || Id.Contains(e.Id, StringComparer.OrdinalIgnoreCase)).ToList();
-        if (!string.IsNullOrWhiteSpace(ExportPath)) WriteFileEnsuringDir(ResolvePsPath(ExportPath), FpCatalogService.Export(entries));
+        if (!string.IsNullOrWhiteSpace(ExportPath))
+        {
+            var resolvedOut = ResolvePsPath(ExportPath);
+            if (ShouldProcess(resolvedOut, "Export false-positive fix overlays"))
+                WriteFileEnsuringDir(resolvedOut, FpCatalogService.Export(entries));
+        }
         foreach (var e in entries) WriteObject(e);
     }
 }

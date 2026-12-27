@@ -582,7 +582,8 @@ public static partial class ContentLoaders
     public static List<WatchlistDefinition> LoadWatchlistsFromFiles(
         IEnumerable<string> files,
         WatchlistSourceConfig? defaults = null,
-        Action<string>? onWarning = null)
+        Action<string>? onWarning = null,
+        Action<string, Exception>? onError = null)
     {
         var fileList = files.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var dataFiles = new List<string>();
@@ -619,7 +620,8 @@ public static partial class ContentLoaders
                     continue;
                 }
                 consumedDataFiles.Add(resolved);
-                results.Add(LoadWatchlist(merged, resolved));
+                try { results.Add(LoadWatchlist(merged, resolved)); }
+                catch (Exception ex) when (onError is not null && ex is not OperationCanceledException) { onError(resolved, ex); }
             }
         }
 
@@ -629,7 +631,8 @@ public static partial class ContentLoaders
             if (consumedDataFiles.Contains(df)) continue;
             var sidecar = TryLoadWatchlistSidecar(df, onWarning);
             var cfg = MergeWatchlistConfig(sidecar, defaults, singleFile: singleData);
-            results.Add(LoadWatchlist(cfg, df));
+            try { results.Add(LoadWatchlist(cfg, df)); }
+            catch (Exception ex) when (onError is not null && ex is not OperationCanceledException) { onError(df, ex); }
         }
 
         return results;
