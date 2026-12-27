@@ -411,7 +411,7 @@ $yara.ExtractedIndicators | <span class="tok-k">Import-DroverThreatIntel</span> 
                 <button type="button" class="copy-btn" data-copy-panel>Copy</button>
               </div>
 <pre class="code-panel__body"><code><span class="tok-c"># 1. Validate locally (optionally cache live workspace schema first)</span>
-<span class="tok-c"># Checks table names; 'drover validate --schema' reads the same file and checks columns too</span>
+<span class="tok-c"># Checks table names and wrong-case columns; 'drover validate --schema' reads the same file and checks every column and type</span>
 <span class="tok-k">Export-DroverSchema</span> -OutputPath ./workspace-schema.json
 <span class="tok-k">Test-DroverContent</span> -ManifestPath ./drover.yaml -SchemaPath ./workspace-schema.json
 

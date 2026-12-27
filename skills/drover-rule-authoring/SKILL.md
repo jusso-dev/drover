@@ -103,6 +103,6 @@ When converting Sigma or YARA rules, pass `--strict` to `drover convert sigma|ya
 
 With a workspace schema snapshot you can also catch unknown tables/columns offline:
 `drover schema export schema.json` once, then `drover validate drover.yaml --schema schema.json`.
-`Export-DroverSchema` writes the same file. `Test-DroverContent -SchemaPath` checks table names only, so use the CLI to catch unknown columns.
+`Export-DroverSchema` writes the same file. `Test-DroverContent -SchemaPath` checks table names and wrong-case columns only, so use the CLI to catch unknown columns and type errors.
 
 Then deploy with `drover import analytic-rules ./path/rule.yaml --enable` (see `drover-threat-response`).

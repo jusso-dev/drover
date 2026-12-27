@@ -30,12 +30,14 @@ public sealed class TestDroverUpstreamContentCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)] public string[] Path { get; set; } = [];
     [Parameter] public string? SchemaPath { get; set; } [Parameter] public SwitchParameter Gcc { get; set; } [Parameter] public string? SkipListPath { get; set; }
+    /// <summary>Report a table the workspace does not have as an error instead of a warning.</summary>
+    [Parameter] public SwitchParameter StrictTables { get; set; }
     protected override void EndProcessing()
     {
         var schema = !string.IsNullOrWhiteSpace(SchemaPath) ? KustoSchemaValidator.LoadSchemaCache(ResolvePsPath(SchemaPath)) : DroverSession.RequireClient().ExportWorkspaceSchemaAsync(CancellationToken).GetAwaiter().GetResult();
         var functions = DroverSession.Client is { } c ? UpstreamContentChecker.ListFunctionsAsync(c, CancellationToken).GetAwaiter().GetResult() : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rules = ResolveInputFiles(Path, ".yaml", ".yml", ".json").SelectMany(f => Drover.Core.Loaders.ContentLoaders.LoadDeployableAnalyticRules(f, w => WriteWarning(w))).ToList();
-        var verdicts = UpstreamContentChecker.Check(rules, schema, new() { Gcc = Gcc.IsPresent, Functions = functions });
+        var verdicts = UpstreamContentChecker.Check(rules, schema, new() { Gcc = Gcc.IsPresent, StrictTables = StrictTables.IsPresent, Functions = functions });
         if (!string.IsNullOrWhiteSpace(SkipListPath)) WriteFileEnsuringDir(ResolvePsPath(SkipListPath), UpstreamContentChecker.RenderSkipList(verdicts));
         foreach (var v in verdicts) WriteObject(v);
     }

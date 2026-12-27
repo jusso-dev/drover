@@ -927,15 +927,16 @@ private rule TestYaraParity {
             $csvPath = Join-Path $tmp 'vips.csv'
             $metaPath = Join-Path $tmp 'vips.meta.yaml'
             Set-Content -Path $csvPath -Value "UserPrincipalName,Role`nalice@contoso.com,Admin`nbob@contoso.com,Exec"
-            Set-Content -Path $metaPath -Value "alias: custom_vip_alias`ndisplayName: VIP Accounts`nitemsSearchKey: UserPrincipalName`nprovider: SecOps`nlabels:`n  - critical"
+            Set-Content -Path $metaPath -Value "alias: custom_vip_alias`ndisplayName: VIP Accounts`nitemsSearchKey: UserPrincipalName`nprovider: SecOps`nlabels:`n  - critical`n  - tier0"
 
-            $res = @(Import-DroverWatchlist -Path $csvPath)
+            $res = @(Import-DroverWatchlist -Path $csvPath -Labels 'soc')
             $res.Count | Should -Be 1
             $res[0].Succeeded | Should -BeTrue
             $res[0].ResourceId | Should -Be 'custom_vip_alias'
             $mock.Watchlists[0].DisplayName | Should -Be 'VIP Accounts'
             $mock.Watchlists[0].Provider | Should -Be 'SecOps'
             $mock.Watchlists[0].Items.Count | Should -Be 2
+            $mock.Watchlists[0].Labels -join '|' | Should -Be 'soc|critical|tier0'
 
             # 2. JSON watchlist file
             $jsonPath = Join-Path $tmp 'servers.json'
@@ -3006,7 +3007,7 @@ rule YaraCommentSafety {
                 & $missing $queries.Remote | Should -Be ''
                 & $missing $queries.Wildcard | Should -Be ''
                 & $missing $queries.Nested | Should -Be 'GoneTable'
-                $up = Invoke-DroverUpstreamCheck -Rules @($mock.AnalyticRules) -SchemaCache $schema -Functions @('MyParser')
+                $up = Invoke-DroverUpstreamCheck -Rules @($mock.AnalyticRules) -SchemaCache $schema -Functions @('MyParser') -StrictTables
                 (@($up | Where-Object Blocking | ForEach-Object DisplayName) | Sort-Object) -join ',' | Should -Be 'Nested,NoMatch'
             }
         }
@@ -3039,6 +3040,108 @@ rule YaraCommentSafety {
                 { Import-DroverSchemaFile "$Dir/wrong.json" } | Should -Throw '*lists no tables*'
                 Set-Content -LiteralPath "$Dir/broken.json" -Value '{broken'
                 { Import-DroverSchemaFile "$Dir/broken.json" } | Should -Throw '*Invalid workspace schema JSON*'
+            }
+        }
+
+        It 'Flags everything the Defender portal changes, with the CLI''s codes' {
+            InModuleScope Drover {
+                $rule = { param([string]$Name, [hashtable]$With = @{}) $r = New-DroverAnalyticRuleObject -Id ([string][guid]::NewGuid()) -DisplayName $Name -Query 'SecurityEvent' -Enabled $true; foreach ($k in $With.Keys) { $r.$k = $With[$k] }; $r }
+                $rules = @(
+                    & $rule 'plain'
+                    & $rule 'fusion' @{ Kind = 'Fusion' }
+                    & $rule 'msic' @{ Kind = 'MicrosoftSecurityIncidentCreation' }
+                    & $rule 'alertonly' @{ IncidentConfiguration = @{ createIncident = $false } }
+                    & $rule 'disabled' @{ Enabled = $false; IncidentConfiguration = @{ createIncident = $false } }
+                    & $rule 'grouped' @{ Kind = 'NRT'; IncidentConfiguration = @{ createIncident = $true; groupingConfiguration = @{ enabled = $true; reopenClosedIncident = $true } } }
+                    & $rule 'noconfig' @{ IncidentConfiguration = $null }
+                )
+                $auto = { param([string]$Name, [object[]]$Conditions, [string]$On = 'Incidents', [string]$When = 'Created', [string]$Action = 'ModifyProperties') [PSCustomObject]@{ DisplayName = $Name; TriggersOn = $On; TriggersWhen = $When; Conditions = $Conditions; Actions = @(@{ order = 1; actionType = $Action }); SourcePath = $null } }
+                $deep = @{ conditionType = 'Boolean'; conditionProperties = @{ operator = 'And'; innerConditions = @(
+                    @{ conditionType = 'Property'; conditionProperties = @{ propertyName = 'IncidentDescription'; propertyValues = @('x') } }
+                    @{ conditionType = 'Boolean'; conditionProperties = @{ operator = 'Or'; innerConditions = @(@{ conditionType = 'Property'; conditionProperties = @{ propertyName = 'IncidentProviderName'; propertyValues = @('x') } }) } }) } }
+                $autos = @(
+                    & $auto 'provider' @(@{ propertyName = 'IncidentProviderName'; propertyValues = @('Azure Sentinel') })
+                    & $auto 'title' @(@{ conditionType = 'Property'; conditionProperties = @{ propertyName = 'IncidentTitle'; propertyValues = @('x') } })
+                    & $auto 'nested' @($deep)
+                    & $auto 'raw' @(@{ rawJson = ($deep | ConvertTo-Json -Depth 12) })
+                    & $auto 'updatedby' @(@{ propertyName = 'IncidentUpdatedBySource'; propertyValues = @('Playbook', 'Microsoft 365 Defender') }) 'Incidents' 'Updated' 'RunPlaybook'
+                    & $auto 'byuser' @(@{ propertyName = 'IncidentUpdatedBySource'; propertyValues = @('User') }) 'Incidents' 'Updated'
+                    & $auto 'alerts' @() 'Alerts'
+                )
+                $report = Invoke-DroverDefenderReadinessCheck -Rules $rules -AutomationRules $autos
+                $found = @($report.Issues | ForEach-Object { "$($_.ResourceName) $($_.Code) $($_.Severity)" } | Sort-Object)
+                $found -join "`n" | Should -Be (@(
+                    'alertonly DR-DEF-003 Warning', 'alerts DR-DEF-014 Info', 'fusion DR-DEF-001 Warning', 'grouped DR-DEF-004 Info', 'grouped DR-DEF-005 Info', 'msic DR-DEF-002 Error',
+                    'nested DR-DEF-010 Error', 'nested DR-DEF-011 Error', 'provider DR-DEF-010 Error', 'raw DR-DEF-010 Error', 'raw DR-DEF-011 Error', 'title DR-DEF-012 Warning',
+                    'updatedby DR-DEF-013 Warning', 'updatedby DR-DEF-015 Info') -join "`n")
+            }
+        }
+
+        It 'Blocks vendor rules that cannot run and only warns about tables not ingested yet' {
+            InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
+                param($Dir)
+                Set-Content -LiteralPath "$Dir/up-schema.json" -Value '{"Tables":[{"Name":"IdentityInfo","Columns":[{"Name":"AccountUpn","Type":"string"}]},{"Name":"SigninLogs","Columns":[{"Name":"UserPrincipalName","Type":"string"}]},{"Name":"DeviceProcessEvents","Columns":[{"Name":"AccountUpn","Type":"string"}]}]}'
+                $n = 0
+                $queries = [ordered]@{
+                    WrongCase = 'IdentityInfo | where AccountUPN == "x"'
+                    Fine      = 'IdentityInfo | where AccountUpn == "x"'
+                    Absent    = 'ZPAEvent | where DvcAction == "open"'
+                    Parser    = 'MyParser | where a == 1'
+                    Broken    = 'IdentityInfo | where (AccountUpn == "x"'
+                    Joined    = 'SigninLogs | join (DeviceProcessEvents) on $left.UserPrincipalName == $right.AccountUpn'
+                    Identity  = 'SigninLogs | join (IdentityInfo) on $left.UserPrincipalName == $right.AccountUpn'
+                    Intel     = 'DeviceProcessEvents | join (ThreatIntelIndicators) on AccountUpn'
+                }
+                $rules = foreach ($k in $queries.Keys) { $n++; New-DroverAnalyticRuleObject -Id "0000000$n-0000-4000-8000-00000000000$n" -DisplayName $k -Query $queries[$k] -Enabled $true }
+                $schema = Import-DroverSchemaFile "$Dir/up-schema.json"
+                $verdicts = Invoke-DroverUpstreamCheck -Rules $rules -SchemaCache $schema -Gcc -Functions @('MyParser')
+                $by = @{}; foreach ($v in $verdicts) { $by[$v.DisplayName] = $v }
+                @($verdicts | Where-Object Blocking | ForEach-Object DisplayName) -join ',' | Should -Be 'WrongCase,Broken,Joined'
+                $by.WrongCase.Issues[0].Message | Should -BeLike "*'AccountUPN'*Did you mean 'AccountUpn' (IdentityInfo)?"
+                @($by.Absent.Issues | ForEach-Object { "$($_.Code) $($_.Severity)" }) -join ',' | Should -Be 'DR-UP-001 Warning'
+                $by.Joined.Issues.Code | Should -Contain 'DR-UP-002'
+                $by.Fine.Issues.Count + $by.Parser.Issues.Count + $by.Identity.Issues.Count | Should -Be 0
+
+                $strict = Invoke-DroverUpstreamCheck -Rules $rules -SchemaCache $schema -StrictTables
+                @($strict | Where-Object Blocking | ForEach-Object DisplayName) -join ',' | Should -Be 'WrongCase,Absent,Parser,Broken,Intel'
+                # No table list means unknown, not that every table is missing
+                @(Invoke-DroverUpstreamCheck -Rules @($rules | Where-Object DisplayName -eq 'Absent') -SchemaCache ([PSCustomObject]@{ Tables = @() }) -StrictTables)[0].Blocking | Should -BeFalse
+
+                $skip = ConvertTo-DroverSkipList $verdicts
+                $ids = @($skip -split "`n" | ForEach-Object { ($_ -split '#')[0].Trim() } | Where-Object { $_ })
+                ($ids | Sort-Object) -join ',' | Should -Be (@($by.WrongCase.RuleId, $by.Broken.RuleId, $by.Joined.RuleId | Sort-Object) -join ',')
+                $skip | Should -Match 'WrongCase: DR-KQL-006'
+            }
+        }
+
+        It 'Finds wrong-case columns without mistaking names the query defines' {
+            InModuleScope Drover {
+                $schema = [PSCustomObject]@{ Tables = @{ SecurityEvent = @{ Account = 'string'; EventID = 'int'; Count = 'long'; Kind = 'string'; TimeGenerated = 'datetime' } } }
+                $find = { param([string]$q) @(Find-DroverColumnCaseMismatch $q $schema @('SecurityEvent') | ForEach-Object { "$($_.Name)>$($_.Column)" }) -join ',' }
+                & $find 'SecurityEvent | where eventId == 1 and account == "x"' | Should -BeExactly 'eventId>EventID,account>Account'
+                & $find 'SecurityEvent | summarize arg_max(timegenerated, *) by Account' | Should -BeExactly 'timegenerated>TimeGenerated'
+                foreach ($fine in 'SecurityEvent | count', 'SecurityEvent | join kind=inner (SecurityEvent) on Account', 'SecurityEvent | extend account = Account | where account == "x"',
+                    'let account = "x"; SecurityEvent | where Account == account', 'SecurityEvent | extend p = parse_json(Account) | where p.eventid == 1', 'SecurityEvent | parse Account with * "a" eventid "b" | where eventid == 1',
+                    'SecurityEvent | where Account == "eventid" // account', 'SecurityEvent | summarize count() by Account | order by Account asc', 'let f = (account:string) { SecurityEvent | where Account == account }; f("x")',
+                    'SecurityEvent | evaluate bag_unpack(Account) | where eventid == 1') { & $find $fine | Should -BeExactly '' -Because $fine }
+            }
+        }
+
+        It 'Writes a Navigator layer with a colour scale and greyed disabled techniques' {
+            InModuleScope Drover {
+                $mk = { param([string]$Name, [string[]]$T, [bool]$On) New-DroverAnalyticRuleObject -Id ([string][guid]::NewGuid()) -DisplayName $Name -Query 'T' -Techniques $T -Enabled $On }
+                $rules = @((& $mk 'A' @('T1059', 't1059 ') $true), (& $mk 'B' @('T1059') $true), (& $mk 'C' @('T1078', 'TA0001x', 'bogus') $false))
+                $cov = Build-DroverCoverageByTechnique $rules
+                ($cov | Where-Object TechniqueId -eq 'T1059').RuleCount | Should -Be 2
+                $cov.TechniqueId | Should -Not -Contain 'BOGUS'
+                $layer = Build-DroverNavigatorLayer $rules | ConvertFrom-Json
+                $layer.gradient.maxValue | Should -Be 2
+                $layer.versions.layer | Should -Be '4.5'
+                $one = $layer.techniques | Where-Object techniqueID -eq 'T1059'
+                $one.PSObject.Properties.Name | Should -Not -Contain 'color'
+                $one.comment | Should -Be '2 enabled, 0 disabled: A; B'
+                ($layer.techniques | Where-Object techniqueID -eq 'T1078').color | Should -Be '#d9d9d9'
+                (Build-DroverNavigatorLayer @() | ConvertFrom-Json).gradient.maxValue | Should -Be 1
             }
         }
     }

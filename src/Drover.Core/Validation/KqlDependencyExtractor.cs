@@ -23,13 +23,13 @@ public static class KqlDependencyExtractor
 {
     private static readonly HashSet<string> SpecialCalls = new(StringComparer.OrdinalIgnoreCase)
     {
-        "materialize", "toscalar", "table", "database", "cluster", "workspace", "app", "view", "externaldata", "datatable", "range", "print",
+        "materialize", "toscalar", "table", "database", "cluster", "workspace", "app", "resource", "view", "externaldata", "datatable", "range", "print",
         "_GetWatchlist", "_GetWatchlistAlias", "column_ifexists", "find", "search", "evaluate", "invoke", "pack_all"
     };
 
     private static readonly HashSet<string> ScopeRootCalls = new(StringComparer.OrdinalIgnoreCase)
     {
-        "workspace", "database", "cluster", "app"
+        "workspace", "database", "cluster", "app", "resource"
     };
 
     private static readonly HashSet<string> LookupPlugins = new(StringComparer.OrdinalIgnoreCase) { "ipv4_lookup", "ipv6_lookup" };

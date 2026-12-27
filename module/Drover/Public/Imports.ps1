@@ -398,7 +398,10 @@ function Import-DroverWatchlist {
                        elseif ($sidecar -and (Get-DroverDictValue $sidecar @('provider'))) { [string](Get-DroverDictValue $sidecar @('provider')) }
                        else { $Provider }
         $effLabels = @($Labels)
-        if ($sidecar -and (Get-DroverDictValue $sidecar @('labels'))) { $effLabels = @($effLabels + @(Get-DroverDictValue $sidecar @('labels'))) | Select-Object -Unique }
+        if ($sidecar) {
+            $sidecarLabels = ConvertTo-DroverStringList (Get-DroverDictValue $sidecar @('labels'))
+            $effLabels = @($effLabels + $sidecarLabels | Select-Object -Unique)
+        }
 
         try {
             $wl = Load-DroverWatchlistFromFile -Config @{ alias = $effAlias; displayName = $effDisplay; description = $effDesc; itemsSearchKey = $effKey; provider = $effProvider; labels = $effLabels; defaultDuration = [string](Get-DroverDictValue $sidecar @('defaultDuration') '') } -ResolvedPath $resolved

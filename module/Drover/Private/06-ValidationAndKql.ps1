@@ -33,7 +33,8 @@ $script:DroverDefenderTables = [System.Collections.Generic.HashSet[string]]::new
     'DeviceInfo', 'DeviceLogonEvents', 'DeviceNetworkEvents', 'DeviceNetworkInfo',
     'DeviceProcessEvents', 'DeviceRegistryEvents', 'DeviceTvmSoftwareInventory',
     'DeviceTvmSoftwareVulnerabilities', 'EmailAttachmentInfo', 'EmailEvents',
-    'EmailPostDeliveryEvents', 'EmailUrlInfo', 'IdentityDirectoryEvents', 'IdentityInfo',
+    'ExposureGraphEdges', 'ExposureGraphNodes',
+    'EmailPostDeliveryEvents', 'EmailUrlInfo', 'IdentityDirectoryEvents',
     'IdentityLogonEvents', 'IdentityQueryEvents', 'UrlClickEvents'
 ), [StringComparer]::OrdinalIgnoreCase)
 
@@ -212,7 +213,7 @@ function Read-DroverKqlSource {
 
     # workspace('x').Table, cluster('x').database('y').table('Table'): follow the path to its last part
     $at = $From; $remote = $false
-    while ($at + 1 -lt $To -and $v[$at] -in 'workspace', 'database', 'cluster', 'app' -and $v[$at + 1] -eq '(' -and $S.M[$at + 1] + 1 -lt $To -and $v[$S.M[$at + 1] + 1] -eq '.') { $at = $S.M[$at + 1] + 2; $remote = $true }
+    while ($at + 1 -lt $To -and $v[$at] -in 'workspace', 'database', 'cluster', 'app', 'resource' -and $v[$at + 1] -eq '(' -and $S.M[$at + 1] + 1 -lt $To -and $v[$S.M[$at + 1] + 1] -eq '.') { $at = $S.M[$at + 1] + 2; $remote = $true }
     if ($at -ge $To) { return }
     $last = -join $v[$at..($To - 1)]
     if ($S.K[$at] -in 'i', 'q' -and (($remote -and $at -eq $To - 1) -or ($Wildcards -and $last -match '^\w+\*$'))) { Add-DroverKqlTable $S $last $remote; return }
@@ -344,7 +345,7 @@ function Read-DroverKqlScalar {
 
         $binding = Get-DroverKqlBinding $S $name
         if ($null -eq $binding) {
-            if (-not $script:DroverKqlKeywords.Contains($name) -and $name -notin 'table', 'workspace', 'database', 'cluster', 'app', 'view') { [void]$S.Functions.Add($name); [void]$S.LocalFunctions.Add($name) }
+            if (-not $script:DroverKqlKeywords.Contains($name) -and $name -notin 'table', 'workspace', 'database', 'cluster', 'app', 'resource', 'view') { [void]$S.Functions.Add($name); [void]$S.LocalFunctions.Add($name) }
             continue
         }
         $list = Split-DroverKqlRange $S ($x + 1) $end ','
@@ -394,6 +395,47 @@ function Get-DroverSchemaTableNames {
     if ($tables -is [System.Collections.IDictionary]) { return @($tables.Keys | ForEach-Object { [string]$_ }) }
     if ($tables -is [System.Management.Automation.PSCustomObject]) { return @($tables.PSObject.Properties.Name) }
     return @($tables | ForEach-Object { [string](Get-DroverDictValue $_ @('Name') '') } | Where-Object { $_ })
+}
+
+function Get-DroverSchemaColumnNames {
+    param([object]$SchemaCache, [string]$Table)
+    $tables = $SchemaCache.Tables
+    $columns = if ($tables -is [System.Collections.IDictionary] -or $tables -is [System.Management.Automation.PSCustomObject]) { Get-DroverDictValue $tables @($Table) }
+               else { Get-DroverDictValue (@($tables | Where-Object { [string](Get-DroverDictValue $_ @('Name') '') -ieq $Table })[0]) @('Columns') }
+    if ($null -eq $columns) { return @() }
+    if ($columns -is [System.Collections.IDictionary]) { return @($columns.Keys | ForEach-Object { [string]$_ }) }
+    if ($columns -is [System.Management.Automation.PSCustomObject]) { return @($columns.PSObject.Properties.Name) }
+    return @($columns | ForEach-Object { if ($_ -is [string]) { $_ } else { [string](Get-DroverDictValue $_ @('Name') '') } } | Where-Object { $_ })
+}
+
+function Find-DroverColumnCaseMismatch {
+    <#
+    Names that differ only in case from a column of a table the query reads. KQL is case-sensitive, so the query fails.
+    Skips a name the query defines itself, and queries whose columns cannot be told from the text (parse, evaluate, externaldata).
+    #>
+    param([string]$Query, [object]$SchemaCache, [string[]]$Tables)
+    $columns = @{}
+    foreach ($t in $Tables) { foreach ($c in (Get-DroverSchemaColumnNames $SchemaCache $t)) { $key = $c.ToLowerInvariant(); if (-not $columns.ContainsKey($key)) { $columns[$key] = @{ Table = $t; Names = [System.Collections.Generic.List[string]]::new() } }; if (-not $columns[$key].Names.Contains($c)) { $columns[$key].Names.Add($c) } } }
+    if ($columns.Count -eq 0) { return @() }
+    $s = ConvertTo-DroverKqlTokens $Query
+    $defined = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $candidates = [ordered]@{}
+    for ($x = 0; $x -lt $s.V.Count; $x++) {
+        if ($s.K[$x] -ne 'i') { continue }
+        $name = $s.V[$x]
+        $next = if ($x + 1 -lt $s.V.Count) { $s.V[$x + 1] } else { '' }
+        $after = if ($x + 2 -lt $s.V.Count) { $s.V[$x + 2] } else { '' }
+        $prev = if ($x -gt 0) { $s.V[$x - 1] } else { '|' }
+        if ($prev -eq '|' -and $name -cin 'parse', 'evaluate', 'invoke', 'scan') { return @() }
+        if ($name -cin 'externaldata', 'withsource') { return @() }
+        # name = value, name: type, and names that follow let or as
+        if (($next -eq '=' -and $after -notin '=', '~') -or $next -eq ':' -or $prev -cin 'let', 'as') { [void]$defined.Add($name); continue }
+        if ($prev -in '.', '|', '-', ';' -or $next -eq '(' -or $script:DroverKqlKeywords.Contains($name)) { continue }
+        if ($name -cin 'asc', 'desc', 'nulls', 'first', 'last', 'from', 'to', 'step', 'with', 'of', 'default', 'typeof', 'between', 'matches', 'regex') { continue }
+        $known = $columns[$name.ToLowerInvariant()]
+        if ($null -ne $known -and -not $known.Names.Contains($name) -and -not $candidates.Contains($name)) { $candidates[$name] = [PSCustomObject]@{ Name = $name; Column = $known.Names[0]; Table = $known.Table } }
+    }
+    return @($candidates.Values | Where-Object { -not $defined.Contains($_.Name) })
 }
 
 function Import-DroverSchemaFile {
@@ -580,7 +622,11 @@ function Test-DroverKqlStatic {
     if ($SchemaCache -and $SchemaCache.Tables) {
         $deps = Get-DroverKqlDependencies $Query
         $tblKeys = @(Get-DroverSchemaTableNames $SchemaCache)
-        foreach ($tbl in (Resolve-DroverLocalTables $deps $tblKeys).Missing) {
+        $local = Resolve-DroverLocalTables $deps $tblKeys
+        foreach ($bad in (Find-DroverColumnCaseMismatch $Query $SchemaCache $local.Present)) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "The name '$($bad.Name)' does not refer to any known column. Did you mean '$($bad.Column)' ($($bad.Table))?" $SourcePath
+        }
+        foreach ($tbl in $local.Missing) {
             Add-DroverValidationIssue $Report 'Error' 'DR-KQL-003' $ResourceType $ResourceName "Table '$tbl' not found in workspace schema cache." $SourcePath
         }
     }
@@ -1270,67 +1316,124 @@ function Invoke-DroverValidateBundle {
 }
 
 function Invoke-DroverDefenderReadinessCheck {
+    <# Content that changes behaviour in the unified Defender portal (https://learn.microsoft.com/azure/sentinel/move-to-defender). Same codes as the CLI. #>
     param([object[]]$Rules, [object[]]$AutomationRules = @())
     $r = New-DroverValidationReport
     foreach ($rule in $Rules) {
-        $kind = Get-DroverCoalesce $rule.Kind ''
+        if ($null -eq $rule) { continue }
+        $add = { param([string]$Severity, [string]$Code, [string]$Message) Add-DroverValidationIssue $r $Severity $Code 'AnalyticRule' $rule.DisplayName $Message $rule.SourcePath }
+        $kind = [string](Get-DroverCoalesce $rule.Kind '')
         if ($kind -ieq 'Fusion') {
-            Add-DroverValidationIssue $r 'Warning' 'DR-DEF-001' 'AnalyticRule' $rule.DisplayName 'The Fusion rule is disabled on Defender portal onboarding; remove it from source control so deploys do not re-enable it.' $rule.SourcePath
+            & $add 'Warning' 'DR-DEF-001' 'The Fusion rule is disabled on onboarding; the Defender XDR correlation engine replaces it. Remove it from source control so deploys do not re-enable it.'
         }
         elseif ($kind -ieq 'MicrosoftSecurityIncidentCreation') {
-            Add-DroverValidationIssue $r 'Error' 'DR-DEF-002' 'AnalyticRule' $rule.DisplayName 'MicrosoftSecurityIncidentCreation rules are not supported in the unified Defender portal.' $rule.SourcePath
+            & $add 'Error' 'DR-DEF-002' 'Microsoft incident creation rules are not supported in the Defender portal and are deactivated on onboarding. Defender XDR creates these incidents natively; delete the rule or tune with Defender alert tuning.'
         }
-        elseif ($rule.Enabled -and $rule.IncidentConfiguration -and -not $rule.IncidentConfiguration.CreateIncident) {
-            Add-DroverValidationIssue $r 'Warning' 'DR-DEF-003' 'AnalyticRule' $rule.DisplayName 'Alert-only rule (createIncident=false) is hidden in the Defender portal incident queue.' $rule.SourcePath
+        elseif ($kind -in '', 'Scheduled', 'NRT') {
+            $incident = $rule.IncidentConfiguration
+            $grouping = Get-DroverDictValue $incident @('GroupingConfiguration')
+            if ($rule.Enabled -and -not (ConvertTo-DroverBool (Get-DroverDictValue $incident @('CreateIncident')) $true)) {
+                & $add 'Warning' 'DR-DEF-003' 'Alert-only rule (createIncident: false). Its alerts are not visible in the Defender portal; enable incident creation or route the alerts elsewhere.'
+            }
+            if (ConvertTo-DroverBool (Get-DroverDictValue $grouping @('Enabled')) $false) {
+                if (ConvertTo-DroverBool (Get-DroverDictValue $grouping @('ReopenClosedIncident')) $false) {
+                    & $add 'Info' 'DR-DEF-004' 'reopenClosedIncident is ignored in the Defender portal: new alerts create new incidents instead.'
+                }
+                & $add 'Info' 'DR-DEF-005' 'Alert grouping is controlled by the Defender XDR correlation engine after onboarding; incidents may be merged differently.'
+            }
         }
     }
+
     foreach ($auto in $AutomationRules) {
-        foreach ($cond in @($auto.Conditions)) {
-            $prop = [string](Get-DroverDictValue $cond @('propertyName') (Get-DroverDictValue (Get-DroverDictValue $cond @('conditionProperties')) @('propertyName') ''))
-            if ($prop -in 'IncidentProviderName', 'IncidentDescription') {
-                Add-DroverValidationIssue $r 'Warning' 'DR-DEF-004' 'AutomationRule' $auto.DisplayName "Automation condition on '$prop' behaves differently after moving to the Defender portal." $auto.SourcePath
+        if ($null -eq $auto) { continue }
+        $name = [string](Get-DroverDictValue $auto @('DisplayName') ''); $path = Get-DroverDictValue $auto @('SourcePath')
+        $add = { param([string]$Severity, [string]$Code, [string]$Message) Add-DroverValidationIssue $r $Severity $Code 'AutomationRule' $name $Message $path }
+        # Conditions can nest (Boolean groups), so walk them all
+        $pending = [System.Collections.Generic.Queue[object]]::new()
+        foreach ($cond in (Get-DroverDictList $auto @('Conditions'))) {
+            $raw = [string](Get-DroverDictValue $cond @('RawJson') '')
+            if ($raw.Trim()) { try { $pending.Enqueue((ConvertFrom-DroverJson $raw)) } catch { Write-Verbose "Unreadable condition on '$name': $($_.Exception.Message)" } }
+            else { $pending.Enqueue($cond) }
+        }
+        while ($pending.Count -gt 0) {
+            $cond = $pending.Dequeue()
+            $body = Get-DroverDictValue $cond @('conditionProperties')
+            if ($null -eq $body) { $body = $cond }
+            foreach ($inner in (Get-DroverDictList $body @('innerConditions'))) { if ($null -ne $inner) { $pending.Enqueue($inner) } }
+            switch ([string](Get-DroverDictValue $body @('propertyName') '')) {
+                'IncidentProviderName' { & $add 'Error' 'DR-DEF-010' "Condition on IncidentProviderName: every incident's provider becomes 'Microsoft XDR', so this rule will start matching Defender XDR incidents too. Condition on IncidentRelatedAnalyticRuleIds instead." }
+                'IncidentDescription' { & $add 'Error' 'DR-DEF-011' 'Condition on IncidentDescription: SecurityIncident no longer has a Description after onboarding, so this rule stops matching.' }
+                'IncidentTitle' { & $add 'Warning' 'DR-DEF-012' 'Condition on IncidentTitle: correlation can rename incidents in the Defender portal. Prefer IncidentRelatedAnalyticRuleIds plus incident tags.' }
+                'IncidentUpdatedBySource' {
+                    $values = Get-DroverDictList $body @('propertyValues')
+                    if (@($values | Where-Object { [string]$_ -match '365|Defender' }).Count -gt 0) { & $add 'Warning' 'DR-DEF-013' "Updated-by value 'Microsoft 365 Defender' is replaced by 'Other' after onboarding." }
+                }
             }
+        }
+        if ([string](Get-DroverDictValue $auto @('TriggersOn') '') -ieq 'Alerts') {
+            & $add 'Info' 'DR-DEF-014' 'Alert-trigger automation only acts on Sentinel alerts in the Defender portal; use the Enhanced Alert Trigger for Defender XDR alerts.'
+        }
+        $actions = Get-DroverDictList $auto @('Actions')
+        if ([string](Get-DroverDictValue $auto @('TriggersWhen') '') -ieq 'Updated' -and @($actions | Where-Object { [string](Get-DroverDictValue $_ @('actionType') '') -ieq 'RunPlaybook' }).Count -gt 0) {
+            & $add 'Info' 'DR-DEF-015' 'Incident-update triggers are batched (5-10 minutes) in the Defender portal; intermediate state changes are not delivered to the playbook.'
         }
     }
     return $r
 }
 
 function Invoke-DroverUpstreamCheck {
+    <#
+    Checks vendor rules against a workspace. An error means the query cannot run here, so the rule belongs on the skip list.
+    A table that is not ingested yet is a warning: the rule would deploy and stay silent. -StrictTables makes that an error.
+    #>
     param(
         [object[]]$Rules,
         [object]$SchemaCache,
         [switch]$Gcc,
-        [string[]]$Functions = @()
+        [string[]]$Functions = @(),
+        [switch]$StrictTables
     )
-    $tblSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    if ($SchemaCache -and $SchemaCache.Tables) {
-        foreach ($k in (Get-DroverSchemaTableNames $SchemaCache)) { [void]$tblSet.Add([string]$k) }
-    }
-    $fnSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$Functions, [StringComparer]::OrdinalIgnoreCase)
-
+    $known = @(if ($SchemaCache -and $SchemaCache.Tables) { Get-DroverSchemaTableNames $SchemaCache })
     $verdicts = [System.Collections.Generic.List[object]]::new()
     foreach ($rule in $Rules) {
         $rep = New-DroverValidationReport
         $deps = Get-DroverKqlDependencies $rule.Query
-        $hasDefender = $false; $hasSentinel = $false
-        foreach ($t in $deps.Tables) {
-            if ($script:DroverDefenderTables.Contains($t)) { $hasDefender = $true } else { $hasSentinel = $true }
+        # An empty export means the tables are unknown, not that there are none
+        $missing = @(if ($known.Count -gt 0) { (Resolve-DroverLocalTables $deps $known $Functions).Missing })
+
+        $checks = New-DroverValidationReport
+        Invoke-DroverValidateAnalyticRule -Rule $rule -Report $checks -SchemaCache $(if ($known.Count -gt 0) { $SchemaCache } else { $null })
+        # Missing tables are reported below, where parsers called by bare name are known not to be tables
+        foreach ($i in $checks.Issues) { if ($i.Severity -ne 'Info' -and $i.Code -ne 'DR-KQL-003') { $rep.Issues.Add($i) } }
+
+        foreach ($t in $missing) {
+            Add-DroverValidationIssue $rep $(if ($StrictTables) { 'Error' } else { 'Warning' }) 'DR-UP-001' 'AnalyticRule' $rule.DisplayName "Table '$t' does not exist in this workspace. The rule would deploy but never fire until its connector is installed." $rule.SourcePath
         }
-        if ($tblSet.Count -gt 0) {
-            foreach ($t in (Resolve-DroverLocalTables $deps $tblSet $fnSet).Missing) {
-                Add-DroverValidationIssue $rep 'Error' 'DR-UP-001' 'AnalyticRule' $rule.DisplayName "Table '$t' is not present in the target workspace schema." $rule.SourcePath
+        if ($Gcc) {
+            $defender = @($deps.Tables | Where-Object { $script:DroverDefenderTables.Contains($_) })
+            $sentinel = @($deps.Tables | Where-Object { -not $script:DroverDefenderTables.Contains($_) -and $_ -notin 'ThreatIntelIndicators', 'ThreatIntelligenceIndicator', 'Watchlist' })
+            if ($defender.Count -gt 0 -and $sentinel.Count -gt 0) {
+                Add-DroverValidationIssue $rep 'Error' 'DR-UP-002' 'AnalyticRule' $rule.DisplayName "Joins Defender XDR tables ($($defender -join ', ')) with Sentinel tables. Not supported in GCC environments." $rule.SourcePath
             }
         }
-        if ($Gcc -and $hasDefender -and $hasSentinel) {
-            Add-DroverValidationIssue $rep 'Error' 'DR-UP-002' 'AnalyticRule' $rule.DisplayName 'Cross-product join between Sentinel and Defender XDR tables is not supported in GCC workspaces.' $rule.SourcePath
-        }
         $verdicts.Add([PSCustomObject]@{
-            PSTypeName  = 'Drover.UpstreamRuleVerdict'
-            RuleId      = Resolve-DroverRuleId $rule
-            DisplayName = $rule.DisplayName
-            Blocking    = ($rep.ErrorCount -gt 0)
-            Issues      = $rep.Issues.ToArray()
+            PSTypeName      = 'Drover.UpstreamRuleVerdict'
+            RuleId          = Resolve-DroverRuleId $rule
+            DisplayName     = $rule.DisplayName
+            SourcePath      = $rule.SourcePath
+            TemplateVersion = $rule.TemplateVersion
+            Blocking        = ($rep.ErrorCount -gt 0)
+            Issues          = $rep.Issues.ToArray()
         })
     }
-    return ,$verdicts.ToArray()
+    return , $verdicts.ToArray()
+}
+
+function ConvertTo-DroverSkipList {
+    param([object[]]$Verdicts)
+    $lines = @($Verdicts | Where-Object Blocking | Sort-Object DisplayName | ForEach-Object {
+        $code = @($_.Issues | Where-Object { $_.Severity -eq 'Error' } | ForEach-Object { $_.Code })[0]
+        "$(([string]$_.RuleId -replace '[\r\n]+', ' ').Trim())  # $(([string]$_.DisplayName -replace '[\r\n]+', ' ').Trim()): $code"
+    })
+    return (@("# Drover upstream skip list: rules that failed the upstream check. Remove a line once the rule is fixed.") + $lines -join "`n") + "`n"
 }

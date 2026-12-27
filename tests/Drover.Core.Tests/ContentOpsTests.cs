@@ -469,6 +469,9 @@ public sealed class ContentOpsTests
         var layer = JsonNode.Parse(CoverageReporter.BuildNavigatorLayer(rules, "t"))!;
         Assert.Equal("enterprise-attack", layer["domain"]!.GetValue<string>());
         Assert.Equal(2, layer["techniques"]!.AsArray().Count);
+        // The layer format allows only a string colour, so an uncoloured technique leaves it out
+        Assert.False(layer["techniques"]!.AsArray().Single(t => t!["techniqueID"]!.GetValue<string>() == "T1110")!.AsObject().ContainsKey("color"));
+        Assert.Equal("#d9d9d9", layer["techniques"]!.AsArray().Single(t => t!["techniqueID"]!.GetValue<string>() == "T1071.004")!["color"]!.GetValue<string>());
     }
 
     // ---------- export round trip ----------

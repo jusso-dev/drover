@@ -24,6 +24,18 @@ public sealed class ContentQualityTests
 
     // ---------- 1. upstream QA gate ----------
     [Fact]
+    public void Schema_AcceptsOtherWorkspacesTablesButStillChecksLocalColumns()
+    {
+        var validator = new ContentValidator { SchemaCache = Schema(("SigninLogs", ["TimeGenerated", "UserPrincipalName"])) };
+        List<string> Issues(string query) => [.. validator.ValidateAnalyticRule(Rule("r", query)).Issues.Where(i => i.Code == "DR-KQL-006").Select(i => i.Message)];
+
+        Assert.Empty(Issues("workspace('soc').SecurityEvent | where EventID == 4625 | summarize count() by Account"));
+        Assert.Empty(Issues("union SigninLogs, workspace('soc').SigninLogs | where UserPrincipalName == 'a'"));
+        Assert.Empty(Issues("SigninLogs | join (app('web').requests | project UserPrincipalName, url) on UserPrincipalName"));
+        Assert.Contains("'UserPrincipalNam'", Assert.Single(Issues("SigninLogs | where UserPrincipalNam == 'a' | join (workspace('soc').SecurityEvent) on UserPrincipalName")));
+    }
+
+    [Fact]
     public void Upstream_CaseMismatchIsBlockingWithHint_MissingTableIsWarning_GccJoinIsError()
     {
         var schema = Schema(("IdentityInfo", ["TimeGenerated", "AccountUpn", "AccountObjectId"]), ("SigninLogs", ["TimeGenerated", "UserPrincipalName"]), ("DeviceProcessEvents", ["TimeGenerated", "AccountUpn"]));

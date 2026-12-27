@@ -115,5 +115,6 @@
   {"name": "ip-let", "query": "let r = externaldata(N:string)[@\"https://x.example/a.csv\"]; SigninLogs | evaluate ipv4_lookup(r, IP, N, return_unmatched=true)", "tables": ["SigninLogs"]},
   {"name": "ip-pipe", "query": "SigninLogs | evaluate ipv6_lookup((Ranges_CL | project Net), IP, Net)", "tables": ["Ranges_CL", "SigninLogs"]},
   {"name": "remote-fn-args", "query": "workspace('x').MyParser(ago(1d)) | join (LocalParser()) on A", "tables": [], "functions": ["LocalParser", "MyParser"], "remoteOnlyFunctions": ["MyParser"]},
-  {"name": "union-remote-fn", "query": "union SigninLogs, (workspace('x').MyParser() | take 1)", "tables": ["SigninLogs"], "functions": ["MyParser"], "remoteOnlyFunctions": ["MyParser"]}
+  {"name": "union-remote-fn", "query": "union SigninLogs, (workspace('x').MyParser() | take 1)", "tables": ["SigninLogs"], "functions": ["MyParser"], "remoteOnlyFunctions": ["MyParser"]},
+  {"name": "resource-scope", "query": "union SigninLogs, resource('/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/other').AuditLogs", "tables": ["AuditLogs", "SigninLogs"], "remoteOnly": ["AuditLogs"]}
 ]

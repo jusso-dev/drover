@@ -40,6 +40,13 @@ public static partial class KustoSchemaValidator
     private static readonly ConditionalWeakTable<WorkspaceSchemaCache, SchemaBundle> StateCache = new();
     private static readonly FunctionSymbol WatchlistFn = new("_GetWatchlist", ScalarTypes.Dynamic, new Parameter("alias", ScalarTypes.String));
 
+    /// <summary>
+    /// <c>workspace('x')</c>, <c>app('x')</c> and <c>resource('x')</c> open another workspace whose schema is not known here, so any table
+    /// or column behind them is accepted while the rest of the query is still checked.
+    /// </summary>
+    private static readonly FunctionSymbol[] RemoteScopeFns = [.. new[] { "workspace", "app", "resource" }
+        .Select(n => new FunctionSymbol(n, new DatabaseSymbol(n, null, Array.Empty<Symbol>(), isOpen: true), new Parameter("identifier", ScalarTypes.String)))];
+
     public static void SaveSchemaCache(WorkspaceSchemaCache cache, string path) => DroverInternal.AtomicWriteAllText(path, JsonSerializer.Serialize(cache, DroverInternal.JsonIndented));
     public static WorkspaceSchemaCache LoadSchemaCache(string path)
     {
@@ -64,14 +71,15 @@ public static partial class KustoSchemaValidator
 
     public static GlobalState BuildGlobalState(WorkspaceSchemaCache schemaCache)
     {
-        var syms = new Symbol[schemaCache.Tables.Count + 1];
+        var syms = new Symbol[schemaCache.Tables.Count + 1 + RemoteScopeFns.Length];
         for (var i = 0; i < schemaCache.Tables.Count; i++)
         {
             var t = schemaCache.Tables[i]; var cols = new ColumnSymbol[t.Columns.Count];
             for (var c = 0; c < t.Columns.Count; c++) cols[c] = new ColumnSymbol(t.Columns[c].Name, MapKustoType(t.Columns[c].Type));
             syms[i] = new TableSymbol(t.Name, cols);
         }
-        syms[^1] = WatchlistFn;
+        syms[schemaCache.Tables.Count] = WatchlistFn;
+        RemoteScopeFns.CopyTo(syms, schemaCache.Tables.Count + 1);
         return GlobalState.Default.WithDatabase(new DatabaseSymbol(string.IsNullOrWhiteSpace(schemaCache.WorkspaceName) ? "Sentinel" : schemaCache.WorkspaceName, syms));
     }
 

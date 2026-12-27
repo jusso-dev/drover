@@ -300,22 +300,25 @@ function Test-DroverUpstreamContent {
         [Parameter(Position = 0, Mandatory)][string[]]$Path,
         [string]$SchemaPath,
         [switch]$Gcc,
-        [string]$SkipListPath
+        [string]$SkipListPath,
+        [switch]$StrictTables
     )
     $schema = if (-not [string]::IsNullOrWhiteSpace($SchemaPath)) { Import-DroverSchemaFile $SchemaPath }
               else { Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'ExportSchema' }
+    if (@(Get-DroverSchemaTableNames $schema).Count -eq 0) { Write-Warning 'The workspace schema export returned no tables, so table and column checks are skipped.' }
+    # Parsers called by bare name look like tables
+    $functions = @()
+    if ($script:DroverSession.Client) {
+        try { $functions = @(Invoke-DroverClient -Client $script:DroverSession.Client -Action 'ListParsers' | ForEach-Object { $_.FunctionAlias } | Where-Object { $_ }) }
+        catch { Write-Warning "Workspace functions unavailable: $(($_.Exception.Message -split "`n")[0])" }
+    }
     $rules = [System.Collections.Generic.List[object]]::new()
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {
         foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) Write-Warning $w })) { $rules.Add($r) }
     }
-    $verdicts = Invoke-DroverUpstreamCheck -Rules $rules.ToArray() -SchemaCache $schema -Gcc:$Gcc
+    $verdicts = Invoke-DroverUpstreamCheck -Rules $rules.ToArray() -SchemaCache $schema -Gcc:$Gcc -Functions $functions -StrictTables:$StrictTables
     if (-not [string]::IsNullOrWhiteSpace($SkipListPath)) {
-        $lines = @($verdicts | Where-Object Blocking | ForEach-Object {
-            $safeId = ([string]$_.RuleId -replace '[\r\n]+', ' ').Trim()
-            $safeName = ([string]$_.DisplayName -replace '[\r\n]+', ' ').Trim()
-            "$safeId  # $safeName"
-        })
-        Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $SkipListPath) -Content ($lines -join "`n") | Out-Null
+        Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $SkipListPath) -Content (ConvertTo-DroverSkipList $verdicts) | Out-Null
     }
     foreach ($v in $verdicts) { Write-Output $v }
 }
