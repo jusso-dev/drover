@@ -1144,54 +1144,69 @@ function Invoke-DroverDeployBundle {
 }
 
 function Invoke-DroverExportBundle {
+    <# Writes a workspace's content and a manifest that deploys it, in the same layout as 'drover export' #>
     param([object]$Client, [string]$OutputDirectory, [bool]$EnabledOnly = $false, [bool]$AnalyticRulesOnly = $false)
     $root = [System.IO.Path]::GetFullPath($OutputDirectory)
     New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $slug = { param([string]$Text, [string]$Fallback) $s = ($Text -replace '[^A-Za-z0-9_-]', '-').Trim('-'); if ($s) { $s } else { $Fallback } }
+    $short = { param([string]$Id) $s = & $slug $Id 'id'; $s.Substring(0, [Math]::Min(8, $s.Length)) }
+    $hash = { param([string]$Id) (Get-DroverDeterministicGuid $Id).ToString('N').Substring(0, 8) }
+    $write = { param([string]$Folder, [string]$File, [string]$Content) Write-DroverFileEnsuringDir -Path (Join-Path (Join-Path $root $Folder) $File) -Content $Content | Out-Null }
 
     $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
     if ($EnabledOnly) { $rules = @($rules | Where-Object Enabled) }
-    $rulesDir = Join-Path $root 'analytic-rules'
-    New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null
-    foreach ($r in $rules) {
-        $safe = ($r.DisplayName -replace '[^A-Za-z0-9_-]', '-').Trim('-')
-        if ([string]::IsNullOrWhiteSpace($safe)) { $safe = 'rule' }
-        $rid = ((Resolve-DroverRuleId $r) -replace '[^A-Za-z0-9_-]', '-').Trim('-')
-        if ([string]::IsNullOrWhiteSpace($rid)) { $rid = 'id' }
-        $fn = "$($safe)-$($rid.Substring(0, [Math]::Min(8, $rid.Length))).yaml"
-        Write-DroverFileEnsuringDir -Path (Join-Path $rulesDir $fn) -Content (ConvertTo-DroverYaml $r) | Out-Null
-    }
+    New-Item -ItemType Directory -Path (Join-Path $root 'analytic-rules') -Force | Out-Null
+    foreach ($r in $rules) { & $write 'analytic-rules' "$(& $slug $r.DisplayName 'rule')-$(& $short (Resolve-DroverRuleId $r)).yaml" (ConvertTo-DroverYaml $r) }
 
+    $t = $Client.Target
     $manifest = [ordered]@{
         apiVersion    = 'drover/v1'
-        name          = "$($Client.Target.WorkspaceName)-export"
+        name          = "$($t.WorkspaceName)-export"
+        workspace     = [ordered]@{ subscriptionId = $t.SubscriptionId; resourceGroupName = $t.ResourceGroupName; workspaceName = $t.WorkspaceName }
         analyticRules = @('./analytic-rules')
     }
 
     if (-not $AnalyticRulesOnly) {
+        $packages = @(Invoke-DroverClient -Client $Client -Action 'ListInstalledPackages')
+        if ($packages.Count -gt 0) { $manifest['contentHub'] = @($packages | ForEach-Object { [ordered]@{ contentId = $_.ContentId; displayName = $_.DisplayName; version = $_.Version } }) }
+
         $hunts = @(Invoke-DroverClient -Client $Client -Action 'ListHuntingQueries')
-        if ($hunts.Count -gt 0) {
-            $hDir = Join-Path $root 'hunting-queries'
-            New-Item -ItemType Directory -Path $hDir -Force | Out-Null
-            foreach ($h in $hunts) {
-                $safe = ($h.DisplayName -replace '[^A-Za-z0-9_-]', '-').Trim('-')
-                if ([string]::IsNullOrWhiteSpace($safe)) { $safe = 'hunt' }
-                $hid = (Get-DroverDeterministicGuid (Resolve-DroverSearchId $h 'hunt')).ToString('N').Substring(0, 8)
-                Write-DroverFileEnsuringDir -Path (Join-Path $hDir "$safe-$hid.yaml") -Content (ConvertTo-DroverYaml $h) | Out-Null
-            }
-            $manifest['huntingQueries'] = @('./hunting-queries')
-        }
+        foreach ($h in $hunts) { & $write 'hunting-queries' "$(& $slug $h.DisplayName 'hunt')-$(& $hash (Resolve-DroverSearchId $h 'hunt')).yaml" (ConvertTo-DroverYaml $h) }
+        if ($hunts.Count -gt 0) { $manifest['huntingQueries'] = @('./hunting-queries') }
+
         $parsers = @(Invoke-DroverClient -Client $Client -Action 'ListParsers')
-        if ($parsers.Count -gt 0) {
-            $pDir = Join-Path $root 'parsers'
-            New-Item -ItemType Directory -Path $pDir -Force | Out-Null
-            foreach ($p in $parsers) {
-                $safeP = ($p.FunctionAlias -replace '[^A-Za-z0-9_-]', '-').Trim('-')
-                if ([string]::IsNullOrWhiteSpace($safeP)) { $safeP = 'parser' }
-                $pid8 = (Get-DroverDeterministicGuid (Resolve-DroverSearchId $p 'parser')).ToString('N').Substring(0, 8)
-                Write-DroverFileEnsuringDir -Path (Join-Path $pDir "$safeP-$pid8.yaml") -Content (ConvertTo-DroverYaml $p) | Out-Null
-            }
-            $manifest['parsers'] = @('./parsers')
+        foreach ($p in $parsers) { & $write 'parsers' "$(& $slug $p.FunctionAlias 'parser')-$(& $hash (Resolve-DroverSearchId $p 'parser')).yaml" (ConvertTo-DroverYaml $p) }
+        if ($parsers.Count -gt 0) { $manifest['parsers'] = @('./parsers') }
+
+        $autos = @(Invoke-DroverClient -Client $Client -Action 'ListAutomationRules')
+        if ($EnabledOnly) { $autos = @($autos | Where-Object Enabled) }
+        foreach ($a in $autos) { & $write 'automation-rules' "$(& $slug $a.DisplayName 'automation-rule')-$(& $short (Resolve-DroverAutomationRuleId $a)).yaml" (ConvertTo-DroverYaml $a) }
+        if ($autos.Count -gt 0) { $manifest['automationRules'] = @('./automation-rules') }
+
+        $sources = [System.Collections.Generic.List[object]]::new()
+        $usedFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($w in @(Invoke-DroverClient -Client $Client -Action 'ListWatchlists')) {
+            $rows = @(Invoke-DroverClient -Client $Client -Action 'ListWatchlistItems' -Payload @{ Alias = $w.Alias } | Where-Object { $_ })
+            # A file without rows cannot be loaded again; Backup-DroverWorkspace still captures the watchlist
+            if ($rows.Count -eq 0) { continue }
+            $columns = [System.Collections.Generic.List[string]]::new()
+            foreach ($row in $rows) { foreach ($c in @($row.Keys)) { if (-not ([string]$c).StartsWith('_') -and $columns -notcontains $c) { $columns.Add([string]$c) } } }
+            $lines = @(($columns | ForEach-Object { Format-DroverCsvCell $_ }) -join ',') + @(foreach ($row in $rows) { ($columns | ForEach-Object { Format-DroverCsvCell (Get-DroverDictValue $row @($_) '') }) -join ',' })
+            $file = "$(& $slug $w.Alias 'watchlist').csv"
+            if (-not $usedFiles.Add($file)) { $file = "$(& $slug $w.Alias 'watchlist')-$(& $hash $w.Alias).csv" }
+            & $write 'watchlists' $file (($lines -join "`n") + "`n")
+            $provider = [string](Get-DroverDictValue $w @('Provider') '')
+            $sources.Add([ordered]@{ path = "./watchlists/$file"; alias = $w.Alias; displayName = $w.DisplayName; description = [string](Get-DroverDictValue $w @('Description') ''); itemsSearchKey = $w.ItemsSearchKey; provider = $(if ($provider) { $provider } else { $null }); labels = (ConvertTo-DroverStringList (Get-DroverDictValue $w @('Labels'))) })
         }
+        if ($sources.Count -gt 0) { $manifest['watchlists'] = $sources.ToArray() }
+
+        $workbooks = @(Invoke-DroverClient -Client $Client -Action 'ListWorkbooks')
+        foreach ($b in $workbooks) {
+            $id = Resolve-DroverWorkbookId $b
+            $doc = [ordered]@{ name = $id; tags = (Get-DroverDictValue $b @('Tags')); properties = [ordered]@{ displayName = $b.DisplayName; category = $b.Category; version = (Get-DroverDictValue $b @('Version') 'Notebook/1.0'); serializedData = $b.SerializedData } }
+            & $write 'workbooks' "$(& $slug $b.DisplayName 'workbook')-$(& $short $id).json" ($doc | ConvertTo-Json -Depth 40)
+        }
+        if ($workbooks.Count -gt 0) { $manifest['workbooks'] = @('./workbooks') }
     }
 
     $manifestPath = Join-Path $root 'drover.yaml'

@@ -1109,6 +1109,7 @@ function Invoke-DroverClient {
                     DisplayName    = [string]$p['displayName']
                     Description    = [string](Get-DroverCoalesce $p['description'] '')
                     ItemsSearchKey = [string]$p['itemsSearchKey']
+                    Provider       = [string](Get-DroverCoalesce $p['provider'] '')
                     Labels         = (ConvertTo-DroverStringList $p['labels'])
                 }
             }))

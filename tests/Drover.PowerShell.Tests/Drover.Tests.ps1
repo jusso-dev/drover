@@ -3544,6 +3544,59 @@ rule YaraCommentSafety {
         }
     }
 
+    Context 'Exporting a workspace' {
+        It 'Writes nested YAML that reads back exactly' {
+            InModuleScope Drover {
+                $value = [ordered]@{
+                    entityMappings = @([ordered]@{ entityType = 'Account'; fieldMappings = @([ordered]@{ identifier = 'Name'; columnName = 'A' }, [ordered]@{ identifier = 'Sid'; columnName = 'S' }) }, [ordered]@{ entityType = 'IP'; fieldMappings = @([ordered]@{ identifier = 'Address'; columnName = 'Ip' }) })
+                    nested = [ordered]@{ deep = [ordered]@{ list = @('a', 'b'); empty = @(); none = [ordered]@{} } }
+                    text = @('yes', 'no', '1.10', '007', '2027-01-01', '- dash', 'a: b', '# hash', "it's", 'say "hi"', 'C:\temp', ' lead', 'trail ', "tab`there", '', '1e3', '?q', 'Zürich – 日本')
+                    query = "// c: d`nT`n    | where A == `"x`"`n`n| take 1"
+                    indented = "  starts indented`nthen not \d+ `"q`""
+                    list = @([ordered]@{ query = "line 1`nline 2"; on = $true; n = 5 })
+                }
+                $yaml = ConvertTo-DroverYaml $value
+                $yaml | Should -Not -Match 'System\.'
+                $back = ConvertFrom-DroverYaml $yaml
+                ($back | ConvertTo-Json -Depth 12) | Should -BeExactly ($value | ConvertTo-Json -Depth 12)
+            }
+        }
+
+        It 'Plans no changes when an export is compared with the workspace it came from' {
+            InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
+                param($Dir)
+                $mock = New-DroverMockClient -WorkspaceName 'ws-export'
+                $rule = @{ name = '11111111-1111-4111-8111-111111111111'; kind = 'Scheduled'; properties = @{
+                    displayName = "Odd: 'logons' & more"; description = "One: two`n`n- three"; severity = 'High'; enabled = $true; query = "// note`nSigninLogs`n    | where A matches regex @`"^\d+`"`n`n| project A, B"
+                    queryFrequency = 'PT1H'; queryPeriod = 'P1D'; triggerOperator = 'GreaterThan'; triggerThreshold = 3; tactics = @('Execution'); techniques = @('T1059'); suppressionDuration = 'PT5H'; suppressionEnabled = $false
+                    entityMappings = @(@{ entityType = 'Account'; fieldMappings = @(@{ identifier = 'Name'; columnName = 'A' }, @{ identifier = 'UPNSuffix'; columnName = 'B' }) }); customDetails = @{ User = 'A' }
+                    alertDetailsOverride = @{ alertDisplayNameFormat = 'Hit {{A}}: now'; alertDynamicProperties = @(@{ alertProperty = 'AlertLink'; value = 'B' }) }
+                    incidentConfiguration = @{ createIncident = $true; groupingConfiguration = @{ enabled = $true; reopenClosedIncident = $false; lookbackDuration = 'PT5H'; matchingMethod = 'Selected'; groupByEntities = @('Account'); groupByAlertDetails = @(); groupByCustomDetails = @('User') } } } }
+                $mock.AnalyticRules.Add((ConvertFrom-DroverArmAnalyticRule -ArmObject (ConvertFrom-DroverJson ($rule | ConvertTo-Json -Depth 20))))
+                $mock.HuntingQueries.Add([PSCustomObject]@{ Id = 'hunt-1'; DisplayName = 'Hunt: one'; Category = 'Hunting Queries'; Description = 'd: e'; Query = "T`n| take 1"; Tactics = @('Execution'); Techniques = @('T1059') })
+                $mock.Parsers.Add([PSCustomObject]@{ Id = 'parser-1'; DisplayName = 'P'; FunctionAlias = 'MyP'; FunctionParameters = 'a:string'; Category = 'Parsers'; Description = ''; Query = "T`n| take 1" })
+                $deep = @{ conditionType = 'Boolean'; conditionProperties = @{ operator = 'And'; innerConditions = @(@{ conditionType = 'Property'; conditionProperties = @{ propertyName = 'IncidentTitle'; operator = 'Contains'; propertyValues = @('x: y', '5') } }) } }
+                $mock.AutomationRules.Add([PSCustomObject]@{ Id = '22222222-2222-4222-8222-222222222222'; DisplayName = 'Close: test'; Order = 2; Enabled = $false; TriggersOn = 'Incidents'; TriggersWhen = 'Created'; ExpirationTimeUtc = $null; Conditions = @($deep); Actions = @(@{ order = 1; actionType = 'ModifyProperties'; actionConfiguration = @{ status = 'Closed'; labels = @(@{ labelName = 'auto'; labelType = 'User' }) } }) })
+                $mock.Watchlists.Add([PSCustomObject]@{ Alias = 'Vip'; DisplayName = 'VIPs: all'; Description = 'who'; Provider = 'SecOps'; ItemsSearchKey = 'User'; Labels = @('soc', 'tier0') })
+                $mock.WatchlistItems['Vip'] = @([ordered]@{ User = 'a, b'; Note = 'say "hi"' }, [ordered]@{ User = 'c'; Note = "two`nlines" })
+                $mock.Workbooks.Add([PSCustomObject]@{ Id = '33333333-3333-4333-8333-333333333333'; DisplayName = 'Board'; Category = 'sentinel'; Version = 'Notebook/1.0'; SerializedData = '{"version":"Notebook/1.0","items":[{"content":{"query":"T | take 1"}}]}'; Tags = @{} })
+                $mock.InstalledPackages.Add([PSCustomObject]@{ ContentId = 'azuresentinel.pack'; DisplayName = 'Pack'; Version = '3.0.1'; ContentKind = 'Solution' })
+
+                $manifest = Invoke-DroverExportBundle -Client $mock -OutputDirectory "$Dir/export"
+                $bundle = Load-DroverBundleFromManifest $manifest
+                $bundle.Watchlists[0].Provider | Should -Be 'SecOps'
+                $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $mock
+                ($plan.Items | ForEach-Object { $_.ResourceType } | Sort-Object) -join ',' | Should -Be 'AnalyticRule,AutomationRule,ContentHubSolution,HuntingQuery,KqlParser,Watchlist,Workbook'
+                @($plan.Items | Where-Object Operation -ne 'Unchanged' | ForEach-Object { "$($_.ResourceType): $($_.Reason)" }) -join '; ' | Should -BeExactly ''
+
+                [void](Invoke-DroverExportBundle -Client $mock -OutputDirectory "$Dir/enabled" -EnabledOnly $true)
+                Test-Path "$Dir/enabled/automation-rules" | Should -BeFalse
+                [void](Invoke-DroverExportBundle -Client $mock -OutputDirectory "$Dir/rules" -AnalyticRulesOnly $true)
+                Test-Path "$Dir/rules/watchlists" | Should -BeFalse
+            }
+        }
+    }
+
     Context 'Upgrading rules from Content Hub templates' {
         BeforeEach {
             $script:TplMock = New-DroverMockClient -WorkspaceName 'ws-upgrade-tpl'

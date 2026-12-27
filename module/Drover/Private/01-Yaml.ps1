@@ -799,11 +799,15 @@ function Format-DroverYamlScalar {
     $s = [string]$Value
     if ($s.Length -eq 0) { return '""' }
     if ($s.Contains("`n")) {
+        # A block cannot show where indentation starts when the text itself starts with a space
+        if ($s -match '^\s') { return '"' + $s.Replace('\', '\\').Replace('"', '\"').Replace("`r`n", '\n').Replace("`r", '\n').Replace("`n", '\n').Replace("`t", '\t') + '"' }
         $pad = ' ' * ($Indent + 2)
         $lines = ($s -replace "`r`n", "`n" -replace "`r", "`n").TrimEnd("`n").Split("`n")
-        return "|`n" + (($lines | ForEach-Object { if ($_.Length -eq 0) { '' } else { "$pad$_" } }) -join "`n")
+        # "|-" when the text does not end in a newline, because "|" would add one
+        return $(if ($s.EndsWith("`n")) { "|`n" } else { "|-`n" }) + (($lines | ForEach-Object { if ($_.Length -eq 0) { '' } else { "$pad$_" } }) -join "`n")
     }
-    $needsQuote = $s -match '^(true|false|null|~|-?\d+(\.\d+)?)$' -or
+    # Quote anything another YAML reader could take for a boolean, null, number or date
+    $needsQuote = $s -match '^(true|false|null|~|yes|no|on|off|y|n|[-+.]?\d[\d._:+eExXa-fA-F-]*|\.(inf|nan))$' -or $s -match '^[?=]' -or
                   $s -match "[:#\[\]\{\},&*!|>''""%@``\r\t]|^\s|\s$|^-|\\"
     if ($needsQuote) {
         $escaped = $s.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`t", '\t')
@@ -813,6 +817,7 @@ function Format-DroverYamlScalar {
 }
 
 function ConvertTo-DroverYaml {
+    <# Writes a value as block YAML: maps, lists and objects nested to any depth. Null values are left out of maps. #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -821,90 +826,48 @@ function ConvertTo-DroverYaml {
         [int]$Indent = 0
     )
 
+    $kind = Get-DroverYamlNodeKind $InputObject
+    if ($kind -eq 'scalar') { return (Format-DroverYamlScalar -Value $InputObject -Indent $Indent) + "`n" }
     $pad = ' ' * $Indent
     $sb = [System.Text.StringBuilder]::new()
 
-    if ($InputObject -is [System.Collections.IDictionary]) {
-        if ($InputObject.Count -eq 0) { return '{}' }
-        foreach ($k in $InputObject.Keys) {
-            $v = $InputObject[$k]
-            if ($null -eq $v) { continue }
-            $keyStr = if ([string]$k -match '[:#\s\[\]\{\},''"\\]') { "`"$(([string]$k).Replace('\', '\\').Replace('"', '\"'))`"" } else { [string]$k }
-            if ($v -is [System.Collections.IDictionary]) {
-                if ($v.Count -eq 0) { [void]$sb.AppendLine("${pad}${keyStr}: {}") }
-                else {
-                    [void]$sb.AppendLine("${pad}${keyStr}:")
-                    [void]$sb.Append((ConvertTo-DroverYaml -InputObject $v -Indent ($Indent + 2)))
-                }
-            }
-            elseif ($v -is [System.Collections.IEnumerable] -and -not ($v -is [string])) {
-                $items = @($v)
-                if ($items.Count -eq 0) { [void]$sb.AppendLine("${pad}${keyStr}: []") }
-                else {
-                    [void]$sb.AppendLine("${pad}${keyStr}:")
-                    foreach ($item in $items) {
-                        if ($item -is [System.Collections.IDictionary] -or ($item -is [PSCustomObject])) {
-                            $dict = if ($item -is [System.Collections.IDictionary]) { $item } else { Convert-DroverObjectToOrderedDict $item }
-                            $first = $true
-                            foreach ($ik in $dict.Keys) {
-                                $iv = $dict[$ik]
-                                if ($null -eq $iv) { continue }
-                                $prefix = if ($first) { "${pad}  - " } else { "${pad}    " }
-                                $first = $false
-                                $ikStr = if ([string]$ik -match '[:#\s\[\]\{\},''"\\]') { "`"$(([string]$ik).Replace('\', '\\').Replace('"', '\"'))`"" } else { [string]$ik }
-                                if ($iv -is [System.Collections.IDictionary]) {
-                                    if ($iv.Count -eq 0) { [void]$sb.AppendLine("${prefix}${ikStr}: {}") }
-                                    else {
-                                        [void]$sb.AppendLine("${prefix}${ikStr}:")
-                                        [void]$sb.Append((ConvertTo-DroverYaml -InputObject $iv -Indent ($Indent + 6)))
-                                    }
-                                }
-                                elseif ($iv -is [System.Collections.IEnumerable] -and -not ($iv -is [string])) {
-                                    $ivItems = @($iv)
-                                    if ($ivItems.Count -eq 0) { [void]$sb.AppendLine("${prefix}${ikStr}: []") }
-                                    else {
-                                        [void]$sb.AppendLine("${prefix}${ikStr}:")
-                                        [void]$sb.Append((ConvertTo-DroverYaml -InputObject $ivItems -Indent ($Indent + 6)))
-                                    }
-                                }
-                                else {
-                                    [void]$sb.AppendLine("${prefix}${ikStr}: $(Format-DroverYamlScalar -Value $iv -Indent ($Indent + 4))")
-                                }
-                            }
-                        }
-                        else {
-                            [void]$sb.AppendLine("${pad}  - $(Format-DroverYamlScalar -Value $item -Indent ($Indent + 2))")
-                        }
-                    }
-                }
-            }
-            elseif ($v -is [PSCustomObject]) {
-                $dict = Convert-DroverObjectToOrderedDict $v
-                if ($dict.Count -eq 0) { [void]$sb.AppendLine("${pad}${keyStr}: {}") }
-                else {
-                    [void]$sb.AppendLine("${pad}${keyStr}:")
-                    [void]$sb.Append((ConvertTo-DroverYaml -InputObject $dict -Indent ($Indent + 2)))
-                }
-            }
-            else {
-                [void]$sb.AppendLine("${pad}${keyStr}: $(Format-DroverYamlScalar -Value $v -Indent $Indent)")
-            }
-        }
-        return $sb.ToString()
-    }
-
-    if ($InputObject -is [PSCustomObject]) {
-        return (ConvertTo-DroverYaml -InputObject (Convert-DroverObjectToOrderedDict $InputObject) -Indent $Indent)
-    }
-
-    if ($InputObject -is [System.Collections.IEnumerable] -and -not ($InputObject -is [string])) {
+    if ($kind -eq 'list') {
         foreach ($item in $InputObject) {
-            [void]$sb.AppendLine("${pad}- $(Format-DroverYamlScalar -Value $item -Indent $Indent)")
+            $itemKind = Get-DroverYamlNodeKind $item
+            if ($itemKind -eq 'scalar') { [void]$sb.Append("$pad- $(Format-DroverYamlScalar -Value $item -Indent $Indent)`n"); continue }
+            $text = ConvertTo-DroverYaml -InputObject $item -Indent ($Indent + 2)
+            # The dash takes the place of the first line's indentation
+            if ($text.StartsWith("$pad  ")) { $text = "$pad- " + $text.Substring($Indent + 2) } else { $text = "$pad- $text" }
+            [void]$sb.Append($text)
         }
+        if ($sb.Length -eq 0) { return "[]`n" }
         return $sb.ToString()
     }
 
-    return (Format-DroverYamlScalar -Value $InputObject -Indent $Indent) + "`n"
+    $map = if ($InputObject -is [System.Collections.IDictionary]) { $InputObject } else { Convert-DroverObjectToOrderedDict $InputObject }
+    foreach ($k in $map.Keys) {
+        $v = $map[$k]
+        if ($null -eq $v) { continue }
+        $key = if ([string]$k -match '[:#\s\[\]\{\},''"\\]') { "`"$(([string]$k).Replace('\', '\\').Replace('"', '\"'))`"" } else { [string]$k }
+        $childKind = Get-DroverYamlNodeKind $v
+        if ($childKind -eq 'scalar') { [void]$sb.Append("$pad${key}: $(Format-DroverYamlScalar -Value $v -Indent $Indent)`n"); continue }
+        $text = ConvertTo-DroverYaml -InputObject $v -Indent ($Indent + 2)
+        if ($text -in "{}`n", "[]`n") { [void]$sb.Append("$pad${key}: $text") } else { [void]$sb.Append("$pad${key}:`n$text") }
+    }
+    if ($sb.Length -eq 0) { return "{}`n" }
+    return $sb.ToString()
+}
+
+function Get-DroverYamlNodeKind {
+    param([object]$Value)
+    if ($null -eq $Value) { return 'scalar' }
+    # Look through the wrapper PowerShell puts on values that came down a pipeline
+    $base = $Value.PSObject.BaseObject
+    if ($base -is [string] -or $base -is [ValueType]) { return 'scalar' }
+    if ($base -is [System.Collections.IDictionary]) { return 'map' }
+    if ($base -is [System.Collections.IEnumerable]) { return 'list' }
+    if ($Value -is [System.Management.Automation.PSObject]) { return 'map' }
+    return 'scalar'
 }
 
 function Convert-DroverObjectToOrderedDict {
@@ -918,7 +881,7 @@ function Convert-DroverObjectToOrderedDict {
     foreach ($p in $Obj.PSObject.Properties) {
         if ($p.MemberType -in 'NoteProperty', 'Property') {
             $name = $p.Name
-            if ($name.Length -gt 0 -and $name -ne 'DeployedAs') {
+            if ($name.Length -gt 0 -and $name -notin 'DeployedAs', 'IdFromKqlHeader') {
                 $camel = [char]::ToLowerInvariant($name[0]) + $name.Substring(1)
                 $d[$camel] = $p.Value
             }
