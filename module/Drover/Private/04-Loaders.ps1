@@ -318,7 +318,7 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
             }
             $fieldErrors.Add($qReason)
         }
-        else {
+        elseif (@(Get-DroverContentKeyProblems 'AnalyticRule' $FilePath).Count -eq 0) {
             if ($OnWarning) { & $OnWarning "Skipped retired/placeholder analytic rule '$name' in '$FilePath' (no KQL query)." }
             return $null
         }
@@ -712,7 +712,8 @@ function Load-DroverHuntingQueriesFromFile {
     else {
         $doc = ConvertFrom-DroverYaml $text
         $q = [string](Get-DroverDictValue $doc @('query') '')
-        if (-not [string]::IsNullOrWhiteSpace($q)) {
+        # Without a query this is a retired or placeholder file, unless 'query' is misspelt, which validation reports
+        if (-not [string]::IsNullOrWhiteSpace($q) -or @(Get-DroverContentKeyProblems 'HuntingQuery' $full).Count -gt 0) {
             $out.Add([PSCustomObject]@{
                 PSTypeName  = 'Drover.HuntingQuery'
                 Id          = [string](Get-DroverDictValue $doc @('id') '')
@@ -726,7 +727,7 @@ function Load-DroverHuntingQueriesFromFile {
             })
         }
     }
-    $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) })
+    $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) -or $ext -in '.yaml', '.yml' })
     if ($OnWarning -and ($kept.Count -lt $out.Count -or $out.Count -eq 0) -and $ext -ne '.json') {
         $label = if ($ext -eq '.kql') { $baseName } else { [string](Get-DroverDictValue $doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full))) }
         & $OnWarning "Skipped hunting query '$label' ($full): no KQL query - retired or placeholder query."
@@ -900,12 +901,16 @@ function ConvertTo-DroverAutomationRule {
     if ([string]::IsNullOrWhiteSpace($triggersWhen)) { $triggersWhen = 'Created' }
     $conds = Get-DroverDictList $src @('conditions')
     if ($conds.Count -eq 0 -and $tl -is [System.Collections.IDictionary]) { $conds = Get-DroverDictList $tl @('conditions') }
+    $orderText = [string](Get-DroverDictValue $src @('order') 1); $order = 1
+    if ($orderText.Trim() -and -not [int]::TryParse($orderText, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$order)) {
+        throw "Invalid automation rule '$full': '$orderText' is not a whole number."
+    }
 
     [PSCustomObject]@{
         PSTypeName   = 'Drover.AutomationRule'
         Id           = $rawId
         DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
-        Order        = [int](Get-DroverDictValue $src @('order') 1)
+        Order        = $order
         Enabled      = if (([string]$enabledRaw).TrimStart().StartsWith('[')) { $true } else { Read-DroverFlag $enabledRaw 'enabled' $true }
         TriggersOn   = $triggersOn
         TriggersWhen = $triggersWhen

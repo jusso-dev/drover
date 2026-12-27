@@ -1,0 +1,81 @@
+using System.Text.Json;
+using Drover.Cli;
+using Drover.Core.Client;
+using Drover.Core.Models;
+using Drover.Core.Services;
+using Drover.Core.Validation;
+using Xunit;
+
+namespace Drover.Core.Tests;
+
+public sealed class ContentKeysTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("drover-keys-").FullName;
+    public void Dispose() => Directory.Delete(_dir, true);
+    private string Write(string name, string text) { var p = Path.Combine(_dir, name); File.WriteAllText(p, text); return p; }
+    private List<ValidationIssue> Validate(string section, string yaml)
+    {
+        Write("c.yaml", yaml);
+        return new ContentValidator().ValidateBundle(new BundleOrchestrator().LoadBundleFromManifest(Write("drover.yaml", $"name: t\n{section}: [./c.yaml]\n"))).Issues;
+    }
+
+    /// <summary>The PowerShell module runs the same settings and cases.</summary>
+    [Fact]
+    public void Settings_AndCases_MatchTheSharedFile()
+    {
+        var root = JsonDocument.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "content-keys.json")))).RootElement;
+        static string[] Strings(JsonElement e) => [.. e.EnumerateArray().Select(x => x.GetString()!)];
+        Assert.Equal(root.GetProperty("settings").EnumerateObject().Select(p => p.Name), ContentKeys.Settings.Keys);
+        foreach (var p in root.GetProperty("settings").EnumerateObject())
+        {
+            Assert.Equal(Strings(p.Value.GetProperty("known")), ContentKeys.Settings[p.Name].Known);
+            Assert.Equal(Strings(p.Value.GetProperty("other")), ContentKeys.Settings[p.Name].Other);
+        }
+        foreach (var c in root.GetProperty("cases").EnumerateArray())
+        {
+            var found = ContentKeys.Misspelt(c.GetProperty("type").GetString()!, Strings(c.GetProperty("keys")));
+            if (c.GetProperty("key").GetString() is not { } key) Assert.Empty(found);
+            else Assert.Equal((key, c.GetProperty("meant").GetString()!), Assert.Single(found));
+        }
+    }
+
+    private const string Automation = "displayName: A\norder: 1\nconditions:\n  - propertyName: IncidentSeverity\n    operator: Equals\n    propertyValues: [High]\nactions:\n  - order: 1\n    actionType: ModifyProperties\n    status: Closed\n    classification: Undetermined\n";
+
+    [Theory]
+    [InlineData("conditions:", "condition:", "DR-LD-002", "Did you mean 'conditions'?")]
+    [InlineData("propertyValues:", "propertyValue:", "DR-LD-002", "conditions[0]: 'propertyValue'")]
+    [InlineData("operator: Equals", "operator: Equalz", "DR-AU-009", "Invalid conditions[0].operator 'Equalz'")]
+    [InlineData("status: Closed", "status: Close", "DR-AU-009", "Invalid actions[0].status 'Close'")]
+    [InlineData("status: Closed", "severity: Lowish", "DR-AU-009", "Invalid actions[0].severity 'Lowish'")]
+    public void AutomationRules_WithMistakes_DoNotValidate(string from, string to, string code, string message)
+    {
+        Assert.Empty(Validate("automationRules", Automation));
+        Assert.Contains(Validate("automationRules", Automation.Replace(from, to)), i => i.Severity == ValidationSeverity.Error && i.Code == code && i.Message.Contains(message));
+    }
+
+    [Fact]
+    public void MisspeltQuery_IsAnErrorAndNotARetiredItem()
+    {
+        Assert.Contains(Validate("huntingQueries", "id: h\nname: H\nqeury: SigninLogs\n"), i => i.Code == "DR-LD-002" && i.Message.Contains("'query'"));
+        Assert.Contains(Validate("analyticRules", "id: a\nname: R\nkind: Scheduled\nqeury: SigninLogs\n"), i => i.Code == "DR-LD-002" && i.Message.Contains("'query'"));
+        Assert.Equal("DR-LD-001", Assert.Single(Validate("analyticRules", "id: a\nname: R\nkind: Scheduled\nstatus: Retired\n")).Code);
+    }
+
+    [Fact]
+    public async Task ExchangeEntries_AreKeptWhenABlockListIsNotFound()
+    {
+        Write("one.txt", "bad1.example\n"); Write("two.txt", "bad2.example\n");
+        var state = Path.Combine(_dir, "state.json"); var orch = new BundleOrchestrator(); var exchange = new InMemoryExchangeOnlineClient();
+        async Task Deploy(string lists)
+        {
+            var bundle = orch.LoadBundleFromManifest(Write("drover.yaml", $"name: t\nexchangeBlockedDomains: [{lists}]\n"));
+            Assert.Equal(0, await Program.ExecuteDeployWithClientAsync(bundle, new InMemorySentinelClient(), "t", new(StringComparer.OrdinalIgnoreCase) { ["yes"] = "true" }, new DeployOptions { StatePath = state, Prune = true }, default, exchange, TextWriter.Null, TextWriter.Null));
+        }
+        await Deploy("{ path: ./one.txt }, { path: ./two.txt }");
+        Assert.Equal(2, exchange.BlockedItems.Count);
+        await Deploy("{ path: ./one.txt }, { path: ./twoo.txt }");
+        Assert.Equal(2, exchange.BlockedItems.Count);
+        await Deploy("{ path: ./one.txt }");
+        Assert.Equal("bad1.example", Assert.Single(exchange.BlockedItems).Value);
+    }
+}

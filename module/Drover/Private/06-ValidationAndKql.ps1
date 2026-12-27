@@ -802,10 +802,110 @@ function Test-DroverRuleDetails {
     }
 }
 
+# Settings Drover reads from content files, and others that are common in them and mean something else.
+# tests/shared/content-keys.json keeps this in step with the CLI.
+$script:DroverContentKeys = @{
+    'AnalyticRule' = @{
+        Known = @(
+            'name', 'displayName', 'description', 'kind', 'severity', 'enabled', 'query', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold',
+            'suppressionDuration', 'suppressionEnabled', 'tactics', 'techniques', 'relevantTechniques', 'subTechniques', 'entityMappings', 'customDetails',
+            'alertDetailsOverride', 'incidentConfiguration', 'eventGroupingSettings', 'eventGroupingAggregationKind', 'alertRuleTemplateName', 'templateVersion',
+            'version', 'productFilter', 'severitiesFilter', 'displayNamesFilter', 'displayNamesExcludeFilter'
+        )
+        Other = @('id', 'requiredDataConnectors', 'tags', 'status', 'metadata', 'etag', 'sourceFormat', 'sourcePath', 'warnings')
+    }
+    'HuntingQuery' = @{
+        Known = @(
+            'name', 'displayName', 'description', 'query', 'category', 'tactics', 'techniques', 'relevantTechniques', 'author'
+        )
+        Other = @('id', 'requiredDataConnectors', 'tags', 'status', 'metadata', 'version', 'entityMappings', 'kind', 'severity', 'sourcePath', 'warnings')
+    }
+    'KqlParser' = @{
+        Known = @(
+            'displayName', 'functionAlias', 'functionParameters', 'category', 'description', 'query', 'version'
+        )
+        Other = @('id', 'name', 'alias', 'sourcePath', 'tags', 'metadata', 'author')
+    }
+    'AutomationRule' = @{
+        Known = @(
+            'displayName', 'order', 'enabled', 'triggersOn', 'triggersWhen', 'expirationTimeUtc', 'conditions', 'actions'
+        )
+        Other = @('id', 'name', 'etag', 'sourcePath', 'description')
+    }
+    'AutomationRule.conditions' = @{
+        Known = @(
+            'conditionType', 'propertyName', 'operator', 'propertyValues', 'changeType', 'rawJson'
+        )
+        Other = @('conditionProperties')
+    }
+    'AutomationRule.actions' = @{
+        Known = @(
+            'order', 'actionType', 'severity', 'status', 'classification', 'classificationReason', 'classificationComment', 'labels', 'ownerObjectId',
+            'logicAppResourceId', 'tenantId', 'taskTitle', 'taskDescription'
+        )
+        Other = @('actionConfiguration', 'title', 'description', 'owner')
+    }
+}
+
+function Get-DroverEditDistance {
+    <# Letters to add, remove, change or swap with their neighbour to get from one word to another. #>
+    param([string]$From, [string]$To)
+    $a = $From.ToLowerInvariant(); $b = $To.ToLowerInvariant()
+    $twoBack = $null; $back = @(0..$b.Length)
+    for ($i = 1; $i -le $a.Length; $i++) {
+        $row = [int[]]::new($b.Length + 1); $row[0] = $i
+        for ($j = 1; $j -le $b.Length; $j++) {
+            $change = $back[$j - 1] + [int]($a[$i - 1] -cne $b[$j - 1])
+            $row[$j] = [Math]::Min([Math]::Min($back[$j], $row[$j - 1]) + 1, $change)
+            if ($i -gt 1 -and $j -gt 1 -and $a[$i - 1] -ceq $b[$j - 2] -and $a[$i - 2] -ceq $b[$j - 1]) { $row[$j] = [Math]::Min($row[$j], $twoBack[$j - 2] + 1) }
+        }
+        $twoBack = $back; $back = $row
+    }
+    return $back[$b.Length]
+}
+
+function Get-DroverMisspeltKeys {
+    <# Names that are nearly a setting Drover reads, when that setting is not there itself. Other unknown names are left alone. #>
+    param([string]$Type, [string[]]$Keys)
+    $settings = $script:DroverContentKeys[$Type]
+    foreach ($key in $Keys) {
+        if ($settings.Known -contains $key -or $settings.Other -contains $key) { continue }
+        $best = $null; $bestDistance = 3
+        foreach ($k in $settings.Known) {
+            $limit = if ($k.Length -le 5) { 1 } else { 2 }
+            if ([Math]::Abs($k.Length - $key.Length) -gt $limit -or $Keys -contains $k) { continue }
+            $distance = Get-DroverEditDistance $key $k
+            if ($distance -le $limit -and $distance -lt $bestDistance) { $best = $k; $bestDistance = $distance }
+        }
+        if ($best) { [PSCustomObject]@{ Key = $key; Meant = $best } }
+    }
+}
+
+function Get-DroverContentKeyProblems {
+    <# What is misspelt in a content file, as messages. Nothing for files that are not Drover's own YAML layout. #>
+    param([string]$Type, [string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or $Path -notmatch '\.ya?ml$' -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    $text = [System.IO.File]::ReadAllText($Path)
+    $keys = @([regex]::Matches($text, '(?m)^([A-Za-z_]\w*)\s*:(?:\s|$)') | ForEach-Object { $_.Groups[1].Value })
+    # Sigma rules, and resources as the API returns them
+    if ($keys | Where-Object { $_ -in 'logsource', 'properties', 'resources' }) { return }
+    foreach ($m in (Get-DroverMisspeltKeys -Type $Type -Keys $keys)) { "'$($m.Key)' is not a setting, so it was ignored. Did you mean '$($m.Meant)'?" }
+    if ($Type -ne 'AutomationRule') { return }
+    $doc = ConvertFrom-DroverYaml $text
+    foreach ($part in 'conditions', 'actions') {
+        $items = Get-DroverDictList $doc @($part)
+        for ($i = 0; $i -lt $items.Count; $i++) {
+            if ($items[$i] -isnot [System.Collections.IDictionary]) { continue }
+            foreach ($m in (Get-DroverMisspeltKeys -Type "$Type.$part" -Keys @($items[$i].Keys))) { "${part}[$i]: '$($m.Key)' is not a setting, so it was ignored. Did you mean '$($m.Meant)'?" }
+        }
+    }
+}
+
 function Invoke-DroverValidateAnalyticRule {
     param([object]$Rule, [PSCustomObject]$Report, [object]$SchemaCache = $null)
     $name = if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { '(unnamed)' } else { $Rule.DisplayName }
     $p = $Rule.SourcePath
+    foreach ($problem in (Get-DroverContentKeyProblems 'AnalyticRule' $p)) { Add-DroverValidationIssue $Report 'Error' 'DR-LD-002' 'AnalyticRule' $name $problem $p }
     if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-001' 'AnalyticRule' $name 'Analytic rule displayName (or name) is required.' $p }
     elseif ($Rule.DisplayName.Length -gt 256) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-002' 'AnalyticRule' $name "DisplayName length ($($Rule.DisplayName.Length)) exceeds Sentinel's 256-character limit." $p }
 
@@ -933,6 +1033,7 @@ function Invoke-DroverValidateHuntingQuery {
     $hName = [string](Get-DroverDictValue $Hunt @('DisplayName') '')
     $disp = if ([string]::IsNullOrWhiteSpace($hName)) { '(unnamed)' } else { $hName }
     $hSrc = Get-DroverDictValue $Hunt @('SourcePath') $null
+    foreach ($problem in (Get-DroverContentKeyProblems 'HuntingQuery' $hSrc)) { Add-DroverValidationIssue $Report 'Error' 'DR-LD-002' 'HuntingQuery' $disp $problem $hSrc }
     $hQuery = [string](Get-DroverDictValue $Hunt @('Query') '')
     if ([string]::IsNullOrWhiteSpace($hName)) { Add-DroverValidationIssue $Report 'Error' 'DR-HQ-001' 'HuntingQuery' '(unnamed)' 'Hunting query displayName is required.' $hSrc }
     if ([string]::IsNullOrWhiteSpace($hQuery)) { Add-DroverValidationIssue $Report 'Error' 'DR-HQ-002' 'HuntingQuery' $disp 'Hunting query KQL is required.' $hSrc }
@@ -1099,6 +1200,7 @@ function Invoke-DroverValidateAutomationRule {
     param([object]$Rule, [PSCustomObject]$Report)
     $aName = [string](Get-DroverDictValue $Rule @('DisplayName') '')
     $aSrc = Get-DroverDictValue $Rule @('SourcePath') $null
+    foreach ($problem in (Get-DroverContentKeyProblems 'AutomationRule' $aSrc)) { Add-DroverValidationIssue $Report 'Error' 'DR-LD-002' 'AutomationRule' $(if ($aName) { $aName } else { '(unnamed)' }) $problem $aSrc }
     $aOrder = [int](Get-DroverDictValue $Rule @('Order') 0)
     $aActions = Get-DroverDictList $Rule @('Actions')
     $aTrigOn = [string](Get-DroverDictValue $Rule @('TriggersOn') '')
@@ -1112,6 +1214,13 @@ function Invoke-DroverValidateAutomationRule {
     $aWhen = [DateTimeOffset]::MinValue
     if ($aExpires -is [string] -and $aExpires.Trim() -and -not [DateTimeOffset]::TryParse($aExpires, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$aWhen)) {
         Add-DroverValidationIssue $Report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid expirationTimeUtc '$aExpires' (expected ISO-8601, for example 2027-01-31T00:00:00Z)." $aSrc
+    }
+    # Azure rejects anything else, but only once part of the bundle is already deployed
+    $oneOf = {
+        param([string]$Field, [string]$Value, [string[]]$Allowed)
+        if (-not [string]::IsNullOrWhiteSpace($Value) -and $Allowed -notcontains $Value.Trim()) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AU-009' 'AutomationRule' $aName "Invalid $Field '$Value'. Allowed: $($Allowed -join ', ')." $aSrc
+        }
     }
     $seenOrders = [System.Collections.Generic.HashSet[string]]::new()
     for ($ai = 0; $ai -lt $aActions.Count; $ai++) {
@@ -1135,6 +1244,10 @@ function Invoke-DroverValidateAutomationRule {
             if ($aTrigOn -ieq 'Alerts') { Add-DroverValidationIssue $Report 'Error' 'DR-AU-006' 'AutomationRule' $aName "AddIncidentTask actions are only supported when triggersOn is 'Incidents'." $aSrc }
         }
         elseif ($actType -ieq 'ModifyProperties') {
+            & $oneOf "actions[$ai].severity" (Get-DroverDictValue $from @('severity') '') @('High', 'Medium', 'Low', 'Informational')
+            & $oneOf "actions[$ai].status" (Get-DroverDictValue $from @('status') '') @('New', 'Active', 'Closed')
+            & $oneOf "actions[$ai].classification" (Get-DroverDictValue $from @('classification') '') @('Undetermined', 'TruePositive', 'BenignPositive', 'FalsePositive')
+            & $oneOf "actions[$ai].classificationReason" (Get-DroverDictValue $from @('classificationReason') '') @('SuspiciousActivity', 'SuspiciousButExpected', 'IncorrectAlertLogic', 'InaccurateData')
             $sets = @('severity', 'status', 'classification', 'ownerObjectId', 'owner', 'labels' | Where-Object { @(Get-DroverDictList $from @($_) | ForEach-Object { $_ } | Where-Object { $_ }).Count -gt 0 })
             if ($sets.Count -eq 0) { Add-DroverValidationIssue $Report 'Warning' 'DR-AU-007' 'AutomationRule' $aName "ModifyProperties action at actions[$ai] does not set any incident properties or labels." $aSrc }
         }
@@ -1170,6 +1283,7 @@ function Invoke-DroverValidateAutomationRule {
         elseif (($condType -ine 'PropertyChanged') -and $propVals.Count -eq 0) {
             Add-DroverValidationIssue $Report 'Error' 'DR-AU-008' 'AutomationRule' $aName "conditions[$ci] ('$propName') requires at least one propertyValues entry." $aSrc
         }
+        & $oneOf "conditions[$ci].operator" (Get-DroverDictValue $propSrc @('operator') '') @('Equals', 'NotEquals', 'Contains', 'NotContains', 'StartsWith', 'NotStartsWith', 'EndsWith', 'NotEndsWith')
     }
 }
 
@@ -1246,6 +1360,7 @@ function Invoke-DroverValidateParser {
     $pSrc = Get-DroverDictValue $Parser @('SourcePath') $null
     $pQuery = [string](Get-DroverDictValue $Parser @('Query') '')
     $disp = if (-not [string]::IsNullOrWhiteSpace($alias)) { $alias } elseif (-not [string]::IsNullOrWhiteSpace($pDispName)) { $pDispName } else { '(unnamed)' }
+    foreach ($problem in (Get-DroverContentKeyProblems 'KqlParser' $pSrc)) { Add-DroverValidationIssue $Report 'Error' 'DR-LD-002' 'KqlParser' $disp $problem $pSrc }
     if ([string]::IsNullOrWhiteSpace($alias)) {
         Add-DroverValidationIssue $Report 'Error' 'DR-KP-001' 'KqlParser' $disp 'FunctionAlias is required.' $pSrc
     }

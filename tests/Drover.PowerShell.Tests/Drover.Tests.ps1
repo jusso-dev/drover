@@ -2221,6 +2221,41 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Reports misspelt settings and impossible values in content files' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/content-keys.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) "drover-keys-$([Guid]::NewGuid().ToString('N'))")).FullName } {
+            param($Shared, $Dir)
+            try {
+                # The CLI runs the same settings and cases
+                @($Shared.settings.PSObject.Properties).Count | Should -Be $script:DroverContentKeys.Count
+                foreach ($p in $Shared.settings.PSObject.Properties) {
+                    $script:DroverContentKeys[$p.Name].Known -join ',' | Should -BeExactly ($p.Value.known -join ',')
+                    $script:DroverContentKeys[$p.Name].Other -join ',' | Should -BeExactly ($p.Value.other -join ',')
+                }
+                foreach ($c in $Shared.cases) {
+                    $found = @(Get-DroverMisspeltKeys -Type $c.type -Keys $c.keys)
+                    ($found | ForEach-Object { "$($_.Key)>$($_.Meant)" }) -join ',' | Should -BeExactly $(if ($c.key) { "$($c.key)>$($c.meant)" } else { '' }) -Because ($c.keys -join ',')
+                }
+
+                $validate = {
+                    param([string]$Section, [string]$Yaml)
+                    [System.IO.File]::WriteAllText((Join-Path $Dir 'c.yaml'), $Yaml); [System.IO.File]::WriteAllText((Join-Path $Dir 'drover.yaml'), "name: t`n${Section}: [./c.yaml]`n")
+                    @((Test-DroverContent -ManifestPath (Join-Path $Dir 'drover.yaml')).Issues | ForEach-Object { "$($_.Code) $($_.Message)" }) -join '|'
+                }
+                $auto = "displayName: A`norder: 1`nconditions:`n  - propertyName: IncidentSeverity`n    operator: Equals`n    propertyValues: [High]`nactions:`n  - order: 1`n    actionType: ModifyProperties`n    status: Closed`n    classification: Undetermined`n"
+                & $validate 'automationRules' $auto | Should -BeNullOrEmpty
+                & $validate 'automationRules' $auto.Replace('conditions:', 'condition:') | Should -Match "DR-LD-002.*Did you mean 'conditions'"
+                & $validate 'automationRules' $auto.Replace('propertyValues:', 'propertyValue:') | Should -Match "DR-LD-002 conditions\[0\]: 'propertyValue'"
+                & $validate 'automationRules' $auto.Replace('Equals', 'Equalz') | Should -Match "DR-AU-009 Invalid conditions\[0\].operator 'Equalz'"
+                & $validate 'automationRules' $auto.Replace('status: Closed', 'severity: Lowish') | Should -Match "DR-AU-009 Invalid actions\[0\].severity 'Lowish'"
+                & $validate 'huntingQueries' "id: h`nname: H`nqeury: SigninLogs`n" | Should -Match "DR-LD-002.*'query'"
+                & $validate 'analyticRules' "id: a`nname: R`nkind: Scheduled`nqeury: SigninLogs`n" | Should -Match "DR-LD-002.*'query'"
+                & $validate 'analyticRules' "id: a`nname: R`nkind: Scheduled`nstatus: Retired`n" | Should -Match '^DR-LD-001[^|]*$'
+            }
+            finally { Remove-Item -LiteralPath $Dir -Recurse -Force }
+        }
+    }
+
     It 'Keeps deployed content when the manifest names something that cannot be found' {
         # ConvertFrom-Json does not read an empty property name, which the file uses for the top level
         $shared = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/manifest-keys.json') -Raw).Replace('"":', '"top":') | ConvertFrom-Json

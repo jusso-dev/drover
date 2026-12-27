@@ -28,6 +28,7 @@ public static partial class ContentLoaders
         rules.RemoveAll(r =>
         {
             if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
+            if (Validation.ContentKeys.Check("AnalyticRule", filePath).Count > 0) return false; // More likely a misspelt 'query', which validation reports
             onSkip($"Skipped analytic rule '{r.DisplayName}' ({filePath}): no KQL query - retired or placeholder rule.");
             return true;
         });
@@ -40,7 +41,7 @@ public static partial class ContentLoaders
         var hunts = LoadHuntingQueries(filePath);
         hunts.RemoveAll(h =>
         {
-            if (!string.IsNullOrWhiteSpace(h.Query)) return false;
+            if (!string.IsNullOrWhiteSpace(h.Query) || Validation.ContentKeys.Check("HuntingQuery", filePath).Count > 0) return false;
             onSkip($"Skipped hunting query '{h.DisplayName}' ({filePath}): no KQL query - retired or placeholder query.");
             return true;
         });

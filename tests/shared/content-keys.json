@@ -1,0 +1,44 @@
+{
+  "settings": {
+    "AnalyticRule": {
+      "known": ["name", "displayName", "description", "kind", "severity", "enabled", "query", "queryFrequency", "queryPeriod", "triggerOperator", "triggerThreshold", "suppressionDuration", "suppressionEnabled", "tactics", "techniques", "relevantTechniques", "subTechniques", "entityMappings", "customDetails", "alertDetailsOverride", "incidentConfiguration", "eventGroupingSettings", "eventGroupingAggregationKind", "alertRuleTemplateName", "templateVersion", "version", "productFilter", "severitiesFilter", "displayNamesFilter", "displayNamesExcludeFilter"],
+      "other": ["id", "requiredDataConnectors", "tags", "status", "metadata", "etag", "sourceFormat", "sourcePath", "warnings"]
+    },
+    "HuntingQuery": {
+      "known": ["name", "displayName", "description", "query", "category", "tactics", "techniques", "relevantTechniques", "author"],
+      "other": ["id", "requiredDataConnectors", "tags", "status", "metadata", "version", "entityMappings", "kind", "severity", "sourcePath", "warnings"]
+    },
+    "KqlParser": {
+      "known": ["displayName", "functionAlias", "functionParameters", "category", "description", "query", "version"],
+      "other": ["id", "name", "alias", "sourcePath", "tags", "metadata", "author"]
+    },
+    "AutomationRule": {
+      "known": ["displayName", "order", "enabled", "triggersOn", "triggersWhen", "expirationTimeUtc", "conditions", "actions"],
+      "other": ["id", "name", "etag", "sourcePath", "description"]
+    },
+    "AutomationRule.conditions": {
+      "known": ["conditionType", "propertyName", "operator", "propertyValues", "changeType", "rawJson"],
+      "other": ["conditionProperties"]
+    },
+    "AutomationRule.actions": {
+      "known": ["order", "actionType", "severity", "status", "classification", "classificationReason", "classificationComment", "labels", "ownerObjectId", "logicAppResourceId", "tenantId", "taskTitle", "taskDescription"],
+      "other": ["actionConfiguration", "title", "description", "owner"]
+    }
+  },
+  "cases": [
+    {"type": "AnalyticRule", "keys": ["id", "name", "enabeld"], "key": "enabeld", "meant": "enabled"},
+    {"type": "AnalyticRule", "keys": ["name", "serverity"], "key": "serverity", "meant": "severity"},
+    {"type": "AnalyticRule", "keys": ["name", "qeury"], "key": "qeury", "meant": "query"},
+    {"type": "AnalyticRule", "keys": ["name", "tactic"], "key": "tactic", "meant": "tactics"},
+    {"type": "AnalyticRule", "keys": ["name", "severity", "serverity"], "key": null, "meant": null},
+    {"type": "AnalyticRule", "keys": ["name", "requiredDataConnectors", "tags", "status", "metadata"], "key": null, "meant": null},
+    {"type": "AnalyticRule", "keys": ["name", "owner", "reviewed"], "key": null, "meant": null},
+    {"type": "AnalyticRule", "keys": ["Name", "Severity", "QUERY"], "key": null, "meant": null},
+    {"type": "HuntingQuery", "keys": ["name", "tactic"], "key": "tactic", "meant": "tactics"},
+    {"type": "KqlParser", "keys": ["functionAlias", "functionParameter"], "key": "functionParameter", "meant": "functionParameters"},
+    {"type": "AutomationRule", "keys": ["displayName", "condition", "actions"], "key": "condition", "meant": "conditions"},
+    {"type": "AutomationRule", "keys": ["displayName", "triggerOn"], "key": "triggerOn", "meant": "triggersOn"},
+    {"type": "AutomationRule.conditions", "keys": ["propertyName", "propertyValue"], "key": "propertyValue", "meant": "propertyValues"},
+    {"type": "AutomationRule.actions", "keys": ["actionType", "clasification"], "key": "clasification", "meant": "classification"}
+  ]
+}

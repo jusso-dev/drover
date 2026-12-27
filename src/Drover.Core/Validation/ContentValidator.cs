@@ -100,6 +100,9 @@ public sealed partial class ContentValidator
         }
         foreach (var ex in bundle.ExchangeBlockedDomains) ValidateExchangeBlockEntry(ex, report);
         foreach (var w in bundle.LoadWarnings) Add(report, ValidationSeverity.Warning, "DR-LD-001", "Bundle", bundle.Name, w);
+        foreach (var (type, name, path) in bundle.AnalyticRules.Select(r => ("AnalyticRule", r.DisplayName, r.SourcePath)).Concat(bundle.HuntingQueries.Select(h => ("HuntingQuery", h.DisplayName, h.SourcePath)))
+            .Concat(bundle.Parsers.Select(p => ("KqlParser", p.FunctionAlias, p.SourcePath))).Concat(bundle.AutomationRules.Select(a => ("AutomationRule", a.DisplayName, a.SourcePath))))
+            foreach (var problem in ContentKeys.Check(type, path)) Add(report, ValidationSeverity.Error, "DR-LD-002", type, string.IsNullOrWhiteSpace(name) ? "(unnamed)" : name, problem, path);
         return report;
     }
 
@@ -403,6 +406,12 @@ public sealed partial class ContentValidator
         if (!string.IsNullOrWhiteSpace(rule.TriggersWhen) && !ValidAutomationTriggersWhen.Contains(rule.TriggersWhen))
             Add(r, ValidationSeverity.Error, "DR-AU-004", "AutomationRule", name, $"Invalid automation rule triggersWhen '{rule.TriggersWhen}'. Must be Created or Updated.", rule.SourcePath);
 
+        // Azure rejects anything else, but only once part of the bundle is already deployed
+        void OneOf(string field, string? value, string[] allowed)
+        {
+            if (!string.IsNullOrWhiteSpace(value) && !allowed.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase))
+                Add(r, ValidationSeverity.Error, "DR-AU-009", "AutomationRule", name, $"Invalid {field} '{value}'. Allowed: {string.Join(", ", allowed)}.", rule.SourcePath);
+        }
         for (var ci = 0; ci < rule.Conditions.Count; ci++)
         {
             var cond = rule.Conditions[ci];
@@ -425,6 +434,7 @@ public sealed partial class ContentValidator
             var isPropChanged = string.Equals(cond.ConditionType, "PropertyChanged", StringComparison.OrdinalIgnoreCase);
             if (!isPropChanged && cond.PropertyValues.Count == 0)
                 Add(r, ValidationSeverity.Error, "DR-AU-008", "AutomationRule", name, $"conditions[{ci}] ('{cond.PropertyName}') requires at least one entry in propertyValues.", rule.SourcePath);
+            OneOf($"conditions[{ci}].operator", cond.Operator, ["Equals", "NotEquals", "Contains", "NotContains", "StartsWith", "NotStartsWith", "EndsWith", "NotEndsWith"]);
         }
 
         var seenOrders = new HashSet<int>();
@@ -449,6 +459,10 @@ public sealed partial class ContentValidator
             }
             else if (act.ActionType.Equals("ModifyProperties", StringComparison.OrdinalIgnoreCase))
             {
+                OneOf($"actions[{i}].severity", act.Severity, ["High", "Medium", "Low", "Informational"]);
+                OneOf($"actions[{i}].status", act.Status, ["New", "Active", "Closed"]);
+                OneOf($"actions[{i}].classification", act.Classification, ["Undetermined", "TruePositive", "BenignPositive", "FalsePositive"]);
+                OneOf($"actions[{i}].classificationReason", act.ClassificationReason, ["SuspiciousActivity", "SuspiciousButExpected", "IncorrectAlertLogic", "InaccurateData"]);
                 var hasAnyProp = !string.IsNullOrWhiteSpace(act.Severity) || !string.IsNullOrWhiteSpace(act.Status) ||
                     !string.IsNullOrWhiteSpace(act.Classification) || !string.IsNullOrWhiteSpace(act.OwnerObjectId) || act.Labels.Count > 0;
                 if (!hasAnyProp)
