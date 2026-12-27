@@ -9,6 +9,7 @@ public sealed record SigmaConditionResult(string WhereExpression, SigmaAggregati
 
 public static partial class SigmaConditionCompiler
 {
+    private const int MaxConditionDepth = 64;
     private enum TokKind : byte { Ident, LParen, RParen, And, Or, Not, Of, Eof }
     private readonly record struct Tok(TokKind Kind, int Start, int Len);
 
@@ -35,7 +36,7 @@ public static partial class SigmaConditionCompiler
         var tokCount = Tokenize(boolPart, stackToks, out var overflowToks);
         ReadOnlySpan<Tok> toks = overflowToks is not null ? overflowToks : stackToks[..tokCount];
         var pos = 0;
-        var kql = ParseOr(boolPart, toks, ref pos, selectionExpressions, spanDict);
+        var kql = ParseOr(boolPart, toks, ref pos, selectionExpressions, spanDict, 0);
         if (toks[pos].Kind != TokKind.Eof)
             throw new InvalidOperationException($"Unexpected trailing token '{boolPart.Slice(toks[pos].Start, toks[pos].Len)}' in Sigma condition.");
         return new(kql, agg);
@@ -45,11 +46,13 @@ public static partial class SigmaConditionCompiler
     {
         var m = AggregationRegex().Match(aggExpr);
         if (!m.Success) return null;
+        if (!double.TryParse(m.Groups["num"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var threshold) || !double.IsFinite(threshold))
+            return null;
         var op = m.Groups["op"].Value.Trim();
         return new(m.Groups["func"].Value.ToLowerInvariant(),
             m.Groups["target"].Success && !string.IsNullOrWhiteSpace(m.Groups["target"].Value) ? m.Groups["target"].Value.Trim() : null,
             m.Groups["groupby"].Success && !string.IsNullOrWhiteSpace(m.Groups["groupby"].Value) ? m.Groups["groupby"].Value.Trim() : null,
-            op == "=" ? "==" : op, double.Parse(m.Groups["num"].Value, CultureInfo.InvariantCulture));
+            op == "=" ? "==" : op, threshold);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -103,32 +106,36 @@ public static partial class SigmaConditionCompiler
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static string ParseOr(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel)
+    private static string ParseOr(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel, int depth)
     {
-        var l = ParseAnd(src, t, ref pos, sel, spanSel);
-        while (t[pos].Kind == TokKind.Or) { pos++; l = string.Concat("(", l, ") or (", ParseAnd(src, t, ref pos, sel, spanSel), ")"); }
+        if (depth > MaxConditionDepth) throw new InvalidOperationException($"Sigma condition exceeds maximum nesting depth ({MaxConditionDepth}).");
+        var l = ParseAnd(src, t, ref pos, sel, spanSel, depth);
+        while (t[pos].Kind == TokKind.Or) { pos++; l = string.Concat("(", l, ") or (", ParseAnd(src, t, ref pos, sel, spanSel, depth), ")"); }
         return l;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static string ParseAnd(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel)
+    private static string ParseAnd(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel, int depth)
     {
-        var l = ParseUnary(src, t, ref pos, sel, spanSel);
-        while (t[pos].Kind == TokKind.And) { pos++; l = string.Concat("(", l, ") and (", ParseUnary(src, t, ref pos, sel, spanSel), ")"); }
+        var l = ParseUnary(src, t, ref pos, sel, spanSel, depth);
+        while (t[pos].Kind == TokKind.And) { pos++; l = string.Concat("(", l, ") and (", ParseUnary(src, t, ref pos, sel, spanSel, depth), ")"); }
         return l;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static string ParseUnary(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel)
-        => t[pos].Kind == TokKind.Not ? (++pos, string.Concat("not(", ParseUnary(src, t, ref pos, sel, spanSel), ")")).Item2 : ParsePrimary(src, t, ref pos, sel, spanSel);
+    private static string ParseUnary(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel, int depth)
+    {
+        if (depth > MaxConditionDepth) throw new InvalidOperationException($"Sigma condition exceeds maximum nesting depth ({MaxConditionDepth}).");
+        return t[pos].Kind == TokKind.Not ? (++pos, string.Concat("not(", ParseUnary(src, t, ref pos, sel, spanSel, depth + 1), ")")).Item2 : ParsePrimary(src, t, ref pos, sel, spanSel, depth);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static string ParsePrimary(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel)
+    private static string ParsePrimary(ReadOnlySpan<char> src, ReadOnlySpan<Tok> t, ref int pos, IReadOnlyDictionary<string, string> sel, Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>>? spanSel, int depth)
     {
         var cur = t[pos];
         if (cur.Kind == TokKind.LParen)
         {
-            pos++; var expr = ParseOr(src, t, ref pos, sel, spanSel);
+            pos++; var expr = ParseOr(src, t, ref pos, sel, spanSel, depth + 1);
             if (t[pos].Kind != TokKind.RParen) throw new InvalidOperationException($"Missing closing ')' in Sigma condition near '{src.Slice(t[pos].Start, t[pos].Len)}'.");
             pos++; return string.Concat("(", expr, ")");
         }
@@ -136,7 +143,9 @@ public static partial class SigmaConditionCompiler
         if (cur.Kind == TokKind.Ident && pos + 1 < t.Length && t[pos + 1].Kind == TokKind.Of)
         {
             var quant = curSpan.ToString().ToLowerInvariant(); pos += 2;
-            var pat = src.Slice(t[pos].Start, t[pos].Len); if (t[pos].Kind != TokKind.Eof) pos++;
+            if (t[pos].Kind != TokKind.Ident)
+                throw new InvalidOperationException($"Expected selection pattern or 'them' after '{quant} of' in Sigma condition.");
+            var pat = src.Slice(t[pos].Start, t[pos].Len); pos++;
             return ExpandQuantifier(quant, pat, sel);
         }
         if (cur.Kind == TokKind.Ident)

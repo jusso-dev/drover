@@ -152,6 +152,18 @@ public static class StixPatternValidator
         return uri.Scheme.Length >= 2 && char.IsAsciiLetter(uri.Scheme[0]);
     }
 
+    internal static bool IsValidMacAddress(ReadOnlySpan<char> value)
+    {
+        if (value.Length != 17) return false;
+        for (var i = 0; i < 17; i++)
+        {
+            var c = value[i];
+            if ((i + 1) % 3 == 0) { if (c != ':') return false; }
+            else if (!((c is >= '0' and <= '9') || (c is >= 'a' and <= 'f') || (c is >= 'A' and <= 'F'))) return false;
+        }
+        return true;
+    }
+
     private static bool TryParseUnsignedPrefix(ReadOnlySpan<char> s, int max)
     {
         if (s.IsEmpty || s.Length > 3) return false;
@@ -563,6 +575,10 @@ public static class StixPatternValidator
                 case "email-addr" when propPath == "value":
                     if (!IsValidEmail(value))
                         FirstSemanticError = $"Invalid email address '{value}' in email-addr:value pattern.";
+                    break;
+                case "mac-addr" when propPath == "value":
+                    if (!IsValidMacAddress(value))
+                        FirstSemanticError = $"Invalid MAC address '{value}' in mac-addr:value pattern (expected 6 colon-separated hex octets, e.g. 00:11:22:33:44:55).";
                     break;
             }
         }

@@ -315,7 +315,8 @@ public sealed class SigmaToSentinelConverter
             kql.AppendLine().Append("| where AggValue ").Append(agg.ComparisonOperator).Append(' ').Append(agg.Threshold.ToString(CultureInfo.InvariantCulture));
         }
 
-        var (queryPeriod, queryFrequency) = (options.QueryPeriod, options.QueryFrequency);
+        var queryPeriod = ContentLoaders.NormalizeDuration(options.QueryPeriod, "PT1H");
+        var queryFrequency = ContentLoaders.NormalizeDuration(options.QueryFrequency, "PT1H");
         if (!string.IsNullOrWhiteSpace(timeframeRaw) && MapSigmaTimeframeToIso(timeframeRaw, warnings ??= []) is { } mp)
         {
             queryPeriod = mp;
@@ -487,7 +488,7 @@ public sealed class SigmaToSentinelConverter
             return preds.Count == 1 ? preds[0] : "(" + string.Join(requireAll ? " and " : " or ", preds) + ")";
         }
         var strList = new List<string>(list?.Count ?? 1);
-        if (list is not null) { for (var i = 0; i < list.Count; i++) strList.Add(list[i]?.ToString() ?? ""); } else strList.Add(val.ToString() ?? "");
+        if (list is not null) { for (var i = 0; i < list.Count; i++) strList.Add(FormatScalarInvariant(list[i])); } else strList.Add(FormatScalarInvariant(val));
         return CompileKeyedStringListCore(col, mods, strList, ref warnings);
     }
 
@@ -639,7 +640,7 @@ public sealed class SigmaToSentinelConverter
     private static string CompileSingleValue(string col, Mod mods, object? rawValue, bool cased, ref List<string>? warnings)
     {
         if (rawValue is null) return $"isempty({col})";
-        var s = rawValue as string ?? rawValue.ToString() ?? string.Empty;
+        var s = rawValue as string ?? FormatScalarInvariant(rawValue);
         if ((mods & Mod.Re) != 0)
         {
             var pat = s;
@@ -652,7 +653,14 @@ public sealed class SigmaToSentinelConverter
                 (warnings ??= []).Add($"Sigma regex on '{col}' uses a PCRE construct unsupported by Sentinel's RE2 engine: {re2Err}");
             return $"{col} matches regex {QuoteKql(pat)}";
         }
-        if ((mods & Mod.Cidr) != 0) return $"{(s.Contains(':') ? "ipv6_is_in_range" : "ipv4_is_in_range")}({col}, {QuoteKql(s)})";
+        if ((mods & Mod.Cidr) != 0)
+        {
+            var isV6 = s.Contains(':');
+            var validCidr = isV6 ? StixPatternValidator.IsValidStrictIpv6OrCidr(s) : StixPatternValidator.IsValidStrictIpv4OrCidr(s);
+            if (!validCidr)
+                (warnings ??= []).Add($"Sigma '|cidr' value '{s}' on '{col}' is not a valid {(isV6 ? "IPv6" : "IPv4")} address or CIDR range.");
+            return $"{(isV6 ? "ipv6_is_in_range" : "ipv4_is_in_range")}({col}, {QuoteKql(s)})";
+        }
         if ((mods & Mod.Gt) != 0) return $"{col} > {ParseNumericOperand(s, col)}";
         if ((mods & Mod.Gte) != 0) return $"{col} >= {ParseNumericOperand(s, col)}";
         if ((mods & Mod.Lt) != 0) return $"{col} < {ParseNumericOperand(s, col)}";
@@ -754,6 +762,14 @@ public sealed class SigmaToSentinelConverter
         if (hasR) sb.Append(" | Ref: ").Append(firstRef);
         return sb.Length <= 5000 ? sb.ToString() : sb.ToString(0, 4997) + "...";
     }
+
+    private static string FormatScalarInvariant(object? val) => val switch
+    {
+        null => string.Empty,
+        string s => s,
+        IFormattable fmt => fmt.ToString(null, CultureInfo.InvariantCulture) ?? string.Empty,
+        _ => val.ToString() ?? string.Empty
+    };
 
     private static bool IsNumericValue(object? val) => val is int or long or short or byte or double or float or decimal || (val is string s && s.Length > 0 && (char.IsAsciiDigit(s[0]) || s[0] == '-') && long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out _));
     private static string ParseNumericOperand(string raw, string col) => decimal.TryParse(raw.AsSpan().Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var n) ? n.ToString(CultureInfo.InvariantCulture) : throw new InvalidOperationException($"Sigma numeric comparison on '{col}' received non-numeric value '{raw}'.");

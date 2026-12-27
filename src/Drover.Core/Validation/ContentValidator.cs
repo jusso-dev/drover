@@ -473,7 +473,11 @@ public sealed partial class ContentValidator
                 }
                 if (!ok) break;
             }
-            if (ok && any) { duration = new TimeSpan((int)d, (int)h, (int)m, (int)sec); return true; }
+            if (ok && any)
+            {
+                try { duration = new TimeSpan((int)d, (int)h, (int)m, (int)sec); return true; }
+                catch (ArgumentOutOfRangeException) { return false; }
+            }
         }
         try { duration = XmlConvert.ToTimeSpan(s.ToString()); return true; }
         catch { return false; }

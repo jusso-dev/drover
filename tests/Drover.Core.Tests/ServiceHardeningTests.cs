@@ -854,6 +854,46 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public void ConvertersAndValidators_GuardDeepNestingInvalidCidrDurationOverflowAndMacStix()
+    {
+        // 1. Sigma deep nesting and missing 'of' target throw InvalidOperationException (never StackOverflowException)
+        var deepSigma = new string('(', 80) + "sel" + new string(')', 80);
+        Assert.Throws<InvalidOperationException>(() =>
+            Drover.Core.Converters.Sigma.SigmaConditionCompiler.Compile(deepSigma, new Dictionary<string, string> { ["sel"] = "EventID == 1" }));
+        Assert.Throws<InvalidOperationException>(() =>
+            Drover.Core.Converters.Sigma.SigmaConditionCompiler.Compile("1 of", new Dictionary<string, string> { ["sel"] = "EventID == 1" }));
+
+        // 2. YARA deep nesting throws InvalidOperationException
+        var deepYara = "rule Deep_Yara { strings: $a = \"abc\" condition: " + new string('(', 80) + "$a" + new string(')', 80) + " }";
+        Assert.Throws<InvalidOperationException>(() => new Drover.Core.Converters.Yara.YaraToSentinelConverter().ConvertSource(deepYara));
+
+        // 3. Sigma invalid |cidr warns, shorthand options normalize, and culture-invariant floats
+        var sigmaYaml = """
+            title: Bad CIDR Rule
+            logsource:
+              category: firewall
+            detection:
+              sel:
+                src_ip|cidr: '999.0.0.1/24'
+              condition: sel
+            """;
+        var rule = Assert.Single(new Drover.Core.Converters.Sigma.SigmaToSentinelConverter().ConvertYaml(
+            sigmaYaml, new Drover.Core.Converters.Sigma.SigmaConversionOptions { QueryFrequency = "15m", QueryPeriod = "1h" }));
+        Assert.Equal("PT15M", rule.QueryFrequency);
+        Assert.Equal("PT1H", rule.QueryPeriod);
+        Assert.Contains(rule.Warnings, w => w.Contains("|cidr", StringComparison.OrdinalIgnoreCase));
+
+        // 4. ContentValidator.TryParseIsoDuration does not throw on TimeSpan overflow
+        Assert.False(ContentValidator.TryParseIsoDuration("P99999999D", out _));
+
+        // 5. STIX 2.1 mac-addr:value validation
+        Assert.True(StixPatternValidator.Validate("[mac-addr:value = '00:11:22:33:44:55']").IsValid);
+        var badMac = StixPatternValidator.Validate("[mac-addr:value = '00-11-22-33-44-55']");
+        Assert.False(badMac.IsValid);
+        Assert.False(badMac.IsSyntaxError);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

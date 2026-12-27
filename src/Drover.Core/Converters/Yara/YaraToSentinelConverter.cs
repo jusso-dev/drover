@@ -191,16 +191,32 @@ public sealed class YaraToSentinelConverter
     private static string CompileConditionAstCore(string ruleName, string condition, Dictionary<string, (string Val, bool RawHexAscii)> stringPredicates, List<string> hexSkipped)
     {
         if (string.IsNullOrWhiteSpace(condition)) return string.Join(" or ", stringPredicates.Values.Select(ResolvePred));
+        const int maxConditionDepth = 64;
         var tokens = TokenizeCondition(ruleName, condition); var pos = 0;
 
-        string ParseOr() { var l = ParseAnd(); while (tokens[pos].Kind == CondTokKind.Or) { pos++; l = $"({l} or {ParseAnd()})"; } return l; }
-        string ParseAnd() { var l = ParseUnary(); while (tokens[pos].Kind == CondTokKind.And) { pos++; l = $"({l} and {ParseUnary()})"; } return l; }
-        string ParseUnary() => tokens[pos].Kind == CondTokKind.Not ? (++pos, $"not({ParseUnary()})").Item2 : ParsePrimary();
-        string ParsePrimary()
+        string ParseOr(int depth)
+        {
+            if (depth > maxConditionDepth) throw new InvalidOperationException($"YARA condition in rule '{ruleName}' exceeds maximum nesting depth ({maxConditionDepth}).");
+            var l = ParseAnd(depth);
+            while (tokens[pos].Kind == CondTokKind.Or) { pos++; l = $"({l} or {ParseAnd(depth)})"; }
+            return l;
+        }
+        string ParseAnd(int depth)
+        {
+            var l = ParseUnary(depth);
+            while (tokens[pos].Kind == CondTokKind.And) { pos++; l = $"({l} and {ParseUnary(depth)})"; }
+            return l;
+        }
+        string ParseUnary(int depth)
+        {
+            if (depth > maxConditionDepth) throw new InvalidOperationException($"YARA condition in rule '{ruleName}' exceeds maximum nesting depth ({maxConditionDepth}).");
+            return tokens[pos].Kind == CondTokKind.Not ? (++pos, $"not({ParseUnary(depth + 1)})").Item2 : ParsePrimary(depth);
+        }
+        string ParsePrimary(int depth)
         {
             var tok = tokens[pos];
             if (tok.Kind == CondTokKind.Eof) throw new InvalidOperationException($"Unexpected end of YARA condition in rule '{ruleName}'.");
-            if (tok.Kind == CondTokKind.LParen) { pos++; var expr = ParseOr(); if (tokens[pos].Kind != CondTokKind.RParen) throw new InvalidOperationException($"Missing closing ')' in YARA condition of rule '{ruleName}'."); pos++; return expr; }
+            if (tok.Kind == CondTokKind.LParen) { pos++; var expr = ParseOr(depth + 1); if (tokens[pos].Kind != CondTokKind.RParen) throw new InvalidOperationException($"Missing closing ')' in YARA condition of rule '{ruleName}'."); pos++; return expr; }
             if (tok.Kind is CondTokKind.Any or CondTokKind.All or CondTokKind.None or CondTokKind.Number or CondTokKind.Percent)
             {
                 var quant = tok.Text.ToLowerInvariant(); pos++;
@@ -229,7 +245,7 @@ public sealed class YaraToSentinelConverter
             throw new InvalidOperationException($"Unsupported YARA condition token '{tok.Text}' in rule '{ruleName}'.");
         }
 
-        var compiled = ParseOr();
+        var compiled = ParseOr(0);
         if (tokens[pos].Kind != CondTokKind.Eof) throw new InvalidOperationException($"Unsupported trailing YARA condition construct '{tokens[pos].Text}' in rule '{ruleName}'.");
         return compiled;
     }
