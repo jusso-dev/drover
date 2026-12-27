@@ -133,11 +133,10 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
 
     public async Task<List<BlobItemInfo>> ListAsync(string prefix, CancellationToken ct = default)
     {
-        const int maxPages = 200;
         var result = new List<BlobItemInfo>();
         string? marker = null;
         var seenMarkers = new HashSet<string>(StringComparer.Ordinal);
-        for (var page = 0; page < maxPages; page++)
+        for (var page = 0; page < DroverInternal.MaxPages; page++)
         {
             var uri = new Uri($"{_containerUri}?restype=container&comp=list&prefix={Uri.EscapeDataString(prefix)}{(marker is null ? "" : $"&marker={Uri.EscapeDataString(marker)}")}");
             using var resp = await SendAsync(HttpMethod.Get, uri, ct);
@@ -152,10 +151,10 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
                     DateTimeOffset.TryParse(props?.Element("Last-Modified")?.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var lm) ? lm : null));
             }
             var nextMarker = doc.Root?.Element("NextMarker")?.Value is { Length: > 0 } nm ? nm : null;
-            if (nextMarker is null || !seenMarkers.Add(nextMarker)) break;
+            if (nextMarker is null || !seenMarkers.Add(nextMarker)) return result;
             marker = nextMarker;
         }
-        return result;
+        throw DroverInternal.TooManyPages($"The list of blobs in '{_containerUri}'");
     }
 
     public async Task DeleteAsync(string name, CancellationToken ct = default) { using var _ = await SendAsync(HttpMethod.Delete, BlobUri(name), ct, allowNotFound: true); }

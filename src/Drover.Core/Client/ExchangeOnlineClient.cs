@@ -116,13 +116,14 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
 
         var nextLink = first is not null ? Str(first, "@odata.nextLink") : null;
         var visited = new HashSet<string>(StringComparer.Ordinal);
-        for (var pageNum = 0; !string.IsNullOrWhiteSpace(nextLink) && pageNum < 200; pageNum++)
+        for (var pageNum = 0; !string.IsNullOrWhiteSpace(nextLink); pageNum++)
         {
             var resolvedNext = nextLink.StartsWith('/') && !nextLink.StartsWith("//", StringComparison.Ordinal)
                 ? (Uri.TryCreate(_endpointUri, nextLink, out var rel) ? rel.AbsoluteUri : nextLink)
                 : nextLink;
             DroverInternal.EnsureAllowedEndpoint(_endpointUri, resolvedNext, "Exchange pagination");
             if (!visited.Add(resolvedNext)) break;
+            if (pageNum >= DroverInternal.MaxPages) throw DroverInternal.TooManyPages($"The Exchange {lt} block list");
             var page = await GetJsonAsync(resolvedNext, ct);
             AppendItems(page, lt, items);
             nextLink = page is not null ? Str(page, "@odata.nextLink") : null;

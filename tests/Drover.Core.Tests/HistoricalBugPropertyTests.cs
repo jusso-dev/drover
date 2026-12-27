@@ -376,7 +376,7 @@ public sealed class HistoricalBugPropertyTests
         }, trials: 20);
     }
 
-    // Bug 13 (commit 8a8aa35): Paged nextLink SSRF guard & 200-page termination bound
+    // Bug 13 (commit 8a8aa35): Paged nextLink SSRF guard & termination bound
     [Fact]
     public async Task Bug13_8a8aa35_PagedNextLinkSsrfGuardAnd200PageBound()
     {
@@ -395,7 +395,7 @@ public sealed class HistoricalBugPropertyTests
             Assert.Throws<InvalidOperationException>(() => DroverInternal.EnsureAllowedEndpoint(trusted, badUrl, "nextLink"));
         }, trials: 60);
 
-        // 200-page termination bound on endless distinct nextLinks + immediate break on cyclic nextLink
+        // Endless distinct nextLinks still end, now with an error instead of part of the list + immediate break on cyclic nextLink
         var calls = 0;
         using var handler = new StubHttpHandler((req, _) =>
         {
@@ -407,8 +407,9 @@ public sealed class HistoricalBugPropertyTests
             };
         });
         using var client = new SentinelRestClient(MakeTarget(), new StaticAccessTokenProvider("tok"), new HttpClient(handler), maxRetries: 0);
-        await client.ListAnalyticRulesAsync();
-        Assert.Equal(200, calls);
+        var tooMany = await Assert.ThrowsAsync<InvalidOperationException>(() => client.ListAnalyticRulesAsync());
+        Assert.Contains("could not be read in full", tooMany.Message);
+        Assert.Equal(DroverInternal.MaxPages, calls);
 
         var cyclicCalls = 0;
         using var cyclicHandler = new StubHttpHandler((req, _) =>

@@ -524,7 +524,7 @@ function Get-DroverBackupFolder {
 function Get-DroverBlobNames {
     <# Names of the blobs under a folder, following every page #>
     param([object]$Client, [string]$StorageAccount, [string]$Container, [string]$Folder)
-    $marker = ''
+    $marker = ''; $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     do {
         $response = Invoke-DroverBlobRequest -Client $Client -Method 'GET' -StorageAccount $StorageAccount -Container $Container -ListPrefix $Folder -Marker $marker
         $text = if ($response.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }
@@ -532,7 +532,7 @@ function Get-DroverBlobNames {
         foreach ($node in @($xml.SelectNodes('//Blobs/Blob/Name'))) { $node.InnerText }
         $next = $xml.SelectSingleNode('//NextMarker')
         $marker = if ($next) { $next.InnerText } else { '' }
-    } while ($marker)
+    } while ($marker -and $seen.Add($marker))
 }
 
 function Remove-DroverOldBackups {

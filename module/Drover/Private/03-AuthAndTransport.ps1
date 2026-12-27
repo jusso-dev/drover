@@ -402,14 +402,22 @@ function Invoke-DroverHttp {
                         }
                     }
                     if ([string]::IsNullOrWhiteSpace($st) -or $st -in @('Succeeded', 'Completed', 'Deleted')) { return $pollRes }
-                    if ($st -in @('Failed', 'Canceled', 'Cancelled')) { throw "LRO operation $pollUrl ended with status '$st'." }
+                    if ($st -in @('Failed', 'Canceled', 'Cancelled')) {
+                        $why = Get-DroverDictValue $pollRes @('error')
+                        if ($null -eq $why) { $why = Get-DroverDictValue (Get-DroverDictValue $pollRes @('properties')) @('error') }
+                        # The useful part is usually the innermost detail
+                        $reasons = @(); $node = $why
+                        while ($node -is [System.Collections.IDictionary]) { $reasons += "[$(Get-DroverDictValue $node @('code') '')] $(Get-DroverDictValue $node @('message') '')"; $node = @(Get-DroverDictList $node @('details') | ForEach-Object { $_ }) | Select-Object -First 1 }
+                        throw "LRO operation $pollUrl ended with status '$st'$(if ($reasons.Count -gt 0) { ": $($reasons -join ' > ')" })."
+                    }
                 }
                 throw "Timed out waiting for LRO '$pollUrl'."
             }
 
             return $parsedBody
         }
-        catch [System.Net.Http.HttpRequestException] {
+        catch [System.Net.Http.HttpRequestException], [System.Threading.Tasks.TaskCanceledException] {
+            # A timeout arrives as a cancelled task
             $req.Dispose()
             if ($attempt -lt $maxRetries) {
                 Start-Sleep -Milliseconds ([int]([Math]::Min(30000, 500 * [Math]::Pow(2, $attempt))))
@@ -427,11 +435,13 @@ function Invoke-DroverArmPagedList {
     $visited = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $next = $Url
     $pages = 0
-    while (-not [string]::IsNullOrWhiteSpace($next) -and $pages -lt 200) {
+    while (-not [string]::IsNullOrWhiteSpace($next)) {
         if ($next.StartsWith('/') -and -not $next.StartsWith('//') -and $Client.Target -and $Client.Target.ManagementEndpoint) {
             $next = $Client.Target.ManagementEndpoint.TrimEnd('/') + $next
         }
         if (-not $visited.Add($next)) { break }
+        # Acting on part of a list could duplicate or miss content
+        if ($pages -ge 1000) { throw "The list at '$Url' has more than 1000 pages, so it could not be read in full. Nothing was done with the part that was read." }
         $pages++
         $page = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $next
         if ($page -and $page.ContainsKey('value') -and $page['value']) {

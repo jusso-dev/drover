@@ -772,6 +772,43 @@ entityMappings:
         (& $task @{ command = 'plan'; redactThreatIntel = 'false' }) + [System.IO.File]::ReadAllText((Join-Path $dir 'drover-plan-summary.md')) | Should -Match 'secret-ioc'
     }
 
+    It 'Reads every page of a list or fails' {
+        InModuleScope Drover {
+            $client = @{ Target = [PSCustomObject]@{ ManagementEndpoint = 'https://management.azure.com' } }
+            $script:Pages = 0; $script:Last = 250
+            Mock Invoke-DroverHttp { $script:Pages++; $n = $script:Pages; $r = @{ value = @(@{ n = $n }) }; if ($n -lt $script:Last) { $r['nextLink'] = "https://management.azure.com/x?p=$n" }; $r }
+            (Invoke-DroverArmPagedList -Client $client -Url 'https://management.azure.com/x').Count | Should -Be 250
+            $script:Pages = 0; $script:Last = [int]::MaxValue
+            { Invoke-DroverArmPagedList -Client $client -Url 'https://management.azure.com/x' } | Should -Throw '*could not be read in full*'
+            $script:Pages | Should -Be 1000
+        }
+    }
+
+    It 'Retries a request that timed out, and says why a long operation failed' {
+        InModuleScope Drover {
+            if (-not ('DroverTestHandler' -as [type])) {
+                Add-Type -ReferencedAssemblies 'System.Net.Http', 'System.Net.Primitives' -TypeDefinition @'
+using System; using System.Net; using System.Net.Http; using System.Threading; using System.Threading.Tasks;
+public class DroverTestHandler : HttpMessageHandler {
+    public int Calls; public Func<int, HttpRequestMessage, HttpResponseMessage> Reply;
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken c) {
+        Calls++; if (Calls == 1) { var t = new TaskCompletionSource<HttpResponseMessage>(); t.SetCanceled(); return t.Task; }
+        if (r.Method == HttpMethod.Put) { var a = new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent("") }; a.Headers.TryAddWithoutValidation("Azure-AsyncOperation", "https://management.azure.com/op"); return Task.FromResult(a); }
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"status\":\"Failed\",\"error\":{\"code\":\"DeploymentFailed\",\"message\":\"outer\",\"details\":[{\"code\":\"BadThing\",\"message\":\"the real reason\"}]}}") });
+    }
+}
+'@
+            }
+            Mock Get-DroverAccessToken { 'tok' }
+            Mock Start-Sleep { }
+            $handler = [DroverTestHandler]::new()
+            $live = @{ Target = [PSCustomObject]@{ ManagementEndpoint = 'https://management.azure.com' }; TokenCache = @{}; HttpClient = [System.Net.Http.HttpClient]::new($handler); ArmLimiter = $null; TiLimiter = $null }
+            { Invoke-DroverHttp -Client $live -Method 'PUT' -Url 'https://management.azure.com/thing' -Body @{ a = 1 } } | Should -Throw "*ended with status 'Failed'*DeploymentFailed*the real reason*"
+            # The first call timed out and was sent again
+            $handler.Calls | Should -Be 3
+        }
+    }
+
     It 'Refuses options drover.ps1 does not know instead of ignoring them' {
         $cli = Join-Path $script:RepoRoot 'drover.ps1'
         $target = Join-Path $TestDrive 'typo'

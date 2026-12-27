@@ -149,7 +149,7 @@ function Invoke-DroverExchangeHttp {
                 throw [System.InvalidOperationException]::new("Exchange Online Admin API $Method $Uri returned invalid JSON ($($_.Exception.Message)): $preview", $_.Exception)
             }
         }
-        catch [System.Net.Http.HttpRequestException] {
+        catch [System.Net.Http.HttpRequestException], [System.Threading.Tasks.TaskCanceledException] {
             $req.Dispose()
             if ($attempt -lt $maxRetries) {
                 Start-Sleep -Milliseconds ([int]([Math]::Min(30000, 500 * [Math]::Pow(2, $attempt))))
@@ -177,7 +177,8 @@ function Invoke-DroverExchangeCmdlet {
     $next = if ($resp -and $resp.PSObject.Properties['@odata.nextLink']) { [string]$resp.'@odata.nextLink' } else { $null }
     $seenLinks = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $pages = 0
-    while (-not [string]::IsNullOrWhiteSpace($next) -and $pages -lt 200 -and $seenLinks.Add($next)) {
+    while (-not [string]::IsNullOrWhiteSpace($next) -and $seenLinks.Add($next)) {
+        if ($pages -ge 1000) { throw 'The Exchange block list has more than 1000 pages, so it could not be read in full.' }
         $pages++
         $page = Invoke-DroverExchangeHttp -Method 'GET' -Uri $next
         if ($page -and $page.PSObject.Properties['value'] -and $page.value) { foreach ($v in $page.value) { $items.Add($v) } }

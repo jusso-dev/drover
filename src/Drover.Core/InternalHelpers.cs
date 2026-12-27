@@ -10,6 +10,10 @@ namespace Drover.Core;
 
 internal static class DroverInternal
 {
+    /// <summary>Most pages read from one list. Going past it is an error: acting on part of a list could duplicate or miss content.</summary>
+    public const int MaxPages = 1000;
+    public static InvalidOperationException TooManyPages(string what) => new($"{what} has more than {MaxPages} pages, so it could not be read in full. Nothing was done with the part that was read.");
+
     /// <summary>
     /// Reads the usual YAML spellings of true and false. Anything else throws, because falling back to a default could switch on
     /// a rule that was meant to be off. Blank text gives the default.
