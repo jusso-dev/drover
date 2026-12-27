@@ -143,6 +143,10 @@ drover schema export ./schema.json [--json]            # export workspace table/
 these before using `--prune`: Drover keeps deployed content of the affected type instead of treating it as removed, and plans
 show it as "Kept". An empty folder that exists does count as removed. Start a setting with `x-` if it is your own note.
 
+`apply --plan-in <plan.json>` deploys a plan saved with `plan --plan-out`. It is refused, and nothing is deployed, when the files
+or the live resources it would change are no longer what was reviewed. Make a new plan and have that reviewed. A plan that was only
+partly applied can be used again.
+
 ### Several workspaces at once
 
 `--targets-file <file.yaml>` (or a `targets` list in `drover.yaml`) plans or applies to **every** workspace listed:

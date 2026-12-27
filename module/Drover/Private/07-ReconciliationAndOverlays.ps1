@@ -475,6 +475,32 @@ function Assert-DroverPlanCovers {
     if ($recorded.Trim() -ine (Get-DroverBundleDigest $Bundle)) { throw 'The content has changed since this plan was reviewed, so it was not deployed. Create a new plan and have it reviewed.' }
 }
 
+function Assert-DroverWorkspaceUnchanged {
+    <#
+    Throws when the workspace changed after the review in a way that the approved changes would overwrite. What is already as the plan
+    wants it does not count, so a plan that was only partly applied can be used again. A plan does not record what a resource it
+    deletes looked like, so those are not compared.
+    #>
+    param([object]$Reviewed, [object]$Bundle, [object]$Client, [bool]$SkipExistingEnabled = $false)
+    $live = { param($Item) $list = Get-DroverDictList $Item @('Changes'); @($list | ForEach-Object { "$(Get-DroverDictValue $_ @('Field') '')|$(Get-DroverDictValue $_ @('Before') '')" } | Sort-Object -CaseSensitive) -join "`n" }
+    $now = @{}
+    foreach ($i in (Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client -SkipExistingEnabled $SkipExistingEnabled).Items) { $now["$($i.ResourceType):$($i.ResourceId)"] = $i }
+    $items = Get-DroverDictList $Reviewed @('Items')
+    $changed = @(foreach ($item in $items) {
+        $op = [string](Get-DroverDictValue $item @('Operation') ''); $type = Get-DroverDictValue $item @('ResourceType') ''
+        if ($op -notin 'Create', 'Update', 'Replace') { continue }
+        $current = $now["${type}:$(Get-DroverDictValue $item @('ResourceId') '')"]
+        if (-not $current -or $current.Operation -in 'Unchanged', 'Skip') { continue }
+        $what = if ($op -eq 'Create') { if ($current.Operation -ne 'Create') { 'exists now' } }
+                elseif ($current.Operation -eq 'Create') { 'was deleted' }
+                elseif ((& $live $item) -cne (& $live $current)) { 'was changed' }
+        if ($what) { "$type '$(Get-DroverDictValue $item @('DisplayName') '')' $what" }
+    })
+    if ($changed.Count -gt 0) {
+        throw "The workspace has changed since this plan was reviewed, so nothing was deployed: $(@($changed | Select-Object -First 10) -join '; ')$(if ($changed.Count -gt 10) { "; and $($changed.Count - 10) more" }). Create a new plan and have it reviewed."
+    }
+}
+
 function Get-DroverPlanText {
     <# A plan as text that is the same before it is saved and after it is read back, whatever that does to dates and key order #>
     param([string]$PlanJson)

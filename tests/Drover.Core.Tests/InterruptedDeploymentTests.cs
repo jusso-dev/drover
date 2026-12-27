@@ -142,6 +142,32 @@ public sealed class InterruptedDeploymentTests : IDisposable
         if (rejectNew) Assert.Equal("P30D", props["defaultDuration"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task AReviewedPlan_IsRefusedWhenItWouldOverwriteALaterPortalChange()
+    {
+        static AnalyticRuleDefinition Named(string id, string severity, string query) { var r = Rule(id); r.Severity = severity; r.Query = query; return r; }
+        var client = new InMemorySentinelClient(); var plan = Path.Combine(_dir, "plan.json"); var orch = new BundleOrchestrator();
+        client.AnalyticRules.AddRange([Named(First, "Low", "T | take 1"), Named(Second, "Low", "T | take 1")]);
+        DroverBundle Wanted() => Bundle(Named(First, "Low", "T | take 2"), Named(Second, "Low", "T | take 1"), Named(Third, "Low", "T"));
+        ReconciliationEngine.SaveSignedPlan(await orch.BuildPlanAsync(Wanted(), client), "b", ReconciliationEngine.BuildWorkspaceKey(client.Target), plan, content: Wanted());
+        Task<int> Apply() => Drover.Cli.Program.ExecuteDeployWithClientAsync(Wanted(), client, "t", new(StringComparer.OrdinalIgnoreCase) { ["plan-in"] = plan }, new DeployOptions(), default, null, TextWriter.Null, TextWriter.Null);
+        async Task Refused(string why) { Assert.Contains(why, (await Assert.ThrowsAsync<InvalidOperationException>(Apply)).Message); Assert.Empty(client.WriteCalls); }
+
+        client.AnalyticRules[0].Severity = "High";
+        await Refused("AnalyticRule 'Rule 1' was changed");
+        client.AnalyticRules[0].Severity = "Low"; client.AnalyticRules[0].Query = "T | take 3";
+        await Refused("AnalyticRule 'Rule 1' was changed");
+        client.AnalyticRules[0].Query = "T | take 1"; client.AnalyticRules.Add(Named(Third, "High", "T"));
+        await Refused("AnalyticRule 'Rule 3' exists now");
+        client.AnalyticRules.RemoveAt(2);
+
+        // The plan does not touch the second rule, so a change to it is not overwritten and does not matter
+        client.AnalyticRules[1].Severity = "High";
+        Assert.Equal(0, await Apply());
+        Assert.Equal("High", client.AnalyticRules.Single(r => r.Id == Second).Severity);
+        Assert.Equal(0, await Apply()); // applied already
+    }
+
     [Theory]
     [InlineData(2, true)]
     [InlineData(9, false)]

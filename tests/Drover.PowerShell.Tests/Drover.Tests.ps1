@@ -4105,6 +4105,22 @@ rule YaraCommentSafety {
             $sum = Import-DroverBundle -ManifestPath (Join-Path $elsewhere 'drover.yaml') -PlanIn $planFile -WarningAction SilentlyContinue
             $sum.FailedCount | Should -Be 0
             $mock.AnalyticRules.Count | Should -Be 1
+
+            # Applied already, so using it again is harmless
+            (Import-DroverBundle -ManifestPath $manifest -PlanIn $planFile -WarningAction SilentlyContinue).FailedCount | Should -Be 0
+
+            # Another plan changes the rule. A portal edit after the review stops it, and so does the rule being gone
+            Set-Content -LiteralPath (Join-Path $dir 'rules/one.yaml') -Value $original.Replace('EventID == 1', 'EventID == 2')
+            [void](Get-DroverPlan -ManifestPath $manifest -PlanOut $planFile)
+            $mock.WriteCalls.Clear()
+            $mock.AnalyticRules[0].Severity = 'Low'
+            { Import-DroverBundle -ManifestPath $manifest -PlanIn $planFile -WarningAction SilentlyContinue } | Should -Throw "*workspace has changed since this plan was reviewed*AnalyticRule 'one' was changed*"
+            $kept = $mock.AnalyticRules[0]; $mock.AnalyticRules.Clear()
+            { Import-DroverBundle -ManifestPath $manifest -PlanIn $planFile -WarningAction SilentlyContinue } | Should -Throw "*AnalyticRule 'one' was deleted*"
+            $mock.WriteCalls.Count | Should -Be 0
+            $kept.Severity = 'High'; $mock.AnalyticRules.Add($kept)
+            (Import-DroverBundle -ManifestPath $manifest -PlanIn $planFile -WarningAction SilentlyContinue).FailedCount | Should -Be 0
+            $mock.AnalyticRules[0].Query | Should -Match 'EventID == 2'
         }
     }
 
