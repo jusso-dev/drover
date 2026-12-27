@@ -1543,4 +1543,125 @@ rule Yara_Count_Op {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+
+    It 'Handles SemVer template upgrades, backup -WhatIf and dotted filenames, source-health guards, Sigma/YARA parity, and complete HTML/JUnit reports' {
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-ps47-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            # 1. Update-DroverRuleTemplate compares normalised 4-part versions and selects highest catalog version
+            $mock = New-DroverMockClient -WorkspaceName 'ws-pass47'
+            $r1 = New-DroverAnalyticRule -Id 'aaaaaaaa-0000-0000-0000-000000000001' -DisplayName 'Same Version Rule' -Kind 'Scheduled' -Severity 'Medium' -Query 'SecurityEvent | take 1' -Enabled $true
+            $r1.AlertRuleTemplateName = 'tpl-same'; $r1.TemplateVersion = '1.0'
+            $r2 = New-DroverAnalyticRule -Id 'aaaaaaaa-0000-0000-0000-000000000002' -DisplayName 'Newer Deployed Rule' -Kind 'Scheduled' -Severity 'Medium' -Query 'SecurityEvent | take 1' -Enabled $true
+            $r2.AlertRuleTemplateName = 'tpl-down'; $r2.TemplateVersion = '2.0.0'
+            $r3 = New-DroverAnalyticRule -Id 'aaaaaaaa-0000-0000-0000-000000000003' -DisplayName 'Upgradeable Rule' -Kind 'Scheduled' -Severity 'Medium' -Query 'SecurityEvent | take 1' -Enabled $true
+            $r3.AlertRuleTemplateName = 'tpl-multi'; $r3.TemplateVersion = '1.0.0'
+            $mock.AnalyticRules.Add($r1)
+            $mock.AnalyticRules.Add($r2)
+            $mock.AnalyticRules.Add($r3)
+            $mock.ContentTemplates.Add([PSCustomObject]@{ ContentId = 'tpl-same'; ContentKind = 'AnalyticsRule'; Version = '1.0.0' })
+            $mock.ContentTemplates.Add([PSCustomObject]@{ ContentId = 'tpl-down'; ContentKind = 'AnalyticsRule'; Version = '1.0.0' })
+            $mock.ContentTemplates.Add([PSCustomObject]@{ ContentId = 'tpl-multi'; ContentKind = 'AnalyticsRule'; Version = '1.5.0' })
+            $mock.ContentTemplates.Add([PSCustomObject]@{ ContentId = 'tpl-multi'; ContentKind = 'AnalyticsRule'; Version = '1.2.0' })
+            Set-DroverTestClient -Client $mock
+
+            $upgrades = @(Update-DroverRuleTemplate)
+            $upgrades.Count | Should -Be 1
+            $upgrades[0].DisplayName | Should -Be 'Upgradeable Rule'
+            $upgrades[0].FromVersion | Should -Be '1.0.0'
+            $upgrades[0].ToVersion | Should -Be '1.5.0'
+
+            # 2. Backup-DroverWorkspace honours -WhatIf (no file written), and restore round-trips dotted names ('list..v2') while blocking traversal and bad JSON
+            $dryZip = Join-Path $tmp 'dry-backup.zip'
+            $dryManifest = Backup-DroverWorkspace -OutputPath $dryZip -WhatIf
+            Test-Path -LiteralPath $dryZip | Should -BeFalse
+            $dryManifest.WorkspaceName | Should -Be 'ws-pass47'
+
+            $mock.Watchlists.Add([PSCustomObject]@{ Alias = 'list..v2'; DisplayName = 'Dotted List'; ItemsSearchKey = 'User'; Items = @(@{ User = 'alice' }) })
+            InModuleScope Drover -Parameters @{ m = $mock } {
+                $bk = Invoke-DroverBackupCreate -Client $m
+                ($bk.Manifest.Files.Keys -contains 'raw/watchlists/list..v2.json') | Should -BeTrue
+                $restore = @(Invoke-DroverBackupRestore -ZipBytes $bk.ZipBytes -Client $m -DryRun $true -Overwrite $true -Kinds @('watchlists'))
+                ($restore | Where-Object { $_.ResourceId -eq 'list..v2' -and $_.Action -eq 'WouldRestore' }).Count | Should -Be 1
+
+                # Path traversal with '..' segment is still rejected
+                $msTrav = [System.IO.MemoryStream]::new()
+                $zTrav = [System.IO.Compression.ZipArchive]::new($msTrav, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+                try {
+                    $e = $zTrav.CreateEntry('raw/../evil.json'); $w = [System.IO.StreamWriter]::new($e.Open()); $w.Write('{}'); $w.Dispose()
+                } finally { $zTrav.Dispose() }
+                $travZip = $msTrav.ToArray(); $msTrav.Dispose()
+                { Invoke-DroverBackupRestore -ZipBytes $travZip -Client $m -DryRun $true } | Should -Throw '*unsafe entry path*'
+
+                # Corrupt backup.json throws clear contextual message
+                $msBad = [System.IO.MemoryStream]::new()
+                $zBad = [System.IO.Compression.ZipArchive]::new($msBad, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+                try {
+                    $e = $zBad.CreateEntry('backup.json'); $w = [System.IO.StreamWriter]::new($e.Open()); $w.Write('{bad json'); $w.Dispose()
+                } finally { $zBad.Dispose() }
+                $badZip = $msBad.ToArray(); $msBad.Dispose()
+                { Invoke-DroverBackupRestore -ZipBytes $badZip -Client $m -DryRun $true } | Should -Throw '*backup.json is not valid JSON*'
+            }
+
+            # 3. Get-DroverSourceHealth rejects Days <= NewSinceDays and safely clamps non-finite Usage Mb values
+            { Get-DroverSourceHealth -Days 7 -NewSinceDays 7 } | Should -Throw '*must be greater than -NewSinceDays*'
+            $mock.Tables.Add([PSCustomObject]@{ Name = 'CustomNan_CL'; Plan = 'Analytics' })
+            $mock.QueryHandler = { param($kql, $ts) [PSCustomObject]@{ Columns = @('DataType', 'Mb'); Rows = @(@{ DataType = 'CustomNan_CL'; Mb = 'NaN' }) } }
+            $srcHealth = @(Get-DroverSourceHealth -Table 'CustomNan_CL' -Days 30 -NewSinceDays 7)
+            $srcHealth.Count | Should -Be 1
+            $srcHealth[0].MbPerDay | Should -Be 0.0
+
+            # 4. Sigma validates unknown -Profile (both cmdlet ValidateSet and internal manifest profile loader) and supports C# logSources field-only override while keeping built-in table
+            $sigmaSrc = "title: Field Override Test`nlogsource:`n  category: process_creation`ndetection:`n  sel:`n    CustomField|contains: 'ok'`n  condition: sel`n"
+            { ConvertFrom-SigmaRule -Yaml $sigmaSrc -Profile 'BogusProfile' } | Should -Throw '*ValidateSet*'
+            InModuleScope Drover -Parameters @{ s = $sigmaSrc } {
+                { Convert-DroverSigmaYaml -YamlText $s -Profile 'BogusProfile' } | Should -Throw '*Unknown Sigma mapping profile*'
+            }
+            $overrideFile = Join-Path $tmp 'sigma-override.yaml'
+            "logSources:`n  process_creation:`n    fieldMappings:`n      CustomField: CustomProcessCol`n" | Set-Content -LiteralPath $overrideFile
+            $conv = ConvertFrom-SigmaRule -Yaml $sigmaSrc -Profile 'DefenderXDR' -MappingFile $overrideFile
+            $conv.Query | Should -Match 'DeviceProcessEvents'
+            $conv.Query | Should -Match "CustomProcessCol contains 'ok'"
+
+            # 5. YARA handles inline /* */ block comments without merging tokens, /s regex flag, and warns on invalid meta hash even without -ExtractThreatIntel
+            $yaraSrc = @'
+rule/*c*/BlockCommentAndFlags {
+    meta:
+        sha256 = "not-a-valid-sha256"
+    strings:
+        $re = /foo.*bar/is
+    condition:
+        $re
+}
+'@
+            $yw = $null
+            $yRes = @(ConvertFrom-YaraRule -Source $yaraSrc -WarningVariable yw 3>$null)
+            $yRes.Count | Should -Be 1
+            $yRes[0].DisplayName | Should -Be 'BlockCommentAndFlags'
+            $yRes[0].Query | Should -Match '\(\?is\)foo\.\*bar'
+            ($yRes[0].Warnings -join "`n") | Should -Match 'Skipped invalid YARA meta sha256'
+
+            # 6. HTML report and JUnit XML include ExchangeBlockedDomains and ThreatIntelIndicators
+            InModuleScope Drover {
+                $b = [PSCustomObject]@{
+                    Name = 'ex-ti-bundle'
+                    AnalyticRules = @(); HuntingQueries = @(); ContentHubSolutions = @()
+                    Watchlists = @(); AutomationRules = @(); Workbooks = @(); Parsers = @()
+                    ThreatIntelIndicators = @([PSCustomObject]@{ Name = 'Bad IP'; IndicatorKind = 'ipv4'; RawValue = '203.0.113.5'; TlpLevel = 'TLP:AMBER' })
+                    ExchangeBlockedDomains = @([PSCustomObject]@{ Value = 'phish.example'; ListType = 'Sender'; Remove = $false; Notes = 'Blocked phishing domain' })
+                }
+                $html = Render-DroverHtmlReport -Bundle $b -Validation (New-DroverValidationReport)
+                $html | Should -Match 'ExchangeBlockDomain'
+                $html | Should -Match 'phish\.example'
+
+                $junit = Build-DroverJUnitXml -Bundle $b -Validation (New-DroverValidationReport)
+                $junit | Should -Match 'Drover\.ThreatIntel'
+                $junit | Should -Match 'Drover\.ExchangeBlockDomain'
+                $junit | Should -Match 'phish\.example'
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }

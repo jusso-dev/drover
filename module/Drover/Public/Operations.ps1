@@ -13,7 +13,7 @@ function Get-DroverDrift {
 }
 
 function Backup-DroverWorkspace {
-    [CmdletBinding(DefaultParameterSetName = 'File')]
+    [CmdletBinding(DefaultParameterSetName = 'File', SupportsShouldProcess)]
     param(
         [Parameter(ParameterSetName = 'File', Mandatory)][string]$OutputPath,
         [Parameter(ParameterSetName = 'Blob', Mandatory)][string]$StorageAccount,
@@ -26,12 +26,16 @@ function Backup-DroverWorkspace {
     foreach ($w in $res.Manifest.Warnings) { Write-Warning $w }
     if ($PSCmdlet.ParameterSetName -eq 'File') {
         $p = Resolve-DroverPath $OutputPath
-        Write-DroverAtomicBytes -Path $p -Bytes $res.ZipBytes | Out-Null
+        if ($PSCmdlet.ShouldProcess($p, 'Write Sentinel workspace backup zip')) {
+            Write-DroverAtomicBytes -Path $p -Bytes $res.ZipBytes | Out-Null
+        }
     }
     else {
         $pfx = if ($Prefix) { "$($Prefix.TrimEnd('/'))/" } else { '' }
         $blobName = "${pfx}$($client.Target.WorkspaceName)-$($res.Manifest.CreatedAt.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))Z.zip"
-        [void](Invoke-DroverBlobRequest -Client $client -Method 'PUT' -StorageAccount $StorageAccount -Container $Container -BlobName $blobName -Content $res.ZipBytes)
+        if ($PSCmdlet.ShouldProcess("$StorageAccount/$Container/$blobName", 'Upload Sentinel workspace backup zip')) {
+            [void](Invoke-DroverBlobRequest -Client $client -Method 'PUT' -StorageAccount $StorageAccount -Container $Container -BlobName $blobName -Content $res.ZipBytes)
+        }
     }
     Write-Output $res.Manifest
 }
@@ -170,14 +174,25 @@ function Update-DroverRuleTemplate {
     $live = @(Invoke-DroverClient -Client $client -Action 'ListAnalyticRules')
     $templates = @(Invoke-DroverClient -Client $client -Action 'ListContentTemplates' | Where-Object ContentKind -ieq 'AnalyticsRule')
     $tplById = @{}
-    foreach ($t in $templates) { if ($t.ContentId) { $tplById[$t.ContentId.ToLowerInvariant()] = $t } }
+    foreach ($t in $templates) {
+        if (-not $t.ContentId) { continue }
+        $ck = $t.ContentId.ToLowerInvariant()
+        if (-not $tplById.ContainsKey($ck) -or (ConvertTo-DroverNormalizedVersion $t.Version) -gt (ConvertTo-DroverNormalizedVersion $tplById[$ck].Version)) {
+            $tplById[$ck] = $t
+        }
+    }
 
+    $zeroVer = [version]::new(0, 0, 0, 0)
     foreach ($r in $live) {
         if ([string]::IsNullOrWhiteSpace($r.AlertRuleTemplateName)) { continue }
         $k = $r.AlertRuleTemplateName.ToLowerInvariant()
         if (-not $tplById.ContainsKey($k)) { continue }
         $tpl = $tplById[$k]
-        if (-not $tpl.Version -or $tpl.Version -eq $r.TemplateVersion) { continue }
+        if ([string]::IsNullOrWhiteSpace($tpl.Version)) { continue }
+        $tplVer = ConvertTo-DroverNormalizedVersion $tpl.Version
+        $depVer = ConvertTo-DroverNormalizedVersion $r.TemplateVersion
+        $hasUpgrade = ($tplVer -gt $depVer) -or ($tplVer -eq $zeroVer -and $depVer -eq $zeroVer -and ($tpl.Version -ine $r.TemplateVersion))
+        if (-not $hasUpgrade) { continue }
         $oldVersion = $r.TemplateVersion
         if ($PSCmdlet.ShouldProcess($r.DisplayName, "Upgrade template v$oldVersion -> v$($tpl.Version)")) {
             $r.TemplateVersion = $tpl.Version
@@ -221,6 +236,9 @@ function Get-DroverSourceHealth {
         [switch]$DeepAll,
         [switch]$IncludeConnectors
     )
+    if ($Days -le $NewSinceDays) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-Days ($Days) must be greater than -NewSinceDays ($NewSinceDays), otherwise every table looks new."), 'InvalidLookbackWindow', [System.Management.Automation.ErrorCategory]::InvalidArgument, $Days))
+    }
     $rep = Invoke-DroverSourceHealth -Client (Get-DroverRequiredClient) -Tables $Table -NewSinceDays $NewSinceDays -Days $Days
     foreach ($w in $rep.Warnings) { Write-Warning $w }
     foreach ($s in $rep.Sources) { Write-Output $s }

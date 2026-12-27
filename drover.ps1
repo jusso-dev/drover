@@ -263,7 +263,7 @@ try {
             $sub = if ($pos.Count -gt 0) { $pos[0].ToLowerInvariant() } else { '' }
             if ($sub -ne 'create') { Show-DroverPsHelp 'backup'; exit 1 }
             Connect-FromCliFlags $f
-            $bp = @{}
+            $bp = @{ WhatIf = [bool]$f['dry-run'] }
             if ($f['storage-account'] -and $f['container']) {
                 $bp['StorageAccount'] = $f['storage-account']; $bp['Container'] = $f['container']
                 if ($f['prefix']) { $bp['Prefix'] = $f['prefix'] }

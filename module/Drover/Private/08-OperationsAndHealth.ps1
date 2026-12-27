@@ -1,5 +1,21 @@
 # Operational and health services: Drift, Backup/Restore, Rule/Source Health, Bulk Edit, Templates, Backtest, Doctor, Table Usage, Coverage
 
+function ConvertTo-DroverNormalizedVersion {
+    param([string]$RawVersion)
+    $s = if ([string]::IsNullOrWhiteSpace($RawVersion)) { '' } else { $RawVersion.Trim().TrimStart('v', 'V') }
+    $cut = $s.IndexOfAny([char[]]@('-', '+'))
+    if ($cut -ge 0) { $s = $s.Substring(0, $cut) }
+    $parsed = $null
+    if ([version]::TryParse($s, [ref]$parsed)) {
+        return [version]::new($parsed.Major, [Math]::Max(0, $parsed.Minor), [Math]::Max(0, $parsed.Build), [Math]::Max(0, $parsed.Revision))
+    }
+    $maj = 0
+    if ([int]::TryParse($s, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$maj) -and $maj -ge 0) {
+        return [version]::new($maj, 0, 0, 0)
+    }
+    return [version]::new(0, 0, 0, 0)
+}
+
 function Invoke-DroverDriftDetect {
     param(
         [PSCustomObject]$Bundle,
@@ -93,7 +109,8 @@ function Invoke-DroverBackupCreate {
                     if (-not $alias) { continue }
                     try {
                         $rows = @(Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = "watchlistItems:$alias" })
-                        $safe = ($alias -replace '[^A-Za-z0-9._-]', '_')
+                        $safe = ($alias -replace '[^A-Za-z0-9._-]', '_').Trim('.')
+                        if ([string]::IsNullOrEmpty($safe)) { $safe = 'item' }
                         $files["raw/watchlistItems/$safe.json"] = [System.Text.Encoding]::UTF8.GetBytes((@{ alias = $alias; items = $rows } | ConvertTo-Json -Depth 40))
                         $wlTotal += $rows.Count
                     }
@@ -168,7 +185,10 @@ function Invoke-DroverBackupRestore {
         }
         foreach ($e in $zip.Entries) {
             if ($e.FullName.EndsWith('/')) { continue }
-            if ($e.FullName.Contains('..') -or $e.FullName.Contains('\') -or $e.FullName.IndexOf([char]0) -ge 0 -or $e.FullName.StartsWith('/') -or [System.IO.Path]::IsPathRooted($e.FullName)) {
+            $segs = $e.FullName.Split('/')
+            $badSeg = $false
+            foreach ($sg in $segs) { if ($sg.Length -eq 0 -or $sg -eq '.' -or $sg -eq '..') { $badSeg = $true; break } }
+            if ($badSeg -or $e.FullName.Contains('\') -or $e.FullName.IndexOf([char]0) -ge 0 -or $e.FullName.StartsWith('/') -or [System.IO.Path]::IsPathRooted($e.FullName)) {
                 throw "Backup contains unsafe entry path '$($e.FullName)'."
             }
             if ($entries.ContainsKey($e.FullName)) {
@@ -193,7 +213,8 @@ function Invoke-DroverBackupRestore {
     finally { $zip.Dispose(); $ms.Dispose() }
 
     if (-not $entries.ContainsKey('backup.json')) { throw 'Invalid backup archive: missing backup.json manifest.' }
-    $manifest = ConvertFrom-DroverJson ([System.Text.Encoding]::UTF8.GetString($entries['backup.json']))
+    try { $manifest = ConvertFrom-DroverJson ([System.Text.Encoding]::UTF8.GetString($entries['backup.json'])) }
+    catch { throw "Invalid backup archive: backup.json is not valid JSON ($($_.Exception.Message))." }
     $manifestFiles = $manifest['Files']
     if (-not ($manifestFiles -is [System.Collections.IDictionary])) { throw 'Invalid backup archive: manifest Files table is missing.' }
     $manifestKeySet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -223,7 +244,8 @@ function Invoke-DroverBackupRestore {
         foreach ($fp in ($entries.Keys | Where-Object { $_.StartsWith($prefix) } | Sort-Object)) {
             $text = [System.Text.Encoding]::UTF8.GetString($entries[$fp])
             foreach ($rk in $Rewrites.Keys) { $text = $text.Replace([string]$rk, [string]$Rewrites[$rk]) }
-            $obj = ConvertFrom-DroverJson $text
+            try { $obj = ConvertFrom-DroverJson $text }
+            catch { throw "Invalid backup archive: entry '$fp' is not valid JSON ($($_.Exception.Message))." }
             $name = [string](Get-DroverDictValue $obj @('name') ([System.IO.Path]::GetFileNameWithoutExtension($fp)))
             if (-not $Overwrite -and $existingNames.Contains($name)) {
                 $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' 'Already exists (pass -Overwrite to replace)'))
@@ -403,7 +425,10 @@ function Invoke-DroverSourceHealth {
     $usageMap = @{}
     try {
         $uRes = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = "Usage | where TimeGenerated > ago(${Days}d) | summarize FirstSeen=min(TimeGenerated), LastSeen=max(TimeGenerated), Mb=sum(Quantity) by DataType"; Timespan = [TimeSpan]::FromDays($Days) }
-        foreach ($row in $uRes.Rows) { if ($row.DataType) { $usageMap[[string]$row.DataType] = $row } }
+        foreach ($row in $uRes.Rows) {
+            $dt = if ($row -is [System.Collections.IDictionary]) { Get-DroverDictValue $row @('DataType') } elseif ($row.PSObject.Properties['DataType']) { $row.DataType } else { $null }
+            if ($dt) { $usageMap[[string]$dt] = $row }
+        }
     }
     catch { $warnings.Add("Usage table query unavailable: $($_.Exception.Message)") }
 
@@ -415,8 +440,12 @@ function Invoke-DroverSourceHealth {
         $enabledCovering = @($rules | Where-Object { $_.Query -and ((Get-DroverKqlDependencies $_.Query).Tables -contains $tn) } | ForEach-Object { $_.DisplayName })
         if ($tInfo -and $tInfo.Plan -and $tInfo.Plan -ine 'Analytics' -and $enabledCovering.Count -gt 0) { $flags.Add('rules-on-non-analytics-plan') }
         if ($enabledCovering.Count -eq 0) { $flags.Add('no-detections') }
+        $rawMb = $null
+        if ($null -ne $u) {
+            $rawMb = if ($u -is [System.Collections.IDictionary]) { Get-DroverDictValue $u @('Mb') } elseif ($u.PSObject.Properties['Mb']) { $u.Mb } else { $null }
+        }
         $mbNum = 0.0
-        if ($u -and $null -ne $u.Mb -and [double]::TryParse([string]$u.Mb, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mbNum)) {
+        if ($null -ne $rawMb -and [double]::TryParse([string]$rawMb, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mbNum) -and -not [double]::IsNaN($mbNum) -and -not [double]::IsInfinity($mbNum)) {
             $mbPerDay = [Math]::Round($mbNum / [Math]::Max(1, $Days), 2)
         } else { $mbPerDay = 0.0 }
         [PSCustomObject]@{

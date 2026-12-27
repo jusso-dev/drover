@@ -61,6 +61,7 @@ function Render-DroverHtmlReport {
         foreach ($au in (Get-DroverDictList $Bundle @('AutomationRules'))) { [void]$rowsSb.AppendLine("<tr><td>AutomationRule</td><td>$(Escape-DroverHtml $au.DisplayName)</td><td>Order $($au.Order)</td><td>$(Escape-DroverHtml $au.TriggersOn)</td></tr>") }
         foreach ($wb in (Get-DroverDictList $Bundle @('Workbooks'))) { [void]$rowsSb.AppendLine("<tr><td>Workbook</td><td>$(Escape-DroverHtml $wb.DisplayName)</td><td>Workbook</td><td>$(Escape-DroverHtml $wb.Category)</td></tr>") }
         foreach ($pr in (Get-DroverDictList $Bundle @('Parsers'))) { [void]$rowsSb.AppendLine("<tr><td>KqlParser</td><td>$(Escape-DroverHtml $pr.FunctionAlias)</td><td>Parser</td><td>$(Escape-DroverHtml $pr.Category)</td></tr>") }
+        foreach ($ex in (Get-DroverDictList $Bundle @('ExchangeBlockedDomains'))) { [void]$rowsSb.AppendLine("<tr><td>ExchangeBlockDomain</td><td>$(Escape-DroverHtml $ex.Value)</td><td>$(Escape-DroverHtml $ex.ListType)</td><td>$(if ($ex.Remove) { 'Remove' } else { 'Block' })</td></tr>") }
     }
 
     $issuesSb = [System.Text.StringBuilder]::new()
@@ -158,6 +159,8 @@ function Build-DroverJUnitXml {
     foreach ($p in @($Bundle.Parsers))        { Add-JUnitCase 'KqlParser' ([string](Get-DroverCoalesce $p.FunctionAlias '(unnamed)')) }
     foreach ($a in @($Bundle.AutomationRules)){ Add-JUnitCase 'AutomationRule' ([string](Get-DroverCoalesce $a.DisplayName '(unnamed)')) }
     foreach ($b in @($Bundle.Workbooks))      { Add-JUnitCase 'Workbook' ([string](Get-DroverCoalesce $b.DisplayName '(unnamed)')) }
+    foreach ($ti in (Get-DroverDictList $Bundle @('ThreatIntelIndicators'))) { Add-JUnitCase 'ThreatIntel' ([string](Get-DroverCoalesce $ti.Name $ti.RawValue '(unnamed)')) }
+    foreach ($ex in (Get-DroverDictList $Bundle @('ExchangeBlockedDomains'))) { Add-JUnitCase 'ExchangeBlockDomain' ([string](Get-DroverCoalesce $ex.Value '(unnamed)')) }
 
     foreach ($iss in @($Validation.Issues | Where-Object { $_.Severity -eq 'Error' })) {
         if (-not $matchedIssues.Contains($iss)) {
@@ -234,7 +237,8 @@ function Invoke-DroverAdoPrComment {
     $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers -TimeoutSec 30
     $existing = $threads.value | Where-Object { $_.comments -and ($_.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) } | Select-Object -First 1
     if ($existing) {
-        $cid = $existing.comments[0].id
+        $markerComment = @($existing.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) | Select-Object -First 1
+        $cid = if ($markerComment -and $markerComment.id) { $markerComment.id } else { $existing.comments[0].id }
         $patchUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads/$($existing.id)/comments/${cid}?api-version=7.1"
         [void](Invoke-RestMethod -Method Patch -Uri $patchUrl -Headers $headers -ContentType 'application/json' -Body (@{ content = $Markdown } | ConvertTo-Json) -TimeoutSec 30)
         return "Updated Azure DevOps PR #$prId comment thread $($existing.id)."

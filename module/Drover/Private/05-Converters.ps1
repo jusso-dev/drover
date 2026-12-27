@@ -296,7 +296,15 @@ function Convert-DroverSigmaYaml {
     $logsource = Get-DroverDictValue $doc @('logsource') @{}
     $category = [string](Get-DroverDictValue $logsource @('category') '')
 
-    $profMap = if ($script:DroverSigmaProfiles.ContainsKey($Profile)) { $script:DroverSigmaProfiles[$Profile] } else { $script:DroverSigmaProfiles['SentinelNative'] }
+    $profileKey = switch ($Profile.Trim().ToLowerInvariant()) {
+        'sentinelnative' { 'SentinelNative' }
+        'defenderxdr'    { 'DefenderXDR' }
+        'mde'            { 'DefenderXDR' }
+        'defender'       { 'DefenderXDR' }
+        'asim'           { 'ASIM' }
+        default          { throw "Unknown Sigma mapping profile '$Profile'. Expected: SentinelNative, DefenderXDR, or ASIM." }
+    }
+    $profMap = $script:DroverSigmaProfiles[$profileKey]
     $usedFallback = $false
     if (-not [string]::IsNullOrWhiteSpace($category) -and $profMap.ContainsKey($category)) {
         $catMap = $profMap[$category]
@@ -312,9 +320,41 @@ function Convert-DroverSigmaYaml {
     $customTableSet = $false
     if (-not [string]::IsNullOrWhiteSpace($CustomMappingYaml)) {
         $cm = ConvertFrom-DroverYaml $CustomMappingYaml
-        if ($cm['table']) { $table = [string]$cm['table']; $customTableSet = $true }
-        if ($cm['fields'] -is [System.Collections.IDictionary]) {
-            foreach ($fk in $cm['fields'].Keys) { $fieldMap[$fk] = [string]$cm['fields'][$fk] }
+        if ($cm -is [System.Collections.IDictionary]) {
+            if ($cm['table']) { $table = [string]$cm['table']; $customTableSet = $true }
+            if ($cm['fields'] -is [System.Collections.IDictionary]) {
+                foreach ($fk in $cm['fields'].Keys) { $fieldMap[$fk] = [string]$cm['fields'][$fk] }
+            }
+            $globalFields = Get-DroverDictValue $cm @('globalFieldMappings')
+            if ($globalFields -is [System.Collections.IDictionary]) {
+                foreach ($fk in $globalFields.Keys) { $fieldMap[$fk] = [string]$globalFields[$fk] }
+            }
+            $logSources = Get-DroverDictValue $cm @('logSources')
+            if ($logSources -is [System.Collections.IDictionary]) {
+                $prod = [string](Get-DroverDictValue $logsource @('product') '')
+                $svc  = [string](Get-DroverDictValue $logsource @('service') '')
+                $candKeys = @()
+                if ($prod -and $svc) { $candKeys += "$prod/$svc" }
+                if ($prod -and $category) { $candKeys += "$prod/$category" }
+                if ($category) { $candKeys += $category }
+                if ($svc) { $candKeys += $svc }
+                if ($prod) { $candKeys += $prod }
+                $matchedOverride = $null
+                foreach ($ck in $candKeys) {
+                    $hit = Get-DroverDictValue $logSources @($ck)
+                    if ($hit -is [System.Collections.IDictionary]) { $matchedOverride = $hit; break }
+                }
+                if ($null -ne $matchedOverride) {
+                    $ovTable = [string](Get-DroverDictValue $matchedOverride @('table') '')
+                    if (-not [string]::IsNullOrWhiteSpace($ovTable)) { $table = $ovTable; $customTableSet = $true }
+                    $ovFilter = [string](Get-DroverDictValue $matchedOverride @('filterPredicate') '')
+                    if (-not [string]::IsNullOrWhiteSpace($ovFilter)) { $baseFilter = $ovFilter }
+                    $ovFields = Get-DroverDictValue $matchedOverride @('fieldMappings')
+                    if ($ovFields -is [System.Collections.IDictionary]) {
+                        foreach ($fk in $ovFields.Keys) { $fieldMap[$fk] = [string]$ovFields[$fk] }
+                    }
+                }
+            }
         }
     }
     if ($usedFallback -and -not $customTableSet) {
@@ -433,8 +473,8 @@ function Convert-DroverYaraSource {
         [string]$SourcePath = $null
     )
 
-    # Strip C-style /* ... */ comments and inspect imports/includes
-    $cleaned = [Regex]::Replace($Source, '/\*[\s\S]*?\*/', '')
+    # Strip C-style /* ... */ comments (replacing with a space so adjacent tokens never merge) and inspect imports/includes
+    $cleaned = [Regex]::Replace($Source, '/\*[\s\S]*?\*/', ' ')
     $fileWarnings = [System.Collections.Generic.List[string]]::new()
     foreach ($im in [Regex]::Matches($cleaned, '(?m)^\s*import\s+"([^"]+)"')) {
         $fileWarnings.Add("YARA module import '$($im.Groups[1].Value)' is not available in KQL telemetry.")
@@ -539,7 +579,10 @@ function Convert-DroverYaraSource {
             $p = $regexStrings[$k].Pattern
             $reWarn = Test-DroverRe2Incompatibility $p
             if ($reWarn) { $ruleWarnings.Add("YARA regex '$k' may fail in Sentinel RE2: $reWarn.") }
-            $prefix = if ($regexStrings[$k].Flags -like '*i*') { '(?i)' } else { '' }
+            $reFlagStr = ''
+            if ($regexStrings[$k].Flags -like '*i*') { $reFlagStr += 'i' }
+            if ($regexStrings[$k].Flags -like '*s*') { $reFlagStr += 's' }
+            $prefix = if ($reFlagStr) { "(?$reFlagStr)" } else { '' }
             $predMap[$k] = "$col matches regex $(Escape-DroverKqlString ($prefix + $p))"
         }
 
@@ -648,21 +691,21 @@ function Convert-DroverYaraSource {
             $analyticRules.Add($ar)
         }
 
-        if ($ExtractThreatIntel) {
-            foreach ($hashKind in @('sha256', 'sha1', 'md5')) {
-                if ($meta.ContainsKey($hashKind) -and -not [string]::IsNullOrWhiteSpace($meta[$hashKind])) {
-                    $hVal = $meta[$hashKind].Trim().ToLowerInvariant()
-                    $expLen = switch ($hashKind) { 'sha256' { 64 } 'sha1' { 40 } 'md5' { 32 } }
-                    if ($hVal.Length -ne $expLen -or -not ($hVal -match '^[0-9a-f]+$')) {
-                        $ruleWarnings.Add("Skipped invalid YARA meta $hashKind hash '$hVal' (expected $expLen hex characters).")
-                        if ($OutputKind -ieq 'HuntingQuery' -and $huntingQueries.Count -gt 0) {
-                            $huntingQueries[$huntingQueries.Count - 1].Warnings = $ruleWarnings.ToArray()
-                        }
-                        elseif ($analyticRules.Count -gt 0) {
-                            $analyticRules[$analyticRules.Count - 1].Warnings = $ruleWarnings.ToArray()
-                        }
-                        continue
+        foreach ($hashKind in @('sha256', 'sha1', 'md5')) {
+            if ($meta.ContainsKey($hashKind) -and -not [string]::IsNullOrWhiteSpace($meta[$hashKind])) {
+                $hVal = $meta[$hashKind].Trim().ToLowerInvariant()
+                $expLen = switch ($hashKind) { 'sha256' { 64 } 'sha1' { 40 } 'md5' { 32 } }
+                if ($hVal.Length -ne $expLen -or -not ($hVal -match '^[0-9a-f]+$')) {
+                    $ruleWarnings.Add("Skipped invalid YARA meta $hashKind hash '$hVal' (expected $expLen hex characters).")
+                    if ($OutputKind -ieq 'HuntingQuery' -and $huntingQueries.Count -gt 0) {
+                        $huntingQueries[$huntingQueries.Count - 1].Warnings = $ruleWarnings.ToArray()
                     }
+                    elseif ($analyticRules.Count -gt 0) {
+                        $analyticRules[$analyticRules.Count - 1].Warnings = $ruleWarnings.ToArray()
+                    }
+                    continue
+                }
+                if ($ExtractThreatIntel) {
                     $stixHashKey = switch ($hashKind) { 'sha256' { 'SHA-256' } 'sha1' { 'SHA-1' } 'md5' { 'MD5' } }
                     $pat = "[file:hashes.'$stixHashKey' = '$hVal']"
                     $now = [DateTimeOffset]::UtcNow
