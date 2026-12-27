@@ -412,7 +412,7 @@ public static partial class Program
 
         var htmlOpts = HtmlOpts(opts, adoMode);
         var sensitiveTi = htmlOpts.RedactThreatIntel ? AzureDevOpsReporter.CollectSensitiveThreatIntelNames(bundle) : null;
-        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
+        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po, content: bundle); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, htmlOpts), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
@@ -563,6 +563,7 @@ public static partial class Program
         if (opts.TryGetValue("plan-in", out var pi))
         {
             var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null);
+            BundleDigest.EnsureCovered(art, bundle);
             deployOpts.ReviewedPlan = art.Plan;
             if (!json) outWriter.WriteLine($"Verified signed plan artefact '{pi}' (SHA-256: {art.PayloadSha256[..Math.Min(12, art.PayloadSha256.Length)]}...).");
         }

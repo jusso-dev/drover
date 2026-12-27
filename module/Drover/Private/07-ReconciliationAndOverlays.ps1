@@ -404,14 +404,56 @@ function Build-DroverWorkspaceKey {
     return "$($Target.SubscriptionId)/$($Target.ResourceGroupName)/$($Target.WorkspaceName)".ToLowerInvariant()
 }
 
+function Get-DroverBundleDigest {
+    <#
+    A fingerprint of everything a bundle would deploy. A reviewed plan records it, so content that changed after the review is
+    not deployed under that approval. It leaves out file paths and times of day, which differ between two loads of the same files.
+    #>
+    param([object]$Bundle)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $add = { param([string]$Type, [string]$Name, $Body) $lines.Add("$Type|$Name|$(ConvertTo-DroverCanonicalText $Body -Ordered)") }
+    $each = { param([string]$Key) $list = Get-DroverDictList $Bundle @($Key); foreach ($x in $list) { $x } }
+    $name = { param($Item, [string]$Kind) (Get-DroverResourceIds -Item $Item -Kind $Kind).Current }
+    foreach ($s in (& $each 'ContentHubSolutions')) { & $add 'ContentHubSolution' $s.ContentId $s }
+    foreach ($r in (& $each 'AnalyticRules')) { & $add 'AnalyticRule' (& $name $r 'AnalyticRule') (Build-DroverAnalyticRulePayload $r) }
+    foreach ($h in (& $each 'HuntingQueries')) { & $add 'HuntingQuery' (& $name $h 'HuntingQuery') (Build-DroverHuntingQueryPayload $h) }
+    foreach ($p in (& $each 'Parsers')) { & $add 'KqlParser' (& $name $p 'KqlParser') (Build-DroverParserPayload $p) }
+    foreach ($a in (& $each 'AutomationRules')) { & $add 'AutomationRule' (& $name $a 'AutomationRule') (ConvertTo-DroverAutomationRulePayload $a) }
+    foreach ($w in (& $each 'Workbooks')) { & $add 'Workbook' (& $name $w 'Workbook') @{ d = $w.DisplayName; c = $w.Category; v = $w.Version; t = $w.Tags; s = $w.SerializedData } }
+    foreach ($w in (& $each 'Watchlists')) {
+        & $add 'Watchlist' $w.Alias @{ d = $w.DisplayName; e = $w.Description; k = $w.ItemsSearchKey; p = $w.Provider; l = $w.Labels; t = $w.DefaultDuration }
+        foreach ($row in @($w.Items)) { & $add 'WatchlistRow' $w.Alias $row }
+    }
+    foreach ($i in (& $each 'ThreatIntelIndicators')) { & $add 'ThreatIntel' ([string](Get-DroverDictValue $i @('StixId', 'Id') '')) @{ p = $i.Pattern; r = $i.Revoked; c = $i.Confidence; t = $i.TlpLevel; s = $i.Source; l = $i.Labels } }
+    $sorted = $lines.ToArray()
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    return Get-DroverSha256Hex ($sorted -join "`n")
+}
+
+function Assert-DroverPlanCovers {
+    <# Throws unless the bundle is what the plan was reviewed for #>
+    param([object]$Artifact, [object]$Bundle)
+    $recorded = [string](Get-DroverDictValue $Artifact @('contentSha256') '')
+    if (-not $recorded.Trim()) { throw 'The reviewed plan does not record which content it covers, because an older Drover version made it. Create the plan again and have it reviewed.' }
+    if ($recorded.Trim() -ine (Get-DroverBundleDigest $Bundle)) { throw 'The content has changed since this plan was reviewed, so it was not deployed. Create a new plan and have it reviewed.' }
+}
+
+function Get-DroverPlanText {
+    <# A plan as text that is the same before it is saved and after it is read back, whatever that does to dates and key order #>
+    param([string]$PlanJson)
+    return ConvertTo-DroverCanonicalText (ConvertFrom-DroverJson $PlanJson) -Ordered
+}
+
 function Save-DroverSignedPlan {
-    param([object]$Plan, [string]$BundleName, [string]$WorkspaceKey, [string]$OutputPath, [string]$HmacSecret = $null)
-    $planJson = $Plan | ConvertTo-Json -Depth 20 -Compress
-    $digest = Get-DroverSha256Hex "$BundleName|$WorkspaceKey|$planJson"
+    param([object]$Plan, [string]$BundleName, [string]$WorkspaceKey, [string]$OutputPath, [string]$HmacSecret = $null, [object]$Content = $null)
+    $planJson = Get-DroverPlanText ($Plan | ConvertTo-Json -Depth 20 -Compress)
+    $covers = if ($null -ne $Content) { Get-DroverBundleDigest $Content } else { '' }
+    $digest = Get-DroverSha256Hex "$BundleName|$WorkspaceKey|$planJson$(if ($covers) { "|$covers" })"
     $secret = if (-not [string]::IsNullOrWhiteSpace($HmacSecret)) { $HmacSecret } else { $env:DROVER_PLAN_SIGNING_KEY }
     $artifact = [ordered]@{
         bundleName   = $BundleName
         workspaceKey = $WorkspaceKey
+        contentSha256 = $covers
         sha256       = $digest
         signedAt     = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
         plan         = $Plan
@@ -433,8 +475,11 @@ function Load-DroverSignedPlan {
     if (-not $raw -or -not $raw.plan) {
         throw "Drover plan artifact '$PlanPath' is missing its 'plan' payload."
     }
-    $planJson = $raw.plan | ConvertTo-Json -Depth 20 -Compress
-    $expected = Get-DroverSha256Hex "$($raw.bundleName)|$($raw.workspaceKey)|$planJson"
+    # From the text of the file, because the parsed copy above has turned dates into local time
+    $parsed = ConvertFrom-DroverJson ([System.IO.File]::ReadAllText($PlanPath))
+    $planJson = ConvertTo-DroverCanonicalText (Get-DroverDictValue $parsed @('plan')) -Ordered
+    $covers = [string](Get-DroverDictValue $raw @('contentSha256') '')
+    $expected = Get-DroverSha256Hex "$($raw.bundleName)|$($raw.workspaceKey)|$planJson$(if ($covers) { "|$covers" })"
     $recordedSha = ([string]$raw.sha256).Trim().ToLowerInvariant()
     if (-not (Test-DroverFixedTimeEquals $expected $recordedSha)) {
         throw "Signed plan SHA-256 verification failed for '$PlanPath'."

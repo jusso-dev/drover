@@ -1231,6 +1231,10 @@ rule Test_Yara_Ti {
                 $planFile = Join-Path $TmpDir 'signed.plan.json'
                 Save-DroverSignedPlan -Plan $planObj -BundleName 'b1' -WorkspaceKey 'sub/rg/ws' -OutputPath $planFile -HmacSecret 'test-secret-123'
                 (Load-DroverSignedPlan -PlanPath $planFile -ExpectedWorkspaceKey 'sub/rg/ws' -HmacSecret 'test-secret-123').bundleName | Should -Be 'b1'
+                $script:PlanText = [System.IO.File]::ReadAllText($planFile)
+                [System.IO.File]::WriteAllText($planFile, $script:PlanText.Replace('Create', 'Delete'))
+                { Load-DroverSignedPlan -PlanPath $planFile -ExpectedWorkspaceKey 'sub/rg/ws' -HmacSecret 'test-secret-123' } | Should -Throw '*verification failed*'
+                [System.IO.File]::WriteAllText($planFile, $script:PlanText)
                 { Load-DroverSignedPlan -PlanPath $planFile -ExpectedWorkspaceKey 'sub/rg/ws' -HmacSecret 'wrong-secret' } | Should -Throw '*HMAC*'
 
                 $stateFile = Join-Path $TmpDir 'state.json'
@@ -3802,6 +3806,50 @@ rule YaraCommentSafety {
                 $mock.QueryHandler = { throw 'No access' }
                 (Invoke-DroverDriftDetect -Bundle $bundle -Client $mock -Attribute $true).Warnings -join ' ' | Should -Match 'Attribution unavailable.*No access'
             }
+        }
+    }
+
+    Context 'Applying a reviewed plan' {
+        It 'Deploys what was reviewed, and refuses it once the files have changed' {
+            $mock = New-DroverMockClient -WorkspaceName 'ws-reviewed'
+            Set-DroverTestClient -Client $mock
+            $dir = Join-Path $TestDrive 'reviewed'
+            New-Item -ItemType Directory -Path (Join-Path $dir 'rules') -Force | Out-Null
+            $rule = { param([string]$Name, [string]$Query) Set-Content -LiteralPath (Join-Path $dir "rules/$Name.yaml") -Value "id: $([guid]::NewGuid())`nname: $Name`ndescription: d`nseverity: High`nkind: Scheduled`nqueryFrequency: 1h`nqueryPeriod: 1h`ntriggerOperator: gt`ntriggerThreshold: 0`ntactics: [Execution]`nrelevantTechniques: [T1059]`nquery: $Query" }
+            & $rule 'one' 'SecurityEvent | where EventID == 1'
+            Set-Content -LiteralPath (Join-Path $dir 'vip.csv') -Value "User`na"
+            Set-Content -LiteralPath (Join-Path $dir 'feed.txt') -Value 'evil.example'
+            $manifest = Join-Path $dir 'drover.yaml'; $planFile = Join-Path $dir 'plan.json'
+            Set-Content -LiteralPath $manifest -Value "version: 1`nname: b`nanalyticRules:`n  - rules/*.yaml`nwatchlists:`n  - path: vip.csv`n    alias: Vip`n    itemsSearchKey: User`nthreatIntel:`n  - path: feed.txt`n    source: f"
+            [void](Get-DroverPlan -ManifestPath $manifest -PlanOut $planFile)
+            $original = [System.IO.File]::ReadAllText((Join-Path $dir 'rules/one.yaml'))
+
+            $changes = [ordered]@{
+                'a changed query'  = { Set-Content -LiteralPath (Join-Path $dir 'rules/one.yaml') -Value $original.Replace('EventID == 1', 'EventID == 2') }
+                'a rule added'     = { & $rule 'two' 'SigninLogs | take 1' }
+                'a watchlist row'  = { Add-Content -LiteralPath (Join-Path $dir 'vip.csv') -Value 'b' }
+                'an indicator'     = { Add-Content -LiteralPath (Join-Path $dir 'feed.txt') -Value 'bad.example' }
+            }
+            foreach ($name in $changes.Keys) {
+                & $changes[$name]
+                { Import-DroverBundle -ManifestPath $manifest -PlanIn $planFile -WarningAction SilentlyContinue } | Should -Throw '*changed since this plan was reviewed*' -Because $name
+                $mock.WriteCalls.Count | Should -Be 0 -Because $name
+                [System.IO.File]::WriteAllText((Join-Path $dir 'rules/one.yaml'), $original)
+                Remove-Item -LiteralPath (Join-Path $dir 'rules/two.yaml') -ErrorAction SilentlyContinue
+                Set-Content -LiteralPath (Join-Path $dir 'vip.csv') -Value "User`na"
+                Set-Content -LiteralPath (Join-Path $dir 'feed.txt') -Value 'evil.example'
+            }
+
+            # A plan that does not say what it covers cannot approve anything
+            $old = Get-Content -LiteralPath $planFile -Raw | ConvertFrom-Json
+            InModuleScope Drover -Parameters @{ Old = $old; M = $manifest } { param($Old, $M) $Old.contentSha256 = ''; { Assert-DroverPlanCovers $Old (Load-DroverBundleFromManifest $M) } | Should -Throw '*older Drover version*' }
+
+            # Same files from another folder, as in a later pipeline stage
+            $elsewhere = Join-Path $TestDrive 'elsewhere'
+            Copy-Item -LiteralPath $dir -Destination $elsewhere -Recurse
+            $sum = Import-DroverBundle -ManifestPath (Join-Path $elsewhere 'drover.yaml') -PlanIn $planFile -WarningAction SilentlyContinue
+            $sum.FailedCount | Should -Be 0
+            $mock.AnalyticRules.Count | Should -Be 1
         }
     }
 

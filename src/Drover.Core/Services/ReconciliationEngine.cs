@@ -410,15 +410,19 @@ public static class ReconciliationEngine
     public static string ComputeSha256Hex(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
     private static string ComputeHmacHex(string secret, string payload) { using var h = new HMACSHA256(Encoding.UTF8.GetBytes(secret)); return Convert.ToHexString(h.ComputeHash(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant(); }
 
-    public static SignedPlanArtifact CreateSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string? hmacSecret = null)
+    public static SignedPlanArtifact CreateSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string? hmacSecret = null, DroverBundle? content = null)
     {
-        var sha = ComputeSha256Hex($"{bundleName}|{workspaceKey}|{JsonSerializer.Serialize(plan, CompactJson)}");
+        var digest = content is null ? null : BundleDigest.Compute(content);
+        var sha = PlanSha(bundleName, workspaceKey, plan, digest);
         var secret = hmacSecret ?? Environment.GetEnvironmentVariable("DROVER_PLAN_SIGNING_KEY");
-        return new() { BundleName = bundleName, WorkspaceKey = workspaceKey, PayloadSha256 = sha, HmacSignature = string.IsNullOrWhiteSpace(secret) ? null : ComputeHmacHex(secret, $"{workspaceKey}|{sha}"), Plan = plan };
+        return new() { ContentSha256 = digest, BundleName = bundleName, WorkspaceKey = workspaceKey, PayloadSha256 = sha, HmacSignature = string.IsNullOrWhiteSpace(secret) ? null : ComputeHmacHex(secret, $"{workspaceKey}|{sha}"), Plan = plan };
     }
 
-    public static void SaveSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string outputPath, string? hmacSecret = null) =>
-        DroverInternal.AtomicWriteAllText(outputPath, JsonSerializer.Serialize(CreateSignedPlan(plan, bundleName, workspaceKey, hmacSecret), PrettyJson));
+    public static void SaveSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string outputPath, string? hmacSecret = null, DroverBundle? content = null) =>
+        DroverInternal.AtomicWriteAllText(outputPath, JsonSerializer.Serialize(CreateSignedPlan(plan, bundleName, workspaceKey, hmacSecret, content), PrettyJson));
+
+    private static string PlanSha(string? bundleName, string? workspaceKey, DeploymentPlan plan, string? contentDigest) =>
+        ComputeSha256Hex($"{bundleName}|{workspaceKey}|{JsonSerializer.Serialize(plan, CompactJson)}{(contentDigest is null ? "" : $"|{contentDigest}")}");
 
     public static SignedPlanArtifact LoadAndVerifySignedPlan(string inputPath, string? expectedWorkspaceKey = null, string? hmacSecret = null)
     {
@@ -434,7 +438,7 @@ public static class ReconciliationEngine
         }
         if (artifact.Plan is null)
             throw new InvalidOperationException($"Drover plan artifact '{inputPath}' is missing its 'Plan' payload.");
-        var actualSha = ComputeSha256Hex($"{artifact.BundleName}|{artifact.WorkspaceKey}|{JsonSerializer.Serialize(artifact.Plan, CompactJson)}");
+        var actualSha = PlanSha(artifact.BundleName, artifact.WorkspaceKey, artifact.Plan, artifact.ContentSha256);
         var recordedSha = (artifact.PayloadSha256 ?? "").Trim().ToLowerInvariant();
         if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(actualSha), Encoding.UTF8.GetBytes(recordedSha)))
             throw new InvalidOperationException($"Plan artifact integrity check failed for '{inputPath}': SHA-256 digest mismatch (file may have been modified after review).");

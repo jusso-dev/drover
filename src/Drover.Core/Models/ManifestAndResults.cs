@@ -103,6 +103,8 @@ public sealed class DroverBundle
     public List<ThreatIntelIndicator> ThreatIntelIndicators { get; set; } = []; public List<WatchlistDefinition> Watchlists { get; set; } = [];
     public List<AutomationRuleDefinition> AutomationRules { get; set; } = []; public List<WorkbookDefinition> Workbooks { get; set; } = [];
     public List<KqlParserDefinition> Parsers { get; set; } = []; public List<ExchangeBlockEntry> ExchangeBlockedDomains { get; set; } = []; public List<string> LoadWarnings { get; set; } = [];
+    /// <summary>The manifest pulls indicators from a TAXII server, so they can differ between two loads.</summary>
+    public bool HasLiveThreatFeeds { get; set; }
     /// <summary>Threat feeds the manifest names that could not be read this time. Their indicators are unknown, not gone, so nothing is revoked.</summary>
     public HashSet<string> UnavailableThreatFeeds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>What overlays did to which rules (shown in plans).</summary>

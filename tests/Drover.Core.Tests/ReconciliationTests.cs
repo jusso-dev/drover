@@ -415,7 +415,7 @@ public sealed class ReconciliationTests
         {
             var plan = await new BundleOrchestrator().BuildPlanAsync(bundle, client);
             Assert.True(plan.HasDestructiveChanges);
-            ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, ReconciliationEngine.BuildWorkspaceKey(client.Target), planFile);
+            ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, ReconciliationEngine.BuildWorkspaceKey(client.Target), planFile, content: bundle);
 
             var exitWithPlan = await Drover.Cli.Program.ExecuteDeployWithClientAsync(
                 bundle, client, "drover.yaml",

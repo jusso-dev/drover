@@ -34,4 +34,7 @@ public sealed class DroverStateManifest
 
 public sealed class TrackedResourceEntry { public string ResourceType { get; set; } = ""; public string ResourceId { get; set; } = ""; public string DisplayName { get; set; } = ""; public string? LogicalKey { get; set; } public string? SourcePath { get; set; } public string? ContentHash { get; set; } public DateTimeOffset LastAppliedAt { get; set; } = DateTimeOffset.UtcNow; }
 public sealed class ThreatIntelUploadCheckpoint { public string FeedKey { get; set; } = ""; public int LastCompletedBatchIndex { get; set; } = -1; public int UploadedCount { get; set; } public int TotalCount { get; set; } public string? ContentHash { get; set; } public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow; }
-public sealed class SignedPlanArtifact { public string Version { get; set; } = "drover-plan/v1"; public string BundleName { get; set; } = ""; public string? WorkspaceKey { get; set; } public string PayloadSha256 { get; set; } = ""; public string? HmacSignature { get; set; } public DeploymentPlan Plan { get; set; } = new(); }
+public sealed class SignedPlanArtifact { public string Version { get; set; } = "drover-plan/v1"; public string BundleName { get; set; } = "";
+    /// <summary>Fingerprint of the content the plan was made for (<see cref="Services.BundleDigest"/>).</summary>
+    public string? ContentSha256 { get; set; }
+    public string? WorkspaceKey { get; set; } public string PayloadSha256 { get; set; } = ""; public string? HmacSignature { get; set; } public DeploymentPlan Plan { get; set; } = new(); }

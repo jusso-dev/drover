@@ -93,7 +93,7 @@ public sealed class GetDroverPlanCmdlet : DroverCmdletBase
         var orch = new BundleOrchestrator(); var bundle = orch.LoadBundleFromManifest(ResolvePsPath(ManifestPath));
         var client = Offline.IsPresent ? null : DroverSession.Client;
         var plan = orch.BuildPlanAsync(bundle, client, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, SkipExistingEnabled.IsPresent, CancellationToken).GetAwaiter().GetResult();
-        if (!string.IsNullOrWhiteSpace(PlanOut)) ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, client is not null ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null, ResolvePsPath(PlanOut));
+        if (!string.IsNullOrWhiteSpace(PlanOut)) ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, client is not null ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null, ResolvePsPath(PlanOut), content: bundle);
         WriteObject(plan);
     }
 }
@@ -137,8 +137,9 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
             return;
         }
         var client = DroverSession.RequireClient();
-        var reviewed = string.IsNullOrWhiteSpace(PlanIn) ? null : ReconciliationEngine.LoadAndVerifySignedPlan(ResolvePsPath(PlanIn), ReconciliationEngine.BuildWorkspaceKey(client.Target)).Plan;
-        WriteObject(orch.DeployBundleAsync(bundle, client, new DeployOptions { MaxConcurrency = MaxConcurrency, Force = Force.IsPresent, Prune = Prune.IsPresent, StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath), ReviewedPlan = reviewed, MaxChanges = MaxChanges, SyncThreatIntelRevocations = SyncRevocations.IsPresent, SkipExistingEnabledAnalyticRules = SkipExistingEnabled.IsPresent, SkipValidation = SkipValidation.IsPresent }, CancellationToken).GetAwaiter().GetResult());
+        var reviewed = string.IsNullOrWhiteSpace(PlanIn) ? null : ReconciliationEngine.LoadAndVerifySignedPlan(ResolvePsPath(PlanIn), ReconciliationEngine.BuildWorkspaceKey(client.Target));
+        if (reviewed is not null) BundleDigest.EnsureCovered(reviewed, bundle);
+        WriteObject(orch.DeployBundleAsync(bundle, client, new DeployOptions { MaxConcurrency = MaxConcurrency, Force = Force.IsPresent, Prune = Prune.IsPresent, StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath), ReviewedPlan = reviewed?.Plan, MaxChanges = MaxChanges, SyncThreatIntelRevocations = SyncRevocations.IsPresent, SkipExistingEnabledAnalyticRules = SkipExistingEnabled.IsPresent, SkipValidation = SkipValidation.IsPresent }, CancellationToken).GetAwaiter().GetResult());
     }
 }
 

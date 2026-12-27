@@ -140,7 +140,7 @@ function Get-DroverPlan {
     $state  = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Load-DroverState (Resolve-DroverPath $StatePath) } else { $null }
     $plan   = Build-DroverDeploymentPlan -Bundle $bundle -Client $client -State $state -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
     if (-not [string]::IsNullOrWhiteSpace($PlanOut)) {
-        Save-DroverSignedPlan -Plan $plan -BundleName $bundle.Name -WorkspaceKey (Build-DroverWorkspaceKey $(if ($client) { $client.Target } else { $null })) -OutputPath (Resolve-DroverPath $PlanOut)
+        Save-DroverSignedPlan -Plan $plan -BundleName $bundle.Name -WorkspaceKey (Build-DroverWorkspaceKey $(if ($client) { $client.Target } else { $null })) -OutputPath (Resolve-DroverPath $PlanOut) -Content $bundle
     }
     Write-Output $plan
 }
@@ -203,7 +203,12 @@ function Import-DroverBundle {
     }
 
     $client = Get-DroverRequiredClient
-    $reviewed = if (-not [string]::IsNullOrWhiteSpace($PlanIn)) { (Load-DroverSignedPlan -PlanPath (Resolve-DroverPath $PlanIn) -ExpectedWorkspaceKey (Build-DroverWorkspaceKey $client.Target)).plan } else { $null }
+    $reviewed = $null
+    if (-not [string]::IsNullOrWhiteSpace($PlanIn)) {
+        $artifact = Load-DroverSignedPlan -PlanPath (Resolve-DroverPath $PlanIn) -ExpectedWorkspaceKey (Build-DroverWorkspaceKey $client.Target)
+        Assert-DroverPlanCovers $artifact $bundle
+        $reviewed = $artifact.plan
+    }
     Write-Output (Invoke-DroverDeployBundle -Bundle $bundle -Client $client -DryRun $false -Force:$Force -Prune:$Prune -StatePath $sp -MaxChanges $MaxChanges -SkipExistingEnabled:$SkipExistingEnabled -SyncRevocations:$SyncRevocations -ReviewedPlan $reviewed)
 }
 

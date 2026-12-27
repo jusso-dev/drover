@@ -84,6 +84,7 @@ public sealed class BundleOrchestrator
             var opts = new ThreatIntelParseOptions { Warn = bundle.LoadWarnings.Add, Format = src.Format, Source = src.Source ?? manifest.Defaults.ThreatIntelSource, TlpLevel = src.TlpLevel ?? manifest.Defaults.ThreatIntelTlp, DefaultConfidence = src.Confidence ?? manifest.Defaults.ThreatIntelConfidence, DefaultValidDays = src.ValidDays ?? manifest.Defaults.ThreatIntelValidDays, DefaultLabels = [.. src.Labels], FeedName = src.FeedName ?? src.Source ?? src.CollectionUrl ?? src.Path };
             if (src.Type.Equals("Taxii", StringComparison.OrdinalIgnoreCase))
             {
+                bundle.HasLiveThreatFeeds = true;
                 if (string.IsNullOrWhiteSpace(src.CollectionUrl)) { bundle.LoadWarnings.Add("TAXII 2.1 threatIntel source is missing collectionUrl."); bundle.UnavailableThreatFeeds.Add(opts.FeedName); continue; }
                 try { using var taxii = new TaxiiClient(); bundle.ThreatIntelIndicators.AddRange(taxii.PullCollectionAsync(src, opts).GetAwaiter().GetResult()); }
                 catch (Exception ex) { bundle.LoadWarnings.Add($"TAXII 2.1 pull from '{src.CollectionUrl}' failed: {ex.Message}"); bundle.UnavailableThreatFeeds.Add(opts.FeedName); }

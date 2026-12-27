@@ -66,6 +66,56 @@ public sealed class ContentQualityTests
     }
 
     [Fact]
+    public async Task ReviewedPlan_CoversOnlyTheContentItWasMadeFor()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-reviewed-").FullName;
+        try
+        {
+            string Rule(string id, string query) => $"id: {id}\nname: {id}\nkind: Scheduled\nquery: {query}\n";
+            void Write(string root, string name, string text) { Directory.CreateDirectory(Path.Combine(root, "rules")); File.WriteAllText(Path.Combine(root, name), text); }
+            void Reset(string root)
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+                Write(root, "rules/one.yaml", Rule("one", "SecurityEvent | where EventID == 1"));
+                Write(root, "vip.csv", "User\na\n"); Write(root, "feed.txt", "evil.example\n");
+                Write(root, "drover.yaml", "version: 1\nname: b\nanalyticRules:\n  - rules/*.yaml\nwatchlists:\n  - path: vip.csv\n    alias: Vip\n    itemsSearchKey: User\nthreatIntel:\n  - path: feed.txt\n    source: f\n");
+            }
+            var orchestrator = new BundleOrchestrator();
+            DroverBundle Load(string root) => orchestrator.LoadBundleFromManifest(Path.Combine(root, "drover.yaml"));
+            var (a, b) = (Path.Combine(dir, "a"), Path.Combine(dir, "b"));
+            Reset(a);
+
+            var client = new InMemorySentinelClient("sub", "rg", "ws");
+            var bundle = Load(a);
+            var plan = await orchestrator.BuildPlanAsync(bundle, client);
+            var file = Path.Combine(dir, "plan.json");
+            ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, "sub/rg/ws", file, "key", bundle);
+            var artifact = ReconciliationEngine.LoadAndVerifySignedPlan(file, "sub/rg/ws", "key");
+
+            // The same files in another folder, as in a later pipeline stage
+            Reset(b);
+            BundleDigest.EnsureCovered(artifact, Load(b));
+
+            foreach (var (name, text) in new[] { ("rules/one.yaml", Rule("one", "SecurityEvent | where EventID == 2")), ("rules/two.yaml", Rule("two", "SigninLogs")), ("vip.csv", "User\na\nb\n"), ("feed.txt", "evil.example\nbad.example\n") })
+            {
+                Reset(b);
+                Write(b, name, text);
+                Assert.Contains("changed since this plan was reviewed", Assert.Throws<InvalidOperationException>(() => BundleDigest.EnsureCovered(artifact, Load(b))).Message);
+            }
+
+            // Neither dropping nor swapping the fingerprint gets past the signature
+            foreach (var swap in new[] { "null", $"\"{BundleDigest.Compute(Load(b))}\"" })
+            {
+                File.WriteAllText(file, File.ReadAllText(file).Replace($"\"{artifact.ContentSha256}\"", swap));
+                Assert.Throws<InvalidOperationException>(() => ReconciliationEngine.LoadAndVerifySignedPlan(file, "sub/rg/ws", "key"));
+                ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, "sub/rg/ws", file, "key", bundle);
+            }
+            Assert.Throws<InvalidOperationException>(() => BundleDigest.EnsureCovered(new SignedPlanArtifact(), bundle));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public async Task ExportedWorkspace_PlansNoChangesAgainstItself()
     {
         var client = new InMemorySentinelClient("sub", "rg", "ws");
