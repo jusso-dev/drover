@@ -216,11 +216,11 @@ jobs:
                       '--confidence', $env:DROVER_TI_CONFIDENCE,
                       '--valid-days', $env:DROVER_TI_VALID_DAYS,
                       '--html', "$reports/ti-deploy.html",
-                      '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-ti-summary.md'),
-                      '--subscription', $env:DROVER_SUBSCRIPTION,
-                      '--rg', $env:DROVER_RESOURCE_GROUP,
-                      '--workspace', $env:DROVER_WORKSPACE
+                      '--summary', (Join-Path $env:AGENT_TEMPDIRECTORY 'drover-ti-summary.md')
                     )
+                    if ($env:DROVER_SUBSCRIPTION)           { $cli += '--subscription', $env:DROVER_SUBSCRIPTION }
+                    if ($env:DROVER_RESOURCE_GROUP)         { $cli += '--rg', $env:DROVER_RESOURCE_GROUP }
+                    if ($env:DROVER_WORKSPACE)              { $cli += '--workspace', $env:DROVER_WORKSPACE }
                     if ($env:DROVER_CLOUD)                  { $cli += '--cloud', $env:DROVER_CLOUD }
                     if ($env:DROVER_TI_LABELS)              { $cli += '--label', $env:DROVER_TI_LABELS }
                     if ($env:DROVER_STATE)                  { $cli += '--state', $env:DROVER_STATE }

@@ -248,7 +248,7 @@ Without a C# compiler or bundled Kusto SDK binary, Drover uses a **two-tier Powe
 
 ```text
 +-----------------------------------+      +------------------------------------+
-| 1. Source Content                 |      | 2. Load & Normalize                |
+| 1. Source Content                 |      | 2. Load & Normalise                |
 |    drover.yaml + Rules / Sigma /  +----->|    Load-DroverBundle               |
 |    YARA / Hunts / TI / Watchlists |      |    + Overlays + SkipLists          |
 +-----------------------------------+      +-----------------+------------------+
@@ -286,7 +286,7 @@ Without a C# compiler or bundled Kusto SDK binary, Drover uses a **two-tier Powe
 
 ### Canonical Field-Level Diffing (`Private/Reconciliation.ps1`)
 
-Rather than comparing raw serialized JSON strings, Drover performs resource-aware canonical field diffing:
+Rather than comparing raw serialised JSON strings, Drover performs resource-aware canonical field diffing:
 
 - **Analytic rules:** Detects immutable `kind` changes as `Replace` (delete + create). Normalises CRLF/LF line endings, severity casing, default schedule/grouping values (`PT1H`, `PT5H`, `GreaterThan`, `SingleAlert`), unordered tactic/technique/sub-technique sets (ignoring techniques unsupported by Sentinel), entity mappings, custom details, and alert details overrides.
 - **Watchlists:** Detects immutable `itemsSearchKey` changes as `Replace`. Returns `Unchanged` when metadata matches and desired item count is 0; otherwise schedules key-based delta sync (`Update`).
@@ -429,7 +429,7 @@ Because there is no compilation step, CI runs fast across `ubuntu-latest`, `wind
 1. **Static Lint (`PSScriptAnalyzer`):** Enforces PowerShell security and style rules (`PSAvoidUsingInvokeExpression`, `PSAvoidUsingPlainTextForPassword`, `PSUseShouldProcessForStateChangingFunctions`, `PSAvoidGlobalVars`).
 2. **Unit & Conformance Suites (`Pester` v5+):** Tests loaders, ARM expression resolution, Sigma/YARA compilers, STIX/TAXII parsing, KQL lexer/dependency extraction, reconciliation, overlays, discovery, operational services, and multi-workspace rollouts against the in-memory mock transport.
 3. **Randomized Invariant / Property Tests (`Pester`):** Verifies core system invariants across generated inputs (RFC 4122 UUIDv5 bit layout, Base64 3-offset containment, overlay merge idempotency and absorb strip round-trips, TLP lattice order-independence, partial-failure state conservation, VSO escaping, SSRF allowlist).
-4. **HTTP Wire-Contract Tests (`Pester`):** Intercepts outbound HTTP requests to assert exact ARM URLs, API versions, ETag read-merge-write payloads, retry/backoff `Retry-After` handling, LRO polling, and 401 refresh behavior.
+4. **HTTP Wire-Contract Tests (`Pester`):** Intercepts outbound HTTP requests to assert exact ARM URLs, API versions, ETag read-merge-write payloads, retry/backoff `Retry-After` handling, LRO polling, and 401 refresh behaviour.
 5. **Docs Accessibility (`Playwright` + `axe-core`):** Validates WCAG 2.1 AA compliance and responsive layouts for generated HTML reports and documentation pages.
 
 ---

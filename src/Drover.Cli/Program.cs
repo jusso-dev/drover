@@ -1044,13 +1044,20 @@ public static partial class Program
     }
 
     private static HtmlReportOptions HtmlOpts(Dictionary<string, string> opts, bool adoMode) => new() { RedactThreatIntel = opts.TryGetValue("redact-ti", out var rt) ? (!bool.TryParse(rt, out var b1) || b1) : adoMode, RedactKql = opts.TryGetValue("redact-kql", out var rk) && (!bool.TryParse(rk, out var b2) || b2) };
+    internal static string? FirstNonEmpty(params string?[] values)
+    {
+        foreach (var v in values)
+            if (!string.IsNullOrWhiteSpace(v)) return v.Trim();
+        return null;
+    }
+
     internal static SentinelWorkspaceTarget BuildTarget(ManifestWorkspaceConfig? cfg, Dictionary<string, string> opts) => new()
     {
-        SubscriptionId = opts.GetValueOrDefault("subscription") ?? Environment.GetEnvironmentVariable("SENTINEL_SUBSCRIPTION_ID") ?? cfg?.SubscriptionId ?? "",
-        ResourceGroupName = opts.GetValueOrDefault("rg") ?? Environment.GetEnvironmentVariable("SENTINEL_RESOURCE_GROUP") ?? cfg?.ResourceGroupName ?? "",
-        WorkspaceName = opts.GetValueOrDefault("workspace") ?? Environment.GetEnvironmentVariable("SENTINEL_WORKSPACE_NAME") ?? cfg?.WorkspaceName ?? "",
-        Location = opts.GetValueOrDefault("location") ?? cfg?.Location,
-        ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(opts.GetValueOrDefault("cloud") ?? Environment.GetEnvironmentVariable("SENTINEL_CLOUD") ?? cfg?.Cloud)
+        SubscriptionId = FirstNonEmpty(opts.GetValueOrDefault("subscription"), Environment.GetEnvironmentVariable("SENTINEL_SUBSCRIPTION_ID"), cfg?.SubscriptionId) ?? "",
+        ResourceGroupName = FirstNonEmpty(opts.GetValueOrDefault("rg"), Environment.GetEnvironmentVariable("SENTINEL_RESOURCE_GROUP"), cfg?.ResourceGroupName) ?? "",
+        WorkspaceName = FirstNonEmpty(opts.GetValueOrDefault("workspace"), Environment.GetEnvironmentVariable("SENTINEL_WORKSPACE_NAME"), cfg?.WorkspaceName) ?? "",
+        Location = FirstNonEmpty(opts.GetValueOrDefault("location"), cfg?.Location),
+        ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(FirstNonEmpty(opts.GetValueOrDefault("cloud"), Environment.GetEnvironmentVariable("SENTINEL_CLOUD"), cfg?.Cloud))
     };
     private static SentinelRestClient CreateClient(SentinelWorkspaceTarget target, Dictionary<string, string> opts) => new(target, CreateTokenProvider(opts, target));
     // A --token / AZURE_ACCESS_TOKEN is a single-audience ARM token, so blob storage always uses the identity chain.

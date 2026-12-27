@@ -91,7 +91,13 @@ public sealed partial class ContentValidator
         }
         foreach (var a in bundle.AutomationRules) ValidateAutomationRule(a, report);
         foreach (var wb in bundle.Workbooks) ValidateWorkbook(wb, report);
-        foreach (var p in bundle.Parsers) ValidateParserCore(p, report, schema);
+        var seenParserAliases = new HashSet<string>(bundle.Parsers.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var p in bundle.Parsers)
+        {
+            ValidateParserCore(p, report, schema);
+            if (!string.IsNullOrWhiteSpace(p.FunctionAlias) && !seenParserAliases.Add(p.FunctionAlias.Trim()))
+                Add(report, ValidationSeverity.Error, "DR-KP-004", "KqlParser", p.FunctionAlias, $"Duplicate KQL parser functionAlias '{p.FunctionAlias}' in bundle.", p.SourcePath);
+        }
         foreach (var ex in bundle.ExchangeBlockedDomains) ValidateExchangeBlockEntry(ex, report);
         foreach (var w in bundle.LoadWarnings) Add(report, ValidationSeverity.Warning, "DR-LD-001", "Bundle", bundle.Name, w);
         return report;
@@ -193,7 +199,7 @@ public sealed partial class ContentValidator
         }
 
         if (rule.HasTactics)
-            foreach (var t in rule.Tactics) if (!ValidTactics.Contains(t)) Add(r, ValidationSeverity.Warning, "DR-AR-014", "AnalyticRule", name, $"Unrecognized MITRE tactic '{t}'.", p);
+            foreach (var t in rule.Tactics) if (!ValidTactics.Contains(t)) Add(r, ValidationSeverity.Warning, "DR-AR-014", "AnalyticRule", name, $"Unrecognised MITRE tactic '{t}'.", p);
         if (rule.HasTechniques || rule.HasSubTechniques)
             foreach (var e in MitreAttackMatrix.ValidateTacticsAndTechniques(rule.HasTactics ? rule.Tactics : [], rule.HasTechniques ? rule.Techniques : [], rule.HasSubTechniques ? rule.SubTechniques : []))
                 Add(r, ValidationSeverity.Warning, "DR-AR-019", "AnalyticRule", name, e, p);
@@ -206,7 +212,7 @@ public sealed partial class ContentValidator
                 if (string.IsNullOrWhiteSpace(em.EntityType))
                     Add(r, ValidationSeverity.Error, "DR-AR-025", "AnalyticRule", name, $"entityMappings[{emIdx}] is missing required entityType.", p);
                 else if (!ValidEntityTypes.Contains(em.EntityType))
-                    Add(r, ValidationSeverity.Warning, "DR-AR-016", "AnalyticRule", name, $"Unrecognized entityType '{em.EntityType}'.", p);
+                    Add(r, ValidationSeverity.Warning, "DR-AR-016", "AnalyticRule", name, $"Unrecognised entityType '{em.EntityType}'.", p);
                 if (em.FieldMappings.Count is 0 or > 3) Add(r, ValidationSeverity.Error, "DR-AR-017", "AnalyticRule", name, $"Entity '{em.EntityType}' must define between 1 and 3 fieldMappings (found {em.FieldMappings.Count}).", p);
                 var knownIds = !string.IsNullOrWhiteSpace(em.EntityType) && ValidEntityIdentifiers.TryGetValue(em.EntityType, out var ids) ? ids : null;
                 for (var fmIdx = 0; fmIdx < em.FieldMappings.Count; fmIdx++)
@@ -289,6 +295,8 @@ public sealed partial class ContentValidator
             Add(r, ValidationSeverity.Warning, "DR-WL-007", "Watchlist", name, "Watchlist contains no items.", wl.SourcePath);
         else
         {
+            if (wl.Items[0].Keys.Any(string.IsNullOrWhiteSpace))
+                Add(r, ValidationSeverity.Error, "DR-WL-010", "Watchlist", name, "Watchlist header contains an empty column name (check for trailing commas or blank header cells).", wl.SourcePath);
             var hasSearchKeyCol = wl.Items[0].Keys.Any(k => k.Equals(wl.ItemsSearchKey, StringComparison.OrdinalIgnoreCase));
             if (!hasSearchKeyCol)
                 Add(r, ValidationSeverity.Error, "DR-WL-003", "Watchlist", name, $"itemsSearchKey '{wl.ItemsSearchKey}' does not exist in watchlist columns ({string.Join(", ", wl.Items[0].Keys)}).", wl.SourcePath);
@@ -355,6 +363,8 @@ public sealed partial class ContentValidator
         {
             if (entry.Value.Any(char.IsWhiteSpace))
                 Add(r, ValidationSeverity.Error, "DR-EX-001", "ExchangeBlockDomain", name, $"Invalid URL block entry '{entry.Value}': contains whitespace.", entry.SourcePath);
+            else if (!IsValidExchangeUrlEntry(entry.Value))
+                Add(r, ValidationSeverity.Error, "DR-EX-001", "ExchangeBlockDomain", name, $"Invalid Exchange URL block entry '{entry.Value}'. Expected a host/domain or URL pattern (e.g. evil.example/login or https://evil.example/*).", entry.SourcePath);
         }
         else
         {
@@ -469,9 +479,35 @@ public sealed partial class ContentValidator
     {
         var name = string.IsNullOrWhiteSpace(p.FunctionAlias) ? "(unnamed)" : p.FunctionAlias;
         if (string.IsNullOrWhiteSpace(p.FunctionAlias)) Add(r, ValidationSeverity.Error, "DR-KP-001", "KqlParser", name, "KQL parser functionAlias is required.", p.SourcePath);
+        else if (!KqlIdentifierRegex().IsMatch(p.FunctionAlias.Trim())) Add(r, ValidationSeverity.Error, "DR-KP-003", "KqlParser", name, $"Invalid KQL parser functionAlias '{p.FunctionAlias}'. Must start with an ASCII letter or underscore and contain only letters, digits, or underscores (max 128 chars).", p.SourcePath);
         if (string.IsNullOrWhiteSpace(p.Query)) Add(r, ValidationSeverity.Error, "DR-KP-002", "KqlParser", name, "KQL parser query is required.", p.SourcePath);
         else KustoSchemaValidator.ValidateKqlWithSchema(p.Query, "KqlParser", name, p.SourcePath, r, schema);
         return r;
+    }
+
+    private static bool IsValidExchangeUrlEntry(string value)
+    {
+        var s = value.Trim();
+        if (s.Length < 4 || s.Any(char.IsControl)) return false;
+        var schemeSep = s.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSep >= 0)
+        {
+            var scheme = s[..schemeSep];
+            if (scheme.Length < 2 || !scheme.All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '-' or '.')) return false;
+            s = s[(schemeSep + 3)..];
+        }
+        var slash = s.IndexOfAny(['/', '?', '#']);
+        var hostPart = slash >= 0 ? s[..slash] : s;
+        if (string.IsNullOrWhiteSpace(hostPart)) return false;
+        // Strip optional :port (unless IPv6 bracketed)
+        if (!hostPart.StartsWith('['))
+        {
+            var colon = hostPart.LastIndexOf(':');
+            if (colon > 0) hostPart = hostPart[..colon];
+        }
+        // Strip leading wildcard prefix (`*.evil.example` or `*evil.example`)
+        hostPart = hostPart.TrimStart('*').TrimStart('.');
+        return hostPart.Length >= 4 && hostPart.Contains('.') && !hostPart.EndsWith('.');
     }
 
     public static void LintKql(string query, string resourceType, string name, string? sourcePath, ValidationReport report)
@@ -517,4 +553,5 @@ public sealed partial class ContentValidator
 
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]{0,63}\z")] private static partial Regex WatchlistAliasRegex();
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]{0,19}\z")] private static partial Regex CustomDetailKeyRegex();
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]{0,127}\z")] private static partial Regex KqlIdentifierRegex();
 }

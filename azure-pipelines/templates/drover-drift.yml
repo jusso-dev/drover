@@ -14,7 +14,7 @@
 #         workspaceName: $(SENTINEL_WORKSPACE_NAME)
 #
 # Results: a JUnit test run (one failure per drifted resource), a markdown summary on the run page, and a
-# pipeline artifact. Exit code 5 from `drover drift` means drift; the job fails so your notifications fire.
+# pipeline artefact. Exit code 5 from `drover drift` means drift; the job fails so your notifications fire.
 # Set `attribute: true` (needs the Azure Activity connector) to name who made each change.
 
 parameters:

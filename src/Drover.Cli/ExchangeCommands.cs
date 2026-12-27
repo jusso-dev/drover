@@ -513,9 +513,9 @@ public static partial class Program
 
     private static ExchangeTenantTarget BuildExchangeTarget(ManifestExchangeConfig? cfg, Dictionary<string, string> opts) => new()
     {
-        TenantId = opts.GetValueOrDefault("tenant") ?? Environment.GetEnvironmentVariable("EXCHANGE_TENANT_ID") ?? Environment.GetEnvironmentVariable("AZURE_TENANT_ID") ?? cfg?.TenantId ?? "",
-        Organization = opts.GetValueOrDefault("organization") ?? Environment.GetEnvironmentVariable("EXCHANGE_ORGANIZATION") ?? cfg?.Organization,
-        Cloud = opts.GetValueOrDefault("cloud") ?? Environment.GetEnvironmentVariable("EXCHANGE_CLOUD") ?? cfg?.Cloud
+        TenantId = FirstNonEmpty(opts.GetValueOrDefault("tenant"), Environment.GetEnvironmentVariable("EXCHANGE_TENANT_ID"), Environment.GetEnvironmentVariable("AZURE_TENANT_ID"), cfg?.TenantId) ?? "",
+        Organization = FirstNonEmpty(opts.GetValueOrDefault("organization"), Environment.GetEnvironmentVariable("EXCHANGE_ORGANIZATION"), cfg?.Organization),
+        Cloud = FirstNonEmpty(opts.GetValueOrDefault("cloud"), Environment.GetEnvironmentVariable("EXCHANGE_CLOUD"), cfg?.Cloud)
     };
 
     private static ExchangeOnlineRestClient CreateExchangeClient(ExchangeTenantTarget target, Dictionary<string, string> opts)

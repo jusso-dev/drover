@@ -189,9 +189,9 @@ jobs:
                       $cli += '--cloud', $exCloud
                     }
                   } else {
-                    $cli += '--subscription', $env:DROVER_SUBSCRIPTION,
-                            '--rg', $env:DROVER_RESOURCE_GROUP,
-                            '--workspace', $env:DROVER_WORKSPACE
+                    if ($env:DROVER_SUBSCRIPTION)   { $cli += '--subscription', $env:DROVER_SUBSCRIPTION }
+                    if ($env:DROVER_RESOURCE_GROUP) { $cli += '--rg', $env:DROVER_RESOURCE_GROUP }
+                    if ($env:DROVER_WORKSPACE)      { $cli += '--workspace', $env:DROVER_WORKSPACE }
                     if ($env:DROVER_CLOUD) { $cli += '--cloud', $env:DROVER_CLOUD }
                     if ($isManifest -and $env:DROVER_EXCHANGE_TENANT) { $cli += '--tenant', $env:DROVER_EXCHANGE_TENANT }
                     if ($env:DROVER_CHECK_RBAC -eq 'True') { $cli += '--check-rbac' }
@@ -205,7 +205,7 @@ jobs:
                   drover @cli
                   $code = $LASTEXITCODE
                   if ($code -eq 6) {
-                    Write-Host '##vso[task.logissue type=warning]Destructive changes (Delete/Replace) were detected and previewed without writing. Re-run with confirmDestructive: true or supply a reviewed --plan-in artifact.'
+                    Write-Host '##vso[task.logissue type=warning]Destructive changes (Delete/Replace) were detected and previewed without writing. Re-run with confirmDestructive: true or supply a reviewed --plan-in artefact.'
                   }
                   exit $code
 

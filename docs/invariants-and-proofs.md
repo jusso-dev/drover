@@ -189,7 +189,7 @@ Moreover, $\text{Allowed}$ is monotone under adding role grants: $G_1 \subseteq 
 ### Theorem 9: Signed Plan Cryptographic Binding (`CreateSignedPlan` / `LoadAndVerifySignedPlan`)
 
 **Statement.** Under collision resistance of SHA-256 and EUF-CMA security of HMAC-SHA256 with key $K$:
-1. Any modification to `BundleName`, `WorkspaceKey`, or any serialized field of `Plan` (including `Validation.Issues`) is detected with overwhelming probability ($1 - 2^{-256}$).
+1. Any modification to `BundleName`, `WorkspaceKey`, or any serialised field of `Plan` (including `Validation.Issues`) is detected with overwhelming probability ($1 - 2^{-256}$).
 2. Both digest and HMAC comparisons execute in constant time (`CryptographicOperations.FixedTimeEquals`), preventing timing side-channels.
 3. No offline/unbound plan (`WorkspaceKey = null`) can be accepted when a live `expectedWorkspaceKey` is supplied.
 

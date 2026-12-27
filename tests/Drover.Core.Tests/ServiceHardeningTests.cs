@@ -3035,6 +3035,56 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(tmpDir, true); }
     }
 
+    [Fact]
+    public void Pass69_ContentValidatorParserWatchlistExchangeUrlAndEmptyTargetFallback()
+    {
+        var validator = new ContentValidator();
+
+        // 1. Watchlist blank column header fails pre-deploy validation (DR-WL-010)
+        var blankHeaderWl = new WatchlistDefinition
+        {
+            Alias = "bad_cols",
+            ItemsSearchKey = "User",
+            Items = [new(StringComparer.OrdinalIgnoreCase) { ["User"] = "alice@example.com", [""] = "trailing" }]
+        };
+        var wlReport = validator.ValidateWatchlist(blankHeaderWl);
+        Assert.Contains(wlReport.Issues, i => i.Code == "DR-WL-010" && i.Severity == ValidationSeverity.Error);
+
+        // 2. KQL parser invalid functionAlias (DR-KP-003) and duplicate alias in bundle (DR-KP-004)
+        var parserBundle = new DroverBundle
+        {
+            Name = "parser-checks",
+            Parsers =
+            [
+                new KqlParserDefinition { FunctionAlias = "Bad Alias!", Query = "SigninLogs | take 1" },
+                new KqlParserDefinition { FunctionAlias = "Good_Parser", Query = "SigninLogs | take 1" },
+                new KqlParserDefinition { FunctionAlias = "good_parser", Query = "SigninLogs | take 2" }
+            ]
+        };
+        var pReport = validator.ValidateBundle(parserBundle);
+        Assert.Contains(pReport.Issues, i => i.Code == "DR-KP-003" && i.Severity == ValidationSeverity.Error);
+        Assert.Contains(pReport.Issues, i => i.Code == "DR-KP-004" && i.Severity == ValidationSeverity.Error);
+
+        // 3. Exchange URL blocklist validation rejects bare scheme / hostless URLs while permitting valid TABL patterns
+        var exBad = validator.ValidateExchangeBlockEntry(new ExchangeBlockEntry { Value = "https://", ListType = "Url" });
+        Assert.Contains(exBad.Issues, i => i.Code == "DR-EX-001" && i.Severity == ValidationSeverity.Error);
+        var exNoDot = validator.ValidateExchangeBlockEntry(new ExchangeBlockEntry { Value = "notahost", ListType = "Url" });
+        Assert.Contains(exNoDot.Issues, i => i.Code == "DR-EX-001" && i.Severity == ValidationSeverity.Error);
+        var exWildOk = validator.ValidateExchangeBlockEntry(new ExchangeBlockEntry { Value = "*.phish.example/login*", ListType = "Url" });
+        Assert.True(exWildOk.IsValid);
+        var exFullOk = validator.ValidateExchangeBlockEntry(new ExchangeBlockEntry { Value = "https://evil.example:8443/reset", ListType = "Url" });
+        Assert.True(exFullOk.IsValid);
+
+        // 4. BuildTarget ignores empty option strings and falls back cleanly to manifest workspace config
+        var target = Drover.Cli.Program.BuildTarget(
+            new ManifestWorkspaceConfig { SubscriptionId = "sub-cfg", ResourceGroupName = "rg-cfg", WorkspaceName = "ws-cfg", Cloud = "AzureUSGovernment" },
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["subscription"] = "", ["rg"] = "  ", ["workspace"] = "", ["cloud"] = "" });
+        Assert.Equal("sub-cfg", target.SubscriptionId);
+        Assert.Equal("rg-cfg", target.ResourceGroupName);
+        Assert.Equal("ws-cfg", target.WorkspaceName);
+        Assert.Equal("https://management.usgovcloudapi.net", target.ManagementEndpoint);
+    }
+
     private sealed class TrackingTokenProvider(Action onInvalidate) : IAccessTokenProvider
     {
         public Task<string> GetAccessTokenAsync(string scope, CancellationToken ct = default) => Task.FromResult("fake-token");
