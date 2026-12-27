@@ -2677,4 +2677,92 @@ rule YaraCommentSafety {
             $notes[0] | Should -Match "Skipped 2 .*'not an indicator'"
         }
     }
+
+    Context 'Restoring a workspace backup' {
+        BeforeAll {
+            $script:NewBackupSource = {
+                $src = New-DroverMockClient -WorkspaceName 'ws-source'
+                $src.AnalyticRules.Add((New-DroverAnalyticRule -Id '44444444-4444-4444-8444-444444444444' -DisplayName 'Restored Rule' -Severity 'High' -Query "workspace('$($src.Target.WorkspaceResourcePath)').SigninLogs | take 1"))
+                $src.Watchlists.Add([PSCustomObject]@{ Alias = 'Vip'; DisplayName = 'VIP list'; ItemsSearchKey = 'User' })
+                $src.WatchlistItems['Vip'] = @([ordered]@{ User = 'a@example.com'; Since = '2026-12-01T10:00:00+10:00'; Note = 'Has "quotes", commas' }, [ordered]@{ User = 'b@example.com'; Since = '2026-12-02'; Note = '' })
+                $src.RawResources['savedSearches'] = [System.Collections.Generic.List[object]]@(@{ name = 'hunt-1'; etag = 'W/"old"'; properties = @{ category = 'Hunting Queries'; displayName = 'Hunt'; query = 'T' } })
+                $src.RawResources['workbooks'] = [System.Collections.Generic.List[object]]@(@{ name = 'book-1'; location = 'westus'; properties = @{ displayName = 'Book'; serializedData = '{}' } })
+                $src
+            }
+        }
+
+        It 'Brings back watchlist rows, rewrites workspace IDs and makes saved searches replaceable' {
+            InModuleScope Drover -Parameters @{ Src = (& $script:NewBackupSource); Dst = (New-DroverMockClient -WorkspaceName 'ws-target') } {
+                param($Src, $Dst)
+                $backup = Invoke-DroverBackupCreate -Client $Src
+                $backup.Manifest.ApiVersion | Should -Be 'drover-backup/v1'
+                $results = Invoke-DroverBackupRestore -ZipBytes $backup.ZipBytes -Client $Dst
+                @($results | Where-Object { -not $_.Succeeded }).Count | Should -Be 0 -Because (@($results | ForEach-Object { $_.Message }) -join '; ')
+
+                $rows = @($Dst.WatchlistItems['Vip'])
+                $rows.Count | Should -Be 2
+                $rows[0]['Note'] | Should -BeExactly 'Has "quotes", commas'
+                if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $rows[0]['Since'] | Should -BeExactly '2026-12-01T10:00:00+10:00' }
+                $Dst.Watchlists[0].RawCsvContent | Should -Match '"Has ""quotes"", commas"'
+
+                $Dst.RawResources['alertRules'][0]['properties']['query'] | Should -Match ([Regex]::Escape($Dst.Target.WorkspaceResourcePath))
+                $Dst.RawResources['alertRules'][0]['properties']['query'] | Should -Not -Match 'ws-source'
+                $Dst.RawResources['savedSearches'][0]['etag'] | Should -Be '*'
+                $Dst.RawResources['workbooks'][0]['name'] | Should -Not -Be 'book-1' -Because 'workbook names are unique per resource group'
+                $Dst.RawResources['workbooks'][0]['location'] | Should -Be 'australiaeast'
+
+                $again = Invoke-DroverBackupRestore -ZipBytes $backup.ZipBytes -Client $Dst
+                @($again | Where-Object Action -ne 'Skipped').Count | Should -Be 0
+            }
+        }
+
+        It 'Restores nothing it cannot check, and carries on after a failure' {
+            InModuleScope Drover -Parameters @{ Src = (& $script:NewBackupSource); Dst = (New-DroverMockClient -WorkspaceName 'ws-target') } {
+                param($Src, $Dst)
+                $zip = (Invoke-DroverBackupCreate -Client $Src).ZipBytes
+                $script:RealClient = ${function:Invoke-DroverClient}
+                Mock Invoke-DroverClient { & $script:RealClient @PesterBoundParameters }
+                Mock Invoke-DroverClient { throw 'Forbidden' } -ParameterFilter { $Action -eq 'ListRawResources' -and $Payload.Kind -eq 'alertRules' }
+                Mock Invoke-DroverClient { throw 'Rejected' } -ParameterFilter { $Action -eq 'PutRawResource' -and $Payload.Kind -eq 'savedSearches' }
+                $results = Invoke-DroverBackupRestore -ZipBytes $zip -Client $Dst
+                ($results | Where-Object ResourceType -eq 'alertRules').Action | Should -Be 'Failed'
+                $Dst.RawResources.ContainsKey('alertRules') | Should -BeFalse -Because 'existing rules could not be listed, so none may be overwritten'
+                ($results | Where-Object ResourceType -eq 'savedSearches').Message | Should -Match 'Rejected'
+                ($results | Where-Object ResourceType -eq 'workbooks').Action | Should -Be 'Restored'
+                { Invoke-DroverBackupRestore -ZipBytes $zip -Client $Dst -Kinds @('alertRulez') } | Should -Throw '*Unknown resource kind*'
+            }
+        }
+
+        It 'Fails a watchlist whose rows were not backed up, and reads backups written by the CLI' {
+            InModuleScope Drover -Parameters @{ Src = (& $script:NewBackupSource); Dst = (New-DroverMockClient -WorkspaceName 'ws-target') } {
+                param($Src, $Dst)
+                # The CLI writes the same archive with a camelCase manifest
+                $rebuild = {
+                    param([byte[]]$Zip, [string]$Without)
+                    $files = [ordered]@{}
+                    $in = [System.IO.Compression.ZipArchive]::new([System.IO.MemoryStream]::new($Zip))
+                    foreach ($e in $in.Entries) { $r = [System.IO.StreamReader]::new($e.Open()); $files[$e.FullName] = $r.ReadToEnd(); $r.Dispose() }
+                    $m = ConvertFrom-DroverJson $files['backup.json']
+                    $files.Remove('backup.json')
+                    if ($Without) { foreach ($k in @($files.Keys | Where-Object { $_ -like $Without })) { $files.Remove($k); $m['Files'].Remove($k) } }
+                    $manifest = [ordered]@{ apiVersion = 'drover-backup/v1'; subscriptionId = $m['SubscriptionId']; resourceGroupName = $m['ResourceGroupName']; workspaceName = $m['WorkspaceName']; files = $m['Files'] }
+                    $files['backup.json'] = $manifest | ConvertTo-Json -Depth 10
+                    $ms = [System.IO.MemoryStream]::new()
+                    $out = [System.IO.Compression.ZipArchive]::new($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+                    foreach ($k in $files.Keys) { $w = $out.CreateEntry($k).Open(); $b = [System.Text.Encoding]::UTF8.GetBytes($files[$k]); $w.Write($b, 0, $b.Length); $w.Dispose() }
+                    $out.Dispose()
+                    , $ms.ToArray()
+                }
+                $zip = (Invoke-DroverBackupCreate -Client $Src).ZipBytes
+                $results = Invoke-DroverBackupRestore -ZipBytes (& $rebuild $zip '') -Client $Dst
+                @($results | Where-Object Action -eq 'Restored').Count | Should -Be 4
+
+                $empty = New-DroverMockClient -WorkspaceName 'ws-empty'
+                $partial = Invoke-DroverBackupRestore -ZipBytes (& $rebuild $zip 'raw/watchlistItems/*') -Client $empty -Kinds @('watchlists')
+                $partial[0].Action | Should -Be 'Failed'
+                $partial[0].Message | Should -Match 'no rows for watchlist'
+                $empty.Watchlists.Count | Should -Be 0
+            }
+        }
+    }
 }

@@ -268,7 +268,9 @@ public static class BackupService
             {
                 foreach (var (name, body) in items)
                 {
-                    var wl = ToWatchlist(body, files, rewrites);
+                    WatchlistDefinition wl;
+                    try { wl = ToWatchlist(body, files, rewrites); }
+                    catch (WatchlistRowsMissingException ex) { results.Add(new("Watchlist", name, name, false, "Failed", ex.Message)); continue; }
                     if (existing.Contains(wl.Alias) && !options.Overwrite) { results.Add(new("Watchlist", wl.Alias, wl.DisplayName, true, "Skipped", "Exists (pass --overwrite to replace)")); continue; }
                     await RunAsync(results, "Watchlist", wl.Alias, wl.DisplayName, $"{(options.DryRun ? "Would" : "")}{(existing.Contains(wl.Alias) ? "Sync" : "Create")} ({wl.Items.Count} items)", options.DryRun, () => client.UpsertWatchlistAsync(wl, ct));
                 }
@@ -292,6 +294,8 @@ public static class BackupService
                     foreach (var ek in rp.Select(x => x.Key).Where(k => k.Equals("enabled", StringComparison.OrdinalIgnoreCase)).ToList()) rp.Remove(ek);
                     rp["enabled"] = false;
                 }
+                // Log Analytics only replaces an existing saved search when the etag is "*"
+                if (kind == RawResourceKinds.SavedSearches) body["etag"] = "*";
                 var exists = existing.Contains(name);
                 if (exists && !options.Overwrite) { results.Add(new(kind, name, display, true, "Skipped", "Exists (pass --overwrite to replace)")); continue; }
                 var action = options.DryRun ? (exists ? "WouldOverwrite" : "WouldCreate") : (exists ? "Overwritten" : "Created");
@@ -328,7 +332,8 @@ public static class BackupService
         var wlItemsHashedKey = $"raw/watchlistItems/{SafeSegment(origAlias)}-{DeterministicGuid.FromString(origAlias).ToString("N")[..6]}.json";
         byte[]? bytes = null;
         string? matchedKey = null;
-        foreach (var candKey in new[] { wlItemsKey, wlItemsHashedKey })
+        // Other Drover versions number clashing file names differently, so fall back to the alias recorded inside each file
+        foreach (var candKey in new[] { wlItemsKey, wlItemsHashedKey }.Concat(files.Keys.Where(k => k.StartsWith("raw/watchlistItems/", StringComparison.Ordinal)).Order(StringComparer.Ordinal)).Distinct(StringComparer.Ordinal))
         {
             if (files.TryGetValue(candKey, out var candBytes))
             {
@@ -336,7 +341,7 @@ public static class BackupService
                 try { probe = JsonNode.Parse(candBytes); }
                 catch (JsonException ex) { throw new InvalidDataException($"Backup entry '{candKey}' is not valid JSON: {ex.Message}", ex); }
                 var docAlias = TryStr((probe as JsonObject)?["alias"]);
-                if (string.IsNullOrEmpty(docAlias) || docAlias.Equals(origAlias, StringComparison.OrdinalIgnoreCase))
+                if ((string.IsNullOrEmpty(docAlias) && (candKey == wlItemsKey || candKey == wlItemsHashedKey)) || string.Equals(docAlias, origAlias, StringComparison.OrdinalIgnoreCase))
                 {
                     bytes = candBytes;
                     matchedKey = candKey;
@@ -344,7 +349,8 @@ public static class BackupService
                 }
             }
         }
-        if (bytes is not null && matchedKey is not null)
+        if (bytes is null) throw new WatchlistRowsMissingException(origAlias);
+        if (matchedKey is not null)
         {
             JsonNode? parsedDoc;
             try { parsedDoc = JsonNode.Parse(bytes); }
@@ -365,6 +371,9 @@ public static class BackupService
         }
         return wl;
     }
+
+    /// <summary>The backup could not read this watchlist's rows, so restoring it would silently leave it empty.</summary>
+    private sealed class WatchlistRowsMissingException(string alias) : Exception($"The backup has no rows for watchlist '{alias}' (see the warnings in its manifest), so it was not restored.");
 
     /// <summary>Cross-workspace only: flags playbooks the target cannot see and KQL that still names the source workspace.</summary>
     private static async Task WarnOnUnresolvedReferencesAsync(Dictionary<string, byte[]> files, BackupManifest manifest, ISentinelClient client, List<ItemDeploymentResult> results, IReadOnlyList<KeyValuePair<string, string>> rewrites, CancellationToken ct)

@@ -458,6 +458,54 @@ public sealed class ContentOpsTests
     // ---------- helpers ----------
     private static KqlQueryResult Table(string[] cols, params string[][] rows) => new() { Columns = [.. cols], Rows = rows.Select(r => cols.Zip(r).ToDictionary(p => p.First, p => (string?)p.Second, StringComparer.OrdinalIgnoreCase)).ToList() };
 
+    /// <summary>An archive as native PowerShell writes it: a PascalCase manifest, and "-2" on the second of two clashing file names.</summary>
+    private static byte[] PowerShellBackup(params (string Path, string Json)[] entries)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            void Write(string path, string text) { using var w = new StreamWriter(zip.CreateEntry(path).Open(), new System.Text.UTF8Encoding(false)); w.Write(text); }
+            foreach (var (path, json) in entries) Write(path, json);
+            Write("backup.json", System.Text.Json.JsonSerializer.Serialize(new
+            {
+                DroverVersion = "0.3.0", SubscriptionId = "sub-test", ResourceGroupName = "rg-test", WorkspaceName = "ws-test",
+                Files = entries.ToDictionary(e => e.Path, e => BackupService.Sha256(System.Text.Encoding.UTF8.GetBytes(e.Json)))
+            }));
+        }
+        return ms.ToArray();
+    }
+
+    private static string WatchlistJson(string alias) => $$$"""{ "name": "{{{alias}}}", "properties": { "watchlistAlias": "{{{alias}}}", "displayName": "{{{alias}}}", "itemsSearchKey": "K" } }""";
+    private static string RowsJson(string alias, string value) => $$$"""{ "alias": "{{{alias}}}", "items": [ { "name": "1", "properties": { "itemsKeyValue": { "K": "{{{value}}}" } } } ] }""";
+
+    [Fact]
+    public async Task Restore_ReadsPowerShellBackupsAndMatchesRowsByAlias()
+    {
+        var zip = PowerShellBackup(
+            ("raw/watchlists/a_b.json", WatchlistJson("a b")), ("raw/watchlists/a_b-2.json", WatchlistJson("a_b")),
+            ("raw/watchlistItems/a_b.json", RowsJson("a b", "first")), ("raw/watchlistItems/a_b-2.json", RowsJson("a_b", "second")),
+            ("raw/savedSearches/h.json", """{ "name": "h", "etag": "old", "properties": { "category": "Hunting Queries", "displayName": "H", "query": "T" } }"""));
+        var target = new InMemorySentinelClient();
+
+        var results = await BackupService.RestoreAsync(zip, target, new());
+
+        Assert.All(results, r => Assert.True(r.Succeeded, r.Message));
+        Assert.Equal("first", target.WatchlistItems["a b"].Single()["K"]);
+        Assert.Equal("second", target.WatchlistItems["a_b"].Single()["K"]);
+        Assert.Equal("*", target.RawResources[RawResourceKinds.SavedSearches]["h"]["etag"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Restore_FailsAWatchlistWhoseRowsWereNotBackedUp()
+    {
+        var target = new InMemorySentinelClient();
+        var result = Assert.Single(await BackupService.RestoreAsync(PowerShellBackup(("raw/watchlists/Vip.json", WatchlistJson("Vip")), ("raw/watchlistItems/Other.json", RowsJson("Other", "x"))), target, new()));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("no rows for watchlist 'Vip'", result.Message);
+        Assert.Empty(target.Watchlists);
+    }
+
     private sealed class Stub(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(fn(request));

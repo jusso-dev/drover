@@ -140,10 +140,17 @@ function ConvertTo-DroverPs5Hashtable {
     return $Value
 }
 
+$script:DroverJsonOptions = $null
+
 function ConvertFrom-DroverJson {
     param([Parameter(Mandatory)][string]$Json)
     if ($PSVersionTable.PSVersion.Major -ge 6) {
-        return ($Json | ConvertFrom-Json -AsHashtable -Depth 64 -ErrorAction Stop)
+        # Keep dates as the text they were; otherwise PowerShell 7 converts them to local time and loses the original form
+        if ($null -eq $script:DroverJsonOptions) {
+            $script:DroverJsonOptions = if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { @{ DateKind = 'String' } } else { @{} }
+        }
+        $jsonOptions = $script:DroverJsonOptions
+        return ($Json | ConvertFrom-Json -AsHashtable -Depth 64 -ErrorAction Stop @jsonOptions)
     }
     Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
     $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer

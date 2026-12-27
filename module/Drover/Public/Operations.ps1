@@ -53,6 +53,9 @@ function Restore-DroverWorkspace {
     $zipBytes = [System.IO.File]::ReadAllBytes((Resolve-DroverPath $Path))
     $dry = -not $PSCmdlet.ShouldProcess($client.Target.WorkspaceName, 'Restore Sentinel content from backup')
     foreach ($r in (Invoke-DroverBackupRestore -ZipBytes $zipBytes -Client $client -DryRun $dry -Overwrite:$Overwrite -DisableRules:$DisableRules -Kinds $Kind -Rewrites $Rewrite)) {
+        if (-not $r.Succeeded) {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Could not restore $($r.ResourceType) '$($r.DisplayName)': $($r.Message)"), 'RestoreFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
+        }
         Write-Output $r
     }
 }

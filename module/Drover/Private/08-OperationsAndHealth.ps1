@@ -216,6 +216,7 @@ function Invoke-DroverBackupCreate {
     foreach ($k in $files.Keys) { $manifestFiles[$k] = Get-DroverBytesSha256Hex $files[$k] }
     $manifest = [PSCustomObject]@{
         PSTypeName        = 'Drover.BackupManifest'
+        ApiVersion        = 'drover-backup/v1'
         DroverVersion     = $script:DroverVersion
         CreatedAt         = [DateTimeOffset]::UtcNow
         SubscriptionId    = $Client.Target.SubscriptionId
@@ -244,6 +245,84 @@ function Invoke-DroverBackupCreate {
     finally { $zip.Dispose() }
 
     return @{ ZipBytes = $ms.ToArray(); Manifest = $manifest }
+}
+
+function Update-DroverRestoreText {
+    <# Applies literal, case-insensitive replacements to every string value, so a rewrite can never break the JSON around it. #>
+    param([object]$Node, [hashtable]$Rewrites)
+    if ($Node -is [string]) {
+        foreach ($from in $Rewrites.Keys) {
+            if (-not [string]::IsNullOrEmpty([string]$from)) { $Node = [Regex]::Replace($Node, [Regex]::Escape([string]$from), ([string]$Rewrites[$from]).Replace('$', '$$'), 'IgnoreCase') }
+        }
+        return $Node
+    }
+    if ($Node -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Node.Keys)) { $Node[$k] = Update-DroverRestoreText $Node[$k] $Rewrites }
+        return $Node
+    }
+    if ($Node -is [System.Collections.IList]) {
+        for ($i = 0; $i -lt $Node.Count; $i++) { $Node[$i] = Update-DroverRestoreText $Node[$i] $Rewrites }
+        return , $Node
+    }
+    return $Node
+}
+
+function ConvertTo-DroverRestoreWatchlist {
+    <# Rebuilds a watchlist with its rows from a backup. Throws when the rows were not backed up, because restoring it empty would lose them silently. #>
+    param([System.Collections.IDictionary]$Body, [object[]]$RowDocs, [hashtable]$Rewrites)
+    $origProps = Get-DroverDictValue $Body @('properties')
+    $origAlias = [string](Get-DroverDictValue $origProps @('watchlistAlias') (Get-DroverDictValue $Body @('name') ''))
+    $doc = $RowDocs | Where-Object { [string](Get-DroverDictValue $_ @('alias') '') -ieq $origAlias } | Select-Object -First 1
+    if ($null -eq $doc) { throw "The backup has no rows for watchlist '$origAlias' (see the warnings in its manifest), so it was not restored." }
+
+    $props = Get-DroverDictValue (Update-DroverRestoreText $Body $Rewrites) @('properties')
+    $alias = [string](Get-DroverDictValue $props @('watchlistAlias') $origAlias)
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $columns = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in (Get-DroverDictList $doc @('items'))) {
+        $cells = Get-DroverDictValue (Get-DroverDictValue $item @('properties')) @('itemsKeyValue')
+        if (-not ($cells -is [System.Collections.IDictionary])) { continue }
+        $row = [ordered]@{}
+        foreach ($k in $cells.Keys) {
+            $v = $cells[$k]
+            $text = if ($v -is [DateTime]) { $v.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK", [System.Globalization.CultureInfo]::InvariantCulture) }
+                    elseif ($v -is [System.Collections.IEnumerable] -and -not ($v -is [string])) { ConvertTo-Json -InputObject $v -Depth 20 -Compress }
+                    else { ConvertTo-DroverCellText $v }
+            $row[[string]$k] = Update-DroverRestoreText $text $Rewrites
+            if ($columns -notcontains [string]$k) { $columns.Add([string]$k) }
+        }
+        $rows.Add($row)
+    }
+    $csv = [System.Text.StringBuilder]::new()
+    if ($columns.Count -gt 0) {
+        [void]$csv.AppendLine((@($columns | ForEach-Object { Format-DroverCsvCell $_ }) -join ','))
+        foreach ($row in $rows) { [void]$csv.AppendLine((@($columns | ForEach-Object { Format-DroverCsvCell $(if ($row.Contains($_)) { $row[$_] } else { '' }) }) -join ',')) }
+    }
+    $watchlist = [PSCustomObject]@{
+        PSTypeName      = 'Drover.Watchlist'
+        Alias           = $alias
+        DisplayName     = [string](Get-DroverDictValue $props @('displayName') $alias)
+        Description     = [string](Get-DroverDictValue $props @('description') '')
+        ItemsSearchKey  = [string](Get-DroverDictValue $props @('itemsSearchKey') '')
+        Provider        = [string](Get-DroverDictValue $props @('provider') 'Drover')
+        DefaultDuration = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $props @('defaultDuration') '')) 'P14D'
+        Labels          = @(ConvertTo-DroverStringList (Get-DroverDictValue $props @('labels')) | ForEach-Object { $_ })
+        Items           = $rows.ToArray()
+        RawCsvContent   = $csv.ToString()
+        SourcePath      = $null
+    }
+    $report = New-DroverValidationReport
+    Invoke-DroverValidateWatchlist -Watchlist $watchlist -Report $report
+    $tooBig = @($report.Issues | Where-Object { $_.Code -eq 'DR-WL-009' -and $_.Severity -eq 'Error' })
+    if ($tooBig.Count -gt 0) { throw $tooBig[0].Message }
+    return $watchlist
+}
+
+function ConvertTo-DroverCellText {
+    param([object]$Value)
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [bool]) { return $Value.ToString().ToLowerInvariant() }
+    return [Convert]::ToString($Value, [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
 function Invoke-DroverBackupRestore {
@@ -301,7 +380,7 @@ function Invoke-DroverBackupRestore {
     if (-not $entries.ContainsKey('backup.json')) { throw 'Invalid backup archive: missing backup.json manifest.' }
     try { $manifest = ConvertFrom-DroverJson ([System.Text.Encoding]::UTF8.GetString($entries['backup.json'])) }
     catch { throw "Invalid backup archive: backup.json is not valid JSON ($($_.Exception.Message))." }
-    $manifestFiles = $manifest['Files']
+    $manifestFiles = Get-DroverDictValue $manifest @('files')
     if (-not ($manifestFiles -is [System.Collections.IDictionary])) { throw 'Invalid backup archive: manifest Files table is missing.' }
     $manifestKeySet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($fp in $manifestFiles.Keys) {
@@ -316,39 +395,92 @@ function Invoke-DroverBackupRestore {
         }
     }
 
-    $restoreOrder = if ($Kinds.Count -gt 0) { $Kinds } else { @('contentPackages', 'savedSearches', 'watchlists', 'alertRules', 'automationRules', 'workbooks') }
-    $readOnlyTop = @('id', 'etag', 'systemData', 'type')
-    $readOnlyProps = @('lastModifiedUtc', 'lastModifiedTimeUtc', 'createdTimeUtc', 'createdBy', 'lastModifiedBy', 'provisioningState', 'created', 'updated', 'timeModified', 'userId', 'revision', 'watchlistId', 'uploadStatus', 'watchlistItemId', 'tenantId', 'isDeleted')
+    $apiVersion = [string](Get-DroverDictValue $manifest @('apiVersion') '')
+    if ($apiVersion -and -not $apiVersion.StartsWith('drover-backup/', [StringComparison]::Ordinal)) { throw "Unsupported backup format '$apiVersion'." }
+
+    # Parsers before the rules that call them, watchlists before the rules that read them, rules before their automation rules
+    $defaultKinds = @('contentPackages', 'savedSearches', 'watchlists', 'alertRules', 'automationRules', 'workbooks')
+    $wanted = @(if ($Kinds.Count -gt 0) { $Kinds } else { $defaultKinds })
+    $unknown = @($wanted | Where-Object { $script:DroverRawResourceKinds -notcontains $_ })
+    if ($unknown.Count -gt 0) { throw "Unknown resource kind(s): $($unknown -join ', '). Expected: $($script:DroverRawResourceKinds -join ', ')." }
+    $restoreOrder = @($script:DroverRawResourceKinds | Where-Object { $wanted -contains $_ })
+
+    $source = "/subscriptions/$(Get-DroverDictValue $manifest @('subscriptionId'))/resourceGroups/$(Get-DroverDictValue $manifest @('resourceGroupName'))/providers/Microsoft.OperationalInsights/workspaces/$(Get-DroverDictValue $manifest @('workspaceName'))"
+    $crossWorkspace = $source -ine $Client.Target.WorkspaceResourcePath
+    $effective = $Rewrites.Clone()
+    if ($crossWorkspace) { $effective[$source] = $Client.Target.WorkspaceResourcePath }
+
+    $readOnlyTop = @('id', 'etag', 'systemData', 'type', 'name')
+    $readOnlyProps = @('lastModifiedUtc', 'lastModifiedTimeUtc', 'createdTimeUtc', 'createdBy', 'lastModifiedBy', 'provisioningState', 'created', 'updated', 'timeModified', 'userId', 'revision', 'watchlistId', 'uploadStatus', 'watchlistItemId', 'tenantId', 'isDeleted', 'createdByInformation', 'lastModifiedByInformation')
     $results = [System.Collections.Generic.List[object]]::new()
+    $readEntry = {
+        param([string]$Path)
+        try { ConvertFrom-DroverJson ([System.Text.Encoding]::UTF8.GetString($entries[$Path])) }
+        catch { throw "Invalid backup archive: entry '$Path' is not valid JSON ($($_.Exception.Message))." }
+    }
+    $entriesFor = { param([string]$Dir) @($entries.Keys | Where-Object { $_.StartsWith("raw/$Dir/", [StringComparison]::Ordinal) } | Sort-Object) }
 
     foreach ($kind in $restoreOrder) {
+        $paths = @(& $entriesFor $kind)
+        if ($paths.Count -eq 0) { continue }
         $existingNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        if (-not $Overwrite) {
-            try { foreach ($ex in (Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = $kind })) { if ($ex['name']) { [void]$existingNames.Add([string]$ex['name']) } } } catch { }
+        try {
+            foreach ($ex in (Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = $kind })) { if ($ex['name']) { [void]$existingNames.Add([string]$ex['name']) } }
         }
-        $prefix = "raw/$kind/"
-        foreach ($fp in ($entries.Keys | Where-Object { $_.StartsWith($prefix) } | Sort-Object)) {
-            $text = [System.Text.Encoding]::UTF8.GetString($entries[$fp])
-            foreach ($rk in $Rewrites.Keys) { $text = $text.Replace([string]$rk, [string]$Rewrites[$rk]) }
-            try { $obj = ConvertFrom-DroverJson $text }
-            catch { throw "Invalid backup archive: entry '$fp' is not valid JSON ($($_.Exception.Message))." }
-            $name = [string](Get-DroverDictValue $obj @('name') ([System.IO.Path]::GetFileNameWithoutExtension($fp)))
-            if (-not $Overwrite -and $existingNames.Contains($name)) {
-                $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' 'Already exists (pass -Overwrite to replace)'))
-                continue
-            }
-            foreach ($ro in $readOnlyTop) { [void]$obj.Remove($ro) }
-            if ($obj['properties'] -is [System.Collections.IDictionary]) {
-                foreach ($rop in $readOnlyProps) { [void]$obj['properties'].Remove($rop) }
-                if ($DisableRules -and $kind -eq 'alertRules') {
-                    foreach ($ek in @($obj['properties'].Keys | Where-Object { $_ -ieq 'enabled' })) { [void]$obj['properties'].Remove($ek) }
-                    $obj['properties']['enabled'] = $false
+        catch {
+            # Without this list there is no way to tell what would be overwritten, so leave the whole kind alone
+            $results.Add((New-DroverItemDeploymentResult $kind '*' $kind $false 'Failed' "Cannot read existing content, so nothing was restored: $($_.Exception.Message)"))
+            continue
+        }
+        $rowDocs = @(if ($kind -eq 'watchlists') { foreach ($p in (& $entriesFor 'watchlistItems')) { & $readEntry $p } })
+
+        foreach ($fp in $paths) {
+            $obj = & $readEntry $fp
+            $origName = [string](Get-DroverDictValue $obj @('name') ([System.IO.Path]::GetFileNameWithoutExtension($fp)))
+            $name = $origName
+            try {
+                if ($kind -eq 'watchlists') {
+                    $watchlist = ConvertTo-DroverRestoreWatchlist -Body $obj -RowDocs $rowDocs -Rewrites $effective
+                    $name = $watchlist.Alias
                 }
+                # Workbook names are unique per resource group, so a copy for another workspace needs its own
+                if ($kind -eq 'workbooks' -and $crossWorkspace) { $name = (Get-DroverDeterministicGuid "workbook-migrate:$($Client.Target.WorkspaceResourcePath):$origName").ToString('D') }
+
+                $contentId = if ($kind -eq 'contentPackages') { [string](Get-DroverDictValue (Get-DroverDictValue $obj @('properties')) @('contentId') $origName) } else { $null }
+                if ($contentId -and ($existingNames.Contains($origName) -or $existingNames.Contains($contentId))) {
+                    $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' 'Already installed'))
+                    continue
+                }
+                if (-not $Overwrite -and $existingNames.Contains($name)) {
+                    $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' 'Already exists (pass -Overwrite to replace)'))
+                    continue
+                }
+                if ($DryRun) {
+                    $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'WouldRestore'))
+                    continue
+                }
+
+                if ($contentId) { Invoke-DroverClient -Client $Client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $contentId; Version = $null } }
+                elseif ($kind -eq 'watchlists') { Invoke-DroverClient -Client $Client -Action 'UpsertWatchlist' -Payload @{ Watchlist = $watchlist } }
+                else {
+                    foreach ($ro in $readOnlyTop) { foreach ($k in @($obj.Keys | Where-Object { $_ -ieq $ro })) { [void]$obj.Remove($k) } }
+                    $props = $obj['properties']
+                    if ($props -is [System.Collections.IDictionary]) {
+                        foreach ($k in @($props.Keys | Where-Object { $readOnlyProps -contains $_ })) { [void]$props.Remove($k) }
+                        if ($DisableRules -and $kind -eq 'alertRules') {
+                            foreach ($ek in @($props.Keys | Where-Object { $_ -ieq 'enabled' })) { [void]$props.Remove($ek) }
+                            $props['enabled'] = $false
+                        }
+                    }
+                    $obj = Update-DroverRestoreText $obj $effective
+                    # Log Analytics only replaces an existing saved search when the etag is "*"
+                    if ($kind -eq 'savedSearches') { $obj['etag'] = '*' }
+                    if ($kind -eq 'workbooks' -and $Client.Target.Location) { $obj['location'] = $Client.Target.Location }
+                    Invoke-DroverClient -Client $Client -Action 'PutRawResource' -Payload @{ Kind = $kind; Name = $name; Body = $obj }
+                }
+                $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Restored' $(if ($kind -eq 'watchlists') { "$($watchlist.Items.Count) row(s)" })))
             }
-            if (-not $DryRun) {
-                Invoke-DroverClient -Client $Client -Action 'PutRawResource' -Payload @{ Kind = $kind; Name = $name; Body = $obj }
-            }
-            $results.Add((New-DroverItemDeploymentResult $kind $name $name $true $(if ($DryRun) { 'WouldRestore' } else { 'Restored' })))
+            catch { $results.Add((New-DroverItemDeploymentResult $kind $name $name $false 'Failed' $_.Exception.Message)) }
         }
     }
     return ,$results.ToArray()
