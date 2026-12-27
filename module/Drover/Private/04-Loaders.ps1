@@ -115,12 +115,12 @@ function ConvertFrom-DroverArmAnalyticRule {
         -Severity ([string](Get-DroverDictValue $props @('severity') 'Medium')) `
         -Enabled $enabled `
         -Query ([string](Get-DroverDictValue $props @('query') '')) `
-        -QueryFrequency ([string](Get-DroverDictValue $props @('queryFrequency') 'PT1H')) `
-        -QueryPeriod ([string](Get-DroverDictValue $props @('queryPeriod') 'PT1H')) `
+        -QueryFrequency (ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $props @('queryFrequency') 'PT1H')) 'PT1H') `
+        -QueryPeriod (ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $props @('queryPeriod') 'PT1H')) 'PT1H') `
         -TriggerOperator ([string](Get-DroverDictValue $props @('triggerOperator') 'GreaterThan')) `
         -TriggerThreshold ([int](Get-DroverDictValue $props @('triggerThreshold') 0)) `
         -SuppressionEnabled (ConvertTo-DroverBool (Get-DroverDictValue $props @('suppressionEnabled')) $false) `
-        -SuppressionDuration ([string](Get-DroverDictValue $props @('suppressionDuration') 'PT5H')) `
+        -SuppressionDuration (ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $props @('suppressionDuration') 'PT5H')) 'PT5H') `
         -EventGroupingAggregationKind $aggKind `
         -Tactics (ConvertTo-DroverStringList (Get-DroverDictValue $props @('tactics'))) `
         -Techniques (ConvertTo-DroverStringList (Get-DroverDictValue $props @('techniques', 'relevantTechniques'))) `
@@ -337,7 +337,7 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
     $threshRaw = Get-DroverDictValue $Doc @('triggerThreshold')
     if ($null -ne $threshRaw -and -not [string]::IsNullOrWhiteSpace([string]$threshRaw)) {
         $parsedInt = 0
-        if ([int]::TryParse(([string]$threshRaw).Trim(), [ref]$parsedInt)) {
+        if ([int]::TryParse(([string]$threshRaw).Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedInt)) {
             if ($parsedInt -lt 0) {
                 $fieldErrors.Add("[DR-AR-023] Field 'triggerThreshold' cannot be negative (got $parsedInt).")
             } else {
@@ -513,10 +513,11 @@ function Load-DroverAnalyticRulesFromFile {
                     if ($r) { $out.Add($r) }
                 }
                 elseif ($type -ilike '*contentTemplates') {
-                    $mt = $res['properties']['mainTemplate']
+                    $resProps = Get-DroverDictValue $res @('properties')
+                    $mt = Get-DroverDictValue $resProps @('mainTemplate')
                     if ($mt -is [System.Collections.IDictionary] -and $mt['resources']) {
                         foreach ($inner in $mt['resources']) {
-                            if (([string](Get-DroverDictValue $inner @('type') '')) -ilike '*alertRules') {
+                            if (($inner -is [System.Collections.IDictionary]) -and (([string](Get-DroverDictValue $inner @('type') '')) -ilike '*alertRules')) {
                                 $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $inner -SourcePath $full -DefaultEnabled $true -Parameters $params -Variables $vars
                                 if ($r) { $out.Add($r) }
                             }
@@ -974,7 +975,7 @@ function Invoke-DroverRuleDiscovery {
         $hasMarker = @($keys | Where-Object { $markerKeys -contains $_ }).Count -gt 0 -or ($validKinds -contains $kind)
         if (-not $hasMarker) { $skipped.Add($relPath); continue }
 
-        $rules = Load-DroverAnalyticRulesFromFile -FilePath $file.FullName
+        $rules = @(Load-DroverAnalyticRulesFromFile -FilePath $file.FullName)
         if ($rules.Count -eq 0) { $skipped.Add($relPath); continue }
 
         $r = $rules[0]
@@ -1013,7 +1014,8 @@ function Invoke-DroverRuleDiscovery {
         }
     })
 
-    $total = ($folders | ForEach-Object { $_.Rules.Count } | Measure-Object -Sum).Sum
+    $total = 0
+    foreach ($fld in $folders) { $total += @($fld.Rules).Count }
     [PSCustomObject]@{
         PSTypeName      = 'Drover.RuleDiscoveryResult'
         RootDirectory   = $fullRoot
@@ -1022,7 +1024,7 @@ function Invoke-DroverRuleDiscovery {
         AddedEntries    = @()
         SkippedFiles    = $skipped.ToArray()
         ManifestWritten = $false
-        TotalRules      = [int](Get-DroverCoalesce $total 0)
+        TotalRules      = $total
     }
 }
 

@@ -402,7 +402,7 @@ AuditLogs | take 1
         Set-DroverTestClient -Client $fake
 
         # 1. Get-DroverAnalyticRule -EnabledOnly pulls only enabled rules
-        $enabledRules = Get-DroverAnalyticRule -EnabledOnly
+        $enabledRules = @(Get-DroverAnalyticRule -EnabledOnly)
         $enabledRules.Count | Should -Be 1
         $enabledRules[0].DisplayName | Should -Be 'Prod Enabled Rule'
 
@@ -411,7 +411,7 @@ AuditLogs | take 1
         try {
             $manifest = Export-DroverBundle -OutputDirectory $exportDir -EnabledOnly -AnalyticRulesOnly
             Test-Path $manifest | Should -BeTrue
-            (Get-ChildItem (Join-Path $exportDir 'analytic-rules') -Filter '*.yaml').Count | Should -Be 1
+            @(Get-ChildItem (Join-Path $exportDir 'analytic-rules') -Filter '*.yaml').Count | Should -Be 1
         }
         finally {
             if (Test-Path $exportDir) { Remove-Item -Recurse -Force $exportDir }
@@ -1015,11 +1015,11 @@ query: |
             $exCsv = Join-Path $tmp 'domains.csv'
             Set-Content -Path $exCsv -Value "domain,action,revoked`nevil.example,block,false`nrevoked.example,block,true`nremoved.example,remove,false`ncontoso.com,block,false`n*.wild.example,block,false"
             $exRes = @(Import-DroverExchangeBlockedDomain -Path $exCsv -ProtectedDomains @('contoso.com') -WhatIf -ErrorAction SilentlyContinue)
-            ($exRes | Where-Object { $_.DisplayName -eq 'evil.example' -and $_.Action -eq 'WhatIf' }).Count | Should -Be 1
-            ($exRes | Where-Object { $_.DisplayName -eq 'revoked.example' }).Count | Should -Be 0
-            ($exRes | Where-Object { $_.DisplayName -eq 'removed.example' }).Count | Should -Be 0
-            ($exRes | Where-Object { $_.DisplayName -eq 'contoso.com' -and -not $_.Succeeded }).Count | Should -Be 1
-            ($exRes | Where-Object { $_.DisplayName -eq '*.wild.example' -and -not $_.Succeeded }).Count | Should -Be 1
+            @($exRes | Where-Object { $_.DisplayName -eq 'evil.example' -and $_.Action -eq 'WhatIf' }).Count | Should -Be 1
+            @($exRes | Where-Object { $_.DisplayName -eq 'revoked.example' }).Count | Should -Be 0
+            @($exRes | Where-Object { $_.DisplayName -eq 'removed.example' }).Count | Should -Be 0
+            @($exRes | Where-Object { $_.DisplayName -eq 'contoso.com' -and -not $_.Succeeded }).Count | Should -Be 1
+            @($exRes | Where-Object { $_.DisplayName -eq '*.wild.example' -and -not $_.Succeeded }).Count | Should -Be 1
 
             $urlTxt = Join-Path $tmp 'urls.txt'
             Set-Content -Path $urlTxt -Value "hxxps://Evil.Example/Path#frag1 # inline note"
@@ -1253,5 +1253,71 @@ rule Yara_Count_Op {
             @($valRep.Issues | Where-Object { $_.Code -eq 'DR-TI-003' }).Count | Should -Be 1
             @($valRep.Issues | Where-Object { $_.Code -eq 'DR-TI-006' }).Count | Should -Be 1
         }
+    }
+
+    It 'Propagates -Force, preserves unpruned orphans in state, validates Set-DroverAnalyticRule append, handles empty discovery & hashtable backtest rows, and supports cloud in pipelines' {
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-p27-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            # 1. Empty folder discovery under StrictMode must return TotalRules = 0 (no PS 5.1 Measure-Object .Sum error)
+            $emptyDir = Join-Path $tmp 'empty-rules'
+            New-Item -ItemType Directory -Path $emptyDir -Force | Out-Null
+            $disc = Find-DroverAnalyticRule -Path $emptyDir
+            $disc.TotalRules | Should -Be 0
+
+            # 2. Import-DroverBundle -Force actually upserts unchanged rules, and unpruned runs keep orphans in state until -Prune
+            $rulesDir = Join-Path $tmp 'rules'
+            New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null
+            $r1Path = Join-Path $rulesDir 'r1.yaml'
+            $r2Path = Join-Path $rulesDir 'r2.yaml'
+            Set-Content -Path $r1Path -Value "id: 11111111-1111-1111-1111-111111111111`nname: Rule One`nkind: Scheduled`nseverity: High`nquery: `"SecurityEvent | take 5`"`n"
+            Set-Content -Path $r2Path -Value "id: 22222222-2222-2222-2222-222222222222`nname: Rule Two`nkind: Scheduled`nseverity: Medium`nquery: `"SigninLogs | take 5`"`n"
+            $manifestPath = Join-Path $tmp 'drover.yaml'
+            Set-Content -Path $manifestPath -Value "apiVersion: drover/v1`nname: force-prune-test`nanalyticRules:`n  - ./rules`n"
+            $statePath = Join-Path $tmp 'state.json'
+
+            $mock = New-DroverMockClient
+            Set-DroverTestClient -Client $mock
+            $s1 = Import-DroverBundle -ManifestPath $manifestPath -StatePath $statePath
+            $s1.AllSucceeded | Should -BeTrue
+            @($mock.AnalyticRules).Count | Should -Be 2
+
+            # Second run WITHOUT -Force skips unchanged; WITH -Force upserts them
+            $sNoForce = Import-DroverBundle -ManifestPath $manifestPath -StatePath $statePath
+            @($sNoForce.Results | Where-Object Action -eq 'Skipped').Count | Should -Be 2
+            $sForce = Import-DroverBundle -ManifestPath $manifestPath -StatePath $statePath -Force
+            @($sForce.Results | Where-Object Action -eq 'Upserted').Count | Should -Be 2
+
+            # Remove r2.yaml and run WITHOUT -Prune: state must retain Rule Two so a later -Prune deletes it!
+            Remove-Item -LiteralPath $r2Path -Force
+            $sKeep = Import-DroverBundle -ManifestPath $manifestPath -StatePath $statePath
+            $sKeep.AllSucceeded | Should -BeTrue
+            @($mock.AnalyticRules).Count | Should -Be 2
+
+            $sPrune = Import-DroverBundle -ManifestPath $manifestPath -StatePath $statePath -Prune
+            @($sPrune.Results | Where-Object { $_.Action -eq 'Deleted' -and $_.ResourceId -eq '22222222-2222-2222-2222-222222222222' }).Count | Should -Be 1
+            @($mock.AnalyticRules).Count | Should -Be 1
+
+            # 3. Set-DroverAnalyticRule rejects non-pipe -AppendQuery
+            { Set-DroverAnalyticRule -Name 'Rule One' -AppendQuery 'where EventID == 4625' -WhatIf } | Should -Throw "*must start with '|'*"
+
+            # 4. Invoke-DroverBacktest reads Count column value from hashtable row (not hashtable key count!)
+            InModuleScope Drover -Parameters @{ MockClient = $mock } {
+                param($MockClient)
+                $MockClient.QueryHandler = { param($kql, $ts) [PSCustomObject]@{ Rows = @(@{ Count = 42; Extra = 'x' }) } }
+                $rule = New-DroverAnalyticRuleObject -Id 'r-bt' -DisplayName 'BT Rule' -Query 'SecurityEvent | take 5'
+                $bt = @(Invoke-DroverBacktest -Client $MockClient -Rules @($rule) -Days 7 -MaxAlertsPerDay 20 -RequireData $true)
+                $bt.Count | Should -Be 1
+                $bt[0].Alerts | Should -Be 42
+            }
+
+            # 5. TI & Watchlist pipeline templates forward --cloud and never fetch/echo tokens
+            foreach ($tpl in @('drover-threat-intel.yml', 'drover-watchlists.yml')) {
+                $txt = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot "azure-pipelines/templates/$tpl"))
+                $txt | Should -Match 'DROVER_CLOUD'
+                $txt | Should -Not -Match 'get-access-token|issecret=true|setsecret'
+            }
+        }
+        finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
     }
 }

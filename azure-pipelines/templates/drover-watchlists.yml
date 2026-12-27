@@ -36,6 +36,10 @@ parameters:
   - name: workspaceName
     type: string
     default: ''
+  - name: cloud
+    displayName: Optional Azure cloud environment (AzureCloud, AzureUSGovernment, AzureChinaCloud)
+    type: string
+    default: ''
 
   - name: watchlistsPath
     displayName: Watchlist file(s), folder(s), or globs (comma or newline separated)
@@ -105,6 +109,7 @@ jobs:
               DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
               DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
               DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+              DROVER_CLOUD: ${{ parameters.cloud }}
               DROVER_WL_PATH: ${{ parameters.watchlistsPath }}
               DROVER_WL_ALIAS: ${{ parameters.alias }}
               DROVER_WL_KEY: ${{ parameters.searchKey }}
@@ -131,6 +136,7 @@ jobs:
                 if ($env:DROVER_SUBSCRIPTION)   { $cli += '--subscription', $env:DROVER_SUBSCRIPTION }
                 if ($env:DROVER_RESOURCE_GROUP) { $cli += '--rg', $env:DROVER_RESOURCE_GROUP }
                 if ($env:DROVER_WORKSPACE)      { $cli += '--workspace', $env:DROVER_WORKSPACE }
+                if ($env:DROVER_CLOUD)          { $cli += '--cloud', $env:DROVER_CLOUD }
               }
               if ($env:DROVER_EXTRA_ARGS) { $cli += -split $env:DROVER_EXTRA_ARGS }
               Write-Host "drover $cli"
@@ -186,6 +192,7 @@ jobs:
                     DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
                     DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
                     DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+                    DROVER_CLOUD: ${{ parameters.cloud }}
                     DROVER_WL_PATH: ${{ parameters.watchlistsPath }}
                     DROVER_WL_ALIAS: ${{ parameters.alias }}
                     DROVER_WL_KEY: ${{ parameters.searchKey }}
@@ -208,6 +215,7 @@ jobs:
                       '--rg', $env:DROVER_RESOURCE_GROUP,
                       '--workspace', $env:DROVER_WORKSPACE
                     )
+                    if ($env:DROVER_CLOUD)                { $cli += '--cloud', $env:DROVER_CLOUD }
                     if ($env:DROVER_WL_ALIAS)             { $cli += '--alias', $env:DROVER_WL_ALIAS }
                     if ($env:DROVER_WL_KEY)               { $cli += '--search-key', $env:DROVER_WL_KEY }
                     if ($env:DROVER_WL_LABELS)            { $cli += '--label', $env:DROVER_WL_LABELS }

@@ -32,7 +32,7 @@ function Backup-DroverWorkspace {
     }
     else {
         $pfx = if ($Prefix) { "$($Prefix.TrimEnd('/'))/" } else { '' }
-        $blobName = "${pfx}$($client.Target.WorkspaceName)-$($res.Manifest.CreatedAt.ToString('yyyyMMdd-HHmmss'))Z.zip"
+        $blobName = "${pfx}$($client.Target.WorkspaceName)-$($res.Manifest.CreatedAt.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))Z.zip"
         [void](Invoke-DroverBlobRequest -Client $client -Method 'PUT' -StorageAccount $StorageAccount -Container $Container -BlobName $blobName -Content $res.ZipBytes)
     }
     Write-Output $res.Manifest
@@ -111,6 +111,10 @@ function Set-DroverAnalyticRule {
         (-not $WhereSource -or ($WhereSource -eq 'contenthub' -and -not [string]::IsNullOrWhiteSpace($_.AlertRuleTemplateName)) -or ($WhereSource -eq 'custom' -and [string]::IsNullOrWhiteSpace($_.AlertRuleTemplateName)))
     })
 
+    if (-not [string]::IsNullOrWhiteSpace($AppendQuery) -and -not $AppendQuery.Trim().StartsWith('|')) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("AppendQuery must start with '|' (for example '| where ...'), got '$($AppendQuery.Trim())'."), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))
+    }
+
     $dry = -not $PSCmdlet.ShouldProcess("$($targets.Count) analytic rule(s)", 'Update analytic rule properties')
     foreach ($r in $targets) {
         if ($Severity) { $r.Severity = Normalize-DroverSeverity $Severity }
@@ -118,7 +122,10 @@ function Set-DroverAnalyticRule {
         if ($QueryPeriod) { $r.QueryPeriod = ConvertTo-DroverIsoDuration $QueryPeriod }
         if ($null -ne $SuppressionEnabled) { $r.SuppressionEnabled = $SuppressionEnabled.Value }
         if ($SuppressionDuration) { $r.SuppressionDuration = ConvertTo-DroverIsoDuration $SuppressionDuration }
-        if ($null -ne $CreateIncident -and $r.IncidentConfiguration) { $r.IncidentConfiguration.CreateIncident = $CreateIncident.Value }
+        if ($null -ne $CreateIncident -and $r.IncidentConfiguration) {
+            if ($r.IncidentConfiguration -is [System.Collections.IDictionary]) { $r.IncidentConfiguration['createIncident'] = $CreateIncident.Value }
+            else { $r.IncidentConfiguration.CreateIncident = $CreateIncident.Value }
+        }
         if ($AddTactic.Count -gt 0) { $r.Tactics = @(@($r.Tactics) + $AddTactic | Select-Object -Unique) }
         if ($RemoveTactic.Count -gt 0) { $r.Tactics = @($r.Tactics | Where-Object { $RemoveTactic -notcontains $_ }) }
         if (-not [string]::IsNullOrWhiteSpace($AppendQuery)) { $r.Query = (Merge-DroverOverlayQuery -VendorQuery $r.Query -Overlay @{ queryAppend = $AppendQuery }).Query }

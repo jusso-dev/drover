@@ -21,7 +21,8 @@ Import-Module (Join-Path $PSScriptRoot 'module/Drover/Drover.psd1') -Force
 
 $script:DroverBoolFlags = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
     'help', 'json', 'dry-run', 'offline', 'prune', 'yes', 'auto-approve', 'diff', 'add', 'discover',
-    'skip-existing-enabled', 'force-target', 'redact-ti', 'redact-kql', 'unmanaged', 'absorb',
+    'skip-existing-enabled', 'force-target', 'force', 'sync-revocations', 'skip-validation',
+    'redact-ti', 'redact-kql', 'unmanaged', 'absorb',
     'attribute', 'enabled-only', 'analytic-rules-only', 'overwrite', 'disable-rules'
 ), [StringComparer]::OrdinalIgnoreCase)
 
@@ -69,8 +70,8 @@ function Show-DroverPsHelp {
         'init'     { Write-Output 'Usage: ./drover.ps1 init [dir] [--discover] [--dry-run] [--json]' }
         'discover' { Write-Output 'Usage: ./drover.ps1 discover [dir] [--add] [--dry-run] [--json]' }
         'validate' { Write-Output 'Usage: ./drover.ps1 validate [drover.yaml] [--junit <file>] [--html <file>] [--redact-ti] [--json]' }
-        'plan'     { Write-Output 'Usage: ./drover.ps1 plan [drover.yaml] [--offline] [--diff] [--prune] [--skip-existing-enabled] [--plan-out <file>] [--html <file>] [--redact-ti] [--json]' }
-        'apply'    { Write-Output 'Usage: ./drover.ps1 apply [drover.yaml] [--dry-run] [--yes] [--prune] [--skip-existing-enabled] [--force-target] [--json]' }
+        'plan'     { Write-Output 'Usage: ./drover.ps1 plan [drover.yaml] [--offline] [--diff] [--prune] [--state <file>] [--skip-existing-enabled] [--plan-out <file>] [--html <file>] [--redact-ti] [--cloud <cloud>] [--json]' }
+        'apply'    { Write-Output 'Usage: ./drover.ps1 apply [drover.yaml] [--dry-run] [--yes] [--force] [--prune] [--state <file>] [--plan-in <file>] [--max-changes <n>] [--skip-existing-enabled] [--skip-validation] [--force-target] [--cloud <cloud>] [--json]' }
         'export'   { Write-Output 'Usage: ./drover.ps1 export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'drift'    { Write-Output 'Usage: ./drover.ps1 drift [drover.yaml] [--unmanaged] [--absorb] [--attribute] [--json]' }
         'backup'   { Write-Output 'Usage: ./drover.ps1 backup create --out <file.zip> [--storage-account <acct> --container <name> --prefix <path>] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
@@ -92,10 +93,21 @@ function Connect-FromCliFlags {
     $sub = if ($Flags['subscription']) { $Flags['subscription'] } else { $env:SENTINEL_SUBSCRIPTION_ID }
     $rg  = if ($Flags['rg']) { $Flags['rg'] } else { $env:SENTINEL_RESOURCE_GROUP }
     $ws  = if ($Flags['workspace']) { $Flags['workspace'] } else { $env:SENTINEL_WORKSPACE_NAME }
+    $cloudRaw = if ($Flags['cloud']) { [string]$Flags['cloud'] } else { [string]$env:SENTINEL_CLOUD }
     if ($sub -and $rg -and $ws) {
         $p = @{ SubscriptionId = $sub; ResourceGroupName = $rg; WorkspaceName = $ws }
         if ($Flags['token']) { $p['AccessToken'] = $Flags['token'] }
         if ($Flags['location']) { $p['Location'] = $Flags['location'] }
+        if (-not [string]::IsNullOrWhiteSpace($cloudRaw)) {
+            $p['Cloud'] = switch ($cloudRaw.Trim().ToLowerInvariant()) {
+                'azureusgovernment' { 'AzureUSGovernment' }
+                'usgov'             { 'AzureUSGovernment' }
+                'azurechina'        { 'AzureChina' }
+                'azurechinacloud'   { 'AzureChina' }
+                'china'             { 'AzureChina' }
+                default             { 'AzurePublic' }
+            }
+        }
         Connect-DroverSentinel @p | Out-Null
     }
 }
@@ -147,7 +159,15 @@ try {
         'plan' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { 'drover.yaml' }
             if (-not $f['offline']) { Connect-FromCliFlags $f }
-            $plan = Get-DroverPlan -ManifestPath $mp -Offline:([bool]$f['offline']) -Prune:([bool]$f['prune']) -SkipExistingEnabled:([bool]$f['skip-existing-enabled']) -PlanOut:($f['plan-out'])
+            $planParams = @{
+                ManifestPath        = $mp
+                Offline             = [bool]$f['offline']
+                Prune               = [bool]$f['prune']
+                SkipExistingEnabled = [bool]$f['skip-existing-enabled']
+            }
+            if ($f['state'])    { $planParams['StatePath'] = [string]$f['state'] }
+            if ($f['plan-out']) { $planParams['PlanOut'] = [string]$f['plan-out'] }
+            $plan = Get-DroverPlan @planParams
             if ($f['html']) { Export-DroverHtmlReport -ManifestPath $mp -OutputPath $f['html'] -Offline:([bool]$f['offline']) -RedactThreatIntel:([bool]$f['redact-ti']) | Out-Null }
             if ($f['json']) { $plan | ConvertTo-Json -Depth 10 } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) }
             exit $(if ($plan.Validation.IsValid) { 0 } else { 2 })
@@ -158,7 +178,13 @@ try {
             $isDry = [bool]$f['dry-run']
             $isConfirmed = [bool]$f['yes'] -or [bool]$f['auto-approve']
             if (-not $isDry -and -not $isConfirmed) {
-                $preview = Get-DroverPlan -ManifestPath $mp -Prune:([bool]$f['prune']) -SkipExistingEnabled:([bool]$f['skip-existing-enabled'])
+                $previewParams = @{
+                    ManifestPath        = $mp
+                    Prune               = [bool]$f['prune']
+                    SkipExistingEnabled = [bool]$f['skip-existing-enabled']
+                }
+                if ($f['state']) { $previewParams['StatePath'] = [string]$f['state'] }
+                $preview = Get-DroverPlan @previewParams
                 if ($preview.DeleteCount -gt 0 -or $preview.ReplaceCount -gt 0) {
                     $destructive = @($preview.Items | Where-Object { $_.Operation -in 'Delete', 'Replace' })
                     if ($f['json']) {
@@ -179,7 +205,24 @@ try {
                     exit 6
                 }
             }
-            $sum = Import-DroverBundle -ManifestPath $mp -WhatIf:$isDry -Prune:([bool]$f['prune']) -SkipExistingEnabled:([bool]$f['skip-existing-enabled']) -ForceTarget:([bool]$f['force-target'])
+            $applyParams = @{
+                ManifestPath        = $mp
+                WhatIf              = $isDry
+                Force               = [bool]$f['force']
+                Prune               = [bool]$f['prune']
+                SkipExistingEnabled = [bool]$f['skip-existing-enabled']
+                SkipValidation      = [bool]$f['skip-validation']
+                SyncRevocations     = [bool]$f['sync-revocations']
+                ForceTarget         = [bool]$f['force-target']
+            }
+            if ($f['state'])       { $applyParams['StatePath'] = [string]$f['state'] }
+            if ($f['plan-in'])     { $applyParams['PlanIn'] = [string]$f['plan-in'] }
+            if ($f['max-changes']) { $applyParams['MaxChanges'] = [int]$f['max-changes'] }
+            $sum = Import-DroverBundle @applyParams
+            if ($null -eq $sum) {
+                if ($f['json']) { [PSCustomObject]@{ error = 'Bundle validation failed.'; exitCode = 2 } | ConvertTo-Json -Compress }
+                exit 2
+            }
             if ($f['json']) { $sum | ConvertTo-Json -Depth 10 } else { $sum.Results | Format-Table }
             exit $(if ($sum.AllSucceeded) { 0 } else { 1 })
         }

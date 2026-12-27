@@ -194,7 +194,7 @@ function Import-DroverBundle {
 
     $client = Get-DroverRequiredClient
     $reviewed = if (-not [string]::IsNullOrWhiteSpace($PlanIn)) { (Load-DroverSignedPlan -PlanPath (Resolve-DroverPath $PlanIn) -ExpectedWorkspaceKey (Build-DroverWorkspaceKey $client.Target)).plan } else { $null }
-    Write-Output (Invoke-DroverDeployBundle -Bundle $bundle -Client $client -DryRun $false -Prune:$Prune -StatePath $sp -MaxChanges $MaxChanges -SkipExistingEnabled:$SkipExistingEnabled -ReviewedPlan $reviewed)
+    Write-Output (Invoke-DroverDeployBundle -Bundle $bundle -Client $client -DryRun $false -Force:$Force -Prune:$Prune -StatePath $sp -MaxChanges $MaxChanges -SkipExistingEnabled:$SkipExistingEnabled -SyncRevocations:$SyncRevocations -ReviewedPlan $reviewed)
 }
 
 function Export-DroverBundle {

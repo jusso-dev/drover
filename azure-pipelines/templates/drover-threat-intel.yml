@@ -35,6 +35,10 @@ parameters:
   - name: workspaceName
     type: string
     default: ''
+  - name: cloud
+    displayName: Optional Azure cloud environment (AzureCloud, AzureUSGovernment, AzureChinaCloud)
+    type: string
+    default: ''
 
   - name: threatIntelPath
     displayName: Threat intel file(s), folder(s), or globs (comma or newline separated)
@@ -187,6 +191,7 @@ jobs:
                     DROVER_SUBSCRIPTION: ${{ parameters.subscriptionId }}
                     DROVER_RESOURCE_GROUP: ${{ parameters.resourceGroupName }}
                     DROVER_WORKSPACE: ${{ parameters.workspaceName }}
+                    DROVER_CLOUD: ${{ parameters.cloud }}
                     DROVER_TI_PATH: ${{ parameters.threatIntelPath }}
                     DROVER_TI_FORMAT: ${{ parameters.format }}
                     DROVER_TI_SOURCE: ${{ parameters.source }}
@@ -216,6 +221,7 @@ jobs:
                       '--rg', $env:DROVER_RESOURCE_GROUP,
                       '--workspace', $env:DROVER_WORKSPACE
                     )
+                    if ($env:DROVER_CLOUD)                  { $cli += '--cloud', $env:DROVER_CLOUD }
                     if ($env:DROVER_TI_LABELS)              { $cli += '--label', $env:DROVER_TI_LABELS }
                     if ($env:DROVER_STATE)                  { $cli += '--state', $env:DROVER_STATE }
                     if ($env:DROVER_SYNC_REVOCATIONS -eq 'True') { $cli += '--sync-revocations' }

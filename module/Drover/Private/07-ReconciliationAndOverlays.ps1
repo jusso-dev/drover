@@ -146,6 +146,12 @@ function Invoke-DroverApplyOverlays {
         if ($qp) { $r.QueryPeriod = ConvertTo-DroverIsoDuration ([string]$qp); $changes.Add("queryPeriod=$($r.QueryPeriod)") }
         $tt = Get-DroverDictValue $o @('triggerThreshold')
         if ($null -ne $tt) { $r.TriggerThreshold = [int]$tt; $changes.Add("triggerThreshold=$($r.TriggerThreshold)") }
+        $to = Get-DroverDictValue $o @('triggerOperator')
+        if ($to) { $r.TriggerOperator = Normalize-DroverTriggerOperator ([string]$to); $changes.Add("triggerOperator=$($r.TriggerOperator)") }
+        $se = Get-DroverDictValue $o @('suppressionEnabled')
+        if ($null -ne $se) { $r.SuppressionEnabled = ConvertTo-DroverBool $se $r.SuppressionEnabled; $changes.Add("suppressionEnabled=$($r.SuppressionEnabled)") }
+        $sd = Get-DroverDictValue $o @('suppressionDuration')
+        if ($sd) { $r.SuppressionDuration = ConvertTo-DroverIsoDuration ([string]$sd); $changes.Add("suppressionDuration=$($r.SuppressionDuration)") }
 
         $hasQChange = (Get-DroverDictValue $o @('queryAppend')) -or (Get-DroverDictValue $o @('replaceQuery')) -or ((Get-DroverDictList $o @('excludeWatchlists')).Count -gt 0)
         if ($hasQChange -and -not [string]::IsNullOrWhiteSpace($r.Query)) {
@@ -375,8 +381,8 @@ function Load-DroverBundle {
         $cmYaml = if ($mf) { [System.IO.File]::ReadAllText((Resolve-DroverPath $mf $BaseDir)) } else { $null }
         $enRaw = Get-DroverDictValue $src @('enabled')
         $en = if ($null -ne $enRaw) { ConvertTo-DroverBool $enRaw $defEnabled } else { $defEnabled }
-        $qf = [string](Get-DroverDictValue $src @('queryFrequency') $defFreq)
-        $qp = [string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)
+        $qf = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $src @('queryFrequency') $defFreq)) $defFreq
+        $qp = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)) $defPeriod
         $np = [string](Get-DroverDictValue $src @('namePrefix') $null)
         foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($sp) -Extensions @('.yaml', '.yml'))) {
             foreach ($r in (Convert-DroverSigmaYaml -YamlText ([System.IO.File]::ReadAllText($f)) -Profile $prof -CustomMappingYaml $cmYaml -Enabled $en -QueryFrequency $qf -QueryPeriod $qp -NamePrefix $np -SourcePath $f)) {
@@ -393,8 +399,8 @@ function Load-DroverBundle {
         $extTi = ConvertTo-DroverBool (Get-DroverDictValue $src @('extractThreatIntel') $false) $false
         $enRaw = Get-DroverDictValue $src @('enabled')
         $en = if ($null -ne $enRaw) { ConvertTo-DroverBool $enRaw $defEnabled } else { $defEnabled }
-        $qf = [string](Get-DroverDictValue $src @('queryFrequency') $defFreq)
-        $qp = [string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)
+        $qf = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $src @('queryFrequency') $defFreq)) $defFreq
+        $qp = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)) $defPeriod
         $np = [string](Get-DroverDictValue $src @('namePrefix') $null)
         foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($yp) -Extensions @('.yar', '.yara'))) {
             $res = Convert-DroverYaraSource -Source ([System.IO.File]::ReadAllText($f)) -TargetMode $tm -OutputKind $ok -ExtractThreatIntel $extTi -Enabled $en -QueryFrequency $qf -QueryPeriod $qp -NamePrefix $np -SourcePath $f
@@ -648,10 +654,12 @@ function Invoke-DroverDeployBundle {
         [PSCustomObject]$Bundle,
         [object]$Client,
         [bool]$DryRun = $false,
+        [bool]$Force = $false,
         [bool]$Prune = $false,
         [string]$StatePath = $null,
         [Nullable[int]]$MaxChanges = $null,
         [bool]$SkipExistingEnabled = $false,
+        [bool]$SyncRevocations = $false,
         [object]$ReviewedPlan = $null
     )
 
@@ -668,7 +676,7 @@ function Invoke-DroverDeployBundle {
 
     function Exec-Step([string]$Type, [string]$Id, [string]$Name, [scriptblock]$Work) {
         $op = $opMap["${Type}:${Id}".ToLowerInvariant()]
-        if ($op -eq 'Unchanged' -or $op -eq 'Skip') {
+        if (($op -eq 'Unchanged' -and -not $Force) -or $op -eq 'Skip') {
             $results.Add((New-DroverItemDeploymentResult $Type $Id $Name $true 'Skipped' $(if ($op -eq 'Skip') { 'Already enabled in workspace' } else { 'In sync' })))
             return
         }
@@ -765,14 +773,19 @@ function Invoke-DroverDeployBundle {
         $prevMap = @{}
         if ($state -and $state.Resources) { foreach ($pr in $state.Resources) { $prevMap["$($pr.ResourceType):$($pr.ResourceId)".ToLowerInvariant()] = $pr } }
         $tracked = [System.Collections.Generic.List[object]]::new()
+        $trackedKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($it in $plan.Items) {
             if ($it.Operation -eq 'Delete' -or $it.ResourceType -in 'ThreatIntel', 'ContentHubSolution') { continue }
             $k = "$($it.ResourceType):$($it.ResourceId)"
             if ($failedUpserts.Contains($k) -and -not $prevMap.ContainsKey($k.ToLowerInvariant())) { continue }
-            $tracked.Add(@{ ResourceType = $it.ResourceType; ResourceId = $it.ResourceId; DisplayName = $it.DisplayName; SourcePath = $it.SourcePath })
+            if ($trackedKeys.Add($k)) {
+                $tracked.Add(@{ ResourceType = $it.ResourceType; ResourceId = $it.ResourceId; DisplayName = $it.DisplayName; SourcePath = $it.SourcePath })
+            }
         }
-        foreach ($fk in $failedDeletes) {
-            if ($prevMap.ContainsKey($fk.ToLowerInvariant())) { $tracked.Add($prevMap[$fk.ToLowerInvariant()]) }
+        foreach ($pk in $prevMap.Keys) {
+            if ((-not $Prune -or $failedDeletes.Contains($pk)) -and $trackedKeys.Add($pk)) {
+                $tracked.Add($prevMap[$pk])
+            }
         }
         Save-DroverState -StatePath $StatePath -State @{ WorkspaceKey = Build-DroverWorkspaceKey $Client.Target; UpdatedAt = [DateTimeOffset]::UtcNow.ToString('o'); Resources = $tracked.ToArray() }
     }
