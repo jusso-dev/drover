@@ -70,7 +70,7 @@ public sealed class ConformanceSuiteTests
 
     [Theory]
     [InlineData("expand")]
-    [InlineData("fieldref")]
+    [InlineData("unknown_mod")]
     [InlineData("wide")]
     public void SigmaFailsClosedOnUnknownModifiers(string modifier)
     {

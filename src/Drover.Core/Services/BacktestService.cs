@@ -36,14 +36,35 @@ public static class BacktestService
         var end = (now ?? DateTimeOffset.UtcNow).ToUniversalTime();
         var results = new List<BacktestResult>();
         HashSet<string>? tablesWithData = null;
+        HashSet<string>? knownParsers = null;
         var list = rules.ToList();
         if (o.RequireData)
         {
-            var tables = list.SelectMany(r => KqlDependencyExtractor.Extract(r.Query).Tables).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            try
+            {
+                var pSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in await client.ListParsersAsync(ct))
+                    if (!string.IsNullOrWhiteSpace(p.FunctionAlias)) pSet.Add(p.FunctionAlias);
+                if (pSet.Count > 0) knownParsers = pSet;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { }
+
+            var tables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in list)
+            {
+                var ext = KqlDependencyExtractor.Extract(r.Query);
+                var remoteOnly = ext.RemoteOnlyTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var t in ext.Tables)
+                {
+                    if (remoteOnly.Contains(t) || t.EndsWith('*') || t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) || t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase) || knownParsers?.Contains(t) == true)
+                        continue;
+                    tables.Add(t);
+                }
+            }
             if (tables.Count > 0)
             {
                 tablesWithData = new(StringComparer.OrdinalIgnoreCase);
-                foreach (var chunk in tables.Chunk(40))
+                foreach (var chunk in tables.Order(StringComparer.OrdinalIgnoreCase).Chunk(40))
                 {
                     try { foreach (var row in (await client.QueryLogsAsync(RuleHealthService.TableFreshnessQuery(chunk, o.Days), TimeSpan.FromDays(o.Days + 1), ct)).Rows) if (row.GetValueOrDefault("_DroverTable") is { Length: > 0 } t) tablesWithData.Add(t); }
                     catch (Exception ex) when (ex is not OperationCanceledException) { tablesWithData = null; break; }
@@ -58,7 +79,7 @@ public static class BacktestService
             if ((!scheduled && !nrt) || string.IsNullOrWhiteSpace(r.Query)) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, true, VerdictSkipped, $"{r.Kind} rules have no query to replay.", null)); continue; }
             var extracted = KqlDependencyExtractor.Extract(r.Query);
             var remoteOnly = extracted.RemoteOnlyTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var deps = extracted.Tables.Where(t => !remoteOnly.Contains(t) && !t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase)).ToList();
+            var deps = extracted.Tables.Where(t => !remoteOnly.Contains(t) && !t.EndsWith('*') && !t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase) && knownParsers?.Contains(t) != true).ToList();
             var hasData = tablesWithData is null || deps.Count == 0 || deps.Any(tablesWithData.Contains);
             if (!hasData) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, false, VerdictNoData, $"No data in the last {o.Days}d for: {string.Join(", ", deps)}.", null)); continue; }
 

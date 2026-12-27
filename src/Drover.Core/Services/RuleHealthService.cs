@@ -61,6 +61,9 @@ public static class RuleHealthService
     public static async Task<RuleHealthReport> BuildAsync(ISentinelClient client, RuleHealthOptions options, CancellationToken ct = default)
     {
         if (options.LookbackDays is < 1 or > 365) throw new ArgumentOutOfRangeException(nameof(options), $"Rule health lookback days must be between 1 and 365 (got {options.LookbackDays}).");
+        if (options.NoisyAlertThreshold < 0) throw new ArgumentOutOfRangeException(nameof(options), $"NoisyAlertThreshold must be non-negative (got {options.NoisyAlertThreshold}).");
+        if (!double.IsFinite(options.FalsePositiveRateThreshold) || options.FalsePositiveRateThreshold is < 0 or > 1) throw new ArgumentOutOfRangeException(nameof(options), $"FalsePositiveRateThreshold must be between 0 and 1 (got {options.FalsePositiveRateThreshold}).");
+        if (options.MinClosedForFpRate < 0) throw new ArgumentOutOfRangeException(nameof(options), $"MinClosedForFpRate must be non-negative (got {options.MinClosedForFpRate}).");
         var report = new RuleHealthReport { WorkspaceName = client.Target.WorkspaceName, LookbackDays = options.LookbackDays };
         var rules = await client.ListAnalyticRulesAsync(ct);
         var span = TimeSpan.FromDays(options.LookbackDays + 1);

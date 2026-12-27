@@ -726,10 +726,11 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     {
         var results = new List<JsonNode?>(); string? nextUrl = initialUrl;
         var visited = new HashSet<string>(StringComparer.Ordinal);
-        for (var page = 0; !string.IsNullOrWhiteSpace(nextUrl) && page < 200 && visited.Add(nextUrl); page++)
+        for (var page = 0; !string.IsNullOrWhiteSpace(nextUrl) && page < 200; page++)
         {
-            DroverInternal.EnsureAllowedEndpoint(_managementUri, nextUrl, "nextLink");
-            if (await SendJsonAsync(HttpMethod.Get, nextUrl, null, ct) is not JsonObject obj) break;
+            var resolvedUrl = ResolveAllowedEndpoint(nextUrl, "nextLink");
+            if (!visited.Add(resolvedUrl)) break;
+            if (await SendJsonAsync(HttpMethod.Get, resolvedUrl, null, ct) is not JsonObject obj) break;
             if (obj["value"] is JsonArray arr) results.AddRange(arr);
             nextUrl = Str(obj, "nextLink");
         }

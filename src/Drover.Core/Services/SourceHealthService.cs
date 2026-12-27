@@ -103,6 +103,7 @@ public static class SourceHealthService
     {
         var at = now ?? DateTimeOffset.UtcNow;
         if (o.LookbackDays is < 1 or > 365 || o.NewSinceDays < 0 || o.LookbackDays <= o.NewSinceDays) throw new ArgumentException($"Lookback ({o.LookbackDays}d) must be 1..365 days and longer than the new-source window ({o.NewSinceDays}d), or every table looks new.");
+        if (o.StaleAfterHours < 0) throw new ArgumentOutOfRangeException(nameof(o), $"StaleAfterHours must be non-negative (got {o.StaleAfterHours}).");
         if (o.SampleRows < 1) throw new ArgumentOutOfRangeException(nameof(o), $"SampleRows must be at least 1 (got {o.SampleRows}).");
         if (!double.IsFinite(o.LagP95MinutesThreshold) || o.LagP95MinutesThreshold < 0) throw new ArgumentOutOfRangeException(nameof(o), $"LagP95MinutesThreshold must be finite and non-negative (got {o.LagP95MinutesThreshold}).");
         var report = new SourceHealthReport { WorkspaceName = client.Target.WorkspaceName };

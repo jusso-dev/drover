@@ -31,7 +31,7 @@ public sealed class YaraConversionResult
 
 public sealed class YaraToSentinelConverter
 {
-    private static readonly HashSet<string> ExplicitHashMetaKeys = new(StringComparer.OrdinalIgnoreCase) { "hash", "md5", "sha1", "sha256", "sample_hash", "file_hash", "md5_hash", "sha1_hash", "sha256_hash" };
+    private static readonly HashSet<string> ExplicitHashMetaKeys = new(StringComparer.OrdinalIgnoreCase) { "hash", "md5", "sha1", "sha256", "sha512", "sample_hash", "file_hash", "md5_hash", "sha1_hash", "sha256_hash", "sha512_hash" };
     private static readonly HashSet<string> BinaryKeywords = new(StringComparer.OrdinalIgnoreCase) { "at", "in", "filesize", "entrypoint", "for", "uint8", "uint16", "uint32", "int8", "int16", "int32", "uint16be", "uint32be", "int16be", "int32be" };
     private static readonly string[] BinaryModulePrefixes = ["pe.", "elf.", "macho.", "math.", "hash.", "dotnet.", "magic.", "cuckoo.", "vt.", "console."];
     private static ReadOnlySpan<sbyte> HexLut =>
@@ -149,6 +149,8 @@ public sealed class YaraToSentinelConverter
             _ = TokenizeCondition(rule.Name, rule.Condition);
 
         var strCond = preds.Count > 0 ? CompileConditionAstCore(rule.Name, rule.Condition, preds, hexSkipped) : null;
+        if (hashes.Sha512.Count > 0)
+            warnings.Add($"YARA meta SHA-512 hash(es) ({hashes.Sha512.Count}) were extracted as STIX 2.1 Threat Intelligence indicators, but Defender XDR/Sentinel log tables do not carry a SHA512 column; pair with TI matching or SHA-256 hashes.");
         var hasHashes = hashes.Sha256.Count + hashes.Sha1.Count + hashes.Md5.Count > 0;
         sb.AppendLine(isXdr
             ? "union isfuzzy=true\n    (DeviceProcessEvents | extend TelemetryText = strcat(FileName, ' ', FolderPath, ' ', ProcessCommandLine, ' ', InitiatingProcessCommandLine)),\n    (DeviceFileEvents | extend TelemetryText = strcat(FileName, ' ', FolderPath, ' ', InitiatingProcessCommandLine)),\n    (DeviceEvents | extend TelemetryText = strcat(FileName, ' ', FolderPath, ' ', ProcessCommandLine, ' ', tostring(AdditionalFields)))"
@@ -458,31 +460,32 @@ public sealed class YaraToSentinelConverter
         while (end > 0 && char.IsAsciiDigit(s[end - 1])) end--;
         if (end == s.Length || end == 0) return false;
         var pfx = s[..end];
-        return pfx.Equals("hash", StringComparison.OrdinalIgnoreCase) || pfx.Equals("md5", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sha1", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sha256", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sample_hash", StringComparison.OrdinalIgnoreCase);
+        return pfx.Equals("hash", StringComparison.OrdinalIgnoreCase) || pfx.Equals("md5", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sha1", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sha256", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sha512", StringComparison.OrdinalIgnoreCase) || pfx.Equals("sample_hash", StringComparison.OrdinalIgnoreCase);
     }
 
-    private sealed record ExtractedHashes(List<string> Sha256, List<string> Sha1, List<string> Md5);
+    private sealed record ExtractedHashes(List<string> Sha256, List<string> Sha1, List<string> Md5, List<string> Sha512);
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static ExtractedHashes ExtractHashes(YaraRule rule, List<string> warnings)
     {
-        var sha256 = new List<string>(); var sha1 = new List<string>(); var md5 = new List<string>();
+        var sha256 = new List<string>(); var sha1 = new List<string>(); var md5 = new List<string>(); var sha512 = new List<string>();
         foreach (var (k, raw) in rule.Meta)
         {
             if (!IsExplicitHashMetaKey(k)) continue;
             var v = raw.AsSpan().Trim();
-            if (v.Length == 64 && IsAllHex(v)) { var h = v.ToString().ToLowerInvariant(); if (!sha256.Contains(h)) sha256.Add(h); }
+            if (v.Length == 128 && IsAllHex(v)) { var h = v.ToString().ToLowerInvariant(); if (!sha512.Contains(h)) sha512.Add(h); }
+            else if (v.Length == 64 && IsAllHex(v)) { var h = v.ToString().ToLowerInvariant(); if (!sha256.Contains(h)) sha256.Add(h); }
             else if (v.Length == 40 && IsAllHex(v)) { var h = v.ToString().ToLowerInvariant(); if (!sha1.Contains(h)) sha1.Add(h); }
             else if (v.Length == 32 && IsAllHex(v)) { var h = v.ToString().ToLowerInvariant(); if (!md5.Contains(h)) md5.Add(h); }
-            else if (!v.IsEmpty) warnings.Add($"YARA meta '{k}' has invalid hash value '{raw.Trim()}' (expected 32, 40, or 64 hex characters); skipped.");
+            else if (!v.IsEmpty) warnings.Add($"YARA meta '{k}' has invalid hash value '{raw.Trim()}' (expected 32, 40, 64, or 128 hex characters); skipped.");
         }
-        return new(sha256, sha1, md5);
+        return new(sha256, sha1, md5, sha512);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static List<ThreatIntelIndicator> ExtractStixIndicators(YaraRule rule, ExtractedHashes hashes)
     {
-        var total = hashes.Sha256.Count + hashes.Sha1.Count + hashes.Md5.Count;
+        var total = hashes.Sha512.Count + hashes.Sha256.Count + hashes.Sha1.Count + hashes.Md5.Count;
         var list = new List<ThreatIntelIndicator>(total);
         if (total == 0) return list;
         var labels = new List<string>(rule.Tags.Count + 2);
@@ -495,6 +498,7 @@ public sealed class YaraToSentinelConverter
         {
             foreach (var h in items) dst.Add(new(now, until) { IndicatorKind = kind, RawValue = h, Pattern = $"[file:hashes.'{algo}' = '{h}']", Name = $"{rName} ({lbl})", Description = desc, Confidence = conf, Labels = [.. labels], Source = "Drover-YARA" });
         }
+        if (hashes.Sha512.Count > 0) Emit(list, hashes.Sha512, "sha512", "SHA-512", "SHA512", 85, rule.Name, desc, labels, now, until);
         if (hashes.Sha256.Count > 0) Emit(list, hashes.Sha256, "sha256", "SHA-256", "SHA256", 85, rule.Name, desc, labels, now, until);
         if (hashes.Sha1.Count > 0) Emit(list, hashes.Sha1, "sha1", "SHA-1", "SHA1", 80, rule.Name, desc, labels, now, until);
         if (hashes.Md5.Count > 0) Emit(list, hashes.Md5, "md5", "MD5", "MD5", 75, rule.Name, desc, labels, now, until);

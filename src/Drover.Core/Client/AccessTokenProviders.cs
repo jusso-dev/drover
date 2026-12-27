@@ -14,15 +14,16 @@ public sealed class DelegateAccessTokenProvider(Func<string, CancellationToken, 
 
 public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposable
 {
-    private readonly TokenCredential _credential; private readonly string? _subscriptionId, _tenantId; private readonly AzureDevOpsOidcTokenProvider? _adoOidc;
+    private readonly TokenCredential _credential; private readonly bool _hasExplicitCredential; private readonly string? _subscriptionId, _tenantId; private readonly AzureDevOpsOidcTokenProvider? _adoOidc;
     private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset ExpiresOn)> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     public AzureIdentityTokenProvider(TokenCredential? credential = null, Uri? authorityHost = null, string? subscriptionId = null, string? tenantId = null)
     {
         var host = authorityHost ?? AzureAuthorityHosts.AzurePublicCloud; _subscriptionId = subscriptionId; _tenantId = tenantId;
+        _hasExplicitCredential = credential is not null;
         _credential = credential ?? new DefaultAzureCredential(new DefaultAzureCredentialOptions { ExcludeInteractiveBrowserCredential = true, AuthorityHost = host, TenantId = string.IsNullOrWhiteSpace(tenantId) ? null : tenantId });
-        if (AzureDevOpsEnvironment.FromEnvironmentVariables() is { CanUseOidcFederation: true } adoEnv) _adoOidc = new(adoEnv, authorityHost: host);
+        if (!_hasExplicitCredential && AzureDevOpsEnvironment.FromEnvironmentVariables() is { CanUseOidcFederation: true } adoEnv) _adoOidc = new(adoEnv, authorityHost: host);
     }
 
     public static Uri ResolveAuthorityHost(string? cloudOrEndpoint)
@@ -31,7 +32,7 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
         var v = cloudOrEndpoint.Trim().ToLowerInvariant();
         if (v.Contains("usgov") || v is "azureusgovernment" or "gcc" or "gcchigh" or "dod" || v.Contains(".azure.us") || v.Contains(".office365.us") || v.Contains(".loganalytics.us"))
             return AzureAuthorityHosts.AzureGovernment;
-        if (v.Contains("chinacloud") || v is "azurechina" or "china" || v.Contains(".azure.cn"))
+        if (v.Contains("chinacloud") || v is "azurechina" or "china" || v.Contains(".azure.cn") || v.Contains(".outlook.cn"))
             return AzureAuthorityHosts.AzureChina;
         return AzureAuthorityHosts.AzurePublicCloud;
     }
@@ -46,11 +47,11 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
         {
             if (_cache.TryGetValue(scope, out cached) && cached.ExpiresOn > DateTimeOffset.UtcNow.AddMinutes(5)) return cached.Token;
             if (_adoOidc is not null) { var oidc = await _adoOidc.GetAccessTokenWithExpiryAsync(scope, ct).ConfigureAwait(false); _cache[scope] = oidc; return oidc.Token; }
-            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AZURE_CLIENT_ID")) && !string.IsNullOrWhiteSpace(_subscriptionId) && await TryAzureCliTokenAsync(scope, _subscriptionId, _tenantId, ct).ConfigureAwait(false) is { } cli0) { _cache[scope] = cli0; return cli0.Token; }
+            if (!_hasExplicitCredential && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AZURE_CLIENT_ID")) && !string.IsNullOrWhiteSpace(_subscriptionId) && await TryAzureCliTokenAsync(scope, _subscriptionId, _tenantId, ct).ConfigureAwait(false) is { } cli0) { _cache[scope] = cli0; return cli0.Token; }
             try { var tok = await _credential.GetTokenAsync(new TokenRequestContext([scope]), ct).ConfigureAwait(false); _cache[scope] = (tok.Token, tok.ExpiresOn); return tok.Token; }
             catch (Exception ex)
             {
-                if (await TryAzureCliTokenAsync(scope, _subscriptionId, _tenantId, ct).ConfigureAwait(false) is { } cli) { _cache[scope] = cli; return cli.Token; }
+                if (!_hasExplicitCredential && await TryAzureCliTokenAsync(scope, _subscriptionId, _tenantId, ct).ConfigureAwait(false) is { } cli) { _cache[scope] = cli; return cli.Token; }
                 throw new InvalidOperationException($"Failed to acquire Azure access token for scope '{scope}'. Connect with Connect-AzAccount / Connect-DroverSentinel, set AZURE_CLIENT_ID/AZURE_TENANT_ID/AZURE_CLIENT_SECRET, or run 'az login'. Inner error: {ex.Message}", ex);
             }
         }

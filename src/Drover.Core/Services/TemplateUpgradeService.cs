@@ -86,6 +86,7 @@ public static class TemplateUpgradeService
         Keep("triggerOperator", live.TriggerOperator, template.TriggerOperator, v => m.TriggerOperator = v);
         Keep("suppressionEnabled", live.SuppressionEnabled, template.SuppressionEnabled, v => m.SuppressionEnabled = v);
         Keep("suppressionDuration", live.SuppressionDuration, template.SuppressionDuration, v => m.SuppressionDuration = v);
+        Keep("eventGroupingAggregationKind", live.EventGroupingAggregationKind, template.EventGroupingAggregationKind, v => m.EventGroupingAggregationKind = v);
         var liveInc = DroverInternal.YamlCamelSerializer.Serialize(live.IncidentConfiguration);
         m.IncidentConfiguration = DroverInternal.YamlCamel.Deserialize<IncidentConfigurationDefinition>(liveInc)!;
         if (liveInc != DroverInternal.YamlCamelSerializer.Serialize(template.IncidentConfiguration)) kept.Add("incidentConfiguration");

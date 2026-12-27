@@ -3085,6 +3085,161 @@ public sealed class ServiceHardeningTests
         Assert.Equal("https://management.usgovcloudapi.net", target.ManagementEndpoint);
     }
 
+    [Fact]
+    public async Task Pass71_SigmaFieldRefYaraSha512BacktestParsersDiffWatchlistAndTransport()
+    {
+        // 1. Sigma 2.0 |fieldref (fast-path & YamlDotNet path) + broken Sigma YAML wrapped as InvalidDataException
+        var sigmaConv = new Drover.Core.Converters.Sigma.SigmaToSentinelConverter();
+        var fieldRefYaml = """
+            title: Self-Impersonation Check
+            logsource:
+              category: process_creation
+              product: windows
+            detection:
+              sel_eq:
+                Image|fieldref: ParentImage
+              sel_contains:
+                CommandLine|fieldref|contains|cased: Image
+              condition: sel_eq and sel_contains
+            level: high
+            """;
+        var frFast = Assert.Single(sigmaConv.ConvertYaml(fieldRefYaml, new() { Profile = "DefenderXDR" }));
+        var frRef = Assert.Single(sigmaConv.ConvertYaml("---\n" + fieldRefYaml, new() { Profile = "DefenderXDR" }));
+        Assert.Equal(frRef.Query, frFast.Query);
+        Assert.Contains("FolderPath =~ InitiatingProcessFolderPath", frFast.Query);
+        Assert.Contains("ProcessCommandLine contains_cs FolderPath", frFast.Query);
+
+        var badFieldRefCombo = """
+            title: Bad FieldRef Combo
+            logsource:
+              category: process_creation
+              product: windows
+            detection:
+              sel:
+                User|fieldref|re: ParentUser
+              condition: sel
+            """;
+        Assert.Throws<InvalidOperationException>(() => sigmaConv.ConvertYaml(badFieldRefCombo));
+
+        var brokenSigmaEx = Assert.Throws<InvalidDataException>(() => sigmaConv.ConvertYaml("title: Broken\n\tbad: [1, 2\n", sourcePath: "broken-sigma.yml"));
+        Assert.Contains("broken-sigma.yml", brokenSigmaEx.Message);
+
+        // 2. YARA SHA-512 extraction + warning + N==count quantifier simplification
+        var sha512 = new string('c', 128);
+        var yaraSrc = $$"""
+            rule Sha512AndExactQuantifier
+            {
+                meta:
+                    sha512 = "{{sha512}}"
+                strings:
+                    $a = "first_marker" nocase
+                    $b = "second_marker" nocase
+                condition:
+                    2 of ($a, $b)
+            }
+            """;
+        var yRes = new Drover.Core.Converters.Yara.YaraToSentinelConverter().ConvertSource(yaraSrc);
+        var yRule = Assert.Single(yRes.AnalyticRules);
+        Assert.Contains(">= 2", yRule.Query);
+        Assert.Contains(yRule.Warnings, w => w.Contains("SHA-512", StringComparison.OrdinalIgnoreCase));
+        var yTi = Assert.Single(yRes.ExtractedIndicators);
+        Assert.Equal("sha512", yTi.IndicatorKind);
+        Assert.Equal($"[file:hashes.'SHA-512' = '{sha512}']", yTi.Pattern);
+
+        // 3. BacktestService ignores workspace parser aliases and wildcard tables during RequireData freshness checks
+        var btClient = new InMemorySentinelClient("sub", "rg", "ws");
+        await btClient.UpsertParserAsync(new KqlParserDefinition { FunctionAlias = "CustomAuthParser", Query = "SigninLogs | take 10" });
+        btClient.QueryResponder = kql =>
+        {
+            if (kql.Contains("_DroverTable", StringComparison.Ordinal))
+            {
+                Assert.DoesNotContain("CustomAuthParser", kql);
+                Assert.DoesNotContain("Syslog*", kql);
+            }
+            return new KqlQueryResult { Columns = ["Count"], Rows = [new Dictionary<string, string?> { ["Count"] = "2" }] };
+        };
+        var btRule = new AnalyticRuleDefinition
+        {
+            Id = "bt-parser-rule", DisplayName = "Parser Rule", Kind = "Scheduled",
+            Query = "CustomAuthParser | union Syslog* | take 5", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+        };
+        var btResults = await BacktestService.RunAsync(btClient, [btRule], new BacktestOptions { Days = 1, RequireData = true, MaxWindowsPerRule = 2, MaxAlertsPerDay = 30 });
+        var btSingle = Assert.Single(btResults);
+        Assert.True(btSingle.HasData);
+        Assert.Equal(BacktestService.VerdictOk, btSingle.Verdict);
+
+        // 4. ReconciliationEngine.DiffWatchlist metadata-only update omits misleading 0-item delta message
+        var wlDiff = ReconciliationEngine.DiffWatchlist(
+            new WatchlistMetadataInfo { Alias = "vip", DisplayName = "Old Name", Description = "Desc", ItemsSearchKey = "User" },
+            new WatchlistDefinition { Alias = "vip", DisplayName = "New Name", Description = "Desc", ItemsSearchKey = "User", Items = [] });
+        Assert.Equal(PlanOperation.Update, wlDiff.Operation);
+        Assert.Equal("Changed: displayName", wlDiff.Reason);
+        Assert.DoesNotContain(wlDiff.Changes!, c => c.Field == "items");
+
+        // 5. TemplateUpgradeService.Merge preserves operator-tuned EventGroupingAggregationKind
+        var liveRule = new AnalyticRuleDefinition
+        {
+            Id = "tpl-rule-1", DisplayName = "Live", Kind = "Scheduled", Severity = "High", Query = "SecurityEvent | take 5",
+            AlertRuleTemplateName = "tpl-1", TemplateVersion = "1.0.0", EventGroupingAggregationKind = "AlertPerResult"
+        };
+        var tplRule = new AnalyticRuleDefinition
+        {
+            DisplayName = "Template", Kind = "Scheduled", Severity = "Medium", Query = "SecurityEvent | take 5",
+            EventGroupingAggregationKind = "SingleAlert"
+        };
+        var mergedUpgrade = TemplateUpgradeService.Merge(liveRule, tplRule, "2.0.0", overlay: null);
+        Assert.Equal("AlertPerResult", mergedUpgrade.Merged.EventGroupingAggregationKind);
+        Assert.Contains("eventGroupingAggregationKind", mergedUpgrade.KeptCustomisations);
+
+        // 6. AzureIdentityTokenProvider honours explicit TokenCredential and resolves partner.outlook.cn to AzureChina
+        Assert.Equal(Azure.Identity.AzureAuthorityHosts.AzureChina, AzureIdentityTokenProvider.ResolveAuthorityHost("https://partner.outlook.cn"));
+        using var explicitProvider = new AzureIdentityTokenProvider(new FixedTokenCredential("explicit-cred-token"), subscriptionId: "sub-123");
+        Assert.Equal("explicit-cred-token", await explicitProvider.GetAccessTokenAsync("https://management.azure.com/.default"));
+
+        // 7. Rooted relative nextLink support in SentinelRestClient and ExchangeOnlineRestClient
+        var sentinelPageCalls = 0;
+        using var sentinelHttp = new HttpClient(new StubHttpHandler(req =>
+        {
+            sentinelPageCalls++;
+            var body = sentinelPageCalls == 1
+                ? """{"value":[{"name":"r1","kind":"Scheduled","properties":{"displayName":"R1","query":"SecurityEvent | take 1","severity":"Low","enabled":true}}],"nextLink":"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/ws/providers/Microsoft.SecurityInsights/alertRules?api-version=2025-09-01&$skiptoken=p2"}"""
+                : """{"value":[{"name":"r2","kind":"Scheduled","properties":{"displayName":"R2","query":"SecurityEvent | take 2","severity":"Low","enabled":true}}]}""";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        }));
+        using var restClient = new SentinelRestClient(new SentinelWorkspaceTarget { SubscriptionId = "sub", ResourceGroupName = "rg", WorkspaceName = "ws" }, new StaticAccessTokenProvider("tok"), sentinelHttp, new SentinelClientOptions { MaxRetries = 0 });
+        var pagedRules = await restClient.ListAnalyticRulesAsync();
+        Assert.Equal(2, pagedRules.Count);
+        Assert.Equal(2, sentinelPageCalls);
+
+        var exoCalls = 0;
+        using var exoHttp = new HttpClient(new StubHttpHandler(req =>
+        {
+            exoCalls++;
+            var body = exoCalls == 1
+                ? """{"value":[{"Identity":"1","Value":"one.example","ListType":"Sender"}],"@odata.nextLink":"/adminapi/beta/contoso.onmicrosoft.com/InvokeCommand?$skiptoken=p2"}"""
+                : """{"value":[{"Identity":"2","Value":"two.example","ListType":"Sender"}]}""";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        }));
+        using var exoClient = new ExchangeOnlineRestClient(new ExchangeTenantTarget { TenantId = "contoso.onmicrosoft.com" }, new StaticAccessTokenProvider("tok"), exoHttp, new SentinelClientOptions { MaxRetries = 0 });
+        var exoItems = await exoClient.ListBlockedSendersAsync("Sender");
+        Assert.Equal(2, exoItems.Count);
+        Assert.Equal(2, exoCalls);
+
+        // 8. SourceHealthService and RuleHealthService option range validation
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => SourceHealthService.BuildAsync(btClient, new SourceHealthOptions { StaleAfterHours = -1 }));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => RuleHealthService.BuildAsync(btClient, new RuleHealthOptions { NoisyAlertThreshold = -1 }));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => RuleHealthService.BuildAsync(btClient, new RuleHealthOptions { FalsePositiveRateThreshold = 1.5 }));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => RuleHealthService.BuildAsync(btClient, new RuleHealthOptions { MinClosedForFpRate = -1 }));
+    }
+
+    private sealed class FixedTokenCredential(string token) : Azure.Core.TokenCredential
+    {
+        public override Azure.Core.AccessToken GetToken(Azure.Core.TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+            new(token, DateTimeOffset.UtcNow.AddHours(1));
+        public override ValueTask<Azure.Core.AccessToken> GetTokenAsync(Azure.Core.TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(new Azure.Core.AccessToken(token, DateTimeOffset.UtcNow.AddHours(1)));
+    }
+
     private sealed class TrackingTokenProvider(Action onInvalidate) : IAccessTokenProvider
     {
         public Task<string> GetAccessTokenAsync(string scope, CancellationToken ct = default) => Task.FromResult("fake-token");

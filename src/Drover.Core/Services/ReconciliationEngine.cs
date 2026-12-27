@@ -264,6 +264,8 @@ public static class ReconciliationEngine
         if (!string.Equals(cur.DisplayName, desiredName, StringComparison.Ordinal)) changes.Add(new("displayName", cur.DisplayName, desiredName));
         if (!string.Equals(cur.Description, des.Description ?? "", StringComparison.Ordinal)) changes.Add(new("description", Preview(cur.Description), Preview(des.Description)));
         if (!ListSetEqualCI(cur.Labels, des.Labels)) changes.Add(new("labels", JoinSorted(cur.Labels), JoinSorted(des.Labels)));
+        if (des.Items.Count == 0)
+            return new(PlanOperation.Update, $"Changed: {string.Join(", ", changes.Select(c => c.Field))}", changes);
         changes.Add(new("items", "workspace", $"{des.Items.Count} desired item(s)"));
         return new(PlanOperation.Update, $"Delta sync {des.Items.Count} item(s)", changes);
     }
