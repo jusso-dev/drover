@@ -3562,6 +3562,17 @@ rule YaraCommentSafety {
             }
         }
 
+        It 'Reads folded text and escapes as YAML defines them' {
+            InModuleScope Drover {
+                $read = { param([string]$Yaml) (ConvertFrom-DroverYaml $Yaml)['q'] }
+                & $read "q: >-`n  one`n  two`n`n  three`n`n`n  four" | Should -BeExactly "one two`nthree`n`nfour"
+                # Indented lines are never joined, so a // comment cannot swallow the next line
+                & $read "q: >-`n  // note`n`n  T`n    | where A == 1`n    | take 1`n`n  | project A" | Should -BeExactly "// note`nT`n  | where A == 1`n  | take 1`n`n| project A"
+                & $read "q: >`n  one`n  two`nz: 1" | Should -BeExactly "one two`n"
+                & $read 'q: "caf\u00e9 \x41 \U0001F600 \\d \q"' | Should -BeExactly "caf$([char]0xe9) A $([char]::ConvertFromUtf32(0x1F600)) \d \q"
+            }
+        }
+
         It 'Plans no changes when an export is compared with the workspace it came from' {
             InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
                 param($Dir)

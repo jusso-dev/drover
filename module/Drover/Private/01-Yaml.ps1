@@ -341,6 +341,15 @@ function Parse-DroverYamlScalar {
                     '\' { [void]$sb.Append('\') }
                     '"' { [void]$sb.Append('"') }
                     '/' { [void]$sb.Append('/') }
+                    { $_ -ceq 'x' -or $_ -ceq 'u' -or $_ -ceq 'U' } {
+                        $digits = @{ 120 = 2; 117 = 4; 85 = 8 }[[int]$inner[$i]]
+                        $hex = if ($i + $digits -lt $inner.Length) { $inner.Substring($i + 1, $digits) } else { '' }
+                        if ($hex -match '^[0-9A-Fa-f]+$') { [void]$sb.Append([char]::ConvertFromUtf32([Convert]::ToInt32($hex, 16))); $i += $digits }
+                        else { [void]$sb.Append('\'); [void]$sb.Append($inner[$i]) }
+                        break
+                    }
+                    '0' { [void]$sb.Append([char]0) }
+                    'e' { [void]$sb.Append([char]27) }
                     default { [void]$sb.Append('\'); [void]$sb.Append($inner[$i]) }
                 }
             }
@@ -430,13 +439,19 @@ function Read-DroverYamlBlockScalar {
 
     if ($folded) {
         $sb = [System.Text.StringBuilder]::new()
-        for ($i = 0; $i -lt $collected.Count; $i++) {
-            if ($i -gt 0) {
-                if ($collected[$i] -eq '' -or $collected[$i - 1] -eq '') { [void]$sb.Append("`n") }
-                else { [void]$sb.Append(' ') }
-            }
-            [void]$sb.Append($collected[$i])
+        # One line break becomes a space and n blank lines become n line breaks, except next to an indented line, where every
+        # break is kept
+        $blanks = 0; $previous = $null
+        foreach ($line in $collected) {
+            if ($line -eq '') { $blanks++; continue }
+            if ($null -eq $previous) { [void]$sb.Append("`n" * $blanks) }
+            elseif ($previous -match '^\s' -or $line -match '^\s') { [void]$sb.Append("`n" * ($blanks + 1)) }
+            elseif ($blanks -eq 0) { [void]$sb.Append(' ') }
+            else { [void]$sb.Append("`n" * $blanks) }
+            [void]$sb.Append($line)
+            $previous = $line; $blanks = 0
         }
+        [void]$sb.Append("`n" * $blanks)
         $result = $sb.ToString()
     }
     else {

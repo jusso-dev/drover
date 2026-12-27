@@ -66,6 +66,47 @@ public sealed class ContentQualityTests
     }
 
     [Fact]
+    public async Task ExportedWorkspace_PlansNoChangesAgainstItself()
+    {
+        var client = new InMemorySentinelClient("sub", "rg", "ws");
+        client.AnalyticRules.Add(ContentLoaders.ParseAnalyticRuleJsonObject((System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse("""
+            {"name":"11111111-1111-4111-8111-111111111111","kind":"Scheduled","properties":{"displayName":"Odd: 'logons' & more","description":"One: two\n\n- three","severity":"High","enabled":true,
+             "query":"// note\nSigninLogs\n    | where A matches regex @\"^\\d+\"\n\n| project A, B","queryFrequency":"PT1H","queryPeriod":"P1D","triggerOperator":"GreaterThan","triggerThreshold":3,"tactics":["Execution"],"techniques":["T1059"],
+             "suppressionDuration":"PT5H","suppressionEnabled":false,"entityMappings":[{"entityType":"Account","fieldMappings":[{"identifier":"Name","columnName":"A"},{"identifier":"UPNSuffix","columnName":"B"}]}],"customDetails":{"User":"A"},
+             "alertDetailsOverride":{"alertDisplayNameFormat":"Hit {{A}}: now","alertDynamicProperties":[{"alertProperty":"AlertLink","value":"B"}]},"eventGroupingSettings":{"aggregationKind":"AlertPerResult"},
+             "incidentConfiguration":{"createIncident":true,"groupingConfiguration":{"enabled":true,"reopenClosedIncident":false,"lookbackDuration":"PT5H","matchingMethod":"Selected","groupByEntities":["Account"],"groupByAlertDetails":[],"groupByCustomDetails":["User"]}}}}
+            """)!));
+        client.HuntingQueries.Add(new() { Id = "hunt-1", DisplayName = "Hunt: one", Description = "d: e", Query = "T\n| take 1", Tactics = ["Execution"], Techniques = ["T1059"] });
+        client.Parsers.Add(new() { Id = "parser-1", DisplayName = "P", FunctionAlias = "MyP", FunctionParameters = "a:string", Query = "T\n| take 1" });
+        client.AutomationRules.Add(new()
+        {
+            Id = "22222222-2222-4222-8222-222222222222", DisplayName = "Close: test", Order = 2, Enabled = false,
+            Conditions = [SentinelRestClient.ParseAutomationCondition((System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse("""{"conditionType":"Boolean","conditionProperties":{"operator":"And","innerConditions":[{"conditionType":"Property","conditionProperties":{"propertyName":"IncidentTitle","operator":"Contains","propertyValues":["x: y","5"]}}]}}""")!),
+                new() { PropertyName = "IncidentSeverity", Operator = "Equals", PropertyValues = ["High", "007"] }],
+            Actions = [new() { Order = 1, Status = "Closed", Labels = ["auto"], ClassificationComment = "yes" }, new() { Order = 2, ActionType = "AddIncidentTask", TaskTitle = "Check: it", TaskDescription = "a\nb" }]
+        });
+        await client.UpsertWatchlistAsync(new() { Alias = "Vip", DisplayName = "VIPs: all", Description = "who", Provider = "SecOps", ItemsSearchKey = "User", Labels = ["soc", "tier0"],
+            Items = [new() { ["User"] = "a, b", ["Note"] = "say \"hi\"" }, new() { ["User"] = "c", ["Note"] = "two\nlines" }, new() { ["User"] = "007", ["Note"] = "" }] });
+        client.Workbooks.Add(new() { Id = "33333333-3333-4333-8333-333333333333", DisplayName = "Board", SerializedData = """{"version":"Notebook/1.0","items":[]}""" });
+
+        var dir = Environment.GetEnvironmentVariable("DROVER_KEEP_EXPORT") is { Length: > 0 } keep ? keep : Directory.CreateTempSubdirectory("drover-export-").FullName;
+        try
+        {
+            var orchestrator = new BundleOrchestrator();
+            var bundle = orchestrator.LoadBundleFromManifest(await orchestrator.ExportWorkspaceBundleAsync(client, dir));
+            Assert.Empty(bundle.LoadWarnings);
+            Assert.All(Directory.GetFiles(dir, "*", SearchOption.AllDirectories), f => Assert.DoesNotContain(Path.GetFileName(f), c => "<>:\"\\|?*".Contains(c)));
+            var hunt = await File.ReadAllTextAsync(Assert.Single(Directory.GetFiles(Path.Combine(dir, "hunting-queries"))));
+            Assert.Contains("query: |-\n  T\n  | take 1\n", hunt.ReplaceLineEndings("\n"));
+            Assert.Contains("\"007\"", await File.ReadAllTextAsync(Assert.Single(Directory.GetFiles(Path.Combine(dir, "automation-rules")))));
+            var plan = await orchestrator.BuildPlanAsync(bundle, client);
+            Assert.Equal(6, plan.Items.Count);
+            Assert.Empty(plan.Items.Where(i => i.Operation != PlanOperation.Unchanged).Select(i => $"{i.ResourceType}: {i.Reason}"));
+        }
+        finally { if (Environment.GetEnvironmentVariable("DROVER_KEEP_EXPORT") is not { Length: > 0 }) Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void AutomationRules_LoadFromPortalExportsAndArmForms()
     {
         var export = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "portal-automation-rules.json"));

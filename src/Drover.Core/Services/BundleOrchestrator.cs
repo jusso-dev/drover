@@ -30,7 +30,8 @@ public sealed class ExportOptions { public bool EnabledOnly { get; set; } public
 
 public sealed class BundleOrchestrator
 {
-    private static readonly SearchValues<char> InvalidFileChars = SearchValues.Create([.. Path.GetInvalidFileNameChars(), ' ']);
+    // Windows' rules everywhere: an export made on Linux or macOS has to check out there too
+    private static readonly SearchValues<char> InvalidFileChars = SearchValues.Create([.. Enumerable.Range(0, 32).Select(i => (char)i), .. "<>:\"/\\|?*' "]);
     private readonly SigmaToSentinelConverter _sigma = new();
     private readonly YaraToSentinelConverter _yara = new();
     private readonly ThreatIntelParser _ti = new();

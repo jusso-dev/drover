@@ -1,7 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using YamlDotNet.Core;
 using YamlDotNet.Serialization;
+using YamlDotNet.Serialization.EventEmitters;
 using YamlDotNet.Serialization.NamingConventions;
 
 namespace Drover.Core;
@@ -26,7 +28,20 @@ internal static class DroverInternal
     public static readonly JsonSerializerOptions JsonCamelIndented = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     public static readonly IDeserializer YamlRaw = new DeserializerBuilder().Build();
     public static readonly IDeserializer YamlCamel = new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build();
-    public static readonly ISerializer YamlCamelSerializer = new SerializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull).Build();
+    public static readonly ISerializer YamlCamelSerializer = new SerializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull)
+        .WithQuotingNecessaryStrings(true).WithEventEmitter(next => new MultilineTextEmitter(next)).Build();
+
+    /// <summary>Writes queries and other multi-line text as a <c>|</c> block, which reads and diffs like the original.</summary>
+    private sealed class MultilineTextEmitter(IEventEmitter next) : ChainedEventEmitter(next)
+    {
+        public override void Emit(ScalarEventInfo eventInfo, IEmitter emitter)
+        {
+            // A block cannot show where indentation starts when the text itself starts with a space
+            if (eventInfo.Source.Value is string s && s.Contains('\n'))
+                eventInfo.Style = s.Contains('\r') || char.IsWhiteSpace(s[0]) ? ScalarStyle.DoubleQuoted : ScalarStyle.Literal;
+            base.Emit(eventInfo, emitter);
+        }
+    }
 
     private static readonly Dictionary<string, string> TlpToMarking = new(StringComparer.OrdinalIgnoreCase)
     {
