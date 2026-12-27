@@ -17,11 +17,16 @@ public sealed class RbacPreflightResult { public string WorkspaceName { get; set
 
 public sealed class DroverStateManifest
 {
+    private List<TrackedResourceEntry> _resources = [];
+    private Dictionary<string, List<string>> _threatIntelFeeds = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, ThreatIntelUploadCheckpoint> _uploadCheckpoints = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, List<string>> _exchangeBlockedEntries = new(StringComparer.OrdinalIgnoreCase);
+
     public string ApiVersion { get; set; } = "drover-state/v1"; public string WorkspaceKey { get; set; } = ""; public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
-    public List<TrackedResourceEntry> Resources { get; set; } = [];
-    public Dictionary<string, List<string>> ThreatIntelFeeds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public Dictionary<string, ThreatIntelUploadCheckpoint> UploadCheckpoints { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public Dictionary<string, List<string>> ExchangeBlockedEntries { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<TrackedResourceEntry> Resources { get => _resources; set => _resources = value ?? []; }
+    public Dictionary<string, List<string>> ThreatIntelFeeds { get => _threatIntelFeeds; set => _threatIntelFeeds = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    public Dictionary<string, ThreatIntelUploadCheckpoint> UploadCheckpoints { get => _uploadCheckpoints; set => _uploadCheckpoints = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    public Dictionary<string, List<string>> ExchangeBlockedEntries { get => _exchangeBlockedEntries; set => _exchangeBlockedEntries = DroverInternal.EnsureOrdinalIgnoreCase(value); }
 }
 
 public sealed class TrackedResourceEntry { public string ResourceType { get; set; } = ""; public string ResourceId { get; set; } = ""; public string DisplayName { get; set; } = ""; public string? LogicalKey { get; set; } public string? SourcePath { get; set; } public string? ContentHash { get; set; } public DateTimeOffset LastAppliedAt { get; set; } = DateTimeOffset.UtcNow; }

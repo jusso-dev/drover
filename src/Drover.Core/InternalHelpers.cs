@@ -116,4 +116,22 @@ internal static class DroverInternal
         foreach (var (k, v) in source) result[k] = NormalizeYamlObject(v);
         return result;
     }
+
+    public static Dictionary<string, T> EnsureOrdinalIgnoreCase<T>(Dictionary<string, T>? value)
+    {
+        if (value is null) return new(StringComparer.OrdinalIgnoreCase);
+        if (ReferenceEquals(value.Comparer, StringComparer.OrdinalIgnoreCase)) return value;
+        var copy = new Dictionary<string, T>(value.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in value) copy[k] = v;
+        return copy;
+    }
+
+    public static SortedDictionary<string, T> EnsureSortedOrdinalIgnoreCase<T>(SortedDictionary<string, T>? value)
+    {
+        if (value is null) return new(StringComparer.OrdinalIgnoreCase);
+        if (ReferenceEquals(value.Comparer, StringComparer.OrdinalIgnoreCase)) return value;
+        var copy = new SortedDictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in value) copy[k] = v;
+        return copy;
+    }
 }

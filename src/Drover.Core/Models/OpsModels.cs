@@ -15,7 +15,8 @@ public sealed class BackupManifest
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public string SubscriptionId { get; set; } = ""; public string ResourceGroupName { get; set; } = ""; public string WorkspaceName { get; set; } = "";
     public string? Location { get; set; }
-    public Dictionary<string, int> Counts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, int> _counts = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> Counts { get => _counts; set => _counts = DroverInternal.EnsureOrdinalIgnoreCase(value); }
     /// <summary>Relative path (forward slashes) -> lowercase SHA-256 hex.</summary>
     public SortedDictionary<string, string> Files { get; set; } = new(StringComparer.Ordinal);
     public List<string> Warnings { get; set; } = [];
@@ -57,7 +58,11 @@ public sealed class RuleHealthReport
 }
 
 /// <summary>Per-rule customisations re-applied after a Content Hub template upgrade (keyed by template id, rule id, or display name).</summary>
-public sealed class RuleOverlayFile { public Dictionary<string, RuleOverlay> Rules { get; set; } = new(StringComparer.OrdinalIgnoreCase); }
+public sealed class RuleOverlayFile
+{
+    private Dictionary<string, RuleOverlay> _rules = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, RuleOverlay> Rules { get => _rules; set => _rules = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+}
 
 public sealed class RuleOverlay
 {
@@ -89,10 +94,12 @@ public sealed record TemplateUpgradeItem(AnalyticRuleDefinition Live, AnalyticRu
 /// <summary><c>solutions.lock</c>: Content Hub solution and rule-template versions a team has approved. Upgrades beyond a pin are held.</summary>
 public sealed class SolutionsLock
 {
+    private SortedDictionary<string, string> _solutions = new(StringComparer.OrdinalIgnoreCase);
+    private SortedDictionary<string, string> _templates = new(StringComparer.OrdinalIgnoreCase);
     public string ApiVersion { get; set; } = "drover-lock/v1";
-    public SortedDictionary<string, string> Solutions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public SortedDictionary<string, string> Solutions { get => _solutions; set => _solutions = DroverInternal.EnsureSortedOrdinalIgnoreCase(value); }
     /// <summary>Template content id -> approved template version.</summary>
-    public SortedDictionary<string, string> Templates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public SortedDictionary<string, string> Templates { get => _templates; set => _templates = DroverInternal.EnsureSortedOrdinalIgnoreCase(value); }
 }
 
 /// <summary>A Log Analytics table with its plan. <see cref="SubType"/> <c>Classic</c> means the HTTP Data Collector API / legacy custom logs.</summary>

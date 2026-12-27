@@ -2493,6 +2493,86 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(lockDir, true); }
     }
 
+    [Fact]
+    public void Pass60_DeserializedCaseInsensitiveMapsAndEmptyYamlKeys()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-p60-").FullName;
+        try
+        {
+            // 1. DroverStateManifest preserves case-insensitive lookups after JSON deserialization and handles null fields
+            var statePath = Path.Combine(dir, "state.json");
+            File.WriteAllText(statePath, """
+            {
+              "ApiVersion": "drover-state/v1",
+              "Resources": null,
+              "ThreatIntelFeeds": { "FeedAlpha": ["indicator--1"] },
+              "UploadCheckpoints": { "FeedAlpha": { "FeedKey": "FeedAlpha", "UploadedCount": 10 } },
+              "ExchangeBlockedEntries": { "sender": ["evil.example"] }
+            }
+            """);
+            var state = ReconciliationEngine.LoadState(statePath);
+            Assert.NotNull(state.Resources);
+            Assert.True(state.ThreatIntelFeeds.TryGetValue("feedalpha", out var feedIds));
+            Assert.Single(feedIds!);
+            Assert.True(state.UploadCheckpoints.TryGetValue("FEEDALPHA", out var cp));
+            Assert.Equal(10, cp!.UploadedCount);
+            Assert.True(state.ExchangeBlockedEntries.TryGetValue("Sender", out var exItems));
+            Assert.Contains("evil.example", exItems!);
+
+            // 2. WorkspaceOverlayConfig preserves case-insensitive lookups after YAML deserialization in LoadBundle
+            var rulesDir = Path.Combine(dir, "rules");
+            Directory.CreateDirectory(rulesDir);
+            File.WriteAllText(Path.Combine(rulesDir, "r1.yaml"),
+                "id: 11111111-2222-3333-4444-555555555555\nname: Brute Force Login\nseverity: Low\nenabled: true\nquery: SecurityEvent | where EventID == 4625\nqueryFrequency: PT1H\nqueryPeriod: PT1H\n");
+            File.WriteAllText(Path.Combine(dir, "dev-vip.csv"), "User\ndev@contoso.com\n");
+            File.WriteAllText(Path.Combine(dir, "prod-vip.csv"), "User\nprod@contoso.com\n");
+
+            var targetsPath = Path.Combine(dir, "targets.yaml");
+            File.WriteAllText(targetsPath, """
+            targets:
+              - name: prod
+                subscriptionId: sub-1
+                resourceGroupName: rg-1
+                workspaceName: ws-prod
+                overlays:
+                  ruleSeverityOverrides:
+                    "brute force login": High
+                  ruleEnableOverrides:
+                    "11111111-2222-3333-4444-555555555555": false
+                  watchlistPathOverrides:
+                    "vip_users": "./prod-vip.csv"
+            """);
+            var targets = MultiWorkspaceOrchestrator.LoadTargetsFile(targetsPath);
+            var prodOverlay = Assert.Single(targets).Overlays!;
+            var manifestPath = Path.Combine(dir, "drover.yaml");
+            File.WriteAllText(manifestPath, """
+            apiVersion: drover/v1
+            name: case-test
+            analyticRules:
+              - ./rules
+            watchlists:
+              - alias: VIP_Users
+                path: ./dev-vip.csv
+                itemsSearchKey: User
+            """);
+            var orch = new BundleOrchestrator();
+            var bundle = orch.LoadBundle(orch.LoadManifest(manifestPath), dir, prodOverlay);
+            var rule = Assert.Single(bundle.AnalyticRules);
+            Assert.Equal("High", rule.Severity);
+            Assert.False(rule.Enabled);
+            var wl = Assert.Single(bundle.Watchlists);
+            Assert.Equal("prod@contoso.com", wl.Items[0]["User"]?.ToString());
+
+            // 3. Empty YAML keys (null values) in drover.yaml do not cause NullReferenceException
+            var emptyKeysPath = Path.Combine(dir, "empty-keys.yaml");
+            File.WriteAllText(emptyKeysPath, "apiVersion: drover/v1\nname: empty-keys\ndefaults:\nanalyticRules:\nwatchlists:\noverlays:\nskipLists:\n");
+            var emptyBundle = orch.LoadBundleFromManifest(emptyKeysPath);
+            Assert.Equal("empty-keys", emptyBundle.Name);
+            Assert.Empty(emptyBundle.AnalyticRules);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

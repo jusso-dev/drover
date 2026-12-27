@@ -2,21 +2,38 @@ namespace Drover.Core.Models;
 
 public sealed class DroverManifest
 {
+    private List<WorkspaceTargetConfig> _targets = [];
+    private ManifestDefaults _defaults = new();
+    private List<ContentHubSolutionSpec> _contentHub = [];
+    private List<string> _analyticRules = [], _huntingQueries = [], _automationRules = [], _workbooks = [], _parsers = [], _overlays = [], _skipLists = [];
+    private List<SigmaSourceConfig> _sigma = [];
+    private List<YaraSourceConfig> _yara = [];
+    private List<ThreatIntelSourceConfig> _threatIntel = [];
+    private List<WatchlistSourceConfig> _watchlists = [];
+    private List<ExchangeBlockSourceConfig> _exchangeBlockedDomains = [];
+
     public string ApiVersion { get; set; } = "drover/v1"; public string Name { get; set; } = "sentinel-content-bundle"; public string? Description { get; set; }
-    public ManifestWorkspaceConfig? Workspace { get; set; } public List<WorkspaceTargetConfig> Targets { get; set; } = []; public ManifestDefaults Defaults { get; set; } = new();
-    public List<ContentHubSolutionSpec> ContentHub { get; set; } = []; public List<string> AnalyticRules { get; set; } = [];
-    public List<SigmaSourceConfig> Sigma { get; set; } = []; public List<YaraSourceConfig> Yara { get; set; } = [];
-    public List<string> HuntingQueries { get; set; } = []; public List<ThreatIntelSourceConfig> ThreatIntel { get; set; } = [];
-    public List<WatchlistSourceConfig> Watchlists { get; set; } = []; public List<string> AutomationRules { get; set; } = [];
-    public List<string> Workbooks { get; set; } = []; public List<string> Parsers { get; set; } = [];
+    public ManifestWorkspaceConfig? Workspace { get; set; }
+    public List<WorkspaceTargetConfig> Targets { get => _targets; set => _targets = value ?? []; }
+    public ManifestDefaults Defaults { get => _defaults; set => _defaults = value ?? new(); }
+    public List<ContentHubSolutionSpec> ContentHub { get => _contentHub; set => _contentHub = value ?? []; }
+    public List<string> AnalyticRules { get => _analyticRules; set => _analyticRules = value ?? []; }
+    public List<SigmaSourceConfig> Sigma { get => _sigma; set => _sigma = value ?? []; }
+    public List<YaraSourceConfig> Yara { get => _yara; set => _yara = value ?? []; }
+    public List<string> HuntingQueries { get => _huntingQueries; set => _huntingQueries = value ?? []; }
+    public List<ThreatIntelSourceConfig> ThreatIntel { get => _threatIntel; set => _threatIntel = value ?? []; }
+    public List<WatchlistSourceConfig> Watchlists { get => _watchlists; set => _watchlists = value ?? []; }
+    public List<string> AutomationRules { get => _automationRules; set => _automationRules = value ?? []; }
+    public List<string> Workbooks { get => _workbooks; set => _workbooks = value ?? []; }
+    public List<string> Parsers { get => _parsers; set => _parsers = value ?? []; }
     /// <summary>Optional Exchange Online tenant configuration for blocking sender domains/addresses via Tenant Allow/Block List.</summary>
     public ManifestExchangeConfig? Exchange { get; set; }
     /// <summary>Optional Exchange Online domain/sender block list files (TXT, CSV, YAML, JSON, or STIX).</summary>
-    public List<ExchangeBlockSourceConfig> ExchangeBlockedDomains { get; set; } = [];
+    public List<ExchangeBlockSourceConfig> ExchangeBlockedDomains { get => _exchangeBlockedDomains; set => _exchangeBlockedDomains = value ?? []; }
     /// <summary>Overlay files (tuning that survives vendor upgrades), applied to analytic rules at load time.</summary>
-    public List<string> Overlays { get; set; } = [];
+    public List<string> Overlays { get => _overlays; set => _overlays = value ?? []; }
     /// <summary>Rule-id skip lists (e.g. written by <c>drover lint --upstream</c>); matching rules are dropped from the bundle with a warning.</summary>
-    public List<string> SkipLists { get; set; } = [];
+    public List<string> SkipLists { get => _skipLists; set => _skipLists = value ?? []; }
 }
 
 public sealed class WorkspaceTargetConfig
@@ -28,13 +45,18 @@ public sealed class WorkspaceTargetConfig
 
 public sealed class WorkspaceOverlayConfig
 {
+    private Dictionary<string, string> _ruleSeverityOverrides = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, bool> _ruleEnableOverrides = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _watchlistPathOverrides = new(StringComparer.OrdinalIgnoreCase);
+    private List<string> _excludeRules = [], _overlays = [];
+
     public string? SigmaProfile { get; set; } public bool? EnableRules { get; set; } public string? SeverityOverride { get; set; }
-    public Dictionary<string, string> RuleSeverityOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public Dictionary<string, bool> RuleEnableOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public Dictionary<string, string> WatchlistPathOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public List<string> ExcludeRules { get; set; } = [];
+    public Dictionary<string, string> RuleSeverityOverrides { get => _ruleSeverityOverrides; set => _ruleSeverityOverrides = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    public Dictionary<string, bool> RuleEnableOverrides { get => _ruleEnableOverrides; set => _ruleEnableOverrides = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    public Dictionary<string, string> WatchlistPathOverrides { get => _watchlistPathOverrides; set => _watchlistPathOverrides = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    public List<string> ExcludeRules { get => _excludeRules; set => _excludeRules = value ?? []; }
     /// <summary>Per-workspace overlay files, applied after the manifest's own overlays (keys must not collide).</summary>
-    public List<string> Overlays { get; set; } = [];
+    public List<string> Overlays { get => _overlays; set => _overlays = value ?? []; }
 }
 
 public sealed class ManifestWorkspaceConfig { public string? SubscriptionId { get; set; } public string? ResourceGroupName { get; set; } public string? WorkspaceName { get; set; } public string? Location { get; set; } public string? Cloud { get; set; } }
