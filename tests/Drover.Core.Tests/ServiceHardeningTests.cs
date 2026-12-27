@@ -2210,6 +2210,31 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public void Pass55_TokenProviderKqlSearchInAndCoverageHardening()
+    {
+        // 1. AzureIdentityTokenProvider resolves sovereign .us / .cn endpoints and guards ParseAzureCliTokenJson against bad JSON / overflowed unix timestamps
+        Assert.Equal(Azure.Identity.AzureAuthorityHosts.AzureGovernment, AzureIdentityTokenProvider.ResolveAuthorityHost("https://outlook.office365.us"));
+        Assert.Equal(Azure.Identity.AzureAuthorityHosts.AzureGovernment, AzureIdentityTokenProvider.ResolveAuthorityHost("https://api.loganalytics.us"));
+        Assert.Equal(Azure.Identity.AzureAuthorityHosts.AzureChina, AzureIdentityTokenProvider.ResolveAuthorityHost("https://api.loganalytics.azure.cn"));
+        Assert.Null(AzureIdentityTokenProvider.ParseAzureCliTokenJson("not-json"));
+        var parsedOverflow = AzureIdentityTokenProvider.ParseAzureCliTokenJson("""{"accessToken":"tok","expires_on":9999999999999999}""");
+        Assert.NotNull(parsedOverflow);
+        Assert.Equal("tok", parsedOverflow!.Value.Token);
+
+        // 2. KqlDependencyExtractor extracts tables from 'search in (TableA, TableB) ...'
+        var deps = KqlDependencyExtractor.Extract("search in (SecurityEvent, Syslog) \"mimikatz\"");
+        Assert.Contains("SecurityEvent", deps.Tables);
+        Assert.Contains("Syslog", deps.Tables);
+
+        // 3. CoverageReporter.RenderMarkdown escapes pipes and newlines in title/tactics
+        var md = Drover.Core.Reporting.CoverageReporter.RenderMarkdown(
+            [new AnalyticRuleDefinition { DisplayName = "R1", Enabled = true, Tactics = ["Execution|Bad"], Techniques = ["T1059"] }],
+            "Prod | Workspace");
+        Assert.Contains("Prod \\| Workspace", md);
+        Assert.Contains("| Execution\\|Bad |", md);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

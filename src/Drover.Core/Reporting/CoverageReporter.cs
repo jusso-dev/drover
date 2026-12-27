@@ -53,13 +53,14 @@ public static class CoverageReporter
 
     public static string RenderMarkdown(IReadOnlyCollection<AnalyticRuleDefinition> rules, string title)
     {
-        var sb = new StringBuilder($"## MITRE ATT&CK coverage: {title}\n\n");
+        static string EscCell(string s) => (s ?? "").Replace('\r', ' ').Replace('\n', ' ').Replace("|", "\\|");
+        var sb = new StringBuilder($"## MITRE ATT&CK coverage: {EscCell(title)}\n\n");
         var enabled = rules.Count(r => r.Enabled); var unmapped = rules.Count(r => r.Enabled && r.Tactics.Count == 0 && r.Techniques.Count == 0 && r.SubTechniques.Count == 0);
         sb.AppendLine($"{enabled} enabled of {rules.Count} rules; {ByTechnique(rules.Where(r => r.Enabled)).Count} techniques covered by enabled rules; {unmapped} enabled rule(s) have no MITRE mapping.\n");
         sb.AppendLine("| Tactic | Enabled rules | Disabled rules |").AppendLine("|---|---:|---:|");
-        foreach (var (t, (on, off)) in ByTactic(rules)) sb.AppendLine($"| {t} | {on} | {off} |");
+        foreach (var (t, (on, off)) in ByTactic(rules)) sb.AppendLine($"| {EscCell(t)} | {on} | {off} |");
         sb.AppendLine().AppendLine("| Technique | Enabled | Disabled |").AppendLine("|---|---:|---:|");
-        foreach (var c in ByTechnique(rules)) sb.AppendLine($"| {c.Technique} | {c.Enabled} | {c.Disabled} |");
+        foreach (var c in ByTechnique(rules)) sb.AppendLine($"| {EscCell(c.Technique)} | {c.Enabled} | {c.Disabled} |");
         return sb.ToString();
     }
 }

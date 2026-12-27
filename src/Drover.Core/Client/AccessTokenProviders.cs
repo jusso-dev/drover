@@ -29,9 +29,11 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
     {
         if (string.IsNullOrWhiteSpace(cloudOrEndpoint)) return AzureAuthorityHosts.AzurePublicCloud;
         var v = cloudOrEndpoint.Trim().ToLowerInvariant();
-        return v.Contains("usgov") || v is "azureusgovernment" or "gcc" or "gcchigh" or "dod" ? AzureAuthorityHosts.AzureGovernment
-            : v.Contains("chinacloud") || v is "azurechina" or "china" ? AzureAuthorityHosts.AzureChina
-            : AzureAuthorityHosts.AzurePublicCloud;
+        if (v.Contains("usgov") || v is "azureusgovernment" or "gcc" or "gcchigh" or "dod" || v.Contains(".azure.us") || v.Contains(".office365.us") || v.Contains(".loganalytics.us"))
+            return AzureAuthorityHosts.AzureGovernment;
+        if (v.Contains("chinacloud") || v is "azurechina" or "china" || v.Contains(".azure.cn"))
+            return AzureAuthorityHosts.AzureChina;
+        return AzureAuthorityHosts.AzurePublicCloud;
     }
 
     public void InvalidateToken(string scope) => _cache.TryRemove(scope, out _);
@@ -110,21 +112,30 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
 
     internal static (string Token, DateTimeOffset ExpiresOn)? ParseAzureCliTokenJson(string json)
     {
-        using var doc = JsonDocument.Parse(json);
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(json); }
+        catch (JsonException) { return null; }
+        using var docScope = doc;
         if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
         var token = doc.RootElement.TryGetProperty("accessToken", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
         if (string.IsNullOrWhiteSpace(token)) return null;
 
         var expires = DateTimeOffset.UtcNow.AddMinutes(30);
+        var hasValidExpiry = false;
         if (doc.RootElement.TryGetProperty("expires_on", out var e))
         {
-            if (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var unix))
+            long unix = 0;
+            var gotUnix = (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out unix)) ||
+                          (e.ValueKind == JsonValueKind.String && long.TryParse(e.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out unix));
+            if (gotUnix && unix is >= -62135596800L and <= 253402300799L)
+            {
                 expires = DateTimeOffset.FromUnixTimeSeconds(unix);
-            else if (e.ValueKind == JsonValueKind.String && long.TryParse(e.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out unix))
-                expires = DateTimeOffset.FromUnixTimeSeconds(unix);
+                hasValidExpiry = true;
+            }
         }
-        else if (doc.RootElement.TryGetProperty("expiresOn", out var eo) && eo.ValueKind == JsonValueKind.String &&
-                 DateTimeOffset.TryParse(eo.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var parsed))
+        if (!hasValidExpiry && doc.RootElement.TryGetProperty("expiresOn", out var eo) && eo.ValueKind == JsonValueKind.String &&
+            DateTimeOffset.TryParse(eo.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var parsed))
         {
             expires = parsed.ToUniversalTime();
         }
