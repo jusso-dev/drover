@@ -1321,6 +1321,77 @@ public sealed class ServiceHardeningTests
         Assert.Contains("Line1 Line2", skipLines[1]);
     }
 
+    [Fact]
+    public void ThreatIntelParserAndHtmlRendererHandleNoisyFeedsPunycodeCsvSpacingAndExchangeReportRows()
+    {
+        var parser = new ThreatIntelParser();
+
+        // 1. Noisy STIX JSON with null entries, non-string labels, and string confidence does not throw
+        var noisyStix = """
+            {
+              "type": "bundle",
+              "objects": [
+                null,
+                "not-an-object",
+                {
+                  "type": "indicator",
+                  "pattern": "[ipv4-addr:value = '198.51.100.77']",
+                  "confidence": "not-a-number",
+                  "labels": ["c2", 123, null, "botnet"]
+                }
+              ]
+            }
+            """;
+        var stixList = parser.ParseContent(noisyStix, "Stix");
+        var ind = Assert.Single(stixList);
+        Assert.Equal(75, ind.Confidence);
+        Assert.Equal(["c2", "botnet"], ind.Labels);
+
+        // 2. Noisy MISP JSON with null Event or non-object Attribute does not throw
+        Assert.Empty(parser.ParseContent("""{"Event": null}""", "Misp"));
+        var noisyMisp = """
+            {
+              "Event": {
+                "info": "Test",
+                "Attribute": [null, "skip", {"type": "domain", "value": "evil.example", "to_ids": true}]
+              }
+            }
+            """;
+        var mispInd = Assert.Single(parser.ParseContent(noisyMisp, "Misp"));
+        Assert.Equal("domain", mispInd.IndicatorKind);
+
+        // 3. Punycode TLD inferred as domain; leading-zero CIDR not parsed as valid CIDR
+        var (punyKind, punyPat) = ThreatIntelParser.InferStixPattern("malicious.xn--p1ai");
+        Assert.Equal("domain", punyKind);
+        Assert.Equal("[domain-name:value = 'malicious.xn--p1ai']", punyPat);
+
+        var (zeroCidrKind, _) = ThreatIntelParser.InferStixPattern("10.0.0.0/08");
+        Assert.NotEqual("cidr", zeroCidrKind);
+
+        // 4. CSV with whitespace after closing quote before comma stays on one row
+        var csvRows = CsvHelper.Parse("indicator,type\n\"198.51.100.9\" ,ipv4\n");
+        var csvRow = Assert.Single(csvRows);
+        Assert.Equal("198.51.100.9", csvRow["indicator"]);
+        Assert.Equal("ipv4", csvRow["type"]);
+
+        // 5. HtmlReportRenderer includes ExchangeBlockDomain rows in validation report and Confirm Required badge in fleet report
+        var bundle = new DroverBundle
+        {
+            Name = "html-test",
+            ExchangeBlockedDomains = [new ExchangeBlockEntry { Value = "phish.example", ListType = "Sender" }]
+        };
+        var valReport = new ContentValidator().ValidateBundle(bundle);
+        var valHtml = Drover.Core.Reporting.HtmlReportRenderer.RenderValidationReport(bundle, valReport);
+        Assert.Contains("ExchangeBlockDomain", valHtml);
+        Assert.Contains("phish.example", valHtml);
+
+        var fleetHtml = Drover.Core.Reporting.HtmlReportRenderer.RenderMultiWorkspaceReport("fleet",
+            [new WorkspaceRolloutOutcome { TargetName = "prod", WorkspaceName = "ws-prod", SubscriptionId = "sub", ResourceGroupName = "rg", Succeeded = false, ConfirmationRequired = true, ErrorMessage = "Requires --yes" }],
+            isPlanOnly: false);
+        Assert.Contains("Confirm Required", fleetHtml);
+        Assert.Contains("badge--warn", fleetHtml);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

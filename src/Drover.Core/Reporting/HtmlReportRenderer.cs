@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Drover.Core.Models;
 using Drover.Core.Services;
@@ -222,7 +223,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         options ??= new HtmlReportOptions();
         CountIssues(report, out var errCount, out var warnCount);
         var isValid = errCount == 0;
-        var totalAssets = bundle.AnalyticRules.Count + bundle.HuntingQueries.Count + bundle.ThreatIntelIndicators.Count + bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count + bundle.ContentHubSolutions.Count;
+        var totalAssets = bundle.AnalyticRules.Count + bundle.HuntingQueries.Count + bundle.ThreatIntelIndicators.Count + bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count + bundle.ContentHubSolutions.Count + bundle.ExchangeBlockedDomains.Count;
 
         var issuesByKey = new Dictionary<(string, string), List<ValidationIssue>>(PairComparer.Instance);
         foreach (var iss in report.Issues) { var k = (iss.ResourceType, iss.ResourceName); if (!issuesByKey.TryGetValue(k, out var list)) issuesByKey[k] = list = []; list.Add(iss); }
@@ -248,6 +249,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
             foreach (var a in bundle.AutomationRules) Emit(ref rowBuf, issuesByKey, ref passCount, "AutomationRule", a.DisplayName, a.DisplayName, $"Order {a.Order} · {a.Actions.Count} action(s)", null);
             foreach (var wb in bundle.Workbooks) Emit(ref rowBuf, issuesByKey, ref passCount, "Workbook", wb.DisplayName, wb.DisplayName, wb.Category, null);
             foreach (var ch in bundle.ContentHubSolutions) Emit(ref rowBuf, issuesByKey, ref passCount, "ContentHub", ch.DisplayName ?? ch.ContentId, ch.DisplayName ?? ch.ContentId, ch.Version ?? "latest", null);
+            foreach (var ex in bundle.ExchangeBlockedDomains) Emit(ref rowBuf, issuesByKey, ref passCount, "ExchangeBlockDomain", string.IsNullOrWhiteSpace(ex.Value) ? "(empty)" : ex.Value, string.IsNullOrWhiteSpace(ex.Value) ? "(empty)" : ex.Value, $"{ex.ListType} · {(ex.Remove ? "Remove" : "Block")}", null);
             foreach (var ti in bundle.ThreatIntelIndicators)
             {
                 var rawName = string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name;
@@ -266,7 +268,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
                 isValid ? totalAssets.ToString() : errCount.ToString(), isValid ? "VALID" : "FAILED", isValid ? "ok" : "err",
                 isValid ? $"{totalAssets} assets validated in {bundle.Name}." : $"{errCount} blocking error(s) found in {bundle.Name}.",
                 isValid ? $"All Sentinel API constraints, ISO-8601 windows, entity mappings, and KQL syntax checks passed ({warnCount} warning(s))." : "Resolve each error below before deploying to Microsoft Sentinel.",
-                [(bundle.AnalyticRules.Count.ToString(), "Analytic Rules", "ok"), (bundle.HuntingQueries.Count.ToString(), "Hunting Queries", "ok"), (bundle.ThreatIntelIndicators.Count.ToString(), "TI Indicators", "upload"), ((bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count).ToString(), "Ops Assets", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok"), (warnCount.ToString(), "Warnings", warnCount > 0 ? "warn" : "muted")],
+                [(bundle.AnalyticRules.Count.ToString(), "Analytic Rules", "ok"), (bundle.HuntingQueries.Count.ToString(), "Hunting Queries", "ok"), (bundle.ThreatIntelIndicators.Count.ToString(), "TI Indicators", "upload"), ((bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count + bundle.ExchangeBlockedDomains.Count).ToString(), "Ops Assets", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok"), (warnCount.ToString(), "Warnings", warnCount > 0 ? "warn" : "muted")],
                 [("all", $"All ({totalAssets})"), ("pass", $"Pass ({passCount})"), ("warning", $"Warnings ({warnCount})"), ("error", $"Errors ({errCount})")],
                 ["Status", "Resource", "Item", "Validation Notes"]);
             buf.Raw(rowsHtml);
@@ -289,13 +291,13 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
             WriteHeader(ref buf, $"Drover Deployment - {bundleName}", summary.DryRun ? "Dry-Run Apply" : "Live Sentinel Apply",
                 ok.ToString(), allOk ? (summary.DryRun ? "DRY-RUN OK" : "DEPLOYED") : "ERRORS", allOk ? "ok" : "err",
                 allOk ? $"{ok} items {(summary.DryRun ? "simulated" : "deployed")} for {bundleName}." : $"{fail} deployment failure(s) in {bundleName}.",
-                $"Completed in {dur:F2} s ({ok} succeeded, {fail} failed).",
-                [(ok.ToString(), "Succeeded", "ok"), (fail.ToString(), "Failed", fail > 0 ? "err" : "muted"), (summary.Results.Count.ToString(), "Total Items", "muted"), ($"{dur:F2}s", "Elapsed", "muted")],
+                $"Completed in {dur.ToString("F2", CultureInfo.InvariantCulture)} s ({ok} succeeded, {fail} failed).",
+                [(ok.ToString(), "Succeeded", "ok"), (fail.ToString(), "Failed", fail > 0 ? "err" : "muted"), (summary.Results.Count.ToString(), "Total Items", "muted"), ($"{dur.ToString("F2", CultureInfo.InvariantCulture)}s", "Elapsed", "muted")],
                 [("all", $"All ({summary.Results.Count})"), ("ok", $"Succeeded ({ok})"), ("failed", $"Failed ({fail})")],
                 ["Result", "Resource", "Item", "Details"]);
             foreach (var r in summary.Results)
             {
-                var timing = r.Duration > TimeSpan.Zero ? $"{r.Duration.TotalMilliseconds:F0} ms" : "-";
+                var timing = r.Duration > TimeSpan.Zero ? $"{r.Duration.TotalMilliseconds.ToString("F0", CultureInfo.InvariantCulture)} ms" : "-";
                 buf.Row(r.Succeeded ? "ok" : "failed", r.Succeeded ? "badge--ok" : "badge--err", r.Succeeded ? r.Action : "Failed", r.ResourceType, r.DisplayName, r.ResourceId, null, "", string.IsNullOrWhiteSpace(r.Message) ? timing : $"{r.Message} ({timing})");
             }
             buf.Raw("</tbody></table></div>");
@@ -321,7 +323,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
                 [("all", $"All ({outcomes.Count})"), ("ok", $"Succeeded ({ok})"), ("failed", $"Failed ({fail})")],
                 ["Status", "Target", "Workspace", "Outcome"]);
             foreach (var o in outcomes)
-                buf.Row(o.Succeeded ? "ok" : "failed", o.Succeeded ? "badge--ok" : "badge--err", o.Succeeded ? (o.IsCanary ? "Canary OK" : "Succeeded") : "Failed", o.TargetName, o.WorkspaceName, $"{o.SubscriptionId} / {o.ResourceGroupName}", null, "", !string.IsNullOrWhiteSpace(o.ErrorMessage) ? o.ErrorMessage : $"{o.ChangeCount} change(s), {o.SkippedCount} unchanged ({o.Duration.TotalSeconds:F1}s)");
+                buf.Row(o.Succeeded ? "ok" : "failed", o.Succeeded ? "badge--ok" : (o.ConfirmationRequired ? "badge--warn" : "badge--err"), o.Succeeded ? (o.IsCanary ? "Canary OK" : "Succeeded") : (o.ConfirmationRequired ? "Confirm Required" : "Failed"), o.TargetName, o.WorkspaceName, $"{o.SubscriptionId} / {o.ResourceGroupName}", null, "", !string.IsNullOrWhiteSpace(o.ErrorMessage) ? o.ErrorMessage : $"{o.ChangeCount} change(s), {o.SkippedCount} unchanged ({o.Duration.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s)");
             buf.Raw("</tbody></table></div>");
             WriteFooter(ref buf, "Re-run multi-workspace rollout", $"drover {(isPlanOnly ? "plan" : "apply")} {QuotePosix(manifestArg)} --html fleet-report.html", $"Import-DroverBundle -ManifestPath {QuotePowerShell(manifestArg)} -WhatIf", DateTimeOffset.UtcNow);
             return buf.Finish();
@@ -394,7 +396,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         buf.Raw("<section class=\"cmd-band\"><h2>"); buf.Enc(cmdTitle);
         buf.Raw("</h2><div class=\"cmd-row\"><code>"); buf.Enc(cliCmd); buf.Raw("</code><button type=\"button\" class=\"btn\" data-copy=\""); buf.Enc(cliCmd); buf.Raw("\">Copy</button></div>");
         buf.Raw("<div class=\"cmd-row\"><code>"); buf.Enc(psCmd); buf.Raw("</code><button type=\"button\" class=\"btn\" data-copy=\""); buf.Enc(psCmd); buf.Raw("\">Copy</button></div></section>");
-        buf.Raw("<footer class=\"footer\"><span>Drover · Microsoft Sentinel Bulk Content Manager</span><span>Generated "); buf.Raw(generatedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")); buf.Raw("</span></footer></div><script>"); buf.Raw(ScriptJs); buf.Raw("</script></body></html>");
+        buf.Raw("<footer class=\"footer\"><span>Drover · Microsoft Sentinel Bulk Content Manager</span><span>Generated "); buf.Raw(generatedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)); buf.Raw("</span></footer></div><script>"); buf.Raw(ScriptJs); buf.Raw("</script></body></html>");
     }
 
     private static string QuotePosix(string s) => "'" + s.Replace("'", "'\"'\"'") + "'";

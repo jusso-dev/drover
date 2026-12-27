@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
@@ -241,7 +242,15 @@ public sealed class ThreatIntelParser
     {
         tld = default; if (s.Length is < 4 or > 253) return false;
         var lastDot = s.LastIndexOf('.'); if (lastDot <= 0 || s.Length - lastDot - 1 < 2) return false;
-        tld = s[(lastDot + 1)..]; foreach (var c in tld) if (!char.IsAsciiLetter(c)) return false;
+        tld = s[(lastDot + 1)..];
+        if (tld.Length > 63 || tld[0] == '-' || tld[^1] == '-') return false;
+        var tldHasLetter = false;
+        foreach (var c in tld)
+        {
+            if (char.IsAsciiLetter(c)) tldHasLetter = true;
+            else if (!char.IsAsciiDigit(c) && c != '-') return false;
+        }
+        if (!tldHasLetter) return false;
         var labelLen = 0;
         for (var i = 0; i < lastDot; i++)
         {
@@ -256,7 +265,8 @@ public sealed class ThreatIntelParser
     private static bool TryParseStrictCidr(ReadOnlySpan<char> s, int slashIdx, out bool isV6)
     {
         isV6 = false; var p = s[(slashIdx + 1)..];
-        return p.Length is > 0 and <= 3 && int.TryParse(p, out var prefix) && prefix >= 0 && TryClassifyStrictIp(s[..slashIdx], out isV6) && prefix <= (isV6 ? 128 : 32);
+        if (p.Length is 0 or > 3 || (p.Length > 1 && p[0] == '0')) return false;
+        return int.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out var prefix) && prefix >= 0 && TryClassifyStrictIp(s[..slashIdx], out isV6) && prefix <= (isV6 ? 128 : 32);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
@@ -299,6 +309,7 @@ public sealed class ThreatIntelParser
         };
         foreach (var el in objs)
         {
+            if (el.ValueKind != JsonValueKind.Object) continue;
             if (!string.Equals(GetJsonStr(el, "type"), "indicator", StringComparison.OrdinalIgnoreCase)) continue;
             var pattern = GetJsonStr(el, "pattern"); if (string.IsNullOrWhiteSpace(pattern)) continue;
             var created = TryJsonDate(el, "created", now); var validFrom = TryJsonDate(el, "valid_from", now);
@@ -307,7 +318,7 @@ public sealed class ThreatIntelParser
             results.Add(new(validFrom, TryJsonDate(el, "valid_until", validFrom.AddDays(options.DefaultValidDays)))
             {
                 Id = GetJsonStr(el, "id") ?? "", Pattern = pattern, PatternType = GetJsonStr(el, "pattern_type") ?? "stix", Name = GetJsonStr(el, "name") ?? pattern,
-                Description = GetJsonStr(el, "description") ?? "", Confidence = el.TryGetProperty("confidence", out var cp) && cp.TryGetInt32(out var cv) ? cv : options.DefaultConfidence,
+                Description = GetJsonStr(el, "description") ?? "", Confidence = el.TryGetProperty("confidence", out var cp) && cp.ValueKind == JsonValueKind.Number && cp.TryGetInt32(out var cv) ? cv : options.DefaultConfidence,
                 Created = created, Modified = TryJsonDate(el, "modified", created), Revoked = el.TryGetProperty("revoked", out var rp) && rp.ValueKind == JsonValueKind.True,
                 Source = options.Source, FeedName = options.FeedName, TlpLevel = DroverInternal.ResolveTlpFromMarkings(markings) ?? options.TlpLevel,
                 ObjectMarkingRefs = markings, RawValue = pattern, IndicatorKind = "stix", Labels = labels.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), IndicatorTypes = types.Count > 0 ? types : ["malicious-activity"]
@@ -321,7 +332,9 @@ public sealed class ThreatIntelParser
     private static List<ThreatIntelIndicator> ParseMispJson(string content, ThreatIntelParseOptions options)
     {
         var results = new List<ThreatIntelIndicator>(); using var doc = JsonDocument.Parse(content);
-        var ev = doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("Event", out var e) ? e : doc.RootElement;
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) return results;
+        var ev = doc.RootElement.TryGetProperty("Event", out var e) ? e : doc.RootElement;
+        if (ev.ValueKind != JsonValueKind.Object) return results;
         var info = GetJsonStr(ev, "info") ?? "MISP Event"; var now = DateTimeOffset.UtcNow; var until = now.AddDays(options.DefaultValidDays);
         var labels = options.DefaultLabels.Concat(["misp"]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var attrs = new List<JsonElement>();
@@ -330,6 +343,7 @@ public sealed class ThreatIntelParser
             foreach (var mo in objs.EnumerateArray()) if (mo.ValueKind == JsonValueKind.Object && mo.TryGetProperty("Attribute", out var oa) && oa.ValueKind == JsonValueKind.Array) attrs.AddRange(oa.EnumerateArray());
         foreach (var attr in attrs)
         {
+            if (attr.ValueKind != JsonValueKind.Object) continue;
             var value = GetJsonStr(attr, "value");
             if (string.IsNullOrWhiteSpace(value) || (attr.TryGetProperty("to_ids", out var tiProp) && tiProp.ValueKind == JsonValueKind.False)) continue;
             var mispType = GetJsonStr(attr, "type");
@@ -534,7 +548,7 @@ public sealed class ThreatIntelParser
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private static bool TryParseFastInt(ReadOnlySpan<char> s, out int value)
     {
-        value = 0; if (s.IsEmpty || s.Length > 9) return int.TryParse(s, out value);
+        value = 0; if (s.IsEmpty || s.Length > 9) return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
         var i = 0; var neg = false;
         if (s[0] == '-') { neg = true; i = 1; if (s.Length == 1) return false; }
         for (; i < s.Length; i++) { var d = (uint)(s[i] - '0'); if (d > 9) return false; value = value * 10 + (int)d; }
@@ -587,6 +601,7 @@ public sealed class ThreatIntelParser
                 pos++; var sb = new StringBuilder();
                 while (pos < span.Length) { if (span[pos] == '"') { if (pos + 1 < span.Length && span[pos + 1] == '"') { sb.Append('"'); pos += 2; continue; } pos++; break; } sb.Append(span[pos++]); }
                 row.Add(sb.ToString());
+                while (pos < span.Length && span[pos] is ' ' or '\t') pos++;
                 if (pos < span.Length && span[pos] == ',') { pos++; if (pos == span.Length) row.Add(""); continue; }
             }
             else
@@ -619,9 +634,9 @@ public sealed class ThreatIntelParser
         return results;
     }
 
-    private static string? GetJsonStr(JsonElement el, string prop) => el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
-    private static DateTimeOffset TryJsonDate(JsonElement el, string prop, DateTimeOffset fallback) => GetJsonStr(el, prop) is { } s && DateTimeOffset.TryParse(s, out var d) ? d : fallback;
-    private static List<string> GetJsonStrArr(JsonElement el, string prop) { var list = new List<string>(); if (el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.Array) foreach (var item in p.EnumerateArray()) if (item.GetString() is { } s && !string.IsNullOrWhiteSpace(s)) list.Add(s); return list; }
+    private static string? GetJsonStr(JsonElement el, string prop) => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+    private static DateTimeOffset TryJsonDate(JsonElement el, string prop, DateTimeOffset fallback) => GetJsonStr(el, prop) is { } s && DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var d) ? d : fallback;
+    private static List<string> GetJsonStrArr(JsonElement el, string prop) { var list = new List<string>(); if (el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.Array) foreach (var item in p.EnumerateArray()) if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s && !string.IsNullOrWhiteSpace(s)) list.Add(s); return list; }
 }
 
 public static class CsvHelper
