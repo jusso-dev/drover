@@ -33,7 +33,7 @@ Operating Microsoft Sentinel at scale (especially across multi-workspace enterpr
 - **Shift-left static & live verification.** Validate rule schemas, KQL structure/dependencies, cached workspace schemas, entity mappings, MITRE ATT&CK metadata, RE2 regexes, ASIM conventions, and Defender portal readiness before touching Azure, with live Log Analytics `-TestQuery` verification on demand.
 - **Upgrade-safe tuning.** Keep vendor rules pristine in Git and apply local exclusions/overrides declaratively via idempotent overlay files that survive deployments, template upgrades, and drift absorption.
 - **Full operational lifecycle.** Provide drift detection with attribution and PR absorption, lossless raw-ARM backup/restore/migration, log source and rule health diagnostics, backtesting, table dependency analysis, retired-table migration rewrites, and targeted rapid-response cmdlets.
-- **Safe-by-default execution.** First-class `-WhatIf` / `-Confirm` (`SupportsShouldProcess`), signed plan artifacts, opt-in `-Prune`, blast-radius limits (`-MaxChanges`), RBAC preflight (`-CheckRbac`), automatic YAML backup before rule deletion, and zero token printing in CI/CD.
+- **Safe-by-default execution.** First-class `-WhatIf` / `-Confirm` (`SupportsShouldProcess`), signed plan artefacts, opt-in `-Prune`, blast-radius limits (`-MaxChanges`), RBAC preflight (`-CheckRbac`), automatic YAML backup before rule deletion, and zero token printing in CI/CD.
 
 ### Non-Goals
 

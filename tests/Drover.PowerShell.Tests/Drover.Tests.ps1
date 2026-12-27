@@ -1908,6 +1908,36 @@ rule YaraCommentSafety {
             $ycRule = ConvertFrom-YaraRule -Source $yaraLineComment
             $ycRule.Query | Should -Match 'https://c2\.example/beacon'
             $ycRule.Query | Should -Not -Match 'ignored'
+
+            # 12. PowerShell TI parity (SHA-512, MISP filename + ip|port, STIX TLP markings), URL STIX validation, KQL comment watchlist filtering, sovereign authority host
+            InModuleScope Drover {
+                (Resolve-DroverAuthorityHost 'https://outlook.office365.us') | Should -Be 'https://login.microsoftonline.us'
+                (Resolve-DroverAuthorityHost 'https://api.ti.sentinel.azure.us') | Should -Be 'https://login.microsoftonline.us'
+                (Resolve-DroverAuthorityHost 'https://api.ti.sentinel.azure.cn') | Should -Be 'https://login.chinacloudapi.cn'
+
+                $sha512 = 'a' * 128
+                $mispDoc = "{`"Event`":{`"Attribute`":[{`"type`":`"filename`",`"value`":`"dropper.xyz`",`"to_ids`":true},{`"type`":`"ip-dst|port`",`"value`":`"198.51.100.9|443`",`"to_ids`":true},{`"type`":`"sha512`",`"value`":`"$sha512`",`"to_ids`":true}]}}"
+                $mispParsed = Parse-DroverThreatIntel -Content $mispDoc -Format 'Misp'
+                $mispParsed.Count | Should -Be 3
+                ($mispParsed | Where-Object IndicatorKind -eq 'filename').Pattern | Should -Be "[file:name = 'dropper.xyz']"
+                ($mispParsed | Where-Object IndicatorKind -eq 'ipv4').Pattern | Should -Be "[ipv4-addr:value = '198.51.100.9']"
+                ($mispParsed | Where-Object IndicatorKind -eq 'sha512').Pattern | Should -Be "[file:hashes.'SHA-512' = '$sha512']"
+
+                $stixRed = '{"type":"bundle","objects":[{"type":"indicator","pattern":"[domain-name:value = ''c2.evil.example'']","object_marking_refs":["marking-definition--e828b379-4e03-4974-9ac4-e53a884c97c8"]}]}'
+                $stixParsed = Parse-DroverThreatIntel -Content $stixRed -Format 'Stix' -TlpLevel 'TLP:GREEN'
+                $stixParsed.Count | Should -Be 1
+                $stixParsed[0].TlpLevel | Should -Be 'TLP:RED'
+
+                $urlValRep = New-DroverValidationReport
+                Invoke-DroverValidateThreatIntel -Indicator ([PSCustomObject]@{ Pattern = "[url:value = 'http:///path']"; Name = 'bad1'; Confidence = 80 }) -Report $urlValRep
+                Invoke-DroverValidateThreatIntel -Indicator ([PSCustomObject]@{ Pattern = "[url:value = 'https://evil..example/a']"; Name = 'bad2'; Confidence = 80 }) -Report $urlValRep
+                Invoke-DroverValidateThreatIntel -Indicator ([PSCustomObject]@{ Pattern = "[url:value = 'https://c2.evil.example/a']"; Name = 'ok1'; Confidence = 80 }) -Report $urlValRep
+                $urlValRep.ErrorCount | Should -Be 2
+
+                $deps = Get-DroverKqlDependencies -Kql "SigninLogs`n// _GetWatchlist('commented_out')`n| where UserPrincipalName in (_GetWatchlist('active_wl'))"
+                @($deps.Watchlists) | Should -Contain 'active_wl'
+                @($deps.Watchlists) | Should -Not -Contain 'commented_out'
+            }
         }
         finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

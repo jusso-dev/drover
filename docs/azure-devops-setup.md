@@ -227,7 +227,7 @@ stages:
 | `extraArgs` | `''` | Extra flags, e.g. `--max-changes 50`. |
 | `vmImage`, `droverVersion`, `droverSourcePath` | as above | |
 
-Both templates publish their reports as a pipeline artifact (`drover-plan-*` / `drover-deploy-*`).
+Both templates publish their reports as a pipeline artefact (`drover-plan-*` / `drover-deploy-*`).
 
 ---
 

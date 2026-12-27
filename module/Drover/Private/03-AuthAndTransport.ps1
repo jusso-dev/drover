@@ -50,8 +50,8 @@ function Resolve-DroverAuthorityHost {
     param([string]$CloudOrEndpoint)
     if ([string]::IsNullOrWhiteSpace($CloudOrEndpoint)) { return 'https://login.microsoftonline.com' }
     $v = $CloudOrEndpoint.Trim().ToLowerInvariant()
-    if ($v.Contains('usgov') -or $v -eq 'azureusgovernment') { return 'https://login.microsoftonline.us' }
-    if ($v.Contains('chinacloud') -or $v -eq 'azurechina') { return 'https://login.chinacloudapi.cn' }
+    if ($v.Contains('usgov') -or $v.Contains('.azure.us') -or $v.Contains('.office365.us') -or $v.Contains('.loganalytics.us') -or $v -in @('azureusgovernment', 'gcc', 'gcchigh', 'dod')) { return 'https://login.microsoftonline.us' }
+    if ($v.Contains('chinacloud') -or $v.Contains('.azure.cn') -or $v.Contains('china')) { return 'https://login.chinacloudapi.cn' }
     return 'https://login.microsoftonline.com'
 }
 
@@ -245,9 +245,11 @@ function Invoke-DroverHttp {
     $maxRetries = 4
     $attempt = 0
     $refreshed401 = $false
+    $forceRefreshNext = $false
 
     while ($true) {
-        $token = Get-DroverAccessToken -TokenCache $Client.TokenCache -Scope $Scope -ForceRefresh:$refreshed401
+        $token = Get-DroverAccessToken -TokenCache $Client.TokenCache -Scope $Scope -ForceRefresh:$forceRefreshNext
+        $forceRefreshNext = $false
         $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($Method.ToUpperInvariant()), $Url)
         $req.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $token)
         $req.Headers.Accept.Add([System.Net.Http.Headers.MediaTypeWithQualityHeaderValue]::new('application/json'))
@@ -263,6 +265,7 @@ function Invoke-DroverHttp {
 
             if ($code -eq 401 -and -not $refreshed401) {
                 $refreshed401 = $true
+                $forceRefreshNext = $true
                 $resp.Dispose(); $req.Dispose()
                 continue
             }
@@ -349,6 +352,10 @@ function Invoke-DroverHttp {
             if ($null -ne $StatusMeta) { $StatusMeta['Code'] = $code }
             $asyncOp = if ($resp.Headers.Contains('Azure-AsyncOperation')) { ($resp.Headers.GetValues('Azure-AsyncOperation') | Select-Object -First 1) } else { $null }
             $locHdr  = if ($code -eq 202 -and $resp.Headers.Location) { $resp.Headers.Location.ToString() } else { $null }
+            if ($null -ne $StatusMeta) {
+                if ($asyncOp) { $StatusMeta['NextPollUrl'] = $asyncOp }
+                elseif ($locHdr) { $StatusMeta['NextPollUrl'] = $locHdr }
+            }
             $resp.Dispose(); $req.Dispose()
 
             $parsedBody = $null
@@ -373,11 +380,18 @@ function Invoke-DroverHttp {
 
             if (-not $NoLro -and (($code -eq 202 -and ($asyncOp -or $locHdr)) -or ($asyncOp -and $isInProgress))) {
                 $pollUrl = if ($asyncOp) { $asyncOp } else { $locHdr }
+                if ($pollUrl.StartsWith('/') -and -not $pollUrl.StartsWith('//')) {
+                    $pollUrl = "$($Client.Target.ManagementEndpoint.TrimEnd('/'))$pollUrl"
+                }
                 $deadline = [DateTimeOffset]::UtcNow.AddMinutes(15)
                 while ([DateTimeOffset]::UtcNow -lt $deadline) {
                     Start-Sleep -Seconds 2
                     $pollMeta = @{ Code = 0 }
                     $pollRes = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $pollUrl -Scope $Scope -NoLro -StatusMeta $pollMeta
+                    if ($pollMeta['NextPollUrl']) {
+                        $cand = [string]$pollMeta['NextPollUrl']
+                        $pollUrl = if ($cand.StartsWith('/') -and -not $cand.StartsWith('//')) { "$($Client.Target.ManagementEndpoint.TrimEnd('/'))$cand" } else { $cand }
+                    }
                     if ($pollMeta['Code'] -eq 202) { continue }
                     $st = ''
                     if ($pollRes -is [System.Collections.IDictionary]) {

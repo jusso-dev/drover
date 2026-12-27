@@ -94,6 +94,32 @@ function Resolve-DroverTlpMarkingRef {
     }
 }
 
+function Resolve-DroverTlpFromMarkingRefs {
+    param([object]$MarkingRefs)
+    if ($null -eq $MarkingRefs) { return $null }
+    $map = @{
+        'marking-definition--94868c89-83c2-464b-929b-a1a8aa3c8487' = @{ Level = 'TLP:CLEAR'; Rank = 0 }
+        'marking-definition--bab4a63c-aed9-4cf5-a766-dfca5abac2bb' = @{ Level = 'TLP:GREEN'; Rank = 1 }
+        'marking-definition--55d920b0-5e8b-4f79-9ee9-91f868d9b421' = @{ Level = 'TLP:AMBER'; Rank = 2 }
+        'marking-definition--939a9414-2ddd-4d32-a0cd-375ea402b003' = @{ Level = 'TLP:AMBER+STRICT'; Rank = 3 }
+        'marking-definition--e828b379-4e03-4974-9ac4-e53a884c97c8' = @{ Level = 'TLP:RED'; Rank = 4 }
+        'marking-definition--613f2e26-407d-48c7-9eca-b8e91df99dc9' = @{ Level = 'TLP:CLEAR'; Rank = 0 }
+        'marking-definition--34098fce-860f-48ae-8e50-ebd3cc5e41da' = @{ Level = 'TLP:GREEN'; Rank = 1 }
+        'marking-definition--f88d31f6-486f-44da-b317-01333bde0b82' = @{ Level = 'TLP:AMBER'; Rank = 2 }
+        'marking-definition--5e57c739-391a-4eb3-b6be-7d15ca92d5ed' = @{ Level = 'TLP:RED'; Rank = 4 }
+    }
+    $best = $null; $bestRank = -1
+    foreach ($ref in @($MarkingRefs)) {
+        if ($null -eq $ref) { continue }
+        $k = ([string]$ref).Trim().ToLowerInvariant()
+        if ($map.ContainsKey($k) -and $map[$k].Rank -gt $bestRank) {
+            $best = $map[$k].Level
+            $bestRank = $map[$k].Rank
+        }
+    }
+    return $best
+}
+
 function ConvertTo-DroverPs5Hashtable {
     param([object]$Value)
     if ($null -eq $Value) { return $null }

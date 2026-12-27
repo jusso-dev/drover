@@ -855,17 +855,24 @@ function Resolve-DroverIndicatorPattern {
     if ($h -eq 'url' -or $val -match '^https?://') {
         return @{ Kind = 'url'; Value = $val; Pattern = "[url:value = '$esc']" }
     }
-    if ($h -eq 'sha256' -or $val -match '^[0-9a-fA-F]{64}$') {
+    if ($h -in 'sha512', 'sha-512', 'file:sha512' -or ($h -eq '' -and $val -match '^[0-9a-fA-F]{128}$')) {
+        $lv = $val.ToLowerInvariant()
+        return @{ Kind = 'sha512'; Value = $lv; Pattern = "[file:hashes.'SHA-512' = '$lv']" }
+    }
+    if ($h -in 'sha256', 'sha-256', 'file:sha256' -or ($h -eq '' -and $val -match '^[0-9a-fA-F]{64}$')) {
         $lv = $val.ToLowerInvariant()
         return @{ Kind = 'sha256'; Value = $lv; Pattern = "[file:hashes.'SHA-256' = '$lv']" }
     }
-    if ($h -eq 'sha1' -or $val -match '^[0-9a-fA-F]{40}$') {
+    if ($h -in 'sha1', 'sha-1', 'file:sha1' -or ($h -eq '' -and $val -match '^[0-9a-fA-F]{40}$')) {
         $lv = $val.ToLowerInvariant()
         return @{ Kind = 'sha1'; Value = $lv; Pattern = "[file:hashes.'SHA-1' = '$lv']" }
     }
-    if ($h -eq 'md5' -or $val -match '^[0-9a-fA-F]{32}$') {
+    if ($h -in 'md5', 'file:md5' -or ($h -eq '' -and $val -match '^[0-9a-fA-F]{32}$')) {
         $lv = $val.ToLowerInvariant()
         return @{ Kind = 'md5'; Value = $lv; Pattern = "[file:hashes.'MD5' = '$lv']" }
+    }
+    if ($h -in 'filename', 'file', 'file:name') {
+        return @{ Kind = 'filename'; Value = $val; Pattern = "[file:name = '$esc']" }
     }
     if ($h -eq 'domain' -or ($val -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9](?:[A-Za-z0-9-]{0,57}[A-Za-z0-9])?)$' -and -not ($val -match '\.(exe|dll|sys|bat|cmd|ps1|vbs|js|hta|scr|msi|jar|apk|bin|sh|py|doc|docx|xls|xlsx|ppt|pptx|pdf|zip|rar|7z|iso|lnk|txt|log|yaml|yml|json|xml)$'))) {
         $lv = $val.ToLowerInvariant()
@@ -988,6 +995,9 @@ function Parse-DroverThreatIntel {
                 $rawConfVal = if ($o.Contains('confidence') -and $null -ne $o['confidence']) { [string]$o['confidence'] } else { '' }
                 $parsedConf = 0
                 $effConf = if (-not [string]::IsNullOrWhiteSpace($rawConfVal) -and [int]::TryParse($rawConfVal.Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedConf)) { $parsedConf } else { $Confidence }
+                $stixMarkings = if ($o.Contains('object_marking_refs')) { $o['object_marking_refs'] } else { $null }
+                $resolvedTlp = Resolve-DroverTlpFromMarkingRefs $stixMarkings
+                $effTlp = if ($resolvedTlp) { $resolvedTlp } else { $TlpLevel.ToUpperInvariant() }
                 $rawList.Add([PSCustomObject]@{
                     PSTypeName    = 'Drover.ThreatIntelIndicator'
                     StixId        = $stixId
@@ -998,7 +1008,7 @@ function Parse-DroverThreatIntel {
                     Description   = [string](Get-DroverCoalesce $(if ($o.Contains('description')) { $o['description'] } else { $null }) '')
                     Source        = $Source
                     FeedName      = (Get-DroverCoalesce $FeedName $Source)
-                    TlpLevel      = $TlpLevel.ToUpperInvariant()
+                    TlpLevel      = $effTlp
                     Confidence    = $effConf
                     ValidFrom     = $vf
                     ValidUntil    = $vu
@@ -1009,7 +1019,27 @@ function Parse-DroverThreatIntel {
             }
             elseif ($o.Contains('value') -and -not [string]::IsNullOrWhiteSpace([string]$o['value'])) {
                 if ($o.Contains('to_ids') -and $null -ne $o['to_ids'] -and -not (ConvertTo-DroverBool $o['to_ids'] $true)) { continue }
-                $resolved = Resolve-DroverIndicatorPattern -RawValue ([string]$o['value']) -AllowFilenames $AllowFilenames
+                $mVal = [string]$o['value']
+                $mType = if ($o.Contains('type') -and $null -ne $o['type']) { [string]$o['type'] } else { '' }
+                if ($mVal.Contains('|') -and $mType.Contains('|')) {
+                    $vp = $mVal.Split([char[]]@('|'), 2); $tp = $mType.Split([char[]]@('|'), 2)
+                    if ($tp[1] -ieq 'port') { $mVal = $vp[0]; $mType = $tp[0] } else { $mVal = $vp[1]; $mType = $tp[1] }
+                }
+                $mHint = switch ($mType.Trim().ToLowerInvariant()) {
+                    'domain'    { 'domain' }
+                    'hostname'  { 'domain' }
+                    'url'       { 'url' }
+                    'uri'       { 'url' }
+                    'md5'       { 'md5' }
+                    'sha1'      { 'sha1' }
+                    'sha256'    { 'sha256' }
+                    'sha512'    { 'sha512' }
+                    'filename'  { 'filename' }
+                    'email-src' { 'email' }
+                    'email-dst' { 'email' }
+                    default     { $null }
+                }
+                $resolved = Resolve-DroverIndicatorPattern -RawValue $mVal -Hint $mHint -AllowFilenames $AllowFilenames
                 if ($resolved) {
                     $rawList.Add([PSCustomObject]@{
                         PSTypeName    = 'Drover.ThreatIntelIndicator'

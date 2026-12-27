@@ -91,8 +91,40 @@ function Get-DroverKqlDependencies {
         return [PSCustomObject]@{ Tables = @(); Functions = @(); Watchlists = @() }
     }
 
-    # Extract _GetWatchlist('alias') from original query
-    foreach ($m in [Regex]::Matches($Kql, "_GetWatchlist\s*\(\s*['""]([^'""]+)['""]\s*\)", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+    # Strip // line comments outside string literals before scanning _GetWatchlist('alias')
+    $noLineCommentsSb = [System.Text.StringBuilder]::new($Kql.Length)
+    $ci = 0; $cn = $Kql.Length
+    while ($ci -lt $cn) {
+        $cc = $Kql[$ci]
+        if ($cc -eq '/' -and $ci + 1 -lt $cn -and $Kql[$ci + 1] -eq '/') {
+            while ($ci -lt $cn -and $Kql[$ci] -ne "`n") { $ci++ }
+            continue
+        }
+        if ($cc -eq '@' -and $ci + 1 -lt $cn -and ($Kql[$ci + 1] -eq "'" -or $Kql[$ci + 1] -eq '"')) {
+            $cq = $Kql[$ci + 1]; [void]$noLineCommentsSb.Append($cc); [void]$noLineCommentsSb.Append($cq); $ci += 2
+            while ($ci -lt $cn) {
+                [void]$noLineCommentsSb.Append($Kql[$ci])
+                if ($Kql[$ci] -eq $cq) {
+                    if ($ci + 1 -lt $cn -and $Kql[$ci + 1] -eq $cq) { [void]$noLineCommentsSb.Append($Kql[$ci + 1]); $ci += 2; continue }
+                    $ci++; break
+                }
+                $ci++
+            }
+            continue
+        }
+        if ($cc -eq "'" -or $cc -eq '"') {
+            $cq = $cc; [void]$noLineCommentsSb.Append($cq); $ci++
+            while ($ci -lt $cn) {
+                if ($Kql[$ci] -eq '\' -and $ci + 1 -lt $cn) { [void]$noLineCommentsSb.Append($Kql[$ci]); [void]$noLineCommentsSb.Append($Kql[$ci + 1]); $ci += 2; continue }
+                [void]$noLineCommentsSb.Append($Kql[$ci])
+                if ($Kql[$ci] -eq $cq) { $ci++; break }
+                $ci++
+            }
+            continue
+        }
+        [void]$noLineCommentsSb.Append($cc); $ci++
+    }
+    foreach ($m in [Regex]::Matches($noLineCommentsSb.ToString(), "_GetWatchlist\s*\(\s*['""]([^'""]+)['""]\s*\)", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
         [void]$wls.Add($m.Groups[1].Value)
     }
 
@@ -439,6 +471,21 @@ function Invoke-DroverValidateThreatIntel {
         $macVal = $Matches[1]
         if (-not ($macVal -match '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$')) {
             Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid MAC address '$macVal' in STIX pattern (expected six colon-separated hex octets)." $indSrc
+        }
+    }
+    elseif ($pat -match "url:value\s*=\s*'([^']+)'") {
+        $urlVal = $Matches[1]
+        $parsedUri = $null
+        $urlOk = (-not ($urlVal -match '\s')) -and [Uri]::TryCreate($urlVal, [UriKind]::Absolute, [ref]$parsedUri) -and $parsedUri.Scheme.Length -ge 2
+        if ($urlOk -and $parsedUri.Scheme.ToLowerInvariant() -in @('http', 'https', 'ftp', 'ftps', 'ws', 'wss')) {
+            $urlOk = $urlVal.StartsWith("$($parsedUri.Scheme)://", [StringComparison]::OrdinalIgnoreCase) -and -not [string]::IsNullOrEmpty($parsedUri.Host) -and $parsedUri.HostNameType -ne [UriHostNameType]::Unknown
+            if ($urlOk -and $parsedUri.HostNameType -notin @([UriHostNameType]::IPv4, [UriHostNameType]::IPv6)) {
+                $h = $parsedUri.Host.TrimEnd('.')
+                $urlOk = (-not [string]::IsNullOrEmpty($h)) -and ($h.Length -le 253) -and (-not $h.Contains('..')) -and ($h -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$')
+            }
+        }
+        if (-not $urlOk) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-TI-004' 'ThreatIntel' $indName "Invalid URL '$urlVal' in url:value pattern." $indSrc
         }
     }
     $conf = [int](Get-DroverDictValue $Indicator @('Confidence') 0)
