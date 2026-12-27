@@ -72,6 +72,20 @@ function resolveDroverBinary() {
   );
 }
 
+function assertSecureTokenUrl(rawUrl, label) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid ${label} URL '${rawUrl}'.`);
+  }
+  const isLoopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]' || parsed.hostname === '::1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    throw new Error(`Refusing to send credentials to insecure ${label} URL '${rawUrl}' (HTTPS required).`);
+  }
+  return parsed;
+}
+
 function resolveCloudEndpoints(cloudInput, endpointEnvironment) {
   const raw = String(cloudInput || endpointEnvironment || '').trim().toLowerCase();
   if (raw.includes('usgov') || raw === 'gcc' || raw === 'gcchigh' || raw === 'dod') {
@@ -128,6 +142,7 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
       return { token: null, subscriptionId, tenantId, endpoints };
     }
 
+    assertSecureTokenUrl(oidcUri, 'Azure Pipelines OIDC');
     const sep = oidcUri.includes('?') ? '&' : '?';
     const oidcUrl = `${oidcUri}${sep}api-version=7.1&serviceConnectionId=${encodeURIComponent(endpointId)}`;
     const oidcResp = await fetch(oidcUrl, {
@@ -136,7 +151,8 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
         Authorization: `Bearer ${systemToken}`,
         'Content-Type': 'application/json'
       },
-      body: '{}'
+      body: '{}',
+      signal: AbortSignal.timeout(30_000)
     });
 
     if (!oidcResp.ok) {
@@ -150,6 +166,7 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
     }
 
     const tokenUrl = `${endpoints.authorityHost}/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
+    assertSecureTokenUrl(tokenUrl, 'Entra ID token');
     const form = new URLSearchParams({
       client_id: clientId,
       grant_type: 'client_credentials',
@@ -161,7 +178,8 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
     const tokenResp = await fetch(tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form.toString()
+      body: form.toString(),
+      signal: AbortSignal.timeout(30_000)
     });
 
     if (!tokenResp.ok) {
@@ -184,6 +202,7 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
     }
 
     const tokenUrl = `${endpoints.authorityHost}/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
+    assertSecureTokenUrl(tokenUrl, 'Entra ID token');
     const form = new URLSearchParams({
       client_id: clientId,
       client_secret: clientSecret,
@@ -194,7 +213,8 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
     const tokenResp = await fetch(tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form.toString()
+      body: form.toString(),
+      signal: AbortSignal.timeout(30_000)
     });
 
     if (!tokenResp.ok) {
@@ -254,6 +274,7 @@ async function main() {
   const canary = getInput('canary');
   const maxChanges = getInput('maxChanges');
   const redactTi = getBoolInput('redactThreatIntel', true);
+  const postPrComment = getBoolInput('postPrComment', false);
   const junitReportPath = getInput('junitReportPath');
   const htmlReportPath = getInput('htmlReportPath');
   const outputDirectory = getInput('outputDirectory');
@@ -313,6 +334,7 @@ async function main() {
       if (skipExistingEnabled) cliArgs.push('--skip-existing-enabled');
       if (statePath) cliArgs.push('--state', statePath);
       if (planOut) cliArgs.push('--plan-out', planOut);
+      if (postPrComment) cliArgs.push('--pr-comment');
       if (junitReportPath) cliArgs.push('--junit', junitReportPath);
       if (htmlReportPath) cliArgs.push('--html', htmlReportPath);
       break;
@@ -392,6 +414,7 @@ async function main() {
       if (watchlistAlias) cliArgs.push('--alias', watchlistAlias);
       if (watchlistSearchKey) cliArgs.push('--search-key', watchlistSearchKey);
       if (dryRun) cliArgs.push('--dry-run');
+      if (confirmDestructive) cliArgs.push('--yes');
       if (force) cliArgs.push('--force');
       if (checkRbac) cliArgs.push('--check-rbac');
       if (junitReportPath) cliArgs.push('--junit', junitReportPath);
@@ -466,9 +489,13 @@ function escapeVso(value) {
     .replace(/;/g, '%3B');
 }
 
-main().catch((err) => {
-  const safeMsg = escapeVso(err && err.message ? err.message : err);
-  console.error(`##vso[task.logissue type=error]${safeMsg}`);
-  console.error(`##vso[task.complete result=Failed;]${safeMsg}`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    const safeMsg = escapeVso(err && err.message ? err.message : err);
+    console.error(`##vso[task.logissue type=error]${safeMsg}`);
+    console.error(`##vso[task.complete result=Failed;]${safeMsg}`);
+    process.exit(1);
+  });
+}
+
+module.exports = { resolveCloudEndpoints, assertSecureTokenUrl, escapeVso };

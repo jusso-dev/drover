@@ -929,12 +929,21 @@ public sealed class ServiceHardeningTests
         var inputNames = taskDoc.RootElement.GetProperty("inputs").EnumerateArray().Select(i => i.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
         Assert.Contains("confirmDestructive", inputNames);
         Assert.Contains("cloud", inputNames);
+        Assert.Contains("postPrComment", inputNames);
 
         var indexJs = File.ReadAllText(Path.Combine(repoRoot, "azure-devops-extension", "tasks", "DroverSentinelV1", "index.js"));
         Assert.Contains("resolveCloudEndpoints", indexJs);
+        Assert.Contains("assertSecureTokenUrl", indexJs);
+        Assert.Contains("AbortSignal.timeout", indexJs);
+        Assert.Contains("--pr-comment", indexJs);
         Assert.Contains("login.microsoftonline.us", indexJs);
         Assert.Contains("login.chinacloudapi.cn", indexJs);
         Assert.Contains("result.status === 6", indexJs);
+        // import-watchlists forwards --yes when confirmDestructive is enabled
+        var wlIdx = indexJs.IndexOf("case 'import-watchlists':", StringComparison.Ordinal);
+        Assert.True(wlIdx > 0);
+        var wlEnd = indexJs.IndexOf("break;", wlIdx, StringComparison.Ordinal);
+        Assert.Contains("if (confirmDestructive) cliArgs.push('--yes');", indexJs[wlIdx..wlEnd]);
 
         var runPs1 = File.ReadAllText(Path.Combine(repoRoot, "azure-devops-extension", "tasks", "DroverSentinelV1", "run.ps1"));
         Assert.Contains("HasDestructiveChanges", runPs1);

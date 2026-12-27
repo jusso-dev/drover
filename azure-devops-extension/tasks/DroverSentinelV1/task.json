@@ -321,6 +321,14 @@
       "required": false
     },
     {
+      "name": "postPrComment",
+      "type": "boolean",
+      "label": "Post Plan Summary Comment on Pull Request",
+      "defaultValue": false,
+      "required": false,
+      "helpMarkDown": "When true during a pull request plan, post or update a Drover summary comment on the Azure DevOps PR."
+    },
+    {
       "name": "junitReportPath",
       "type": "string",
       "label": "JUnit Report Output Path",
