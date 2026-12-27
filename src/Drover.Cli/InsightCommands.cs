@@ -423,9 +423,15 @@ public static partial class Program
         var selectors = new List<string>(); var i = 0;
         while (i < args.Length && !args[i].StartsWith("--")) selectors.Add(args[i++]);
         if (selectors.Count == 0) return Err(usage);
-        var opts = ParseOptions(args[i..], ["json", "dry-run", "disabled", "all-matches"], [.. WsOpts, "to-workspace", "to-rg", "to-subscription", "overlays"]);
+        var opts = ParseOptions(args[i..], ["json", "dry-run", "disabled", "all-matches"], [.. WsOpts, "to-workspace", "to-rg", "to-subscription", "to-cloud", "overlays"]);
         if (RequireTarget(opts, out var exit) is not { } source) return exit;
-        var dest = new SentinelWorkspaceTarget { SubscriptionId = opts.GetValueOrDefault("to-subscription") ?? source.SubscriptionId, ResourceGroupName = opts.GetValueOrDefault("to-rg") ?? source.ResourceGroupName, WorkspaceName = opts.GetValueOrDefault("to-workspace") ?? "" };
+        var dest = new SentinelWorkspaceTarget
+        {
+            SubscriptionId = opts.GetValueOrDefault("to-subscription") ?? source.SubscriptionId,
+            ResourceGroupName = opts.GetValueOrDefault("to-rg") ?? source.ResourceGroupName,
+            WorkspaceName = opts.GetValueOrDefault("to-workspace") ?? "",
+            ManagementEndpoint = opts.TryGetValue("to-cloud", out var tc) ? SentinelWorkspaceTarget.ResolveManagementEndpoint(tc) : source.ManagementEndpoint
+        };
         if (!dest.IsConfigured) return Err(usage);
         using var src = CreateClient(source, opts); using var dst = CreateClient(dest, opts);
         return await PromoteCoreAsync(src, dst, selectors, opts, ct);
@@ -434,7 +440,13 @@ public static partial class Program
     internal static async Task<int> PromoteCoreAsync(ISentinelClient src, ISentinelClient dst, List<string> selectors, Dictionary<string, string> opts, CancellationToken ct)
     {
         var sel = AnalyticRuleOperations.Select(await src.ListAnalyticRulesAsync(ct), selectors, opts.ContainsKey("all-matches"));
-        if (!sel.IsComplete) { foreach (var n in sel.NotFound) Console.Error.WriteLine($"No analytic rule matches '{n}'."); foreach (var (k, v) in sel.Ambiguous) Console.Error.WriteLine($"'{k}' matches {v.Count} rules (use --all-matches)."); return 4; }
+        if (!sel.IsComplete)
+        {
+            if (opts.ContainsKey("json")) PrintJson(new { error = "selector", notFound = sel.NotFound, ambiguous = sel.Ambiguous });
+            foreach (var n in sel.NotFound) Console.Error.WriteLine($"No analytic rule matches '{n}'.");
+            foreach (var (k, v) in sel.Ambiguous) Console.Error.WriteLine($"'{k}' matches {v.Count} rules (use --all-matches).");
+            return 4;
+        }
         var rules = sel.Rules.Select(r => DroverInternalClone(r)).ToList();
         if (opts.TryGetValue("overlays", out var ov)) foreach (var a in OverlayService.Apply(rules, OverlayService.LoadFiles([ov])).Where(a => a.Problem is not null && a.RuleId != "")) Console.Error.WriteLine($"  overlay '{a.OverlayKey}': {a.Problem}");
         if (opts.ContainsKey("disabled")) foreach (var r in rules) r.Enabled = false;

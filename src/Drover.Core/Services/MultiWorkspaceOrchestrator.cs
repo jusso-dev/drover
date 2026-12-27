@@ -59,7 +59,7 @@ public sealed class MultiWorkspaceOrchestrator
     {
         var sw = Stopwatch.StartNew();
         var outcome = new WorkspaceRolloutOutcome { TargetName = string.IsNullOrWhiteSpace(cfg.Name) ? cfg.WorkspaceName : cfg.Name, SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, IsCanary = isCanary };
-        var wsTarget = new SentinelWorkspaceTarget { SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, Location = cfg.Location, ManagementEndpoint = ResolveEndpoint(cfg.Cloud) };
+        var wsTarget = new SentinelWorkspaceTarget { SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, Location = cfg.Location, ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(cfg.Cloud) };
         ISentinelClient? client = null;
         try
         {
@@ -117,7 +117,6 @@ public sealed class MultiWorkspaceOrchestrator
     }
 
     private static bool IsCanaryTarget(WorkspaceTargetConfig cfg, string? canary) => !string.IsNullOrWhiteSpace(canary) ? cfg.WorkspaceName.Equals(canary, StringComparison.OrdinalIgnoreCase) || cfg.Name.Equals(canary, StringComparison.OrdinalIgnoreCase) : cfg.Canary;
-    private static string ResolveEndpoint(string? cloud) => (cloud?.Trim().ToLowerInvariant()) switch { "azureusgovernment" or "usgov" => "https://management.usgovcloudapi.net", "azurechina" or "china" => "https://management.chinacloudapi.cn", _ => "https://management.azure.com" };
     internal static string DeriveWorkspaceStatePath(string basePath, WorkspaceTargetConfig cfg, bool disambiguate)
     {
         var safeWs = new string(cfg.WorkspaceName.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());

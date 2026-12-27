@@ -57,16 +57,16 @@ public static partial class Program
               drover import exchange-domains <path-or-glob...> [--domain <d1,d2>] [--tenant <id>] [--protect <d1,d2>] [--dry-run] [--json]
             """,
         "export" => """
-            Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws>
+            Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] [--json] --subscription <id> --rg <rg> --workspace <ws> [--cloud AzurePublic|AzureUSGovernment|AzureChina]
               Export live Sentinel content into a reusable GitOps directory and drover.yaml manifest.
             """,
         "hub" => """
             Usage:
-              drover hub list [--filter <query>] [--installed] --subscription <id> --rg <rg> --workspace <ws>
-              drover hub install <content-id> [--version <ver>] [--deploy-rules] [--enable-rules] --subscription <id> --rg <rg> --workspace <ws>
+              drover hub list [--filter <query>] [--installed] [--json] --subscription <id> --rg <rg> --workspace <ws> [--cloud AzurePublic|AzureUSGovernment|AzureChina]
+              drover hub install <content-id> [--version <ver>] [--deploy-rules] [--enable-rules] [--dry-run] [--json] --subscription <id> --rg <rg> --workspace <ws> [--cloud AzurePublic|AzureUSGovernment|AzureChina]
             """,
         "schema" => """
-            Usage: drover schema export <out-schema.json> --subscription <id> --rg <rg> --workspace <ws>
+            Usage: drover schema export <out-schema.json> [--json] --subscription <id> --rg <rg> --workspace <ws> [--cloud AzurePublic|AzureUSGovernment|AzureChina]
               Export Log Analytics workspace table and column schemas for offline KQL validation (--schema).
             """,
         "pr-comment" => """
@@ -129,7 +129,7 @@ public static partial class Program
               Bring unmanaged portal-created analytic rules into the repository as YAML files with stable IDs.
             """,
         "promote" => """
-            Usage: drover promote <rule selector...> --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] [--overlays <file.yaml>] [--disabled] [--all-matches] [--dry-run] [--json]
+            Usage: drover promote <rule selector...> --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] [--to-cloud AzurePublic|AzureUSGovernment|AzureChina] [--overlays <file.yaml>] [--disabled] [--all-matches] [--dry-run] [--json]
               Promote analytic rules between workspaces while preserving rule IDs, applying target overlays and checking target schema.
             """,
         _ => null
@@ -159,7 +159,7 @@ public static partial class Program
             _ => (1, "error", ex.Message, null)
         };
 
-        if (jsonMode)
+        if (jsonMode && !JsonWritten.Value)
             PrintJson(new { error = message, category, exitCode, detail });
         Console.Error.WriteLine($"Error: {message}");
         return exitCode;

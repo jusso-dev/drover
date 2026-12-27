@@ -29,9 +29,11 @@ Every live command needs a workspace. Prefer env vars so you do not repeat flags
 export SENTINEL_SUBSCRIPTION_ID=<sub-guid>
 export SENTINEL_RESOURCE_GROUP=<rg>
 export SENTINEL_WORKSPACE_NAME=<log-analytics-workspace>
+# Optional sovereign cloud: AzurePublic (default), AzureUSGovernment (USGov), AzureChina (China)
+export SENTINEL_CLOUD=AzurePublic
 ```
 
-Flags `--subscription --rg --workspace` override them. Ask the user for these values if unset;
+Flags `--subscription --rg --workspace --cloud` override them. Ask the user for these values if unset;
 never guess a workspace - a wrong target changes production detections.
 
 ### Auth
@@ -44,7 +46,7 @@ Never print or echo tokens.
 
 ## Output and exit codes (for agents)
 
-- Add `--json` to `validate`, `plan`, `apply`, `import`, `convert`, `rules`, `ti`, `exchange`, and operational commands for machine-readable output. Parse it; do not scrape the text table.
+- Add `--json` to `version`, `validate`, `plan`, `apply`, `import`, `export`, `schema export`, `hub`, `convert`, `rules`, `ti`, `exchange`, and operational commands for machine-readable output. Parse it; do not scrape the text table. Errors under `--json` emit a JSON error object on stdout (`{ "error": ..., "exitCode": ... }`).
 - Run `drover help <command>` or `drover <command> --help` for exact per-command flags.
 - Add `--dry-run` to preview any write. Always dry-run first, show the user the result, then run live.
 - Add `--diff` to `plan` or `apply` to inspect field-level and unified KQL diffs (destructive `Replace`/`Delete` diffs are always printed).
@@ -129,14 +131,15 @@ drover validate drover.yaml [--json]
 drover plan drover.yaml [--offline] [--diff] [--json]  # diff vs workspace (+ create ~ update ! replace - delete)
 drover apply drover.yaml --dry-run [--json]
 drover apply drover.yaml [--prune] [--yes]             # destructive Delete/Replace defaults to dry-run (exit 6) unless --yes or --plan-in
-drover export ./snapshot                               # dump the live workspace to files + drover.yaml
+drover export ./snapshot [--json]                      # dump the live workspace to files + drover.yaml
+drover schema export ./schema.json [--json]            # export workspace table/column schema cache
 ```
 
 ### Content Hub and conversion
 
 ```bash
-drover hub list --filter "Microsoft Entra"
-drover hub install <content-id> --deploy-rules [--enable-rules]
+drover hub list --filter "Microsoft Entra" [--json]
+drover hub install <content-id> --deploy-rules [--enable-rules] [--dry-run] [--json]
 drover convert sigma ./sigma --profile DefenderXDR --out ./converted [--strict] [--json]  # Sigma -> Sentinel YAML
 drover convert yara  ./yara --out ./converted [--strict] [--json]
 ```

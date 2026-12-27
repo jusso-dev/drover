@@ -24,6 +24,18 @@ public sealed class SentinelWorkspaceTarget
         !string.IsNullOrWhiteSpace(SubscriptionId) &&
         !string.IsNullOrWhiteSpace(ResourceGroupName) &&
         !string.IsNullOrWhiteSpace(WorkspaceName);
+
+    public static string ResolveManagementEndpoint(string? cloud)
+    {
+        if (string.IsNullOrWhiteSpace(cloud)) return "https://management.azure.com";
+        return cloud.Trim().ToLowerInvariant() switch
+        {
+            "azurepublic" or "azurecloud" or "commercial" or "public" or "https://management.azure.com" => "https://management.azure.com",
+            "azureusgovernment" or "usgov" or "gcc" or "gcchigh" or "dod" or "https://management.usgovcloudapi.net" => "https://management.usgovcloudapi.net",
+            "azurechina" or "azurechinacloud" or "china" or "https://management.chinacloudapi.cn" => "https://management.chinacloudapi.cn",
+            _ => throw new ArgumentException($"Unknown Azure cloud '{cloud}'. Expected: AzurePublic (Commercial), AzureUSGovernment (USGov), or AzureChina (China).")
+        };
+    }
 }
 
 public static class DeterministicGuid

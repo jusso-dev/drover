@@ -17,52 +17,80 @@ public static partial class Program
 {
     private static readonly ISerializer YamlSer = new SerializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull).Build();
     private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
-    private static readonly string[] WsOpts = ["subscription", "rg", "workspace", "location", "token"];
+    private static readonly string[] WsOpts = ["subscription", "rg", "workspace", "location", "cloud", "token"];
+    private static readonly AsyncLocal<bool> JsonMode = new();
+    private static readonly AsyncLocal<bool> JsonWritten = new();
 
     public static async Task<int> Main(string[] args)
     {
         if (args.Length == 0 || args[0] is "-h" or "--help") { PrintUsage(); return 0; }
-        if (args[0].Equals("help", StringComparison.OrdinalIgnoreCase))
-        {
-            if (args.Length == 1) { PrintUsage(); return 0; }
-            return TryPrintCommandHelp(args[1]) ? 0 : Err($"Unknown command '{args[1]}'. Run 'drover --help' for usage.");
-        }
-        if (args[0] is "-v" or "--version" or "version") { Console.WriteLine($"drover {DroverVersion}"); return 0; }
-        if (HasHelpFlag(args[1..]))
-            return TryPrintCommandHelp(args[0]) ? 0 : Err($"Unknown command '{args[0]}'. Run 'drover --help' for usage.");
-
         var jsonMode = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase) || a.Equals("--json=true", StringComparison.OrdinalIgnoreCase));
-        using var cts = new CancellationTokenSource();
-        ConsoleCancelEventHandler cancelHandler = (_, e) => { e.Cancel = true; cts.Cancel(); };
-        Console.CancelKeyPress += cancelHandler;
+        JsonMode.Value = jsonMode;
+        JsonWritten.Value = false;
         try
         {
-            return args[0].ToLowerInvariant() switch
+            if (args[0].Equals("help", StringComparison.OrdinalIgnoreCase))
             {
-                "init" => RunInit(args[1..]), "discover" => RunDiscover(args[1..]), "convert" => RunConvert(args[1..]),
-                "validate" => await RunValidateAsync(args[1..], cts.Token), "plan" => await RunPlanAsync(args[1..], cts.Token),
-                "apply" => await RunApplyAsync(args[1..], cts.Token), "import" => await RunImportAsync(args[1..], cts.Token),
-                "export" => await RunExportAsync(args[1..], cts.Token), "hub" => await RunHubAsync(args[1..], cts.Token),
-                "schema" => await RunSchemaAsync(args[1..], cts.Token), "pr-comment" => await RunPrCommentAsync(args[1..], cts.Token),
-                "rules" => await RunRulesAsync(args[1..], cts.Token), "ti" => await RunTiAsync(args[1..], cts.Token),
-                "exchange" => await RunExchangeAsync(args[1..], cts.Token),
-                "backup" => await RunBackupAsync(args[1..], cts.Token), "restore" => await RunRestoreAsync(args[1..], cts.Token),
-                "migrate" => await RunMigrateAsync(args[1..], cts.Token), "drift" => await RunDriftAsync(args[1..], cts.Token),
-                "templates" => await RunTemplatesAsync(args[1..], cts.Token), "coverage" => await RunCoverageAsync(args[1..], cts.Token),
-                "lint" => await RunLintAsync(args[1..], cts.Token),
-                "doctor" => await RunDoctorAsync(args[1..], cts.Token), "sources" => await RunSourcesAsync(args[1..], cts.Token),
-                "tables" => await RunTablesAsync(args[1..], cts.Token), "migrate-tables" => await RunMigrateTablesAsync(args[1..], cts.Token),
-                "backtest" => await RunBacktestAsync(args[1..], cts.Token), "tuning" => await RunTuningAsync(args[1..], cts.Token),
-                "adopt" => await RunAdoptAsync(args[1..], cts.Token), "promote" => await RunPromoteAsync(args[1..], cts.Token),
-                var u => Err($"Unknown command '{u}'. Run 'drover --help' for usage.")
-            };
+                if (args.Length == 1) { PrintUsage(); return 0; }
+                return TryPrintCommandHelp(args[1]) ? 0 : Err($"Unknown command '{args[1]}'. Run 'drover --help' for usage.");
+            }
+            if (args[0] is "-v" or "--version" or "version")
+            {
+                if (jsonMode) PrintJson(new { version = DroverVersion });
+                else Console.WriteLine($"drover {DroverVersion}");
+                return 0;
+            }
+            if (HasHelpFlag(args[1..]))
+                return TryPrintCommandHelp(args[0]) ? 0 : Err($"Unknown command '{args[0]}'. Run 'drover --help' for usage.");
+
+            using var cts = new CancellationTokenSource();
+            ConsoleCancelEventHandler cancelHandler = (_, e) => { e.Cancel = true; cts.Cancel(); };
+            Console.CancelKeyPress += cancelHandler;
+            try
+            {
+                return args[0].ToLowerInvariant() switch
+                {
+                    "init" => RunInit(args[1..]), "discover" => RunDiscover(args[1..]), "convert" => RunConvert(args[1..]),
+                    "validate" => await RunValidateAsync(args[1..], cts.Token), "plan" => await RunPlanAsync(args[1..], cts.Token),
+                    "apply" => await RunApplyAsync(args[1..], cts.Token), "import" => await RunImportAsync(args[1..], cts.Token),
+                    "export" => await RunExportAsync(args[1..], cts.Token), "hub" => await RunHubAsync(args[1..], cts.Token),
+                    "schema" => await RunSchemaAsync(args[1..], cts.Token), "pr-comment" => await RunPrCommentAsync(args[1..], cts.Token),
+                    "rules" => await RunRulesAsync(args[1..], cts.Token), "ti" => await RunTiAsync(args[1..], cts.Token),
+                    "exchange" => await RunExchangeAsync(args[1..], cts.Token),
+                    "backup" => await RunBackupAsync(args[1..], cts.Token), "restore" => await RunRestoreAsync(args[1..], cts.Token),
+                    "migrate" => await RunMigrateAsync(args[1..], cts.Token), "drift" => await RunDriftAsync(args[1..], cts.Token),
+                    "templates" => await RunTemplatesAsync(args[1..], cts.Token), "coverage" => await RunCoverageAsync(args[1..], cts.Token),
+                    "lint" => await RunLintAsync(args[1..], cts.Token),
+                    "doctor" => await RunDoctorAsync(args[1..], cts.Token), "sources" => await RunSourcesAsync(args[1..], cts.Token),
+                    "tables" => await RunTablesAsync(args[1..], cts.Token), "migrate-tables" => await RunMigrateTablesAsync(args[1..], cts.Token),
+                    "backtest" => await RunBacktestAsync(args[1..], cts.Token), "tuning" => await RunTuningAsync(args[1..], cts.Token),
+                    "adopt" => await RunAdoptAsync(args[1..], cts.Token), "promote" => await RunPromoteAsync(args[1..], cts.Token),
+                    var u => Err($"Unknown command '{u}'. Run 'drover --help' for usage.")
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                if (jsonMode && !JsonWritten.Value) PrintJson(new { error = "Operation cancelled.", category = "cancelled", exitCode = 130 });
+                Console.Error.WriteLine("Operation cancelled.");
+                return 130;
+            }
+            catch (Exception ex) { return HandleUnhandledException(ex, jsonMode); }
+            finally { Console.CancelKeyPress -= cancelHandler; }
         }
-        catch (OperationCanceledException) { Console.Error.WriteLine("Operation cancelled."); return 130; }
-        catch (Exception ex) { return HandleUnhandledException(ex, jsonMode); }
-        finally { Console.CancelKeyPress -= cancelHandler; }
+        finally
+        {
+            JsonMode.Value = false;
+            JsonWritten.Value = false;
+        }
     }
 
-    private static int Err(string msg, int code = 1) { Console.Error.WriteLine(msg); return code; }
+    private static int Err(string msg, int code = 1)
+    {
+        if (JsonMode.Value && !JsonWritten.Value)
+            PrintJson(new { error = msg, exitCode = code });
+        Console.Error.WriteLine(msg);
+        return code;
+    }
     private static void WriteFile(string path, string content, string? label = null)
     {
         var full = Path.GetFullPath(path); Directory.CreateDirectory(Path.GetDirectoryName(full)!); File.WriteAllText(full, content);
@@ -178,14 +206,16 @@ public static partial class Program
         if (sub == "sigma")
         {
             var opts = ParseOptions(args[2..], ["disabled", "strict", "json"], ["profile", "mapping", "frequency", "period", "prefix", "out", "format"]);
+            var fmt = opts.GetValueOrDefault("format") ?? "yaml";
+            if (!fmt.Equals("yaml", StringComparison.OrdinalIgnoreCase) && !fmt.Equals("json", StringComparison.OrdinalIgnoreCase))
+                return Err($"Invalid --format value '{fmt}'. Expected: yaml or json.");
+            if (!inputPath.Contains('*') && !inputPath.Contains('?') && !File.Exists(Path.GetFullPath(inputPath)) && !Directory.Exists(Path.GetFullPath(inputPath)))
+                return Err($"Input path not found: {inputPath}");
             var freq = ContentLoaders.NormalizeDuration(opts.GetValueOrDefault("frequency"), "PT1H");
             var period = ContentLoaders.NormalizeDuration(opts.GetValueOrDefault("period"), "PT1H");
             var convOpts = new SigmaConversionOptions { Profile = opts.GetValueOrDefault("profile") ?? "SentinelNative", CustomMappingYaml = opts.TryGetValue("mapping", out var mf) ? File.ReadAllText(mf) : null, Enabled = !opts.ContainsKey("disabled"), QueryFrequency = freq, QueryPeriod = period, NamePrefix = opts.GetValueOrDefault("prefix") };
             var rules = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".yaml", ".yml").SelectMany(f => new SigmaToSentinelConverter().ConvertFile(f, convOpts)).ToList();
             var json = opts.ContainsKey("json");
-            var fmt = opts.GetValueOrDefault("format") ?? "yaml";
-            if (!fmt.Equals("yaml", StringComparison.OrdinalIgnoreCase) && !fmt.Equals("json", StringComparison.OrdinalIgnoreCase))
-                return Err($"Invalid --format value '{fmt}'. Expected: yaml or json.");
             var fileFormatIsJson = fmt.Equals("json", StringComparison.OrdinalIgnoreCase);
             var strict = opts.ContainsKey("strict");
             var warnCount = rules.Sum(r => r.Warnings.Count);
@@ -212,7 +242,15 @@ public static partial class Program
         if (sub == "yara")
         {
             var opts = ParseOptions(args[2..], ["extract-ti", "disabled", "strict", "json"], ["mode", "kind", "prefix", "out"]);
-            var convOpts = new YaraConversionOptions { TargetMode = opts.GetValueOrDefault("mode") ?? "DefenderXDR", OutputKind = opts.GetValueOrDefault("kind") ?? "AnalyticRule", ExtractThreatIntel = opts.ContainsKey("extract-ti"), Enabled = !opts.ContainsKey("disabled"), NamePrefix = opts.GetValueOrDefault("prefix") };
+            var mode = opts.GetValueOrDefault("mode") ?? "DefenderXDR";
+            if (!mode.Equals("DefenderXDR", StringComparison.OrdinalIgnoreCase) && !mode.Equals("SentinelNative", StringComparison.OrdinalIgnoreCase))
+                return Err($"Invalid --mode value '{mode}'. Expected: DefenderXDR or SentinelNative.");
+            var kind = opts.GetValueOrDefault("kind") ?? "AnalyticRule";
+            if (!kind.Equals("AnalyticRule", StringComparison.OrdinalIgnoreCase) && !kind.Equals("HuntingQuery", StringComparison.OrdinalIgnoreCase))
+                return Err($"Invalid --kind value '{kind}'. Expected: AnalyticRule or HuntingQuery.");
+            if (!inputPath.Contains('*') && !inputPath.Contains('?') && !File.Exists(Path.GetFullPath(inputPath)) && !Directory.Exists(Path.GetFullPath(inputPath)))
+                return Err($"Input path not found: {inputPath}");
+            var convOpts = new YaraConversionOptions { TargetMode = mode, OutputKind = kind, ExtractThreatIntel = opts.ContainsKey("extract-ti"), Enabled = !opts.ContainsKey("disabled"), NamePrefix = opts.GetValueOrDefault("prefix") };
             var conv = new YaraToSentinelConverter();
             var resList = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".yar", ".yara").Select(f => conv.ConvertFile(f, convOpts)).ToList();
             var rules = resList.SelectMany(x => x.AnalyticRules).ToList(); var hunts = resList.SelectMany(x => x.HuntingQueries).ToList(); var tis = resList.SelectMany(x => x.ExtractedIndicators).ToList();
@@ -245,7 +283,12 @@ public static partial class Program
         if (sub == "ti")
         {
             var opts = ParseOptions(args[2..], ["json"], ["format", "source", "tlp", "out"]);
-            var pOpts = new ThreatIntelParseOptions { Format = opts.GetValueOrDefault("format") ?? "Auto", Source = opts.GetValueOrDefault("source") ?? "Drover", TlpLevel = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER" };
+            var tiFmt = opts.GetValueOrDefault("format") ?? "Auto";
+            if (!tiFmt.Equals("Auto", StringComparison.OrdinalIgnoreCase) && !tiFmt.Equals("Stix", StringComparison.OrdinalIgnoreCase) && !tiFmt.Equals("Misp", StringComparison.OrdinalIgnoreCase) && !tiFmt.Equals("Csv", StringComparison.OrdinalIgnoreCase) && !tiFmt.Equals("Txt", StringComparison.OrdinalIgnoreCase))
+                return Err($"Invalid --format value '{tiFmt}'. Expected: Auto, Stix, Misp, Csv, or Txt.");
+            if (!inputPath.Contains('*') && !inputPath.Contains('?') && !File.Exists(Path.GetFullPath(inputPath)) && !Directory.Exists(Path.GetFullPath(inputPath)))
+                return Err($"Input path not found: {inputPath}");
+            var pOpts = new ThreatIntelParseOptions { Format = tiFmt, Source = opts.GetValueOrDefault("source") ?? "Drover", TlpLevel = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER" };
             var inds = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".json", ".csv", ".txt", ".stix", ".ioc").SelectMany(f => new ThreatIntelParser().ParseFile(f, pOpts)).ToList();
             var payload = SentinelPayloadBuilder.BuildThreatIntelUploadPayload(inds, pOpts.Source).ToJsonString(IndentedJson);
             if (opts.TryGetValue("out", out var outFile))
@@ -315,7 +358,7 @@ public static partial class Program
     {
         if (args.Length == 0) return Err("Usage: drover plan <drover.yaml> [--offline] [--diff] [--state <file>] [--prune] [--plan-out <file>] [--targets-file <file>] [--canary <ws>] [--check-rbac] [--redact-ti] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment] [--json]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["offline", "diff", "json", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "cloud", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
+        var opts = ParseOptions(args[1..], ["offline", "diff", "json", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables(); var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
         var json = opts.ContainsKey("json"); var showDiff = opts.ContainsKey("diff");
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
@@ -380,7 +423,7 @@ public static partial class Program
     {
         if (args.Length == 0) return Err("Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--force] [--prune] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4] [--json]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["dry-run", "yes", "auto-approve", "diff", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "cloud", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
+        var opts = ParseOptions(args[1..], ["dry-run", "yes", "auto-approve", "diff", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         if (!TryParseConcurrency(opts, manifest.Defaults.MaxConcurrency, out var conc)) return 1;
         int? maxChanges = null;
@@ -440,7 +483,7 @@ public static partial class Program
         if (!json) Console.WriteLine($"Loaded {bundle.AnalyticRules.Count} analytic rule(s) and {bundle.HuntingQueries.Count} hunting query(s) from {fileCount} file(s); {bundle.LoadWarnings.Count} skipped/warning(s).");
         if (bundle.AnalyticRules.Count + bundle.HuntingQueries.Count == 0) return Err($"No {kind} matched path(s): {string.Join(", ", specs)}");
 
-        return await ExecuteDeployPipelineAsync(bundle, null, string.Join(", ", specs), opts, new() { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled") }, ct);
+        return await ExecuteDeployPipelineAsync(bundle, null, string.Join(", ", specs), opts, new() { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) }, ct);
     }
 
     private static async Task<int> ExecuteDeployPipelineAsync(DroverBundle bundle, ManifestWorkspaceConfig? wsCfg, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, ManifestExchangeConfig? exCfg = null)
@@ -570,7 +613,7 @@ public static partial class Program
     }
 
     private static readonly JsonSerializerOptions AgentJson = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-    private static void PrintJson(object value) => Console.WriteLine(JsonSerializer.Serialize(value, AgentJson));
+    private static void PrintJson(object value) { JsonWritten.Value = true; Console.WriteLine(JsonSerializer.Serialize(value, AgentJson)); }
     private static object RuleSummary(AnalyticRuleDefinition r) => new { id = r.ResolveRuleId(), displayName = r.DisplayName, kind = r.Kind, severity = r.Severity, enabled = r.Enabled, tactics = r.Tactics, techniques = r.Techniques, alertRuleTemplateName = r.AlertRuleTemplateName };
     private static object ResultJson(ItemDeploymentResult r) => new { resourceType = r.ResourceType, id = r.ResourceId, displayName = r.DisplayName, succeeded = r.Succeeded, action = r.Action, message = r.Message };
     private static void PrintResults(List<ItemDeploymentResult> results, bool json, bool dryRun)
@@ -765,21 +808,42 @@ public static partial class Program
 
     private static async Task<int> RunExportAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0) return Err("Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws>");
-        var opts = ParseOptions(args[1..], ["enabled-only", "analytic-rules-only"], WsOpts);
+        if (args.Length == 0) return Err("Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] [--json] --subscription <id> --rg <rg> --workspace <ws>");
+        var opts = ParseOptions(args[1..], ["enabled-only", "analytic-rules-only", "json"], WsOpts);
         var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
         using var client = CreateClient(target, opts);
-        Console.WriteLine($"Exported workspace '{target.WorkspaceName}' -> {await new BundleOrchestrator().ExportWorkspaceBundleAsync(client, args[0], new() { EnabledOnly = opts.ContainsKey("enabled-only"), AnalyticRulesOnly = opts.ContainsKey("analytic-rules-only") }, ct)}");
+        return await ExportCoreAsync(client, args[0], opts, ct);
+    }
+
+    internal static async Task<int> ExportCoreAsync(ISentinelClient client, string outDir, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        var enabledOnly = opts.ContainsKey("enabled-only");
+        var analyticRulesOnly = opts.ContainsKey("analytic-rules-only");
+        var manifestPath = await new BundleOrchestrator().ExportWorkspaceBundleAsync(client, outDir, new() { EnabledOnly = enabledOnly, AnalyticRulesOnly = analyticRulesOnly }, ct);
+        if (opts.ContainsKey("json"))
+            PrintJson(new { workspace = client.Target.WorkspaceName, outputDirectory = Path.GetFullPath(outDir), manifestPath, enabledOnly, analyticRulesOnly });
+        else
+            Console.WriteLine($"Exported workspace '{client.Target.WorkspaceName}' -> {manifestPath}");
         return 0;
     }
 
     private static async Task<int> RunSchemaAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length < 2 || !args[0].Equals("export", StringComparison.OrdinalIgnoreCase)) return Err("Usage: drover schema export <out-schema.json> --subscription <id> --rg <rg> --workspace <ws>");
-        var opts = ParseOptions(args[2..], [], WsOpts); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
-        using var client = CreateClient(target, opts); var cache = await client.ExportWorkspaceSchemaAsync(ct);
-        KustoSchemaValidator.SaveSchemaCache(cache, args[1]);
-        Console.WriteLine($"Exported {cache.Tables.Count} table schema(s) from '{target.WorkspaceName}' -> {Path.GetFullPath(args[1])}"); return 0;
+        if (args.Length < 2 || !args[0].Equals("export", StringComparison.OrdinalIgnoreCase)) return Err("Usage: drover schema export <out-schema.json> [--json] --subscription <id> --rg <rg> --workspace <ws>");
+        var opts = ParseOptions(args[2..], ["json"], WsOpts); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
+        using var client = CreateClient(target, opts);
+        return await SchemaExportCoreAsync(client, args[1], opts, ct);
+    }
+
+    internal static async Task<int> SchemaExportCoreAsync(ISentinelClient client, string outPath, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        var cache = await client.ExportWorkspaceSchemaAsync(ct);
+        KustoSchemaValidator.SaveSchemaCache(cache, outPath);
+        if (opts.ContainsKey("json"))
+            PrintJson(new { workspace = client.Target.WorkspaceName, tableCount = cache.Tables.Count, outputPath = Path.GetFullPath(outPath) });
+        else
+            Console.WriteLine($"Exported {cache.Tables.Count} table schema(s) from '{client.Target.WorkspaceName}' -> {Path.GetFullPath(outPath)}");
+        return 0;
     }
 
     private static async Task<int> RunPrCommentAsync(string[] args, CancellationToken ct)
@@ -796,23 +860,65 @@ public static partial class Program
         var sub = args[0].ToLowerInvariant();
         if (sub == "list")
         {
-            var opts = ParseOptions(args[1..], ["installed"], [.. WsOpts, "filter"]); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
+            var opts = ParseOptions(args[1..], ["installed", "json"], [.. WsOpts, "filter"]); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
             using var client = CreateClient(target, opts);
-            foreach (var p in opts.ContainsKey("installed") ? await client.ListInstalledContentHubPackagesAsync(ct) : await client.ListContentHubCatalogAsync(opts.GetValueOrDefault("filter"), ct))
-                Console.WriteLine($"  {p.ContentId,-48} v{p.Version,-10} [{(p.IsInstalled ? $"installed ({p.InstalledVersion})" : "available")}] {p.DisplayName}");
-            return 0;
+            return await HubCoreAsync(client, "list", null, opts, ct);
         }
         if (sub == "install" && args.Length >= 2)
         {
-            var opts = ParseOptions(args[2..], ["deploy-rules", "enable-rules"], [.. WsOpts, "version"]); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
+            var opts = ParseOptions(args[2..], ["deploy-rules", "enable-rules", "dry-run", "json"], [.. WsOpts, "version"]); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
             using var client = CreateClient(target, opts);
-            await client.InstallContentHubSolutionAsync(args[1], opts.GetValueOrDefault("version"), ct); Console.WriteLine($"Installed Content Hub solution '{args[1]}'.");
-            if (opts.ContainsKey("deploy-rules"))
-                foreach (var r in await new ContentHubService(client).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = args[1], DeployAnalyticRuleTemplates = true, EnableDeployedRules = opts.ContainsKey("enable-rules") }, ct))
-                { await client.UpsertAnalyticRuleAsync(r, ct); Console.WriteLine($"  Upserted analytic rule: {r.DisplayName}"); }
-            return 0;
+            return await HubCoreAsync(client, "install", args[1], opts, ct);
         }
         return Err("Usage: drover hub <list|install> ...");
+    }
+
+    internal static async Task<int> HubCoreAsync(ISentinelClient client, string sub, string? contentId, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        var json = opts.ContainsKey("json");
+        if (sub == "list")
+        {
+            var packages = opts.ContainsKey("installed")
+                ? await client.ListInstalledContentHubPackagesAsync(ct)
+                : await client.ListContentHubCatalogAsync(opts.GetValueOrDefault("filter"), ct);
+            if (json)
+                PrintJson(new { workspace = client.Target.WorkspaceName, installedOnly = opts.ContainsKey("installed"), count = packages.Count, packages = packages.Select(p => new { contentId = p.ContentId, displayName = p.DisplayName, version = p.Version, isInstalled = p.IsInstalled, installedVersion = p.InstalledVersion }) });
+            else
+                foreach (var p in packages)
+                    Console.WriteLine($"  {p.ContentId,-48} v{p.Version,-10} [{(p.IsInstalled ? $"installed ({p.InstalledVersion})" : "available")}] {p.DisplayName}");
+            return 0;
+        }
+        var dryRun = opts.ContainsKey("dry-run");
+        var version = opts.GetValueOrDefault("version");
+        var deployRules = opts.ContainsKey("deploy-rules");
+        var enableRules = opts.ContainsKey("enable-rules");
+        var results = new List<ItemDeploymentResult>();
+        if (dryRun)
+        {
+            results.Add(new("ContentHubSolution", contentId!, contentId!, true, "WouldInstall", version is null ? "latest" : $"v{version}"));
+            if (deployRules)
+            {
+                var existingTemplates = await new ContentHubService(client).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = contentId!, Version = version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = enableRules }, ct);
+                foreach (var r in existingTemplates)
+                    results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "WouldUpsert", enableRules ? "enabled" : "disabled"));
+            }
+            PrintResults(results, json, true);
+            return 0;
+        }
+        await client.InstallContentHubSolutionAsync(contentId!, version, ct);
+        results.Add(new("ContentHubSolution", contentId!, contentId!, true, "Installed", version is null ? null : $"v{version}"));
+        if (!json) Console.WriteLine($"Installed Content Hub solution '{contentId}'.");
+        if (deployRules)
+        {
+            foreach (var r in await new ContentHubService(client).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = contentId!, Version = version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = enableRules }, ct))
+            {
+                await client.UpsertAnalyticRuleAsync(r, ct);
+                results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Upserted"));
+                if (!json) Console.WriteLine($"  Upserted analytic rule: {r.DisplayName}");
+            }
+        }
+        if (json) PrintResults(results, true, false);
+        return 0;
     }
 
     private static async Task<bool> CheckRbacAsync(ISentinelClient client, bool verbose, CancellationToken ct)
@@ -833,7 +939,14 @@ public static partial class Program
 
     private static List<WorkspaceTargetConfig> ResolveFleetTargets(DroverManifest m, Dictionary<string, string> opts) => opts.TryGetValue("targets-file", out var p) ? MultiWorkspaceOrchestrator.LoadTargetsFile(p) : m.Targets ?? [];
     private static HtmlReportOptions HtmlOpts(Dictionary<string, string> opts, bool adoMode) => new() { RedactThreatIntel = opts.TryGetValue("redact-ti", out var rt) ? (!bool.TryParse(rt, out var b1) || b1) : adoMode, RedactKql = opts.TryGetValue("redact-kql", out var rk) && (!bool.TryParse(rk, out var b2) || b2) };
-    private static SentinelWorkspaceTarget BuildTarget(ManifestWorkspaceConfig? cfg, Dictionary<string, string> opts) => new() { SubscriptionId = opts.GetValueOrDefault("subscription") ?? Environment.GetEnvironmentVariable("SENTINEL_SUBSCRIPTION_ID") ?? cfg?.SubscriptionId ?? "", ResourceGroupName = opts.GetValueOrDefault("rg") ?? Environment.GetEnvironmentVariable("SENTINEL_RESOURCE_GROUP") ?? cfg?.ResourceGroupName ?? "", WorkspaceName = opts.GetValueOrDefault("workspace") ?? Environment.GetEnvironmentVariable("SENTINEL_WORKSPACE_NAME") ?? cfg?.WorkspaceName ?? "", Location = opts.GetValueOrDefault("location") ?? cfg?.Location };
+    internal static SentinelWorkspaceTarget BuildTarget(ManifestWorkspaceConfig? cfg, Dictionary<string, string> opts) => new()
+    {
+        SubscriptionId = opts.GetValueOrDefault("subscription") ?? Environment.GetEnvironmentVariable("SENTINEL_SUBSCRIPTION_ID") ?? cfg?.SubscriptionId ?? "",
+        ResourceGroupName = opts.GetValueOrDefault("rg") ?? Environment.GetEnvironmentVariable("SENTINEL_RESOURCE_GROUP") ?? cfg?.ResourceGroupName ?? "",
+        WorkspaceName = opts.GetValueOrDefault("workspace") ?? Environment.GetEnvironmentVariable("SENTINEL_WORKSPACE_NAME") ?? cfg?.WorkspaceName ?? "",
+        Location = opts.GetValueOrDefault("location") ?? cfg?.Location,
+        ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(opts.GetValueOrDefault("cloud") ?? Environment.GetEnvironmentVariable("SENTINEL_CLOUD") ?? cfg?.Cloud)
+    };
     private static SentinelRestClient CreateClient(SentinelWorkspaceTarget target, Dictionary<string, string> opts) => new(target, CreateTokenProvider(opts, target));
     // A --token / AZURE_ACCESS_TOKEN is a single-audience ARM token, so blob storage always uses the identity chain.
     private static IAccessTokenProvider CreateTokenProvider(Dictionary<string, string> opts, SentinelWorkspaceTarget? target, bool forStorage = false)
@@ -886,14 +999,14 @@ public static partial class Program
           drover convert sigma <path> [--profile SentinelNative|DefenderXDR|ASIM] [--mapping <file>] [--out <dir>] [--format yaml|json] [--strict] [--json]
           drover convert yara  <path> [--mode DefenderXDR|SentinelNative] [--kind AnalyticRule|HuntingQuery] [--extract-ti] [--out <dir>] [--strict] [--json]
           drover convert ti    <path> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--tlp TLP:AMBER] [--out <file>]
-          drover schema export <out.json> --subscription <id> --rg <rg> --workspace <ws>
+          drover schema export <out.json> [--json] --subscription <id> --rg <rg> --workspace <ws>
           drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado] [--json]
           drover plan     <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--skip-existing-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
           drover apply    <drover.yaml> [--dry-run] [--yes] [--diff] [--force] [--prune] [--skip-existing-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
           drover import   <analytic-rules|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [--dry-run] [--yes] [--force] [--check-rbac] [--ado] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--json]
-          drover export   <out-dir>     [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws>
-          drover hub list [--filter <q>] [--installed] --subscription <id> --rg <rg> --workspace <ws>
-          drover hub install <content-id> [--deploy-rules] [--enable-rules] --subscription <id> --rg <rg> --workspace <ws>
+          drover export   <out-dir>     [--enabled-only] [--analytic-rules-only] [--json] --subscription <id> --rg <rg> --workspace <ws>
+          drover hub list [--filter <q>] [--installed] [--json] --subscription <id> --rg <rg> --workspace <ws>
+          drover hub install <content-id> [--deploy-rules] [--enable-rules] [--dry-run] [--json] --subscription <id> --rg <rg> --workspace <ws>
           drover rules list|show|enable|disable|delete ...   (targeted live-rule response; 'drover rules --help' for details)
           drover ti add|revoke <indicator...> ...              (push or revoke IOCs fast; 'drover ti --help' for details)
           drover exchange plan|block-domains|unblock-domains|list-blocked ...  (Exchange Online TABL domain blocking; 'drover exchange --help' for details)

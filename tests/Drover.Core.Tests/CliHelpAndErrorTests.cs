@@ -274,4 +274,111 @@ public sealed class CliHelpAndErrorTests
         }
         finally { Directory.Delete(dir, true); }
     }
+
+    [Fact]
+    public void BuildTargetResolvesSovereignCloudAndRejectsUnknownCloud()
+    {
+        var govFromOpt = Drover.Cli.Program.BuildTarget(null, new(StringComparer.OrdinalIgnoreCase) { ["cloud"] = "AzureUSGovernment", ["subscription"] = "sub", ["rg"] = "rg", ["workspace"] = "ws" });
+        Assert.Equal("https://management.usgovcloudapi.net", govFromOpt.ManagementEndpoint);
+
+        var chinaFromCfg = Drover.Cli.Program.BuildTarget(new ManifestWorkspaceConfig { SubscriptionId = "sub", ResourceGroupName = "rg", WorkspaceName = "ws", Cloud = "AzureChina" }, new(StringComparer.OrdinalIgnoreCase));
+        Assert.Equal("https://management.chinacloudapi.cn", chinaFromCfg.ManagementEndpoint);
+
+        var pubDefault = Drover.Cli.Program.BuildTarget(new ManifestWorkspaceConfig { SubscriptionId = "sub", ResourceGroupName = "rg", WorkspaceName = "ws" }, new(StringComparer.OrdinalIgnoreCase));
+        Assert.Equal("https://management.azure.com", pubDefault.ManagementEndpoint);
+
+        Assert.Throws<ArgumentException>(() => Drover.Cli.Program.BuildTarget(null, new(StringComparer.OrdinalIgnoreCase) { ["cloud"] = "MarsCloud" }));
+    }
+
+    [Fact]
+    public void VersionAndErrorsEmitPureJsonAndConvertValidatesArguments()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-cli-pass21-").FullName;
+        try
+        {
+            // 1. version --json emits valid JSON with version property
+            var (rcVer, outVer, _) = RunCliProcess(["version", "--json"]);
+            Assert.Equal(0, rcVer);
+            using (var doc = JsonDocument.Parse(outVer))
+                Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("version").GetString()));
+
+            // 2. unknown command with --json emits a single valid JSON error envelope
+            var (rcUnk, outUnk, _) = RunCliProcess(["not-a-command", "--json"]);
+            Assert.Equal(1, rcUnk);
+            using (var doc = JsonDocument.Parse(outUnk))
+            {
+                Assert.Contains("Unknown command", doc.RootElement.GetProperty("error").GetString());
+                Assert.Equal(1, doc.RootElement.GetProperty("exitCode").GetInt32());
+            }
+
+            // 3. convert yara rejects invalid --mode, invalid --kind, and missing path (emitting JSON error when --json)
+            var yarFile = Path.Combine(dir, "sample.yar");
+            File.WriteAllText(yarFile, "rule Sample { strings: $a = \"test\" condition: $a }");
+            var (rcMode, outMode, _) = RunCliProcess(["convert", "yara", yarFile, "--mode", "BogusMode", "--json"]);
+            Assert.Equal(1, rcMode);
+            using (var doc = JsonDocument.Parse(outMode))
+                Assert.Contains("Invalid --mode", doc.RootElement.GetProperty("error").GetString());
+
+            var (rcKind, outKind, _) = RunCliProcess(["convert", "yara", yarFile, "--kind", "BogusKind", "--json"]);
+            Assert.Equal(1, rcKind);
+            using (var doc = JsonDocument.Parse(outKind))
+                Assert.Contains("Invalid --kind", doc.RootElement.GetProperty("error").GetString());
+
+            var (rcMissing, outMissing, _) = RunCliProcess(["convert", "yara", Path.Combine(dir, "missing.yar"), "--json"]);
+            Assert.Equal(1, rcMissing);
+            using (var doc = JsonDocument.Parse(outMissing))
+                Assert.Contains("Input path not found", doc.RootElement.GetProperty("error").GetString());
+
+            // 4. convert ti rejects invalid --format and missing path
+            var (rcTiFmt, outTiFmt, _) = RunCliProcess(["convert", "ti", yarFile, "--format", "Xml", "--json"]);
+            Assert.Equal(1, rcTiFmt);
+            using (var doc = JsonDocument.Parse(outTiFmt))
+                Assert.Contains("Invalid --format", doc.RootElement.GetProperty("error").GetString());
+
+            var (rcTiMissing, _, errTiMissing) = RunCliProcess(["convert", "ti", Path.Combine(dir, "nope.csv")]);
+            Assert.Equal(1, rcTiMissing);
+            Assert.Contains("Input path not found", errTiMissing);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task ExportSchemaAndHubCoreSupportJsonAndDryRun()
+    {
+        var client = new InMemorySentinelClient();
+        client.AnalyticRules.Add(new AnalyticRuleDefinition
+        {
+            Id = "11111111-1111-1111-1111-111111111111",
+            DisplayName = "Sample Export Rule",
+            Query = "SecurityEvent | where EventID == 4625",
+            Enabled = true
+        });
+        client.InstalledPackages.Add(new ContentHubPackageInfo
+        {
+            ContentId = "azuresentinel.azure-sentinel-solution-entra",
+            PackageId = "azuresentinel.azure-sentinel-solution-entra",
+            DisplayName = "Microsoft Entra ID",
+            Version = "3.0.0",
+            IsInstalled = true,
+            InstalledVersion = "3.0.0"
+        });
+
+        var dir = Directory.CreateTempSubdirectory("drover-core-json-").FullName;
+        try
+        {
+            var exportDir = Path.Combine(dir, "exported");
+            Assert.Equal(0, await Drover.Cli.Program.ExportCoreAsync(client, exportDir, new(StringComparer.OrdinalIgnoreCase) { ["json"] = "true" }, default));
+            Assert.True(File.Exists(Path.Combine(exportDir, "drover.yaml")));
+
+            var schemaOut = Path.Combine(dir, "schema.json");
+            Assert.Equal(0, await Drover.Cli.Program.SchemaExportCoreAsync(client, schemaOut, new(StringComparer.OrdinalIgnoreCase) { ["json"] = "true" }, default));
+            Assert.True(File.Exists(schemaOut));
+
+            Assert.Equal(0, await Drover.Cli.Program.HubCoreAsync(client, "list", null, new(StringComparer.OrdinalIgnoreCase) { ["json"] = "true" }, default));
+
+            Assert.Equal(0, await Drover.Cli.Program.HubCoreAsync(client, "install", "azuresentinel.new-solution", new(StringComparer.OrdinalIgnoreCase) { ["dry-run"] = "true", ["json"] = "true" }, default));
+            Assert.Empty(client.WriteCalls);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

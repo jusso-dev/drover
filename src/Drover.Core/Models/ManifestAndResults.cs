@@ -37,7 +37,7 @@ public sealed class WorkspaceOverlayConfig
     public List<string> Overlays { get; set; } = [];
 }
 
-public sealed class ManifestWorkspaceConfig { public string? SubscriptionId { get; set; } public string? ResourceGroupName { get; set; } public string? WorkspaceName { get; set; } public string? Location { get; set; } }
+public sealed class ManifestWorkspaceConfig { public string? SubscriptionId { get; set; } public string? ResourceGroupName { get; set; } public string? WorkspaceName { get; set; } public string? Location { get; set; } public string? Cloud { get; set; } }
 
 public sealed class ManifestDefaults
 {

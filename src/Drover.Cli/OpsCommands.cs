@@ -119,9 +119,16 @@ public static partial class Program
 
     private static async Task<int> RunMigrateAsync(string[] args, CancellationToken ct)
     {
-        var opts = ParseOptionsMulti(args, ["json", "dry-run", "overwrite", "disable-rules"], [.. WsOpts, "kinds", "rewrite", "to-subscription", "to-rg", "to-workspace", "to-location", "out"], out var rewrites);
+        var opts = ParseOptionsMulti(args, ["json", "dry-run", "overwrite", "disable-rules"], [.. WsOpts, "kinds", "rewrite", "to-subscription", "to-rg", "to-workspace", "to-location", "to-cloud", "out"], out var rewrites);
         var source = BuildTarget(null, opts); if (!source.IsConfigured) return Err($"Provide the SOURCE workspace.\n{RestoreUsage}");
-        var dest = new SentinelWorkspaceTarget { SubscriptionId = opts.GetValueOrDefault("to-subscription") ?? source.SubscriptionId, ResourceGroupName = opts.GetValueOrDefault("to-rg") ?? source.ResourceGroupName, WorkspaceName = opts.GetValueOrDefault("to-workspace") ?? "", Location = opts.GetValueOrDefault("to-location") };
+        var dest = new SentinelWorkspaceTarget
+        {
+            SubscriptionId = opts.GetValueOrDefault("to-subscription") ?? source.SubscriptionId,
+            ResourceGroupName = opts.GetValueOrDefault("to-rg") ?? source.ResourceGroupName,
+            WorkspaceName = opts.GetValueOrDefault("to-workspace") ?? "",
+            Location = opts.GetValueOrDefault("to-location"),
+            ManagementEndpoint = opts.TryGetValue("to-cloud", out var tc) ? SentinelWorkspaceTarget.ResolveManagementEndpoint(tc) : source.ManagementEndpoint
+        };
         if (!dest.IsConfigured) return Err($"Provide --to-workspace (and --to-subscription / --to-rg when they differ).\n{RestoreUsage}");
         if (string.Equals(ReconciliationEngine.BuildWorkspaceKey(source), ReconciliationEngine.BuildWorkspaceKey(dest), StringComparison.Ordinal)) return Err("Source and target workspace are the same.");
         using var src = CreateClient(source, opts);
@@ -159,7 +166,10 @@ public static partial class Program
         if (source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
             var (container, blob) = AzureBlobStore.ParseBlobUrl(source);
-            using var store = new AzureBlobStore(container, CreateTokenProvider(opts, null, forStorage: true));
+            var storageEndpoint = container.Host.Contains("usgov", StringComparison.OrdinalIgnoreCase) ? "https://management.usgovcloudapi.net"
+                : container.Host.Contains("chinacloud", StringComparison.OrdinalIgnoreCase) ? "https://management.chinacloudapi.cn"
+                : "https://management.azure.com";
+            using var store = new AzureBlobStore(container, CreateTokenProvider(opts, new SentinelWorkspaceTarget { ManagementEndpoint = storageEndpoint }, forStorage: true));
             return (await store.DownloadAsync(blob, ct), null);
         }
         return File.Exists(source) ? (await File.ReadAllBytesAsync(source, ct), null) : (null, $"Backup file not found: {source}");
@@ -335,7 +345,13 @@ public static partial class Program
         if (selectors.Count > 0)
         {
             var sel = AnalyticRuleOperations.Select(await client.ListAnalyticRulesAsync(ct), selectors, opts.ContainsKey("all-matches"));
-            if (!sel.IsComplete) { foreach (var n in sel.NotFound) Console.Error.WriteLine($"No analytic rule matches '{n}'."); foreach (var (k, v) in sel.Ambiguous) Console.Error.WriteLine($"'{k}' matches {v.Count} rules (use --all-matches)."); return 4; }
+            if (!sel.IsComplete)
+            {
+                if (json) PrintJson(new { error = "selector", notFound = sel.NotFound, ambiguous = sel.Ambiguous });
+                foreach (var n in sel.NotFound) Console.Error.WriteLine($"No analytic rule matches '{n}'.");
+                foreach (var (k, v) in sel.Ambiguous) Console.Error.WriteLine($"'{k}' matches {v.Count} rules (use --all-matches).");
+                return 4;
+            }
             only = sel.Rules;
         }
         var overlays = opts.TryGetValue("overlays", out var op) ? TemplateUpgradeService.LoadOverlays(op) : null;
