@@ -168,6 +168,34 @@ public sealed class InterruptedDeploymentTests : IDisposable
         Assert.Equal(0, await Apply()); // applied already
     }
 
+    [Fact]
+    public async Task AReviewedDeletion_IsRefusedWhenTheResourceChangedSince()
+    {
+        var client = new InMemorySentinelClient(); var plan = Path.Combine(_dir, "plan.json"); var orch = new BundleOrchestrator();
+        await orch.DeployBundleAsync(Bundle(Rule(First), Rule(Second)), client, new DeployOptions { StatePath = StatePath });
+        client.WriteCalls.Clear();
+        ReconciliationEngine.SaveSignedPlan(await orch.BuildPlanAsync(Bundle(Rule(First)), client, ReconciliationEngine.LoadState(StatePath), true), "b", ReconciliationEngine.BuildWorkspaceKey(client.Target), plan, content: Bundle(Rule(First)));
+        Task<int> Apply(bool prune = true) => Drover.Cli.Program.ExecuteDeployWithClientAsync(Bundle(Rule(First)), client, "t", new(StringComparer.OrdinalIgnoreCase) { ["plan-in"] = plan }, new DeployOptions { StatePath = StatePath, Prune = prune }, default, null, TextWriter.Null, TextWriter.Null);
+
+        var doomed = client.AnalyticRules.Single(r => r.Id == Second);
+        doomed.Query = "SigninLogs | where ResultType == 0";
+        Assert.Contains("AnalyticRule 'Rule 2', which would be deleted, was changed", (await Assert.ThrowsAsync<InvalidOperationException>(() => Apply())).Message);
+        Assert.Empty(client.WriteCalls);
+        Assert.Equal(0, await Apply(prune: false)); // deletes nothing, so there is nothing to protect
+        doomed.Query = Rule(Second).Query;
+        Assert.Equal(0, await Apply());
+        Assert.Equal(First, Assert.Single(client.AnalyticRules).Id);
+    }
+
+    [Fact]
+    public void APlanSavedByAnOlderVersion_IsStillValid()
+    {
+        var plan = new DeploymentPlan { Items = [new("AnalyticRule", "x", "X", PlanOperation.Delete, "r")] }; var path = Path.Combine(_dir, "old.json");
+        ReconciliationEngine.SaveSignedPlan(plan, "b", "k", path);
+        Assert.DoesNotContain("LiveDigest", File.ReadAllText(path));
+        Assert.Null(ReconciliationEngine.LoadAndVerifySignedPlan(path, "k").Plan.Items[0].LiveDigest);
+    }
+
     [Theory]
     [InlineData(2, true)]
     [InlineData(9, false)]

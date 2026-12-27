@@ -47,14 +47,14 @@ public static class BundleDigest
 
     /// <summary>
     /// Throws when the workspace changed after the review in a way that the approved changes would overwrite. What is already as the plan
-    /// wants it does not count, so a plan that was only partly applied can be used again. A plan does not record what a resource it
-    /// deletes looked like, so those are not compared.
+    /// wants it does not count, so a plan that was only partly applied can be used again. Deletions are compared when they would be
+    /// carried out, by the settings of the resource; rows of a watchlist are not.
     /// </summary>
-    public static async Task EnsureWorkspaceUnchangedAsync(DeploymentPlan reviewed, DroverBundle bundle, ISentinelClient client, bool skipExistingEnabled, CancellationToken ct = default)
+    public static async Task EnsureWorkspaceUnchangedAsync(DeploymentPlan reviewed, DroverBundle bundle, ISentinelClient client, bool skipExistingEnabled, DroverStateManifest? state = null, bool prune = false, CancellationToken ct = default)
     {
         static string Key(PlanItem i) => $"{i.ResourceType}:{i.ResourceId}";
         static string Live(PlanItem i) => string.Join('\n', (i.Changes ?? []).Select(c => $"{c.Field}|{c.Before}|{c.UnifiedDiff}").Order(StringComparer.Ordinal));
-        var now = (await new BundleOrchestrator().BuildPlanAsync(bundle, client, null, false, skipExistingEnabled, ct)).Items.GroupBy(Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var now = (await new BundleOrchestrator().BuildPlanAsync(bundle, client, state, prune, skipExistingEnabled, ct)).Items.GroupBy(Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var changed = new List<string>();
         foreach (var item in reviewed.Items.Where(i => i.Operation is PlanOperation.Create or PlanOperation.Update or PlanOperation.Replace))
         {
@@ -64,6 +64,9 @@ public static class BundleDigest
                 : Live(item) == Live(current) ? null : "was changed";
             if (what is not null) changed.Add($"{item.ResourceType} '{item.DisplayName}' {what}");
         }
+        if (prune)
+            foreach (var item in reviewed.Items.Where(i => i.Operation == PlanOperation.Delete && i.LiveDigest is not null))
+                if (now.TryGetValue(Key(item), out var current) && current.LiveDigest is { } live && live != item.LiveDigest) changed.Add($"{item.ResourceType} '{item.DisplayName}', which would be deleted, was changed");
         if (changed.Count > 0)
             throw new InvalidOperationException($"The workspace has changed since this plan was reviewed, so nothing was deployed: {string.Join("; ", changed.Take(10))}{(changed.Count > 10 ? $"; and {changed.Count - 10} more" : "")}. Create a new plan and have it reviewed.");
     }

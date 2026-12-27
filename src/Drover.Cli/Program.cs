@@ -570,7 +570,7 @@ public static partial class Program
         {
             var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null);
             BundleDigest.EnsureCovered(art, bundle);
-            if (client.Target.IsConfigured) await BundleDigest.EnsureWorkspaceUnchangedAsync(art.Plan, bundle, client, deployOpts.SkipExistingEnabledAnalyticRules, ct);
+            if (client.Target.IsConfigured) await BundleDigest.EnsureWorkspaceUnchangedAsync(art.Plan, bundle, client, deployOpts.SkipExistingEnabledAnalyticRules, string.IsNullOrWhiteSpace(deployOpts.StatePath) ? null : ReconciliationEngine.LoadState(deployOpts.StatePath), deployOpts.Prune, ct);
             deployOpts.ReviewedPlan = art.Plan;
             if (!json) outWriter.WriteLine($"Verified signed plan artefact '{pi}' (SHA-256: {art.PayloadSha256[..Math.Min(12, art.PayloadSha256.Length)]}...).");
         }

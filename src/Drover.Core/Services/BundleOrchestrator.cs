@@ -277,6 +277,21 @@ public sealed class BundleOrchestrator
         if (bundle.ThreatIntelIndicators.Count > 0)
             plan.Items.Add(new("ThreatIntel", $"batch-{bundle.ThreatIntelIndicators.Count}", $"{bundle.ThreatIntelIndicators.Count} STIX 2.1 indicator(s)", PlanOperation.Upload, $"Upload in {(bundle.ThreatIntelIndicators.Count + 99) / 100} batch(es) of up to 100"));
 
+        string? LiveDigest(string type, string id)
+        {
+            var body = type switch
+            {
+                "AnalyticRule" => exRules.TryGetValue(id, out var r) ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r) : null,
+                "HuntingQuery" => exHunts.TryGetValue(id, out var h) ? SentinelPayloadBuilder.BuildHuntingQueryPayload(h) : null,
+                "KqlParser" => exParsers.TryGetValue(id, out var p) ? SentinelPayloadBuilder.BuildKqlParserPayload(p) : null,
+                "AutomationRule" => exAuto.TryGetValue(id, out var a) ? SentinelPayloadBuilder.BuildAutomationRulePayload(a) : null,
+                "Watchlist" => exWls.TryGetValue(id, out var w) ? System.Text.Json.JsonSerializer.SerializeToNode(new { w.DisplayName, w.Description, w.ItemsSearchKey, w.Labels }) : null,
+                "Workbook" => exWbs.TryGetValue(id, out var wb) ? System.Text.Json.JsonSerializer.SerializeToNode(new { wb.DisplayName, wb.Category, wb.SerializedData }) : null,
+                _ => null
+            };
+            return body is null ? null : ReconciliationEngine.ComputeSha256Hex(ReconciliationEngine.CanonicalizeNode(body));
+        }
+
         if (state is { Resources.Count: > 0 })
         {
             var desiredKeys = new HashSet<string>(DeployedNames.StateKeys(bundle), StringComparer.OrdinalIgnoreCase); var desiredPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -288,7 +303,7 @@ public sealed class BundleOrchestrator
                 if (desiredKeys.Contains(key) || !seenOrphans.Add(key)) continue;
                 var reason = !string.IsNullOrWhiteSpace(t.SourcePath) && desiredPaths.Contains($"{t.ResourceType}:{t.SourcePath}") ? "Renamed resource (old ID replaced by new ID in bundle)" : "Orphaned resource (removed from bundle)";
                 if (includeOrphans && bundle.KeepsUntracked(t.ResourceType)) plan.Items.Add(new(t.ResourceType, t.ResourceId, t.DisplayName, PlanOperation.Skip, "Kept: not in the bundle, but the manifest names content that was not found (see the warnings)", t.SourcePath));
-                else plan.Items.Add(new(t.ResourceType, t.ResourceId, t.DisplayName, includeOrphans ? PlanOperation.Delete : PlanOperation.Skip, includeOrphans ? $"{reason} [will prune]" : $"{reason} [pass --prune to remove]", t.SourcePath));
+                else plan.Items.Add(new(t.ResourceType, t.ResourceId, t.DisplayName, includeOrphans ? PlanOperation.Delete : PlanOperation.Skip, includeOrphans ? $"{reason} [will prune]" : $"{reason} [pass --prune to remove]", t.SourcePath) { LiveDigest = includeOrphans ? LiveDigest(t.ResourceType, t.ResourceId) : null });
             }
         }
         return (plan, liveRules);

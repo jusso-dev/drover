@@ -4121,6 +4121,19 @@ rule YaraCommentSafety {
             $kept.Severity = 'High'; $mock.AnalyticRules.Add($kept)
             (Import-DroverBundle -ManifestPath $manifest -PlanIn $planFile -WarningAction SilentlyContinue).FailedCount | Should -Be 0
             $mock.AnalyticRules[0].Query | Should -Match 'EventID == 2'
+
+            # A deletion is refused too when the rule has changed since the review
+            $state = Join-Path $dir 'state.json'
+            [void](Import-DroverBundle -ManifestPath $manifest -StatePath $state -WarningAction SilentlyContinue)
+            Remove-Item -LiteralPath (Join-Path $dir 'rules/one.yaml')
+            Set-Content -LiteralPath $manifest -Value ([System.IO.File]::ReadAllText($manifest).Replace('rules/*.yaml', 'rules'))
+            [void](Get-DroverPlan -ManifestPath $manifest -StatePath $state -Prune -PlanOut $planFile)
+            $mock.AnalyticRules[0].Severity = 'Low'
+            { Import-DroverBundle -ManifestPath $manifest -PlanIn $planFile -StatePath $state -Prune -WarningAction SilentlyContinue } | Should -Throw "*AnalyticRule 'one', which would be deleted, was changed*"
+            $mock.AnalyticRules.Count | Should -Be 1
+            $mock.AnalyticRules[0].Severity = 'High'
+            (Import-DroverBundle -ManifestPath $manifest -PlanIn $planFile -StatePath $state -Prune -WarningAction SilentlyContinue).FailedCount | Should -Be 0
+            $mock.AnalyticRules.Count | Should -Be 0
         }
     }
 

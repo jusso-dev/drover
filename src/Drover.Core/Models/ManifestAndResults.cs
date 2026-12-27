@@ -132,7 +132,12 @@ public sealed class ValidationReport
 
 public enum PlanOperation { Create, Update, Replace, Delete, Unchanged, Upload, Skip }
 public sealed record FieldDiff(string Field, string? Before, string? After, string? UnifiedDiff = null);
-public sealed record PlanItem(string ResourceType, string ResourceId, string DisplayName, PlanOperation Operation, string Reason, string? SourcePath = null, List<FieldDiff>? Changes = null);
+public sealed record PlanItem(string ResourceType, string ResourceId, string DisplayName, PlanOperation Operation, string Reason, string? SourcePath = null, List<FieldDiff>? Changes = null)
+{
+    /// <summary>For a deletion, a fingerprint of the live resource, so a later change to it can be noticed. Left out when null, which keeps plans saved by older versions valid.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LiveDigest { get; init; }
+}
 public sealed class DeploymentPlan
 {
     public DateTimeOffset GeneratedAt { get; set; } = DateTimeOffset.UtcNow; public string? WorkspaceName { get; set; } public bool OfflineMode { get; set; }

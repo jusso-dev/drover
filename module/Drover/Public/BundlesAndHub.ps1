@@ -207,7 +207,7 @@ function Import-DroverBundle {
     if (-not [string]::IsNullOrWhiteSpace($PlanIn)) {
         $artifact = Load-DroverSignedPlan -PlanPath (Resolve-DroverPath $PlanIn) -ExpectedWorkspaceKey (Build-DroverWorkspaceKey $client.Target)
         Assert-DroverPlanCovers $artifact $bundle
-        Assert-DroverWorkspaceUnchanged -Reviewed $artifact.plan -Bundle $bundle -Client $client -SkipExistingEnabled $SkipExistingEnabled
+        Assert-DroverWorkspaceUnchanged -Reviewed $artifact.plan -Bundle $bundle -Client $client -SkipExistingEnabled $SkipExistingEnabled -State $(if ($sp) { Load-DroverState $sp } else { $null }) -Prune $Prune
         $reviewed = $artifact.plan
     }
     Write-Output (Invoke-DroverDeployBundle -Bundle $bundle -Client $client -DryRun $false -Force:$Force -Prune:$Prune -StatePath $sp -MaxChanges $MaxChanges -SkipExistingEnabled:$SkipExistingEnabled -SyncRevocations:$SyncRevocations -ReviewedPlan $reviewed)

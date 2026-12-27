@@ -478,18 +478,23 @@ function Assert-DroverPlanCovers {
 function Assert-DroverWorkspaceUnchanged {
     <#
     Throws when the workspace changed after the review in a way that the approved changes would overwrite. What is already as the plan
-    wants it does not count, so a plan that was only partly applied can be used again. A plan does not record what a resource it
-    deletes looked like, so those are not compared.
+    wants it does not count, so a plan that was only partly applied can be used again. Deletions are compared when they would be
+    carried out, by the settings of the resource; rows of a watchlist are not.
     #>
-    param([object]$Reviewed, [object]$Bundle, [object]$Client, [bool]$SkipExistingEnabled = $false)
+    param([object]$Reviewed, [object]$Bundle, [object]$Client, [bool]$SkipExistingEnabled = $false, [object]$State = $null, [bool]$Prune = $false)
     $live = { param($Item) $list = Get-DroverDictList $Item @('Changes'); @($list | ForEach-Object { "$(Get-DroverDictValue $_ @('Field') '')|$(Get-DroverDictValue $_ @('Before') '')" } | Sort-Object -CaseSensitive) -join "`n" }
     $now = @{}
-    foreach ($i in (Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client -SkipExistingEnabled $SkipExistingEnabled).Items) { $now["$($i.ResourceType):$($i.ResourceId)"] = $i }
+    foreach ($i in (Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client -SkipExistingEnabled $SkipExistingEnabled -State $State -IncludeOrphans $Prune).Items) { $now["$($i.ResourceType):$($i.ResourceId)"] = $i }
     $items = Get-DroverDictList $Reviewed @('Items')
     $changed = @(foreach ($item in $items) {
         $op = [string](Get-DroverDictValue $item @('Operation') ''); $type = Get-DroverDictValue $item @('ResourceType') ''
-        if ($op -notin 'Create', 'Update', 'Replace') { continue }
         $current = $now["${type}:$(Get-DroverDictValue $item @('ResourceId') '')"]
+        if ($op -eq 'Delete' -and $Prune) {
+            $then = [string](Get-DroverDictValue $item @('LiveDigest') '')
+            if ($then -and $current -and $current.LiveDigest -and $current.LiveDigest -ne $then) { "$type '$(Get-DroverDictValue $item @('DisplayName') '')', which would be deleted, was changed" }
+            continue
+        }
+        if ($op -notin 'Create', 'Update', 'Replace') { continue }
         if (-not $current -or $current.Operation -in 'Unchanged', 'Skip') { continue }
         $what = if ($op -eq 'Create') { if ($current.Operation -ne 'Create') { 'exists now' } }
                 elseif ($current.Operation -eq 'Create') { 'was deleted' }
@@ -966,10 +971,10 @@ function Build-DroverDeploymentPlan {
         Add-DroverValidationIssue $validation 'Warning' 'DR-ID-001' $dup.Kind $dupName "Two copies are live: '$($dup.Id)' and '$($dup.LegacyId)', the ID older PowerShell releases used. Drover manages the first; delete the second if you no longer need it." (Get-DroverDictValue $dup.Item @('SourcePath'))
     }
 
-    function Add-PlanItem([string]$Type, [string]$Id, [string]$Name, [string]$Op, [string]$Reason, [string]$Src = $null, [object[]]$Changes = @()) {
+    function Add-PlanItem([string]$Type, [string]$Id, [string]$Name, [string]$Op, [string]$Reason, [string]$Src = $null, [object[]]$Changes = @(), [string]$LiveDigest = '') {
         $items.Add([PSCustomObject]@{
             PSTypeName   = 'Drover.PlanItem'
-            ResourceType = $Type; ResourceId = $Id; DisplayName = $Name; Operation = $Op; Reason = $Reason; SourcePath = $Src; Changes = @($Changes)
+            ResourceType = $Type; ResourceId = $Id; DisplayName = $Name; Operation = $Op; Reason = $Reason; SourcePath = $Src; Changes = @($Changes); LiveDigest = $LiveDigest
         })
     }
 
@@ -1074,6 +1079,19 @@ function Build-DroverDeploymentPlan {
         Add-PlanItem 'ThreatIntel' 'stix-upload' "$($Bundle.ThreatIntelIndicators.Count) indicator(s)" 'Upload' "Upload $($Bundle.ThreatIntelIndicators.Count) STIX 2.1 indicator(s)"
     }
 
+    # What a resource to be deleted looks like now, so a reviewed plan notices when it has changed since
+    $liveDigest = {
+        param([string]$Type, [string]$Key)
+        $body = switch ($Type) {
+            'AnalyticRule'   { if ($exRules.ContainsKey($Key)) { Build-DroverAnalyticRulePayload $exRules[$Key] } }
+            'HuntingQuery'   { if ($exHunts.ContainsKey($Key)) { Build-DroverHuntingQueryPayload $exHunts[$Key] } }
+            'KqlParser'      { if ($exParsers.ContainsKey($Key)) { Build-DroverParserPayload $exParsers[$Key] } }
+            'AutomationRule' { if ($exAutos.ContainsKey($Key)) { ConvertTo-DroverAutomationRulePayload $exAutos[$Key] } }
+            'Watchlist'      { if ($exWls.ContainsKey($Key)) { $w = $exWls[$Key]; @{ displayName = $w.DisplayName; description = Get-DroverDictValue $w @('Description') ''; itemsSearchKey = $w.ItemsSearchKey; labels = Get-DroverDictValue $w @('Labels') @() } } }
+            'Workbook'       { if ($exWbs.ContainsKey($Key)) { $w = $exWbs[$Key]; @{ displayName = $w.DisplayName; category = $w.Category; serializedData = $w.SerializedData } } }
+        }
+        if ($body) { Get-DroverSha256Hex (ConvertTo-DroverCanonicalText $body -Ordered) }
+    }
     if ($IncludeOrphans -and $State -and $State.Resources) {
         $desiredKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $seenOrphans = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -1093,7 +1111,7 @@ function Build-DroverDeploymentPlan {
                     Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Skip' 'Kept: not in the bundle, but the manifest names content that was not found (see the warnings)' (Get-DroverDictValue $prev @('SourcePath'))
                     continue
                 }
-                Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Delete' 'Removed from manifest (--prune)' (Get-DroverDictValue $prev @('SourcePath'))
+                Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Delete' 'Removed from manifest (--prune)' (Get-DroverDictValue $prev @('SourcePath')) @() (& $liveDigest $prev.ResourceType ([string]$prev.ResourceId).ToLowerInvariant())
             }
         }
     }

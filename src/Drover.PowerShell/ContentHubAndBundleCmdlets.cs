@@ -144,7 +144,7 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
         if (reviewed is not null)
         {
             BundleDigest.EnsureCovered(reviewed, bundle);
-            BundleDigest.EnsureWorkspaceUnchangedAsync(reviewed.Plan, bundle, client, SkipExistingEnabled.IsPresent, CancellationToken).GetAwaiter().GetResult();
+            BundleDigest.EnsureWorkspaceUnchangedAsync(reviewed.Plan, bundle, client, SkipExistingEnabled.IsPresent, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, CancellationToken).GetAwaiter().GetResult();
         }
         WriteObject(orch.DeployBundleAsync(bundle, client, new DeployOptions { MaxConcurrency = MaxConcurrency, Force = Force.IsPresent, Prune = Prune.IsPresent, StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath), ReviewedPlan = reviewed?.Plan, MaxChanges = MaxChanges, SyncThreatIntelRevocations = SyncRevocations.IsPresent, SkipExistingEnabledAnalyticRules = SkipExistingEnabled.IsPresent, SkipValidation = SkipValidation.IsPresent }, CancellationToken).GetAwaiter().GetResult());
     }
