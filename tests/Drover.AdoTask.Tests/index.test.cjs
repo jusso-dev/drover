@@ -3,6 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  getInput,
+  getBoolInput,
   resolveCloudEndpoints,
   assertSecureTokenUrl,
   escapeVso,
@@ -73,4 +75,25 @@ test('parseSafeInt validates integer bounds strictly', () => {
   assert.throws(() => parseSafeInt('101', 'tiConfidence', 0, 100), /Invalid tiConfidence/);
   assert.throws(() => parseSafeInt('10.5', 'maxChanges', 1, 100000), /Invalid maxChanges/);
   assert.throws(() => parseSafeInt('5; rm -rf', 'maxChanges', 1, 100000), /Invalid maxChanges/);
+});
+
+test('switch inputs never fall back to false when the value cannot be read', () => {
+  const read = (value) => {
+    process.env.INPUT_DRYRUN = value;
+    try { return getBoolInput('dryRun'); } finally { delete process.env.INPUT_DRYRUN; }
+  };
+  for (const on of ['true', 'True', 'yes', 'ON', '1', ' true ']) assert.equal(read(on), true, on);
+  for (const off of ['false', 'False', 'no', '0']) assert.equal(read(off), false, off);
+  assert.equal(getBoolInput('dryRun'), false);
+  assert.equal(getBoolInput('redactThreatIntel', true), true);
+  // An undefined pipeline variable arrives as its own name, and would have made a dry run a live deployment
+  assert.throws(() => read('$(dryRun)'), /'dryRun' is '\$\(dryRun\)'.*not defined/);
+  assert.throws(() => read('ture'), /Invalid value 'ture' for input 'dryRun'/);
+});
+
+test('inputs that are an undefined pipeline variable are refused', () => {
+  process.env.INPUT_WORKSPACENAME = '$(Sentinel.Workspace)';
+  try { assert.throws(() => getInput('workspaceName'), /not defined/); } finally { delete process.env.INPUT_WORKSPACENAME; }
+  process.env.INPUT_WORKSPACENAME = 'law-$(env)';
+  try { assert.equal(getInput('workspaceName'), 'law-$(env)'); } finally { delete process.env.INPUT_WORKSPACENAME; }
 });

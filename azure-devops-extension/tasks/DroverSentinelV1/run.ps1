@@ -2,30 +2,51 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# Azure Pipelines leaves $(name) as it is when the variable does not exist
+foreach ($entry in Get-ChildItem Env: | Where-Object { $_.Name -like 'INPUT_*' -and $_.Value -match '^\s*\$\([^()]+\)\s*$' }) {
+    throw "Input '$($entry.Name.Substring(6).ToLowerInvariant())' is '$($entry.Value.Trim())', but that pipeline variable is not defined."
+}
+
+function Get-DroverTaskSwitch {
+    param([string]$Name, [bool]$Default = $false)
+    $raw = [string][Environment]::GetEnvironmentVariable("INPUT_$($Name.ToUpperInvariant())")
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $Default }
+    if ($raw.Trim() -in 'true', 'yes', 'on', '1') { return $true }
+    if ($raw.Trim() -in 'false', 'no', 'off', '0') { return $false }
+    # Guessing "false" would turn a dry run into a live deployment
+    throw "Invalid value '$raw' for input '$Name'. Expected true or false."
+}
+
 $command            = if ([string]::IsNullOrWhiteSpace($env:INPUT_COMMAND)) { 'plan' } else { $env:INPUT_COMMAND.Trim() }
 $manifestPath       = if ([string]::IsNullOrWhiteSpace($env:INPUT_MANIFESTPATH)) { 'drover.yaml' } else { $env:INPUT_MANIFESTPATH.Trim() }
 $subscriptionId     = $env:INPUT_SUBSCRIPTIONID
 $resourceGroupName  = $env:INPUT_RESOURCEGROUPNAME
 $workspaceName      = $env:INPUT_WORKSPACENAME
 $cloud              = $env:INPUT_CLOUD
-$dryRun             = ($env:INPUT_DRYRUN -eq 'true')
-$force              = ($env:INPUT_FORCE -eq 'true')
-$prune              = ($env:INPUT_PRUNE -eq 'true')
-$confirmDestructive = ($env:INPUT_CONFIRMDESTRUCTIVE -eq 'true')
+$dryRun             = Get-DroverTaskSwitch 'dryRun'
+$force              = Get-DroverTaskSwitch 'force'
+$prune              = Get-DroverTaskSwitch 'prune'
+$confirmDestructive = Get-DroverTaskSwitch 'confirmDestructive'
 $statePath          = $env:INPUT_STATEPATH
 $planOut            = $env:INPUT_PLANOUT
 $planIn             = $env:INPUT_PLANIN
 $schemaPath         = $env:INPUT_SCHEMAPATH
 $maxChanges         = $env:INPUT_MAXCHANGES
-$syncRevocations    = ($env:INPUT_SYNCREVOCATIONS -eq 'true')
-$skipExisting       = ($env:INPUT_SKIPEXISTINGENABLED -eq 'true')
-$enabledOnly        = ($env:INPUT_ENABLEDONLY -eq 'true')
-$analyticRulesOnly  = ($env:INPUT_ANALYTICRULESONLY -eq 'true')
-$redactThreatIntel  = if ([string]::IsNullOrWhiteSpace($env:INPUT_REDACTTHREATINTEL)) { $true } else { $env:INPUT_REDACTTHREATINTEL -eq 'true' }
-$postPrComment      = ($env:INPUT_POSTPRCOMMENT -eq 'true')
+$syncRevocations    = Get-DroverTaskSwitch 'syncRevocations'
+$skipExisting       = Get-DroverTaskSwitch 'skipExistingEnabled'
+$enabledOnly        = Get-DroverTaskSwitch 'enabledOnly'
+$analyticRulesOnly  = Get-DroverTaskSwitch 'analyticRulesOnly'
+$redactThreatIntel  = Get-DroverTaskSwitch 'redactThreatIntel' $true
+$postPrComment      = Get-DroverTaskSwitch 'postPrComment'
 $junitReportPath    = $env:INPUT_JUNITREPORTPATH
 $htmlReportPath     = $env:INPUT_HTMLREPORTPATH
 $outputDirectory    = $env:INPUT_OUTPUTDIRECTORY
+
+foreach ($unsupported in 'targetsFile', 'canary') {
+    if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable("INPUT_$($unsupported.ToUpperInvariant())"))) {
+        throw "Input '$unsupported' needs the Drover CLI: this script deploys to one workspace."
+    }
+}
 
 function ConvertTo-DroverVsoEscaped {
     param([string]$Value)
@@ -77,12 +98,12 @@ switch ($command.ToLowerInvariant()) {
         if ($schemaPath) { $valParams['SchemaPath'] = $schemaPath }
         $report = Test-DroverContent @valParams
         if ($junitReportPath) {
-            Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath | Out-Null
+            Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath -RedactThreatIntel:$redactThreatIntel | Out-Null
         }
         if ($htmlReportPath) {
             Export-DroverHtmlReport -ManifestPath $manifestPath -ReportType Validation -OutputPath $htmlReportPath -RedactThreatIntel:$redactThreatIntel | Out-Null
         }
-        $report | Publish-DroverAdoSummary
+        $report | Publish-DroverAdoSummary -RedactThreatIntel:$redactThreatIntel
         if (-not $report.IsValid) { exit 2 }
     }
     'plan' {
@@ -93,14 +114,14 @@ switch ($command.ToLowerInvariant()) {
         $plan = Get-DroverPlan @planParams
         $plan | Show-DroverPlan -ShowDiff
         if ($junitReportPath) {
-            Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath | Out-Null
+            Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath -RedactThreatIntel:$redactThreatIntel | Out-Null
         }
         if ($htmlReportPath) {
             Export-DroverHtmlReport -ManifestPath $manifestPath -ReportType Plan -Offline:$isOffline -OutputPath $htmlReportPath -RedactThreatIntel:$redactThreatIntel | Out-Null
         }
-        $plan | Publish-DroverAdoSummary -SummaryMarkdownPath $summaryPath
+        $plan | Publish-DroverAdoSummary -SummaryMarkdownPath $summaryPath -RedactThreatIntel:$redactThreatIntel
         if ($postPrComment -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID -and $env:SYSTEM_ACCESSTOKEN) {
-            $plan | Publish-DroverAdoPrComment | Out-Null
+            $plan | Publish-DroverAdoPrComment -RedactThreatIntel:$redactThreatIntel | Out-Null
         }
         if (-not $plan.Validation.IsValid) { exit 2 }
     }
@@ -121,9 +142,9 @@ switch ($command.ToLowerInvariant()) {
         if ($maxChanges) { $applyParams['MaxChanges'] = ConvertTo-DroverSafeInt -Raw $maxChanges -Name 'maxChanges' -Min 0 -Max 100000 }
         $summary = Import-DroverBundle @applyParams
         if ($htmlReportPath) {
-            Export-DroverHtmlReport -Deployment $summary -BundleName ([System.IO.Path]::GetFileNameWithoutExtension($manifestPath)) -OutputPath $htmlReportPath | Out-Null
+            Export-DroverHtmlReport -Deployment $summary -BundleName ([System.IO.Path]::GetFileNameWithoutExtension($manifestPath)) -OutputPath $htmlReportPath -RedactThreatIntel:$redactThreatIntel | Out-Null
         }
-        $summary | Publish-DroverAdoSummary -SummaryMarkdownPath $summaryPath
+        $summary | Publish-DroverAdoSummary -SummaryMarkdownPath $summaryPath -RedactThreatIntel:$redactThreatIntel
         if (-not $summary.AllSucceeded) { exit 1 }
     }
     'import-rules' {

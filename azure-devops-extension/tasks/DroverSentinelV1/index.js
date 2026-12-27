@@ -8,13 +8,23 @@ const { spawnSync } = require('node:child_process');
 function getInput(name, defaultValue = '') {
   const envKey = `INPUT_${name.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}`;
   const val = process.env[envKey];
-  return val !== undefined && val !== '' ? val.trim() : defaultValue;
+  if (val === undefined || val === '') return defaultValue;
+  const trimmed = val.trim();
+  // Azure Pipelines leaves $(name) as it is when the variable does not exist
+  if (/^\$\([^()]+\)$/.test(trimmed)) {
+    throw new Error(`Input '${name}' is '${trimmed}', but that pipeline variable is not defined.`);
+  }
+  return trimmed;
 }
 
 function getBoolInput(name, defaultValue = false) {
   const raw = getInput(name);
   if (!raw) return defaultValue;
-  return raw.toLowerCase() === 'true';
+  const value = raw.toLowerCase();
+  if (['true', 'yes', 'on', '1'].includes(value)) return true;
+  if (['false', 'no', 'off', '0'].includes(value)) return false;
+  // Guessing "false" would turn a dry run into a live deployment
+  throw new Error(`Invalid value '${raw}' for input '${name}'. Expected true or false.`);
 }
 
 function getEndpointJson(prefix, endpointId) {
@@ -544,4 +554,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { resolveCloudEndpoints, assertSecureTokenUrl, escapeVso, parseRetryAfterMs, parseSafeInt };
+module.exports = { getInput, getBoolInput, resolveCloudEndpoints, assertSecureTokenUrl, escapeVso, parseRetryAfterMs, parseSafeInt };

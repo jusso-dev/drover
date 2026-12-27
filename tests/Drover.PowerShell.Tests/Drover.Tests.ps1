@@ -747,6 +747,31 @@ entityMappings:
         }
     }
 
+    It 'Reads Azure DevOps task inputs strictly and hides threat intelligence in everything it publishes' {
+        $run = Join-Path $script:RepoRoot 'azure-devops-extension/tasks/DroverSentinelV1/run.ps1'
+        $dir = Join-Path $TestDrive 'ado'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'feed.csv') -Value "indicator,type,confidence,valid_until,tlp`nsecret-ioc.example,domain,50,2020-01-01,TLP:RED"
+        Set-Content -LiteralPath (Join-Path $dir 'drover.yaml') -Value "version: 1`nname: b`nthreatIntel:`n  - path: feed.csv`n    source: feed"
+        $task = {
+            param([hashtable]$Inputs)
+            $old = @{}
+            $all = @{ INPUT_MANIFESTPATH = (Join-Path $dir 'drover.yaml'); INPUT_JUNITREPORTPATH = (Join-Path $dir 'junit.xml'); INPUT_HTMLREPORTPATH = (Join-Path $dir 'r.html'); AGENT_TEMPDIRECTORY = $dir; BUILD_SOURCESDIRECTORY = $script:RepoRoot }
+            foreach ($k in $Inputs.Keys) { $all["INPUT_$($k.ToUpperInvariant())"] = $Inputs[$k] }
+            foreach ($k in $all.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $all[$k]) }
+            try { (& pwsh -NoProfile -File $run 2>&1 | ForEach-Object { [string]$_ }) -join "`n" } finally { foreach ($k in $old.Keys) { [Environment]::SetEnvironmentVariable($k, $old[$k]) } }
+        }
+        & $task @{ command = 'apply'; dryRun = '$(dryRun)' } | Should -Match "Input 'dryrun' is '\$\(dryRun\)'"
+        & $task @{ command = 'apply'; dryRun = 'ture' } | Should -Match "Invalid value 'ture' for input 'dryRun'"
+        & $task @{ command = 'apply'; targetsFile = 'fleet.yaml' } | Should -Match "'targetsFile' needs the Drover CLI"
+
+        $shown = & $task @{ command = 'plan' }
+        $files = @('drover-plan-summary.md', 'junit.xml', 'r.html' | ForEach-Object { [System.IO.File]::ReadAllText((Join-Path $dir $_)) }) -join "`n"
+        $files | Should -Match 'DR-TI-002|REDACTED'
+        "$shown`n$files" | Should -Not -Match 'secret-ioc'
+        (& $task @{ command = 'plan'; redactThreatIntel = 'false' }) + [System.IO.File]::ReadAllText((Join-Path $dir 'drover-plan-summary.md')) | Should -Match 'secret-ioc'
+    }
+
     It 'Refuses options drover.ps1 does not know instead of ignoring them' {
         $cli = Join-Path $script:RepoRoot 'drover.ps1'
         $target = Join-Path $TestDrive 'typo'
