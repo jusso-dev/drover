@@ -1058,6 +1058,8 @@ function Invoke-DroverValidateWatchlist {
         $wlMb = ($wlBytes / 1000000.0).ToString('F1', [System.Globalization.CultureInfo]::InvariantCulture)
         Add-DroverValidationIssue $Report 'Error' 'DR-WL-009' 'Watchlist' $wlAlias "Watchlist CSV is $wlMb MB, over Sentinel's 3.8 MB inline limit. Split it, or deploy it with the drover CLI, which uploads large watchlists item by item." $wlSrc
     }
+    $wlHeader = [string](Get-DroverDictValue $Watchlist @('HeaderIssue') '')
+    if ($wlHeader) { Add-DroverValidationIssue $Report 'Error' 'DR-WL-010' 'Watchlist' $wlAlias $wlHeader $wlSrc }
     if ([string]::IsNullOrWhiteSpace($wlKey)) {
         Add-DroverValidationIssue $Report 'Error' 'DR-WL-002' 'Watchlist' $wlAlias 'itemsSearchKey is required.' $wlSrc
     }
@@ -1245,7 +1247,7 @@ function Invoke-DroverValidateParser {
     $pQuery = [string](Get-DroverDictValue $Parser @('Query') '')
     $disp = if (-not [string]::IsNullOrWhiteSpace($alias)) { $alias } elseif (-not [string]::IsNullOrWhiteSpace($pDispName)) { $pDispName } else { '(unnamed)' }
     if ([string]::IsNullOrWhiteSpace($alias)) {
-        Add-DroverValidationIssue $Report 'Error' 'DR-PR-001' 'KqlParser' $disp 'FunctionAlias is required.' $pSrc
+        Add-DroverValidationIssue $Report 'Error' 'DR-KP-001' 'KqlParser' $disp 'FunctionAlias is required.' $pSrc
     }
     elseif (-not ($alias -cmatch '^[A-Za-z_][A-Za-z0-9_]{0,127}\z')) {
         Add-DroverValidationIssue $Report 'Error' 'DR-KP-003' 'KqlParser' $disp "Invalid parser functionAlias '$alias' (must be a valid KQL identifier: letters, digits, underscore, starting with a letter or underscore)." $pSrc
@@ -1253,7 +1255,7 @@ function Invoke-DroverValidateParser {
     elseif ($null -ne $SeenAliases -and -not $SeenAliases.Add($alias)) {
         Add-DroverValidationIssue $Report 'Error' 'DR-KP-004' 'KqlParser' $disp "Duplicate parser functionAlias '$alias' in bundle." $pSrc
     }
-    if ([string]::IsNullOrWhiteSpace($pQuery)) { Add-DroverValidationIssue $Report 'Error' 'DR-PR-002' 'KqlParser' $disp 'Parser query is required.' $pSrc }
+    if ([string]::IsNullOrWhiteSpace($pQuery)) { Add-DroverValidationIssue $Report 'Error' 'DR-KP-002' 'KqlParser' $disp 'Parser query is required.' $pSrc }
     else { Test-DroverKqlStatic -Query $pQuery -ResourceType 'KqlParser' -ResourceName $disp -SourcePath $pSrc -Report $Report -SchemaCache $SchemaCache }
 }
 

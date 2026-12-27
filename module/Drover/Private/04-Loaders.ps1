@@ -637,14 +637,16 @@ function Load-DroverHuntingQueriesFromFile {
     elseif ($ext -eq '.kql') {
         $lines = ($text -replace "`r`n", "`n" -replace "`r", "`n").Split("`n")
         $baseName = [System.IO.Path]::GetFileNameWithoutExtension($full)
-        $desc = ''; $tactics = @(); $techs = @()
+        $desc = ''; $tactics = @(); $techs = @(); $kqlId = ''
         $exampleIndices = [System.Collections.Generic.List[int]]::new()
         for ($i = 0; $i -lt $lines.Length; $i++) {
             $l = $lines[$i].Trim()
             if ($l -match '^//\s*name\s*:\s*(.+)$') { $baseName = $Matches[1].Trim() }
+            elseif ($l -match '^//\s*id\s*:\s*(.+)$') { $kqlId = $Matches[1].Trim() }
+            elseif ($l -match '^//\s*ATT&CK\s*:') { $techs = @([Regex]::Matches($l, '\bT\d{4}(?:\.\d{3})?\b', 'IgnoreCase') | ForEach-Object { $_.Value.ToUpperInvariant() } | Select-Object -Unique) }
             elseif ($l -match '^//\s*description\s*:\s*(.+)$') { $desc = $Matches[1].Trim() }
             elseif ($l -match '^//\s*tactics\s*:\s*(.+)$') { $tactics = @($Matches[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-            elseif ($l -match '^//\s*(?:techniques|ATT&CK)\s*:\s*(.+)$') { $techs = @($Matches[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+            elseif ($l -match '^//\s*techniques\s*:\s*(.+)$') { $techs = @($Matches[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
             elseif ($l -match '^//\s*Example\s*:\s*(.+)$') { $exampleIndices.Add($i) }
         }
         if ($exampleIndices.Count -gt 1) {
@@ -673,7 +675,8 @@ function Load-DroverHuntingQueriesFromFile {
             if ($qBody) {
                 $out.Add([PSCustomObject]@{
                     PSTypeName  = 'Drover.HuntingQuery'
-                    Id          = ''
+                    Id          = $kqlId
+                    IdFromKqlHeader = [bool]$kqlId
                     DisplayName = $baseName
                     Category    = 'Hunting Queries'
                     Description = $desc
@@ -702,7 +705,13 @@ function Load-DroverHuntingQueriesFromFile {
             })
         }
     }
-    return ,$out.ToArray()
+    $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) })
+    if ($OnWarning -and ($kept.Count -lt $out.Count -or $out.Count -eq 0) -and $ext -ne '.json') {
+        $label = if ($ext -eq '.kql') { $baseName } else { [string](Get-DroverDictValue $doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full))) }
+        & $OnWarning "Skipped hunting query '$label' ($full): no KQL query - retired or placeholder query."
+    }
+    elseif ($OnWarning) { foreach ($empty in @($out | Where-Object { [string]::IsNullOrWhiteSpace($_.Query) })) { & $OnWarning "Skipped hunting query '$($empty.DisplayName)' ($full): no KQL query - retired or placeholder query." } }
+    return , $kept
 }
 
 function Format-DroverCsvCell {
@@ -719,6 +728,7 @@ function Load-DroverWatchlistFromFile {
     $ext = [System.IO.Path]::GetExtension($ResolvedPath).ToLowerInvariant()
     $items = [System.Collections.Generic.List[object]]::new()
     $rawCsv = ''
+    $headerIssue = $null
     $metaFromFile = $null
 
     if ($ext -eq '.json') {
@@ -768,7 +778,14 @@ function Load-DroverWatchlistFromFile {
     }
     else {
         $rawCsv = [System.IO.File]::ReadAllText($ResolvedPath)
-        $rows = @(Import-Csv -LiteralPath $ResolvedPath)
+        # Read the header first: Import-Csv stops on a repeated column name and invents one for a blank
+        $cells = @($rawCsv | ConvertFrom-Csv -Header (0..499) | Select-Object -First 1 | ForEach-Object { $_.PSObject.Properties } | Where-Object { $null -ne $_.Value } | ForEach-Object { ([string]$_.Value).Trim().Trim([char]0xFEFF) })
+        $names = [System.Collections.Generic.List[string]]::new()
+        $repeated = @($cells | Where-Object { $_ } | Group-Object | Where-Object Count -gt 1 | ForEach-Object { $_.Name })
+        if (@($cells | Where-Object { -not $_ }).Count -gt 0 -and @($cells | Where-Object { $_ }).Count -gt 0) { $headerIssue = 'Watchlist header contains an empty column name (check for trailing commas or blank header cells).' }
+        elseif ($repeated.Count -gt 0) { $headerIssue = "Watchlist header repeats the column name '$($repeated -join "', '")'. Give each column its own name." }
+        foreach ($cell in $cells) { $unique = $(if ($cell) { $cell } else { 'blank' }); for ($n = 2; $names -contains $unique; $n++) { $unique = "$(if ($cell) { $cell } else { 'blank' }) $n" }; $names.Add($unique) }
+        $rows = if ($names.Count -gt 0) { @($rawCsv | ConvertFrom-Csv -Header $names.ToArray() | Select-Object -Skip 1) } else { @() }
         foreach ($row in $rows) {
             $dict = [ordered]@{}
             foreach ($p in $row.PSObject.Properties) { $dict[$p.Name] = $p.Value }
@@ -785,6 +802,8 @@ function Load-DroverWatchlistFromFile {
     if ([string]::IsNullOrWhiteSpace($desc) -and $metaFromFile) { $desc = [string](Get-DroverDictValue $metaFromFile @('description') '') }
     $searchKey = [string](Get-DroverDictValue $Config @('itemsSearchKey') '')
     if ([string]::IsNullOrWhiteSpace($searchKey) -and $metaFromFile) { $searchKey = [string](Get-DroverDictValue $metaFromFile @('itemsSearchKey') '') }
+    # Like the CLI, search on the first column unless told otherwise
+    if ([string]::IsNullOrWhiteSpace($searchKey) -and $items.Count -gt 0) { $searchKey = [string]@($items[0].Keys)[0] }
     $provider = [string](Get-DroverDictValue $Config @('provider') '')
     if ([string]::IsNullOrWhiteSpace($provider) -and $metaFromFile) { $provider = [string](Get-DroverDictValue $metaFromFile @('provider') '') }
     if ([string]::IsNullOrWhiteSpace($provider)) { $provider = 'Drover' }
@@ -804,6 +823,7 @@ function Load-DroverWatchlistFromFile {
         Labels         = $labels
         Items          = $items.ToArray()
         RawCsvContent  = $rawCsv
+        HeaderIssue    = $headerIssue
         SourcePath     = $ResolvedPath
     }
 }
@@ -957,18 +977,20 @@ function Load-DroverParserFromFile {
     if ($full.EndsWith('.kql', [StringComparison]::OrdinalIgnoreCase)) {
         $lines = ($text -replace "`r`n", "`n" -replace "`r", "`n").Split("`n")
         $name = [System.IO.Path]::GetFileNameWithoutExtension($full)
-        $alias = $name; $desc = ''; $funcParams = $null
+        $alias = $name; $desc = ''; $funcParams = $null; $kqlId = ''
         foreach ($l in $lines) {
             $t = $l.Trim()
             if ($t -match '^//\s*name\s*:\s*(.+)$') { $name = $Matches[1].Trim() }
             elseif ($t -match '^//\s*alias\s*:\s*(.+)$') { $alias = $Matches[1].Trim() }
+            elseif ($t -match '^//\s*id\s*:\s*(.+)$') { $kqlId = $Matches[1].Trim() }
             elseif ($t -match '^//\s*description\s*:\s*(.+)$') { $desc = $Matches[1].Trim() }
             elseif ($t -match '^//\s*parameters\s*:\s*(.+)$') { $funcParams = $Matches[1].Trim() }
         }
         $q = (($lines | Where-Object { -not $_.Trim().StartsWith('//') }) -join "`n").Trim()
         return [PSCustomObject]@{
             PSTypeName         = 'Drover.KqlParser'
-            Id                 = ''
+            Id                 = $kqlId
+            IdFromKqlHeader    = [bool]$kqlId
             DisplayName        = $name
             FunctionAlias      = $alias
             FunctionParameters = $funcParams

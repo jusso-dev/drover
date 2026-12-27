@@ -45,6 +45,27 @@ public sealed class ContentQualityTests
     }
 
     [Fact]
+    public void Watchlists_ReportUnusableHeadersAndKeepDefaultDuration()
+    {
+        var file = Path.Combine(Directory.CreateTempSubdirectory("drover-wl-").FullName, "vip.csv");
+        try
+        {
+            List<string> Issues(string csv, string? duration = null)
+            {
+                File.WriteAllText(file, csv);
+                var wl = ContentLoaders.LoadWatchlistsFromFiles([file], new WatchlistSourceConfig { Alias = "Vip", ItemsSearchKey = "User", DefaultDuration = duration }).Single();
+                if (duration == "P30D") Assert.Equal("P30D", wl.DefaultDuration);
+                return [.. new ContentValidator().ValidateBundle(new DroverBundle { Watchlists = [wl] }).Issues.Select(i => $"{i.Code} {i.Message}")];
+            }
+            Assert.Contains("repeats the column name 'Ip'", Assert.Single(Issues("User,Ip,ip\na,1,2\n")));
+            Assert.Contains("empty column name", Assert.Single(Issues("User,,Ip\na,x,1\n")));
+            Assert.Empty(Issues("User,Ip\na,1\n", "P30D"));
+            Assert.StartsWith("DR-WL-008", Assert.Single(Issues("User,Ip\na,1\n", "forever")));
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(file)!, true); }
+    }
+
+    [Fact]
     public void AutomationRules_LoadFromPortalExportsAndArmForms()
     {
         var export = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "portal-automation-rules.json"));

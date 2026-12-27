@@ -290,12 +290,13 @@ public sealed partial class ContentValidator
         if (!string.IsNullOrWhiteSpace(wl.DefaultDuration) && (!TryParseIsoDuration(wl.DefaultDuration, out var dur) || dur <= TimeSpan.Zero))
             Add(r, ValidationSeverity.Error, "DR-WL-008", "Watchlist", name, $"Invalid ISO-8601 defaultDuration '{wl.DefaultDuration}'. Example: P14D, P30D.", wl.SourcePath);
 
+        if (wl.HeaderIssue is { } header) Add(r, ValidationSeverity.Error, "DR-WL-010", "Watchlist", name, header, wl.SourcePath);
         if (string.IsNullOrWhiteSpace(wl.ItemsSearchKey)) Add(r, ValidationSeverity.Error, "DR-WL-002", "Watchlist", name, "Watchlist itemsSearchKey is required.", wl.SourcePath);
         else if (wl.Items.Count == 0)
             Add(r, ValidationSeverity.Warning, "DR-WL-007", "Watchlist", name, "Watchlist contains no items.", wl.SourcePath);
         else
         {
-            if (wl.Items[0].Keys.Any(string.IsNullOrWhiteSpace))
+            if (wl.HeaderIssue is null && wl.Items[0].Keys.Any(string.IsNullOrWhiteSpace))
                 Add(r, ValidationSeverity.Error, "DR-WL-010", "Watchlist", name, "Watchlist header contains an empty column name (check for trailing commas or blank header cells).", wl.SourcePath);
             var hasSearchKeyCol = wl.Items[0].Keys.Any(k => k.Equals(wl.ItemsSearchKey, StringComparison.OrdinalIgnoreCase));
             if (!hasSearchKeyCol)

@@ -64,6 +64,8 @@ public sealed class WatchlistDefinition
 {
     public string Alias { get; set; } = ""; public string DisplayName { get; set; } = ""; public string Description { get; set; } = "";
     public string Provider { get; set; } = "Drover"; public string Source { get; set; } = "Local file"; public string ItemsSearchKey { get; set; } = "";
+    /// <summary>What is wrong with the file's column names, if anything. Set by the loader, because the rows no longer show it.</summary>
+    internal string? HeaderIssue;
     public string DefaultDuration { get; set; } = "P14D"; public List<string> Labels { get; set; } = [];
     public List<Dictionary<string, object?>> Items { get; set; } = []; public string? SourcePath { get; set; }
 }

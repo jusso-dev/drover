@@ -3460,6 +3460,64 @@ rule YaraCommentSafety {
         }
     }
 
+    Context 'Loading watchlists and .kql files the way the CLI does' {
+        It 'Reports blank and repeated CSV columns instead of losing data or stopping' {
+            InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
+                param($Dir)
+                $load = { param([string]$Csv, [hashtable]$With = @{}) Set-Content -LiteralPath "$Dir/w.csv" -Value $Csv; $c = @{ alias = 'Vip' }; foreach ($k in $With.Keys) { $c[$k] = $With[$k] }; Load-DroverWatchlistFromFile -Config $c -ResolvedPath "$Dir/w.csv" }
+                $codes = { param($Wl) $rep = New-DroverValidationReport; Invoke-DroverValidateWatchlist -Watchlist $Wl -Report $rep; @($rep.Issues | ForEach-Object { "$($_.Code) $($_.Message)" }) -join '; ' }
+                & $codes (& $load "User,Ip,ip`na,1,2") | Should -BeLike "DR-WL-010*repeats the column name 'Ip'*"
+                & $codes (& $load "User,,Ip`na,x,1") | Should -BeLike 'DR-WL-010*empty column name*'
+                & $codes (& $load "User,Ip`na,1") | Should -BeExactly ''
+                $wl = & $load "User,Note`n`"a, b`",`"say `"`"hi`"`"`"`n`"line1`nline2`",x"
+                $wl.Items.Count | Should -Be 2
+                $wl.Items[0]['User'] | Should -BeExactly 'a, b'
+                $wl.Items[0]['Note'] | Should -BeExactly 'say "hi"'
+                $wl.Items[1]['User'] | Should -Match 'line1\s+line2'
+                $wl.ItemsSearchKey | Should -Be 'User'
+                (& $load "User,Ip`na,1" @{ itemsSearchKey = 'Ip' }).ItemsSearchKey | Should -Be 'Ip'
+                (& $load 'User,Ip').Items.Count | Should -Be 0
+            }
+        }
+
+        It 'Uses the ID in a .kql header but keeps what older releases deployed without it' {
+            InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
+                param($Dir)
+                Set-Content -LiteralPath "$Dir/h.kql" -Value "// id: my-hunt`n// name: Odd logons`n// ATT&CK: T1078 - Valid Accounts, t1110.003`nSigninLogs | take 1"
+                Set-Content -LiteralPath "$Dir/p.kql" -Value "// id: my-parser`n// alias: OddParser`nSigninLogs"
+                $bundle = { Load-DroverBundle -Manifest @{ name = 'b'; huntingQueries = @('h.kql'); parsers = @('p.kql') } -BaseDir $Dir }
+                $b = & $bundle
+                $b.HuntingQueries[0].Techniques -join ',' | Should -Be 'T1078,T1110.003'
+                $mock = New-DroverMockClient -WorkspaceName 'ws-kql'
+                [void](Invoke-DroverDeployBundle -Bundle $b -Client $mock)
+                Resolve-DroverSearchId $b.HuntingQueries[0] 'hunt' | Should -Be 'my-hunt'
+                Resolve-DroverSearchId $b.Parsers[0] 'parser' | Should -Be 'my-parser'
+
+                # A workspace that release 0.3.0 deployed to, where both were named after the content
+                $old = New-DroverMockClient -WorkspaceName 'ws-kql-old'
+                $huntId = (Get-DroverDeterministicGuid 'hunt:Odd logons').ToString('D'); $parserId = (Get-DroverDeterministicGuid 'parser:OddParser').ToString('D')
+                $old.HuntingQueries.Add([PSCustomObject]@{ Id = $huntId; DisplayName = 'Odd logons'; Category = 'Hunting Queries'; Description = ''; Query = 'old'; Tactics = @(); Techniques = @() })
+                $old.Parsers.Add([PSCustomObject]@{ Id = $parserId; DisplayName = 'p'; FunctionAlias = 'OddParser'; FunctionParameters = ''; Category = 'Parsers'; Description = ''; Query = 'old' })
+                [void](Invoke-DroverDeployBundle -Bundle (& $bundle) -Client $old)
+                $old.HuntingQueries.Count | Should -Be 1
+                $old.Parsers.Count | Should -Be 1
+                $old.HuntingQueries[0].Query | Should -Match 'SigninLogs'
+            }
+        }
+
+        It 'Says when it skips a hunting query without a query' {
+            InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
+                param($Dir)
+                Set-Content -LiteralPath "$Dir/empty.yaml" -Value "name: Retired hunt`ndescription: d"
+                Set-Content -LiteralPath "$Dir/empty.kql" -Value '// name: Retired too'
+                $b = Load-DroverBundle -Manifest @{ name = 'b'; huntingQueries = @('empty.yaml', 'empty.kql') } -BaseDir $Dir
+                $b.HuntingQueries.Count | Should -Be 0
+                $b.LoadWarnings -join "`n" | Should -Match "'Retired hunt'"
+                $b.LoadWarnings -join "`n" | Should -Match "'Retired too'"
+            }
+        }
+    }
+
     Context 'Upgrading rules from Content Hub templates' {
         BeforeEach {
             $script:TplMock = New-DroverMockClient -WorkspaceName 'ws-upgrade-tpl'

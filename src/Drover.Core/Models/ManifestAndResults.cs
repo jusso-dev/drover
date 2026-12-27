@@ -93,6 +93,7 @@ public sealed class WatchlistSourceConfig
 {
     public string Path { get; set; } = ""; public string Alias { get; set; } = ""; public string? DisplayName { get; set; } public string? Description { get; set; }
     public string ItemsSearchKey { get; set; } = ""; public string? Provider { get; set; } public List<string> Labels { get; set; } = [];
+    public string? DefaultDuration { get; set; }
 }
 
 public sealed class DroverBundle

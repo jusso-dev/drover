@@ -486,7 +486,13 @@ function Get-DroverResourceIds {
     $id = ([string](Get-DroverDictValue $Item @('Id') '')).Trim()
     $name = [string](Get-DroverDictValue $Item @('DisplayName', 'Name') '')
     if ($Kind -in 'HuntingQuery', 'KqlParser') {
-        if ($id) { return @{ Current = $id; Legacy = $null } }
+        if ($id) {
+            # Releases up to 0.3.0 ignored the '// id:' line of a .kql file and named the resource after its display name or alias
+            $old = if (-not (Get-DroverDictValue $Item @('IdFromKqlHeader') $false)) { $null }
+                   elseif ($Kind -eq 'KqlParser') { (Get-DroverDeterministicGuid "parser:$([string](Get-DroverDictValue $Item @('FunctionAlias', 'DisplayName') ''))").ToString('D') }
+                   else { (Get-DroverDeterministicGuid "hunt:$name").ToString('D') }
+            return @{ Current = $id; Legacy = $old }
+        }
         if ($Kind -eq 'KqlParser') {
             $alias = [string](Get-DroverDictValue $Item @('FunctionAlias', 'DisplayName', 'Name') '')
             $guid = Get-DroverDeterministicGuid "parser:$alias"

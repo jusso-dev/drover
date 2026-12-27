@@ -502,6 +502,7 @@ public static partial class ContentLoaders
             Description = config.Description ?? $"Watchlist imported from {Path.GetFileName(resolvedPath)}",
             Provider = string.IsNullOrWhiteSpace(config.Provider) ? "Drover" : config.Provider,
             ItemsSearchKey = config.ItemsSearchKey ?? "",
+            DefaultDuration = NormalizeDuration(config.DefaultDuration, "P14D"),
             Labels = [.. config.Labels],
             SourcePath = resolvedPath
         };
@@ -527,6 +528,7 @@ public static partial class ContentLoaders
         }
         else
         {
+            wl.HeaderIssue = CsvHelper.DescribeHeaderIssue(content);
             foreach (var r in CsvHelper.Parse(content))
             {
                 var d = new Dictionary<string, object?>(r.Count, StringComparer.OrdinalIgnoreCase);
@@ -687,6 +689,7 @@ public static partial class ContentLoaders
         Description = GetStr(d, "description"),
         ItemsSearchKey = GetStr(d, "itemsSearchKey") ?? GetStr(d, "searchKey") ?? "",
         Provider = GetStr(d, "provider"),
+        DefaultDuration = GetStr(d, "defaultDuration"),
         Labels = GetStrList(d, "labels")
     };
 
@@ -703,6 +706,7 @@ public static partial class ContentLoaders
             Description = !string.IsNullOrWhiteSpace(fileCfg?.Description) ? fileCfg!.Description : defaults?.Description,
             ItemsSearchKey = !string.IsNullOrWhiteSpace(defaults?.ItemsSearchKey) ? defaults!.ItemsSearchKey : (fileCfg?.ItemsSearchKey ?? ""),
             Provider = !string.IsNullOrWhiteSpace(fileCfg?.Provider) ? fileCfg!.Provider : defaults?.Provider,
+            DefaultDuration = !string.IsNullOrWhiteSpace(fileCfg?.DefaultDuration) ? fileCfg!.DefaultDuration : defaults?.DefaultDuration,
             Labels = labels.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
         };
     }

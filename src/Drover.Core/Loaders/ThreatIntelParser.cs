@@ -721,6 +721,18 @@ public sealed class ThreatIntelParser
 
 public static class CsvHelper
 {
+    /// <summary>Blank or repeated column names, whose values cannot be kept apart. Null when the header is fine.</summary>
+    public static string? DescribeHeaderIssue(string csvContent)
+    {
+        var pos = 0;
+        if (ThreatIntelParser.ReadCsvRow(csvContent, ref pos) is not { Count: > 0 } row) return null;
+        var headers = row.Select(h => h.Trim().Trim('\uFEFF')).ToList();
+        if (headers.All(string.IsNullOrWhiteSpace)) return null;
+        if (headers.Any(string.IsNullOrWhiteSpace)) return "Watchlist header contains an empty column name (check for trailing commas or blank header cells).";
+        var repeated = headers.GroupBy(h => h, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
+        return repeated.Count > 0 ? $"Watchlist header repeats the column name '{string.Join("', '", repeated)}'. Give each column its own name." : null;
+    }
+
     public static List<Dictionary<string, string>> Parse(string csvContent)
     {
         var rows = ParseRows(csvContent); if (rows.Count < 2) return [];
