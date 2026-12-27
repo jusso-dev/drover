@@ -3660,6 +3660,66 @@ rule YaraCommentSafety {
         }
     }
 
+    Context 'Backups in blob storage and drift attribution' {
+        It 'Keeps the newest backups of this workspace and touches nothing else' {
+            InModuleScope Drover {
+                $mock = New-DroverMockClient -WorkspaceName 'ws'
+                Mock Get-DroverRequiredClient { $mock }
+                $folder = Get-DroverBackupFolder $mock.Target 'nightly/'
+                $folder | Should -Be "nightly/$($mock.Target.SubscriptionId)/rg-mock/ws/"
+                $script:Blobs = [System.Collections.Generic.List[string]]::new()
+                foreach ($n in '20260101T000000Z.zip', '20260301T000000Z.zip', '20260201T000000Z.zip', 'notes.txt', 'mine.zip', 'old/20250101T000000Z.zip') { $script:Blobs.Add("$folder$n") }
+                foreach ($n in "$($folder.TrimEnd('/'))-prod/20250101T000000Z.zip", 'nightly/ws-20250101-000000Z.zip') { $script:Blobs.Add($n) }
+                $script:Deleted = [System.Collections.Generic.List[string]]::new()
+                Mock Invoke-DroverBlobRequest {
+                    if ($Method -eq 'PUT') { $script:Blobs.Add($BlobName); return }
+                    if ($Method -eq 'DELETE') { $script:Deleted.Add($BlobName); return }
+                    # Two pages, with the byte order mark Azure sends
+                    $all = @($script:Blobs | Where-Object { $_.StartsWith($ListPrefix) }); $half = [int]($all.Count / 2)
+                    $page = if ($Marker) { $all[$half..($all.Count - 1)] } else { $all[0..($half - 1)] }
+                    [PSCustomObject]@{ Content = [char]0xFEFF + "<?xml version=`"1.0`" encoding=`"utf-8`"?><EnumerationResults><Blobs>$(($page | ForEach-Object { "<Blob><Name>$_</Name></Blob>" }) -join '')</Blobs><NextMarker>$(if (-not $Marker) { 'more' })</NextMarker></EnumerationResults>" }
+                }
+                [void](Backup-DroverWorkspace -StorageAccount 'stacct' -Container 'backups' -Prefix 'nightly/' -WhatIf -Keep 1)
+                $script:Deleted.Count | Should -Be 0
+                [void](Backup-DroverWorkspace -StorageAccount 'stacct' -Container 'backups' -Prefix 'nightly/')
+                $script:Deleted.Count | Should -Be 0
+                [void](Backup-DroverWorkspace -StorageAccount 'stacct' -Container 'backups' -Prefix 'nightly/' -Keep 3)
+                # The upload is one of the three kept
+                $script:Deleted -join ',' | Should -Be "${folder}20260201T000000Z.zip,${folder}20260101T000000Z.zip"
+            }
+        }
+
+        It 'Builds a list request with the prefix escaped' {
+            InModuleScope Drover {
+                Mock Get-DroverAccessToken { 'tok' }
+                Mock Invoke-WebRequest { $script:Uri = ([Uri]$Uri).AbsoluteUri; $script:Verb = $Method }
+                $client = @{ Target = [PSCustomObject]@{ ManagementEndpoint = 'https://management.azure.com' }; TokenCache = @{} }
+                Invoke-DroverBlobRequest -Client $client -Method 'GET' -StorageAccount 'stacct' -Container 'backups' -ListPrefix 'a b/c&d/' -Marker 'x=1'
+                $script:Uri | Should -Be 'https://stacct.blob.core.windows.net/backups?restype=container&comp=list&prefix=a%20b%2Fc%26d%2F&marker=x%3D1'
+            }
+        }
+
+        It 'Says who changed a drifted resource, and notices changed watchlist settings' {
+            InModuleScope Drover {
+                $mock = New-DroverMockClient -WorkspaceName 'ws-attr'
+                $id = '11111111-1111-4111-8111-111111111111'
+                $rule = { param($Q) New-DroverAnalyticRuleObject -Id $id -DisplayName 'R' -Query $Q -Severity 'High' -Enabled $true }
+                $wl = { param($Name) [PSCustomObject]@{ Alias = 'Vip'; DisplayName = $Name; Description = ''; Provider = 'Drover'; SourcePath = $null; ItemsSearchKey = 'User'; Labels = @(); DefaultDuration = 'P14D'; RawCsvContent = 'User'; Items = @([ordered]@{ User = 'a' }) } }
+                $mock.AnalyticRules.Add((& $rule 'Portal | take 1'))
+                Invoke-DroverClient -Client $mock -Action 'UpsertWatchlist' -Payload @{ Watchlist = (& $wl 'Renamed in the portal') }
+                $mock.QueryHandler = { param($kql, $ts) if ($kql -like 'AzureActivity*') { [PSCustomObject]@{ Rows = @(@{ Leaf = '11111111-1111-4111-8111-111111111111'; Caller = 'sam@contoso.com'; OperationNameValue = 'MICROSOFT.SECURITYINSIGHTS/ALERTRULES/WRITE'; TimeGenerated = '2026-12-01T00:00:00Z' }) } } else { [PSCustomObject]@{ Rows = @() } } }
+                $bundle = Load-DroverBundle -Manifest @{ name = 'b' } -BaseDir ([System.IO.Path]::GetTempPath())
+                $bundle.AnalyticRules = @(& $rule 'Repo | take 1'); $bundle.Watchlists = @(& $wl 'VIPs')
+                $report = Invoke-DroverDriftDetect -Bundle $bundle -Client $mock -Attribute $true
+                ($report.Items | Where-Object ResourceType -eq 'AnalyticRule').Detail | Should -Match 'last changed by sam@contoso.com at 2026-12-01'
+                ($report.Items | Where-Object ResourceType -eq 'Watchlist').Detail | Should -Match 'displayName'
+                (Invoke-DroverDriftDetect -Bundle $bundle -Client $mock).Items[0].Detail | Should -Not -Match 'last changed'
+                $mock.QueryHandler = { throw 'No access' }
+                (Invoke-DroverDriftDetect -Bundle $bundle -Client $mock -Attribute $true).Warnings -join ' ' | Should -Match 'Attribution unavailable.*No access'
+            }
+        }
+    }
+
     Context 'Upgrading rules from Content Hub templates' {
         BeforeEach {
             $script:TplMock = New-DroverMockClient -WorkspaceName 'ws-upgrade-tpl'

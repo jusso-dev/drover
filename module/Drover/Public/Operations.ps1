@@ -31,10 +31,12 @@ function Backup-DroverWorkspace {
         }
     }
     else {
-        $pfx = if ($Prefix) { "$($Prefix.TrimEnd('/'))/" } else { '' }
-        $blobName = "${pfx}$($client.Target.WorkspaceName)-$($res.Manifest.CreatedAt.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))Z.zip"
+        # Same layout as 'drover backup create', so either tool can list and prune the other's backups
+        $folder = Get-DroverBackupFolder $client.Target $Prefix
+        $blobName = "$folder$($res.Manifest.CreatedAt.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)).zip"
         if ($PSCmdlet.ShouldProcess("$StorageAccount/$Container/$blobName", 'Upload Sentinel workspace backup zip')) {
             [void](Invoke-DroverBlobRequest -Client $client -Method 'PUT' -StorageAccount $StorageAccount -Container $Container -BlobName $blobName -Content $res.ZipBytes)
+            if ($null -ne $Keep) { foreach ($gone in (Remove-DroverOldBackups -Client $client -StorageAccount $StorageAccount -Container $Container -Folder $folder -Keep $Keep)) { Write-Verbose "Deleted old backup $gone" } }
         }
     }
     Write-Output $res.Manifest

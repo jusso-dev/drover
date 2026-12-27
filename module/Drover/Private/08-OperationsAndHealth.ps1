@@ -53,6 +53,31 @@ function Get-DroverWatchlistRowDrift {
     return "Watchlist items differ: $missing row(s) in the repo but not live, $extra live row(s) not in the repo"
 }
 
+function Add-DroverDriftAttribution {
+    <# Adds who last changed or deleted each drifted resource, from the workspace's AzureActivity table #>
+    param([object]$Client, [object[]]$Items, [System.Collections.Generic.List[string]]$Warnings, [int]$Days = 30)
+    $drifted = @($Items | Where-Object { $_.Kind -in 'Modified', 'Missing', 'Replaced' -and $_.ResourceType -in 'AnalyticRule', 'AutomationRule', 'Watchlist' })
+    if ($drifted.Count -eq 0) { return }
+    $kql = @"
+AzureActivity
+| where TimeGenerated > ago(${Days}d)
+| where OperationNameValue has "MICROSOFT.SECURITYINSIGHTS/" and (OperationNameValue endswith "/WRITE" or OperationNameValue endswith "/DELETE")
+| where ActivityStatusValue in~ ("Success", "Succeeded")
+| extend Leaf = tolower(tostring(split(_ResourceId, "/")[-1]))
+| summarize arg_max(TimeGenerated, Caller, OperationNameValue) by Leaf
+"@
+    try { $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $kql; Timespan = [TimeSpan]::FromDays($Days + 1) } }
+    catch { $Warnings.Add("Attribution unavailable (AzureActivity): $(($_.Exception.Message -split "`n")[0])"); return }
+    $byLeaf = @{}
+    foreach ($row in @($res.Rows)) { $leaf = [string](Get-DroverDictValue $row @('Leaf') ''); if ($leaf) { $byLeaf[$leaf] = $row } }
+    foreach ($i in $drifted) {
+        $row = $byLeaf[[string]$i.ResourceId]
+        if ($null -eq $row) { continue }
+        $verb = if ([string](Get-DroverDictValue $row @('OperationNameValue') '') -like '*DELETE') { 'deleted' } else { 'changed' }
+        $i.Detail = "$($i.Detail); last $verb by $(Get-DroverDictValue $row @('Caller') 'unknown') at $(Get-DroverDictValue $row @('TimeGenerated') '')"
+    }
+}
+
 function Invoke-DroverDriftDetect {
     param(
         [PSCustomObject]$Bundle,
@@ -71,8 +96,9 @@ function Invoke-DroverDriftDetect {
             # The plan always schedules a watchlist sync; drift needs the real answer
             $wl = @($Bundle.Watchlists | Where-Object { $_.Alias -ieq $i.ResourceId })[0]
             $detail = Get-DroverWatchlistRowDrift -Client $Client -Watchlist $wl
-            if (-not $detail) { $inSync++; continue }
-            $i.Reason = $detail
+            $settings = if ($i.Reason -match '^Changed: [^.]*') { $Matches[0] } else { '' }
+            if (-not $detail -and -not $settings) { $inSync++; continue }
+            $i.Reason = @($settings, $detail | Where-Object { $_ }) -join '; '
         }
         switch ($i.Operation) {
             'Unchanged' { $inSync++ }
@@ -147,6 +173,8 @@ function Invoke-DroverDriftDetect {
             Write-DroverAtomicFile -Path $it.SourcePath -Content (ConvertTo-DroverYaml $toWrite) | Out-Null
         }
     }
+
+    if ($Attribute) { Add-DroverDriftAttribution -Client $Client -Items $items.ToArray() -Warnings $warnings }
 
     [PSCustomObject]@{
         PSTypeName    = 'Drover.DriftReport'
@@ -486,6 +514,42 @@ function Invoke-DroverBackupRestore {
     return ,$results.ToArray()
 }
 
+function Get-DroverBackupFolder {
+    <# Where a workspace's backups live in a container: [prefix/]subscription/resource group/workspace/, as in the CLI #>
+    param([object]$Target, [string]$Prefix)
+    $start = if ($Prefix -and $Prefix.Trim('/')) { "$($Prefix.Trim('/'))/" } else { '' }
+    return "$start$($Target.SubscriptionId)/$($Target.ResourceGroupName)/$($Target.WorkspaceName)/".ToLowerInvariant()
+}
+
+function Get-DroverBlobNames {
+    <# Names of the blobs under a folder, following every page #>
+    param([object]$Client, [string]$StorageAccount, [string]$Container, [string]$Folder)
+    $marker = ''
+    do {
+        $response = Invoke-DroverBlobRequest -Client $Client -Method 'GET' -StorageAccount $StorageAccount -Container $Container -ListPrefix $Folder -Marker $marker
+        $text = if ($response.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }
+        $xml = [xml]$text.Substring([Math]::Max(0, $text.IndexOf('<')))
+        foreach ($node in @($xml.SelectNodes('//Blobs/Blob/Name'))) { $node.InnerText }
+        $next = $xml.SelectSingleNode('//NextMarker')
+        $marker = if ($next) { $next.InnerText } else { '' }
+    } while ($marker)
+}
+
+function Remove-DroverOldBackups {
+    <#
+    Deletes all but the newest backups of one workspace and returns the names it deleted. Looks only in that workspace's folder,
+    and only at names a backup gives its files, so nothing else in the container is touched.
+    #>
+    param([object]$Client, [string]$StorageAccount, [string]$Container, [string]$Folder, [int]$Keep)
+    if ($Keep -lt 1) { throw 'Keep at least one backup.' }
+    $names = @(Get-DroverBlobNames -Client $Client -StorageAccount $StorageAccount -Container $Container -Folder $Folder |
+        Where-Object { $_.StartsWith($Folder, [StringComparison]::Ordinal) -and $_.Substring($Folder.Length) -cmatch '^\d{8}T\d{6}Z\.zip$' } | Sort-Object -Descending)
+    foreach ($name in @($names | Select-Object -Skip $Keep)) {
+        [void](Invoke-DroverBlobRequest -Client $Client -Method 'DELETE' -StorageAccount $StorageAccount -Container $Container -BlobName $name)
+        $name
+    }
+}
+
 function Invoke-DroverBlobRequest {
     param(
         [object]$Client,
@@ -494,10 +558,14 @@ function Invoke-DroverBlobRequest {
         [string]$Container,
         [string]$BlobName,
         [byte[]]$Content = $null,
-        [string]$ContentType = 'application/zip'
+        [string]$ContentType = 'application/zip',
+        [string]$ListPrefix = $null,
+        [string]$Marker = $null
     )
     if ($StorageAccount -cnotmatch '^[a-z0-9]{3,24}$') { throw "Invalid storage account name '$StorageAccount' (3-24 lowercase letters and digits)." }
     if ($Container -cnotmatch '^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$') { throw "Invalid blob container name '$Container' (3-63 lowercase letters, digits, hyphens)." }
+    $listing = -not [string]::IsNullOrEmpty($ListPrefix)
+    if ($listing) { $BlobName = 'list' }
     if ([string]::IsNullOrWhiteSpace($BlobName) -or $BlobName.IndexOfAny([char[]]@('?', '#', '\', [char]0)) -ge 0) {
         throw "Invalid blob name '$BlobName'."
     }
@@ -508,6 +576,7 @@ function Invoke-DroverBlobRequest {
     $escapedBlob = ($blobSegs | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
     $suffix = if ($Client.Target.ManagementEndpoint -like '*usgov*') { 'blob.core.usgovcloudapi.net' } elseif ($Client.Target.ManagementEndpoint -like '*china*') { 'blob.core.chinacloudapi.cn' } else { 'blob.core.windows.net' }
     $url = "https://$StorageAccount.$suffix/$Container/$escapedBlob"
+    if ($listing) { $url = "https://$StorageAccount.$suffix/${Container}?restype=container&comp=list&prefix=$([Uri]::EscapeDataString($ListPrefix))$(if ($Marker) { "&marker=$([Uri]::EscapeDataString($Marker))" })" }
     $token = Get-DroverAccessToken -TokenCache $Client.TokenCache -Scope 'https://storage.azure.com/.default'
     $headers = @{
         Authorization = "Bearer $token"
