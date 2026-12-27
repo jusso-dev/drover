@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Drover.Core.Client;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
@@ -76,11 +77,11 @@ public static class ExchangeBlockService
             if (existsLive)
             {
                 plan.Items.Add(new("ExchangeBlockDomain", key, e.Value, options.Force ? PlanOperation.Update : PlanOperation.Unchanged,
-                    options.Force ? "Force re-block in Exchange TABL" : $"Already blocked in Exchange TABL{(cur?.ExpirationDate is { } exp ? $" (expires {exp:yyyy-MM-dd})" : " (no expiration)")}", e.SourcePath));
+                    options.Force ? "Force re-block in Exchange TABL" : $"Already blocked in Exchange TABL{(cur?.ExpirationDate is { } exp ? $" (expires {exp.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)})" : " (no expiration)")}", e.SourcePath));
             }
             else
             {
-                var expText = e.ExpirationDate.HasValue ? $"expires {e.ExpirationDate.Value:yyyy-MM-dd}" : "no expiration";
+                var expText = e.ExpirationDate.HasValue ? $"expires {e.ExpirationDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}" : "no expiration";
                 plan.Items.Add(new("ExchangeBlockDomain", key, e.Value, PlanOperation.Create, $"Block {e.EntryType} in Exchange TABL ({lt}, {expText})", e.SourcePath));
             }
         }

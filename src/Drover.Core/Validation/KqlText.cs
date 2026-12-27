@@ -28,9 +28,11 @@ public static class KqlText
     /// the same relative ranges the scheduler would have used at <paramref name="at"/>. Only built-in calls are rewritten
     /// (a user function or <c>let</c> named <c>ago</c> is left alone).
     /// </summary>
-    public static string PinNow(string query, DateTimeOffset at)
+    public static string PinNow(string query, DateTimeOffset at) => PinNowCore(query, at, 0);
+
+    private static string PinNowCore(string query, DateTimeOffset at, int depth)
     {
-        if (string.IsNullOrWhiteSpace(query)) return query;
+        if (string.IsNullOrWhiteSpace(query) || depth > 16) return query;
         KustoCode code;
         try { code = KustoCode.Parse(query); } catch { return query; }
         var declared = code.Syntax.GetDescendants<LetStatement>().Select(l => l.Name.SimpleName).ToHashSet(StringComparer.Ordinal);
@@ -57,12 +59,11 @@ public static class KqlText
         foreach (var (s, e, r) in outer)
         {
             // Inner now()/ago() inside an outer argument must also be pinned.
-            var inner = text[s..e];
-            text = text[..s] + PinInner(r, at, inner) + text[e..];
+            text = text[..s] + PinInner(r, at, depth + 1) + text[e..];
         }
         return text;
     }
 
-    private static string PinInner(string replacement, DateTimeOffset at, string original) =>
-        replacement.Contains("now(", StringComparison.Ordinal) || replacement.Contains("ago(", StringComparison.Ordinal) ? PinNow(replacement, at) : replacement;
+    private static string PinInner(string replacement, DateTimeOffset at, int depth) =>
+        replacement.Contains("now(", StringComparison.Ordinal) || replacement.Contains("ago(", StringComparison.Ordinal) ? PinNowCore(replacement, at, depth) : replacement;
 }

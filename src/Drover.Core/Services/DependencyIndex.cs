@@ -35,6 +35,7 @@ public static class DependencyIndex
 {
     public static async Task<List<TableUsage>> BuildAsync(ISentinelClient client, int usageDays = 30, bool includeWorkbooks = true, CancellationToken ct = default)
     {
+        usageDays = Math.Max(1, usageDays);
         var rules = await client.ListAnalyticRulesAsync(ct);
         var hunts = await client.ListHuntingQueriesAsync(ct);
         var parsers = await client.ListParsersAsync(ct);

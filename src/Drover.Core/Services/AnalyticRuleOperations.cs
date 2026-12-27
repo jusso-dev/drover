@@ -75,8 +75,9 @@ public static class AnalyticRuleOperations
                 string? backup = null;
                 if (backupDirectory is not null)
                 {
-                    backup = Path.Combine(backupDirectory, $"{BundleOrchestrator.SafeFileName(r.DisplayName)}-{id[..8]}.yaml");
-                    await File.WriteAllTextAsync(backup, DriftService.SerializeRuleForRepo(r), ct);
+                    var shortId = BundleOrchestrator.SafeFileName(id.Length > 8 ? id[..8] : id);
+                    backup = Path.Combine(backupDirectory, $"{BundleOrchestrator.SafeFileName(r.DisplayName)}-{shortId}.yaml");
+                    DroverInternal.AtomicWriteAllText(backup, DriftService.SerializeRuleForRepo(r));
                 }
                 await client.DeleteAnalyticRuleAsync(id, ct);
                 results.Add(new("AnalyticRule", id, r.DisplayName, true, "Deleted", backup is null ? null : $"backup: {backup}"));

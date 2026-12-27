@@ -55,15 +55,16 @@ public sealed class RuleEdit
         if (CreateIncident is { } ci && queryable)
         {
             var inc = props["incidentConfiguration"] as JsonObject ?? new JsonObject();
-            if (inc["createIncident"]?.GetValue<bool>() != ci) { inc["createIncident"] = ci; props["incidentConfiguration"] = inc; changed.Add("incidentConfiguration.createIncident"); }
+            var curCi = inc["createIncident"] is JsonValue civ && civ.TryGetValue<bool>(out var cb) ? (bool?)cb : null;
+            if (curCi != ci) { inc["createIncident"] = ci; props["incidentConfiguration"] = inc; changed.Add("incidentConfiguration.createIncident"); }
         }
         if ((AddTactics.Count > 0 || RemoveTactics.Count > 0) && hasSeverity)
         {
-            var cur = (props["tactics"] as JsonArray)?.Select(x => x?.GetValue<string>()).OfType<string>().ToList() ?? [];
+            var cur = (props["tactics"] as JsonArray)?.Select(x => x is JsonValue tv && tv.TryGetValue<string>(out var ts) ? ts : null).OfType<string>().ToList() ?? [];
             var next = cur.Where(t => !RemoveTactics.Contains(t, StringComparer.OrdinalIgnoreCase)).Concat(AddTactics.Where(t => !cur.Contains(t, StringComparer.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (!next.SequenceEqual(cur, StringComparer.OrdinalIgnoreCase)) { props["tactics"] = DroverInternal.ToJsonArray(next); changed.Add("tactics"); }
         }
-        if (!string.IsNullOrWhiteSpace(QueryAppend) && queryable && props["query"]?.GetValue<string>() is { } q)
+        if (!string.IsNullOrWhiteSpace(QueryAppend) && queryable && props["query"] is JsonValue qv && qv.TryGetValue<string>(out var q))
         {
             var append = QueryAppend.Trim();
             if (!append.StartsWith('|'))

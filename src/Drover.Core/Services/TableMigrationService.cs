@@ -131,8 +131,10 @@ public static partial class TableMigrationService
             {
                 var logTypes = DataCollectorLogTypes(wf["properties"]?["definition"]);
                 if (logTypes.Count == 0) continue;
-                var id = wf["id"]?.GetValue<string>() ?? $"{rg}/providers/Microsoft.Logic/workflows/{wf["name"]}";
-                findings.Add(new(id, wf["name"]?.GetValue<string>() ?? id.Split('/')[^1], logTypes,
+                var wfId = wf["id"] is JsonValue idv && idv.TryGetValue<string>(out var idStr) ? idStr : null;
+                var wfName = wf["name"] is JsonValue nv && nv.TryGetValue<string>(out var nameStr) ? nameStr : null;
+                var id = wfId ?? $"{rg}/providers/Microsoft.Logic/workflows/{wfName}";
+                findings.Add(new(id, wfName ?? id.Split('/')[^1], logTypes,
                     $"Sends to the HTTP Data Collector API (Log-Type: {string.Join(", ", logTypes)}). Move to the Logs Ingestion API with a DCR; the target table becomes <name>_CL created as DCR-based."));
             }
         return findings;

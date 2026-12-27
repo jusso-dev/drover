@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Drover.Core.Models;
@@ -274,8 +275,8 @@ public static partial class ExchangeDomainLoader
             var notes = Cell(row, notesCol);
             DateTimeOffset? exp = null;
             var rawExp = Cell(row, expCol);
-            if (!string.IsNullOrWhiteSpace(rawExp) && DateTimeOffset.TryParse(rawExp, out var parsedExp)) exp = parsedExp.ToUniversalTime();
-            else if (int.TryParse(Cell(row, daysCol), out var d) && d > 0) exp = DateTimeOffset.UtcNow.AddDays(d);
+            if (!string.IsNullOrWhiteSpace(rawExp) && DateTimeOffset.TryParse(rawExp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedExp)) exp = parsedExp.ToUniversalTime();
+            else if (int.TryParse(Cell(row, daysCol), NumberStyles.Integer, CultureInfo.InvariantCulture, out var d) && d > 0) exp = DateTimeOffset.UtcNow.AddDays(d);
 
             var action = Cell(row, actionCol);
             var isRevokedCol = actionCol >= 0 && header[actionCol].Trim().Trim('\uFEFF').Equals("revoked", StringComparison.OrdinalIgnoreCase);
@@ -327,7 +328,7 @@ public static partial class ExchangeDomainLoader
                 if (string.IsNullOrWhiteSpace(rawVal)) continue;
                 var notes = GetStr(d, "notes") ?? GetStr(d, "reason") ?? GetStr(d, "description");
                 DateTimeOffset? exp = null;
-                if (GetStr(d, "expirationDate") is { } es && DateTimeOffset.TryParse(es, out var ep)) exp = ep.ToUniversalTime();
+                if (GetStr(d, "expirationDate") is { } es && DateTimeOffset.TryParse(es, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var ep)) exp = ep.ToUniversalTime();
                 else if ((GetInt(d, "expirationDays") ?? GetInt(d, "days")) is { } days and > 0) exp = DateTimeOffset.UtcNow.AddDays(days);
                 var action = GetStr(d, "action") ?? GetStr(d, "status");
                 var remove = (action is not null && RemoveActions.Contains(action)) ||
@@ -357,7 +358,7 @@ public static partial class ExchangeDomainLoader
                 if (string.IsNullOrWhiteSpace(pattern)) continue;
                 var revoked = el.TryGetProperty("revoked", out var rv) && rv.ValueKind == JsonValueKind.True;
                 var desc = el.TryGetProperty("description", out var dp) ? dp.GetString() : null;
-                DateTimeOffset? validUntil = el.TryGetProperty("valid_until", out var vu) && DateTimeOffset.TryParse(vu.GetString(), out var dt) ? dt.ToUniversalTime() : null;
+                DateTimeOffset? validUntil = el.TryGetProperty("valid_until", out var vu) && vu.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(vu.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt) ? dt.ToUniversalTime() : null;
 
                 var m = StixPatternRegex().Match(pattern);
                 if (!m.Success) continue;
@@ -412,7 +413,7 @@ public static partial class ExchangeDomainLoader
                 if (string.IsNullOrWhiteSpace(rawVal)) continue;
                 var notes = TryJsonStr(el, "notes") ?? TryJsonStr(el, "reason") ?? TryJsonStr(el, "description");
                 DateTimeOffset? exp = null;
-                if (TryJsonStr(el, "expirationDate") is { } es && DateTimeOffset.TryParse(es, out var ep)) exp = ep.ToUniversalTime();
+                if (TryJsonStr(el, "expirationDate") is { } es && DateTimeOffset.TryParse(es, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var ep)) exp = ep.ToUniversalTime();
                 else if ((TryJsonInt(el, "expirationDays") ?? TryJsonInt(el, "days")) is { } days and > 0) exp = DateTimeOffset.UtcNow.AddDays(days);
                 var action = TryJsonStr(el, "action") ?? TryJsonStr(el, "status");
                 var remove = (action is not null && RemoveActions.Contains(action)) ||
@@ -425,7 +426,7 @@ public static partial class ExchangeDomainLoader
     }
 
     private static string? GetStr(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) ? v?.ToString() : null;
-    private static int? GetInt(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) && v is not null && int.TryParse(v.ToString(), out var i) ? i : null;
+    private static int? GetInt(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) && v is not null && int.TryParse(v.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) ? i : null;
     private static string? TryJsonStr(JsonElement e, string name)
     {
         foreach (var p in e.EnumerateObject())

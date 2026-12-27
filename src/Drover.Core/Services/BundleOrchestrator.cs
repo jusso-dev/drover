@@ -336,7 +336,7 @@ public sealed class BundleOrchestrator
             }
 
         if (!options.DryRun && !string.IsNullOrWhiteSpace(options.StatePath))
-            ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, state, summary, tiSucceeded));
+            ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, state, summary, tiSucceeded, options.Prune));
         summary.CompletedAt = DateTimeOffset.UtcNow;
         return summary;
     }
@@ -372,7 +372,7 @@ public sealed class BundleOrchestrator
         foreach (var wb in b.Workbooks) yield return new() { ResourceType = "Workbook", ResourceId = wb.ResolveWorkbookId(), DisplayName = wb.DisplayName, SourcePath = wb.SourcePath };
     }
 
-    private static DroverStateManifest BuildUpdatedState(DroverBundle bundle, SentinelWorkspaceTarget target, DroverStateManifest? previous, DeploymentSummary summary, bool tiSucceeded)
+    private static DroverStateManifest BuildUpdatedState(DroverBundle bundle, SentinelWorkspaceTarget target, DroverStateManifest? previous, DeploymentSummary summary, bool tiSucceeded, bool pruned = false)
     {
         var state = previous ?? new DroverStateManifest();
         state.WorkspaceKey = ReconciliationEngine.BuildWorkspaceKey(target); state.UpdatedAt = DateTimeOffset.UtcNow;
@@ -382,7 +382,7 @@ public sealed class BundleOrchestrator
         foreach (var r in state.Resources) prevMap[$"{r.ResourceType}:{r.ResourceId}"] = r;
         var next = new List<TrackedResourceEntry>(); var nextKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in EnumerateTracked(bundle)) { var k = $"{e.ResourceType}:{e.ResourceId}"; if (failedUpserts.Contains(k) && !prevMap.ContainsKey(k)) continue; if (nextKeys.Add(k)) next.Add(e); }
-        foreach (var (k, old) in prevMap) if (failedDeletes.Contains(k) && nextKeys.Add(k)) next.Add(old);
+        foreach (var (k, old) in prevMap) if ((!pruned || failedDeletes.Contains(k)) && nextKeys.Add(k)) next.Add(old);
         state.Resources = next;
         if (tiSucceeded)
         {

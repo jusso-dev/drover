@@ -1139,6 +1139,68 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public async Task BundleStateUnprunedOrphansShortIdDeleteBulkEditNonStringsAndDeepPinNow()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-p28-").FullName;
+        try
+        {
+            // 1. BundleOrchestrator preserves unpruned orphans in state until --prune runs
+            var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+            var statePath = Path.Combine(dir, ".drover-state.json");
+            var r1 = new AnalyticRuleDefinition { Id = "11111111-1111-1111-1111-111111111111", DisplayName = "Keep Rule", Kind = "Scheduled", Severity = "High", Query = "SecurityEvent | take 5" };
+            var r2 = new AnalyticRuleDefinition { Id = "22222222-2222-2222-2222-222222222222", DisplayName = "Removed Rule", Kind = "Scheduled", Severity = "Medium", Query = "SigninLogs | take 5" };
+            var orch = new BundleOrchestrator();
+
+            await orch.DeployBundleAsync(new DroverBundle { AnalyticRules = [r1, r2] }, client, new DeployOptions { StatePath = statePath });
+            Assert.Equal(2, client.AnalyticRules.Count);
+
+            // Deploy without r2 and WITHOUT --prune: r2 stays live AND stays tracked in state!
+            await orch.DeployBundleAsync(new DroverBundle { AnalyticRules = [r1] }, client, new DeployOptions { StatePath = statePath, Prune = false });
+            Assert.Equal(2, client.AnalyticRules.Count);
+            var midState = ReconciliationEngine.LoadState(statePath)!;
+            Assert.Contains(midState.Resources, r => r.ResourceId == r2.Id);
+
+            // Subsequent deploy WITH --prune deletes r2 and removes it from state!
+            var pruneSummary = await orch.DeployBundleAsync(new DroverBundle { AnalyticRules = [r1] }, client, new DeployOptions { StatePath = statePath, Prune = true });
+            Assert.Contains(pruneSummary.Results, r => r.ResourceId == r2.Id && r.Action == "Deleted");
+            Assert.Single(client.AnalyticRules);
+            Assert.DoesNotContain(ReconciliationEngine.LoadState(statePath)!.Resources, r => r.ResourceId == r2.Id);
+
+            // 2. AnalyticRuleOperations.DeleteAsync handles short non-GUID IDs (< 8 chars) and writes backup atomically
+            var shortRule = new AnalyticRuleDefinition { Id = "r1", DisplayName = "Short Id Rule", Kind = "Scheduled", Severity = "Low", Query = "SecurityEvent | take 1" };
+            client.AnalyticRules.Add(shortRule);
+            var bkDir = Path.Combine(dir, "del-bk");
+            var delRes = await AnalyticRuleOperations.DeleteAsync(client, [shortRule], dryRun: false, backupDirectory: bkDir);
+            Assert.True(Assert.Single(delRes).Succeeded);
+            Assert.Single(Directory.GetFiles(bkDir, "*.yaml"));
+            Assert.Empty(Directory.GetFiles(bkDir, "*.tmp"));
+
+            // 3. BulkRuleEditor.Apply tolerates non-bool/non-string live JSON fields
+            var weirdProps = new JsonObject
+            {
+                ["incidentConfiguration"] = new JsonObject { ["createIncident"] = "not-a-bool" },
+                ["tactics"] = new JsonArray(123, "Execution"),
+                ["query"] = 42
+            };
+            var changed = new RuleEdit { CreateIncident = true, AddTactics = ["Persistence"], QueryAppend = "| take 5" }.Apply(weirdProps, "Scheduled");
+            Assert.Contains("incidentConfiguration.createIncident", changed);
+            Assert.Contains("tactics", changed);
+
+            // 4. KqlText.PinNow guards deep nesting without stack overflow
+            var nested = "SecurityEvent | where TimeGenerated > " + string.Concat(Enumerable.Repeat("ago(", 25)) + "1h" + new string(')', 25);
+            var pinned = KqlText.PinNow(nested, DateTimeOffset.Parse("2026-12-27T00:00:00Z", CultureInfo.InvariantCulture));
+            Assert.Contains("datetime(2026-12-27", pinned);
+
+            // 5. DependencyIndex.BuildAsync guards usageDays <= 0 without Infinity/NaN
+            client.QueryResponder = _ => new KqlQueryResult { Rows = [new() { ["DataType"] = "SecurityEvent", ["Mb"] = "10", ["Last"] = "2026-12-27T00:00:00Z" }] };
+            var usage = await DependencyIndex.BuildAsync(client, usageDays: 0);
+            var se = Assert.Single(usage, u => u.Table == "SecurityEvent");
+            Assert.Equal(10, se.MbPerDay);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

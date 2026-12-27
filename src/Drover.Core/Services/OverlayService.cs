@@ -55,7 +55,7 @@ public static class OverlayService
     public static string QueryFingerprint(string? query) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(NormalizeQuery(query)))).ToLowerInvariant();
 
-    public static string NormalizeQuery(string? query) => string.Join('\n', (query ?? "").Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd())).Trim();
+    public static string NormalizeQuery(string? query) => string.Join('\n', (query ?? "").Replace("\r\n", "\n").Replace("\r", "\n").Split('\n').Select(l => l.TrimEnd())).Trim();
 
     public static RuleOverlayFile LoadFiles(IEnumerable<string> paths)
     {
@@ -248,7 +248,7 @@ public static class OverlayService
             if (o.SuppressionDuration is { } sd) { r.SuppressionDuration = Loaders.ContentLoaders.NormalizeDuration(sd, sd); changes.Add($"suppressionDuration={r.SuppressionDuration}"); }
             if (o.SuppressionEnabled is { } se) { r.SuppressionEnabled = se; changes.Add($"suppressionEnabled={se}"); }
             if (o.TriggerThreshold is { } tt) { r.TriggerThreshold = tt; changes.Add($"triggerThreshold={tt}"); }
-            if (o.CreateIncident is { } ci) { r.IncidentConfiguration.CreateIncident = ci; changes.Add($"createIncident={ci}"); }
+            if (o.CreateIncident is { } ci) { r.IncidentConfiguration ??= new(); r.IncidentConfiguration.CreateIncident = ci; changes.Add($"createIncident={ci}"); }
             if (o.ChangesQuery)
             {
                 if (string.IsNullOrWhiteSpace(r.Query)) problem = "overlay changes the query, but this rule kind has no query.";
