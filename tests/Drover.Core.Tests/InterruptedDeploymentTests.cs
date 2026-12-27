@@ -92,6 +92,26 @@ public sealed class InterruptedDeploymentTests : IDisposable
     }
 
     [Theory]
+    [InlineData("K2", true)]
+    [InlineData("K3", false)]
+    public async Task AFileWithoutRows_NeverEmptiesAReplacedWatchlist(string newKey, bool replaced)
+    {
+        var sent = new List<string>();
+        using var client = Client(async (r, ct) =>
+        {
+            var path = r.RequestUri!.AbsolutePath;
+            if (r.Method != HttpMethod.Get) sent.Add($"{r.Method} {(r.Content is null ? "" : await r.Content.ReadAsStringAsync(ct))}");
+            if (r.Method != HttpMethod.Get || !path.Contains("/watchlists/Vip")) return null;
+            return new(HttpStatusCode.OK) { Content = new StringContent(path.EndsWith("/watchlistItems") ? """{ "value": [ { "name": "1", "properties": { "itemsKeyValue": { "K1": "x", "K2": "y" } } } ] }""" : """{ "properties": { "itemsSearchKey": "K1" } }""") };
+        }, []);
+        var upsert = () => client.UpsertWatchlistAsync(new() { Alias = "Vip", DisplayName = "VIP", ItemsSearchKey = newKey });
+        if (!replaced) { Assert.Contains("some of the 1 live rows have no value for the new search key 'K3'", (await Assert.ThrowsAsync<InvalidOperationException>(upsert)).Message); Assert.Empty(sent); return; }
+        await upsert();
+        Assert.Equal(2, sent.Count);
+        Assert.Contains("y,x", sent[1]);
+    }
+
+    [Theory]
     [InlineData(0, false, "K2")]
     [InlineData(2, false, "K2")] // the deletion was still finishing
     [InlineData(0, true, "K1")]

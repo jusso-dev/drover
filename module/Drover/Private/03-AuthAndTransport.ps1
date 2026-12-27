@@ -1169,6 +1169,13 @@ function Invoke-DroverClient {
                 $oldRows = Invoke-DroverArmPagedList -Client $Client -Url "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($wl.Alias))/watchlistItems?api-version=$($t.SecurityInsightsApiVersion)"
                 $known = @{ name = $wl.Alias; properties = @{} + $current['properties'] }; $known.properties['watchlistAlias'] = $wl.Alias
                 $old = ConvertTo-DroverRestoreWatchlist -Body $known -RowDocs @(@{ alias = $wl.Alias; items = @($oldRows) }) -Rewrites @{}
+                if (@($wl.Items | Where-Object { $_ }).Count -eq 0 -and @($oldRows).Count -gt 0) {
+                    # As in an update, a file without rows says nothing about them, so the live ones move to the new watchlist
+                    if (@($old.Items | Where-Object { [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $_ @($wl.ItemsSearchKey) '')) }).Count -gt 0) {
+                        throw "Not changed: the file for watchlist '$($wl.Alias)' has no rows, and some of the $(@($oldRows).Count) live rows have no value for the new search key '$($wl.ItemsSearchKey)'. Add the rows to the file, or delete the watchlist first."
+                    }
+                    $payload.properties.rawContent = $old.RawCsvContent
+                }
                 $create = {
                     param($Body)
                     for ($attempt = 0; ; $attempt++) {

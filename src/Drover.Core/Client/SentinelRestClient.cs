@@ -376,6 +376,13 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             Alias = wl.Alias, DisplayName = Str(p, "displayName") ?? wl.Alias, Description = Str(p, "description") ?? "", Provider = Str(p, "provider") ?? "Drover", Source = Str(p, "source") ?? "Local file",
             ItemsSearchKey = Str(p, "itemsSearchKey") ?? "", DefaultDuration = Str(p, "defaultDuration") ?? "P14D", Labels = StrArr(p?["labels"]), Items = await ListWatchlistItemsAsync(wl.Alias, ct)
         };
+        if (wl.Items.Count == 0 && old.Items.Count > 0)
+        {
+            // As in an update, a file without rows says nothing about them, so the live ones move to the new watchlist
+            if (old.Items.Any(row => string.IsNullOrWhiteSpace(TryGetDictCI(row, wl.ItemsSearchKey))))
+                throw new InvalidOperationException($"Not changed: the file for watchlist '{wl.Alias}' has no rows, and some of the {old.Items.Count} live rows have no value for the new search key '{wl.ItemsSearchKey}'. Add the rows to the file, or delete the watchlist first.");
+            wl = new() { Alias = wl.Alias, DisplayName = wl.DisplayName, Description = wl.Description, Provider = wl.Provider, Source = wl.Source, SourcePath = wl.SourcePath, ItemsSearchKey = wl.ItemsSearchKey, DefaultDuration = wl.DefaultDuration, Labels = wl.Labels, Items = old.Items };
+        }
         await DeleteWatchlistAsync(wl.Alias, ct);
         try { await CreateWatchlistAsync(wl, ct, conflictRetries); }
         catch (Exception ex)

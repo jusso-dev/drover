@@ -2243,6 +2243,15 @@ rule YaraCommentSafety {
                 $script:LiveList.properties.rawContent.Replace('"', '') | Should -Match $case.Row
                 if ($case.Reject) { $script:LiveList.properties.defaultDuration | Should -Be 'P30D' }
             }
+
+            # A file without rows keeps the live ones, or changes nothing when they do not fit the new search key
+            $script:Conflicts = 0; $script:Reject = $false; $wl.Items = @(); $wl.RawCsvContent = 'K1,K2'
+            $script:LiveList = @{ properties = @{ watchlistAlias = 'Vip'; itemsSearchKey = 'K1' } }
+            Invoke-DroverClient -Client $rest -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
+            $script:LiveList.properties.rawContent.Replace('"', '') | Should -Match 'x,y'
+            $script:LiveList = @{ properties = @{ watchlistAlias = 'Vip'; itemsSearchKey = 'K1' } }; $wl.ItemsSearchKey = 'K3'
+            { Invoke-DroverClient -Client $rest -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl } } | Should -Throw "*no value for the new search key 'K3'*"
+            $script:LiveList | Should -Not -BeNullOrEmpty
         }
     }
 
