@@ -11,6 +11,17 @@ using Drover.Core.Validation;
 
 namespace Drover.Core.Services;
 
+/// <summary>A deployment was stopped before it finished. Running it again carries on with what is left.</summary>
+public sealed class DeploymentStoppedException(DeploymentSummary summary, CancellationToken ct) : OperationCanceledException(Describe(summary), ct)
+{
+    public DeploymentSummary Summary { get; } = summary;
+    private static string Describe(DeploymentSummary s)
+    {
+        var done = s.Results.Count(r => r.Succeeded && r.Action != "Skipped"); var failed = s.Results.Count(r => !r.Succeeded);
+        return $"The deployment was stopped before it finished: {done} change(s) made{(failed > 0 ? $", {failed} failed" : "")}. Run it again to do the rest.";
+    }
+}
+
 public sealed class DeployOptions
 {
     public bool DryRun { get; set; }
@@ -356,85 +367,99 @@ public sealed class BundleOrchestrator
 
         var hub = new ContentHubService(client); var gate = new Lock();
         void AddResult(ItemDeploymentResult r) { lock (gate) summary.Results.Add(r); }
-        var pOpts = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxConcurrency), CancellationToken = ct };
-
-        foreach (var sol in bundle.ContentHubSolutions)
+        var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var tiSucceeded = true; var tiFinished = bundle.ThreatIntelIndicators.Count == 0;
+        string LiveKind(AnalyticRuleDefinition r) => plan?.Items.FirstOrDefault(i => i.ResourceType == "AnalyticRule" && i.ResourceId.Equals(r.ResolveRuleId(), StringComparison.OrdinalIgnoreCase))?.Changes?.FirstOrDefault(c => c.Field == "kind")?.Before ?? "different";
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            if (ShouldSkip("ContentHubSolution", sol.ContentId, out _)) { AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, "Skipped", "In sync")); continue; }
-            var sw = Stopwatch.StartNew();
-            try
-            {
-                if (!options.DryRun)
-                {
-                    await client.InstallContentHubSolutionAsync(sol.ContentId, sol.Version, ct);
-                    if (sol.DeployAnalyticRuleTemplates)
-                        foreach (var r in await hub.DeployTemplateRulesAsync(sol, ct: ct)) AddResult(r);
-                }
-                AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, options.DryRun ? "WouldInstall" : "Installed", null, sw.Elapsed));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, false, "Failed", ex.Message, sw.Elapsed)); }
-        }
+            var pOpts = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxConcurrency), CancellationToken = ct };
 
-        async Task DeployBatchAsync<T>(IEnumerable<T> items, string type, Func<T, string> idFn, Func<T, string> nameFn, Func<T, PlanOperation, CancellationToken, Task> exec, Func<T, PlanOperation, string>? okAction = null, Func<T, string, string?>? skipReason = null) =>
-            await Parallel.ForEachAsync(items, pOpts, async (item, token) =>
+            foreach (var sol in bundle.ContentHubSolutions)
             {
-                var id = idFn(item); var name = nameFn(item);
-                if (skipReason?.Invoke(item, id) is { } sr) { AddResult(new(type, id, name, true, "Skipped", sr)); return; }
-                if (ShouldSkip(type, id, out var op)) { AddResult(new(type, id, name, true, "Skipped", op == PlanOperation.Skip ? "Already enabled in workspace" : "In sync")); return; }
+                ct.ThrowIfCancellationRequested();
+                if (ShouldSkip("ContentHubSolution", sol.ContentId, out _)) { AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, "Skipped", "In sync")); continue; }
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    if (!options.DryRun) await exec(item, op, token);
-                    AddResult(new(type, id, name, true, okAction?.Invoke(item, op) ?? (options.DryRun ? (op == PlanOperation.Replace ? "WouldReplace" : "WouldUpsert") : (op == PlanOperation.Replace ? "Replaced" : "Upserted")), null, sw.Elapsed));
+                    if (!options.DryRun)
+                    {
+                        await client.InstallContentHubSolutionAsync(sol.ContentId, sol.Version, ct);
+                        if (sol.DeployAnalyticRuleTemplates)
+                            foreach (var r in await hub.DeployTemplateRulesAsync(sol, ct: ct)) AddResult(r);
+                    }
+                    AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, options.DryRun ? "WouldInstall" : "Installed", null, sw.Elapsed));
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(type, id, name, false, "Failed", ex.Message, sw.Elapsed)); }
-            });
-
-        await DeployBatchAsync(bundle.Parsers, "KqlParser", p => p.ResolveSearchId(), p => p.FunctionAlias, (p, _, t) => client.UpsertParserAsync(p, t));
-        await DeployBatchAsync(bundle.Watchlists, "Watchlist", w => w.Alias, w => w.DisplayName, async (w, op, t) => { if (op == PlanOperation.Replace) await client.DeleteWatchlistAsync(w.Alias, t); await client.UpsertWatchlistAsync(w, t); }, (w, op) => options.DryRun ? (op == PlanOperation.Replace ? "WouldReplace" : "WouldUpsert") : (op == PlanOperation.Replace ? $"Replaced ({w.Items.Count} items)" : $"Upserted ({w.Items.Count} items)"));
-        await DeployBatchAsync(bundle.AnalyticRules, "AnalyticRule", r => r.ResolveRuleId(), r => r.DisplayName, async (r, op, t) => { if (op == PlanOperation.Replace) await client.DeleteAnalyticRuleAsync(r.ResolveRuleId(), t); await client.UpsertAnalyticRuleAsync(r, t); }, skipReason: (r, id) => options.SkipExistingEnabledAnalyticRules && ((enabledIds?.Contains(id) == true) || (!string.IsNullOrWhiteSpace(r.DisplayName) && enabledNames?.Contains(r.DisplayName.Trim()) == true)) ? "Already enabled in workspace" : null);
-        await DeployBatchAsync(bundle.HuntingQueries, "HuntingQuery", h => h.ResolveSearchId(), h => h.DisplayName, (h, _, t) => client.UpsertHuntingQueryAsync(h, t));
-        await DeployBatchAsync(bundle.AutomationRules, "AutomationRule", a => a.ResolveRuleId(), a => a.DisplayName, (a, _, t) => client.UpsertAutomationRuleAsync(a, t));
-        await DeployBatchAsync(bundle.Workbooks, "Workbook", wb => wb.ResolveWorkbookId(), wb => wb.DisplayName, (wb, _, t) => client.UpsertWorkbookAsync(wb, t));
-
-        var allTi = new List<ThreatIntelIndicator>(bundle.ThreatIntelIndicators);
-        if (options.SyncThreatIntelRevocations && state is not null) allTi.AddRange(BuildFeedRevocations(bundle.ThreatIntelIndicators, state, bundle.UnavailableThreatFeeds));
-        var tiSucceeded = true;
-        if (allTi.Count > 0)
-        {
-            var sw = Stopwatch.StartNew(); var feedKey = $"bundle:{bundle.Name}:ti";
-            var tiHash = ReconciliationEngine.ComputeSha256Hex(string.Join('\n', allTi.Select(i => $"{i.Pattern}|{i.Revoked}")));
-            var startBatch = state is not null && state.UploadCheckpoints.TryGetValue(feedKey, out var cp) && cp.TotalCount == allTi.Count && cp.ContentHash == tiHash && cp.LastCompletedBatchIndex >= 0 ? cp.LastCompletedBatchIndex + 1 : 0;
-            try
-            {
-                int count;
-                if (options.DryRun) count = allTi.Count;
-                else if (client is SentinelRestClient rc && state is not null && !string.IsNullOrWhiteSpace(options.StatePath))
-                {
-                    count = await rc.UploadThreatIntelIndicatorsWithCheckpointAsync(allTi, null, startBatch, (bIdx, soFar) => { state.UploadCheckpoints[feedKey] = new() { FeedKey = feedKey, LastCompletedBatchIndex = bIdx, UploadedCount = soFar, TotalCount = allTi.Count, ContentHash = tiHash, UpdatedAt = DateTimeOffset.UtcNow }; ReconciliationEngine.SaveState(options.StatePath!, state); }, ct);
-                    state.UploadCheckpoints.Remove(feedKey);
-                }
-                else count = await client.UploadThreatIntelIndicatorsAsync(allTi, null, ct);
-                AddResult(new("ThreatIntel", "stix-upload", $"{count} indicator(s)", true, options.DryRun ? "WouldUpload" : "Uploaded", null, sw.Elapsed));
+                catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, false, "Failed", ex.Message, sw.Elapsed)); }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException) { tiSucceeded = false; AddResult(new("ThreatIntel", "stix-upload", $"{allTi.Count} indicator(s)", false, "Failed", ex.Message, sw.Elapsed)); }
+
+            async Task DeployBatchAsync<T>(IEnumerable<T> items, string type, Func<T, string> idFn, Func<T, string> nameFn, Func<T, PlanOperation, CancellationToken, Task> exec, Func<T, PlanOperation, string>? okAction = null, Func<T, string, string?>? skipReason = null, Func<T, PlanOperation, string?>? refusal = null) =>
+                await Parallel.ForEachAsync(items, pOpts, async (item, token) =>
+                {
+                    var id = idFn(item); var name = nameFn(item);
+                    if (skipReason?.Invoke(item, id) is { } sr) { AddResult(new(type, id, name, true, "Skipped", sr)); return; }
+                    if (ShouldSkip(type, id, out var op)) { AddResult(new(type, id, name, true, "Skipped", op == PlanOperation.Skip ? "Already enabled in workspace" : "In sync")); return; }
+                    if (refusal?.Invoke(item, op) is { } why) { AddResult(new(type, id, name, false, "Failed", why)); return; }
+                    var sw = Stopwatch.StartNew();
+                    lock (gate) attempted.Add($"{type}:{id}");
+                    try
+                    {
+                        if (!options.DryRun) await exec(item, op, token);
+                        AddResult(new(type, id, name, true, okAction?.Invoke(item, op) ?? (options.DryRun ? (op == PlanOperation.Replace ? "WouldReplace" : "WouldUpsert") : (op == PlanOperation.Replace ? "Replaced" : "Upserted")), null, sw.Elapsed));
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(type, id, name, false, "Failed", ex.Message, sw.Elapsed)); }
+                });
+
+            await DeployBatchAsync(bundle.Parsers, "KqlParser", p => p.ResolveSearchId(), p => p.FunctionAlias, (p, _, t) => client.UpsertParserAsync(p, t));
+            await DeployBatchAsync(bundle.Watchlists, "Watchlist", w => w.Alias, w => w.DisplayName, async (w, op, t) => { if (op == PlanOperation.Replace) await client.DeleteWatchlistAsync(w.Alias, t); await client.UpsertWatchlistAsync(w, t); }, (w, op) => options.DryRun ? (op == PlanOperation.Replace ? "WouldReplace" : "WouldUpsert") : (op == PlanOperation.Replace ? $"Replaced ({w.Items.Count} items)" : $"Upserted ({w.Items.Count} items)"));
+            await DeployBatchAsync(bundle.AnalyticRules, "AnalyticRule", r => r.ResolveRuleId(), r => r.DisplayName, (r, _, t) => client.UpsertAnalyticRuleAsync(r, t), refusal: (r, op) => op == PlanOperation.Replace ? ReconciliationEngine.KindChangeRefused(LiveKind(r), r.Kind) : null, skipReason: (r, id) => options.SkipExistingEnabledAnalyticRules && ((enabledIds?.Contains(id) == true) || (!string.IsNullOrWhiteSpace(r.DisplayName) && enabledNames?.Contains(r.DisplayName.Trim()) == true)) ? "Already enabled in workspace" : null);
+            await DeployBatchAsync(bundle.HuntingQueries, "HuntingQuery", h => h.ResolveSearchId(), h => h.DisplayName, (h, _, t) => client.UpsertHuntingQueryAsync(h, t));
+            await DeployBatchAsync(bundle.AutomationRules, "AutomationRule", a => a.ResolveRuleId(), a => a.DisplayName, (a, _, t) => client.UpsertAutomationRuleAsync(a, t));
+            await DeployBatchAsync(bundle.Workbooks, "Workbook", wb => wb.ResolveWorkbookId(), wb => wb.DisplayName, (wb, _, t) => client.UpsertWorkbookAsync(wb, t));
+
+            var allTi = new List<ThreatIntelIndicator>(bundle.ThreatIntelIndicators);
+            if (options.SyncThreatIntelRevocations && state is not null) allTi.AddRange(BuildFeedRevocations(bundle.ThreatIntelIndicators, state, bundle.UnavailableThreatFeeds));
+            if (allTi.Count > 0)
+            {
+                var sw = Stopwatch.StartNew(); var feedKey = $"bundle:{bundle.Name}:ti";
+                var tiHash = ReconciliationEngine.ComputeSha256Hex(string.Join('\n', allTi.Select(i => $"{i.Pattern}|{i.Revoked}")));
+                var startBatch = state is not null && state.UploadCheckpoints.TryGetValue(feedKey, out var cp) && cp.TotalCount == allTi.Count && cp.ContentHash == tiHash && cp.LastCompletedBatchIndex >= 0 ? cp.LastCompletedBatchIndex + 1 : 0;
+                try
+                {
+                    int count;
+                    if (options.DryRun) count = allTi.Count;
+                    else if (client is SentinelRestClient rc && state is not null && !string.IsNullOrWhiteSpace(options.StatePath))
+                    {
+                        count = await rc.UploadThreatIntelIndicatorsWithCheckpointAsync(allTi, null, startBatch, (bIdx, soFar) => { state.UploadCheckpoints[feedKey] = new() { FeedKey = feedKey, LastCompletedBatchIndex = bIdx, UploadedCount = soFar, TotalCount = allTi.Count, ContentHash = tiHash, UpdatedAt = DateTimeOffset.UtcNow }; ReconciliationEngine.SaveState(options.StatePath!, state); }, ct);
+                        state.UploadCheckpoints.Remove(feedKey);
+                    }
+                    else count = await client.UploadThreatIntelIndicatorsAsync(allTi, null, ct);
+                    AddResult(new("ThreatIntel", "stix-upload", $"{count} indicator(s)", true, options.DryRun ? "WouldUpload" : "Uploaded", null, sw.Elapsed));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException) { tiSucceeded = false; AddResult(new("ThreatIntel", "stix-upload", $"{allTi.Count} indicator(s)", false, "Failed", ex.Message, sw.Elapsed)); }
+            }
+
+            tiFinished = true;
+            var failedTypes = summary.Results.Where(r => !r.Succeeded).Select(r => r.ResourceType).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (options.Prune && plan is not null)
+                foreach (var item in plan.Items.Where(i => i.Operation == PlanOperation.Delete))
+                {
+                    ct.ThrowIfCancellationRequested(); var sw = Stopwatch.StartNew();
+                    // What failed may be the renamed copy of this one, so deleting it could leave neither in place
+                    if (failedTypes.Contains(item.ResourceType))
+                    {
+                        AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", $"Kept, because another {item.ResourceType} in this deployment failed. Fix that and deploy again to remove it.", sw.Elapsed));
+                        continue;
+                    }
+                    try { if (!options.DryRun) await DeleteResourceAsync(client, item.ResourceType, item.ResourceId, ct); AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, true, options.DryRun ? "WouldDelete" : "Deleted", item.Reason, sw.Elapsed)); }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", ex.Message, sw.Elapsed)); }
+                }
+
         }
-
-        var failedTypes = summary.Results.Where(r => !r.Succeeded).Select(r => r.ResourceType).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (options.Prune && plan is not null)
-            foreach (var item in plan.Items.Where(i => i.Operation == PlanOperation.Delete))
-            {
-                ct.ThrowIfCancellationRequested(); var sw = Stopwatch.StartNew();
-                // What failed may be the renamed copy of this one, so deleting it could leave neither in place
-                if (failedTypes.Contains(item.ResourceType))
-                {
-                    AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", $"Kept, because another {item.ResourceType} in this deployment failed. Fix that and deploy again to remove it.", sw.Elapsed));
-                    continue;
-                }
-                try { if (!options.DryRun) await DeleteResourceAsync(client, item.ResourceType, item.ResourceId, ct); AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, true, options.DryRun ? "WouldDelete" : "Deleted", item.Reason, sw.Elapsed)); }
-                catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", ex.Message, sw.Elapsed)); }
-            }
+        catch (OperationCanceledException) when (!options.DryRun)
+        {
+            // Record what was done, so that nothing already deployed is left untracked
+            if (!string.IsNullOrWhiteSpace(options.StatePath)) ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, state, summary, tiSucceeded && tiFinished, options.Prune, attempted));
+            throw new DeploymentStoppedException(summary, ct);
+        }
 
         if (!options.DryRun && !string.IsNullOrWhiteSpace(options.StatePath))
             ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, state, summary, tiSucceeded, options.Prune));
@@ -474,7 +499,7 @@ public sealed class BundleOrchestrator
         foreach (var wb in b.Workbooks) yield return new() { ResourceType = "Workbook", ResourceId = wb.ResolveWorkbookId(), DisplayName = wb.DisplayName, SourcePath = wb.SourcePath };
     }
 
-    private static DroverStateManifest BuildUpdatedState(DroverBundle bundle, SentinelWorkspaceTarget target, DroverStateManifest? previous, DeploymentSummary summary, bool tiSucceeded, bool pruned = false)
+    private static DroverStateManifest BuildUpdatedState(DroverBundle bundle, SentinelWorkspaceTarget target, DroverStateManifest? previous, DeploymentSummary summary, bool tiSucceeded, bool pruned = false, IReadOnlySet<string>? attempted = null)
     {
         var state = previous ?? new DroverStateManifest();
         state.WorkspaceKey = ReconciliationEngine.BuildWorkspaceKey(target); state.UpdatedAt = DateTimeOffset.UtcNow;
@@ -483,8 +508,14 @@ public sealed class BundleOrchestrator
         var prevMap = new Dictionary<string, TrackedResourceEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in state.Resources) prevMap[$"{r.ResourceType}:{r.ResourceId}"] = r;
         var next = new List<TrackedResourceEntry>(); var nextKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var e in EnumerateTracked(bundle)) { var k = $"{e.ResourceType}:{e.ResourceId}"; if (failedUpserts.Contains(k) && !prevMap.ContainsKey(k)) continue; if (nextKeys.Add(k)) next.Add(e); }
-        foreach (var (k, old) in prevMap) if ((!pruned || failedDeletes.Contains(k) || bundle.KeepsUntracked(old.ResourceType)) && nextKeys.Add(k)) next.Add(old);
+        foreach (var e in EnumerateTracked(bundle)) { var k = $"{e.ResourceType}:{e.ResourceId}"; if ((failedUpserts.Contains(k) || attempted?.Contains(k) == false) && !prevMap.ContainsKey(k)) continue; if (nextKeys.Add(k)) next.Add(e); }
+        // A run that was stopped may not have got to the deletions
+        if (attempted is not null)
+        {
+            var deleted = summary.Results.Where(r => r.Succeeded && r.Action == "Deleted").Select(r => $"{r.ResourceType}:{r.ResourceId}").ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var (k, old) in prevMap) if (!deleted.Contains(k) && nextKeys.Add(k)) next.Add(old);
+        }
+        else foreach (var (k, old) in prevMap) if ((!pruned || failedDeletes.Contains(k) || bundle.KeepsUntracked(old.ResourceType)) && nextKeys.Add(k)) next.Add(old);
         state.Resources = next;
         if (tiSucceeded)
         {

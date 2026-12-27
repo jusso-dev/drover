@@ -47,6 +47,8 @@ public static partial class Program
             using var cts = new CancellationTokenSource();
             ConsoleCancelEventHandler cancelHandler = (_, e) => { e.Cancel = true; cts.Cancel(); };
             Console.CancelKeyPress += cancelHandler;
+            // Pipelines stop a job with SIGTERM
+            using var onTerminate = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, s => { s.Cancel = true; cts.Cancel(); });
             try
             {
                 return args[0].ToLowerInvariant() switch
@@ -69,10 +71,11 @@ public static partial class Program
                     var u => Err($"Unknown command '{u}'. Run 'drover --help' for usage.")
                 };
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
-                if (jsonMode && !JsonWritten.Value) PrintJson(new { error = "Operation cancelled.", category = "cancelled", exitCode = 130 });
-                Console.Error.WriteLine("Operation cancelled.");
+                var message = ex is DeploymentStoppedException ? ex.Message : "Operation cancelled.";
+                if (jsonMode && !JsonWritten.Value) PrintJson(new { error = message, category = "cancelled", exitCode = 130 });
+                Console.Error.WriteLine(message);
                 return 130;
             }
             catch (Exception ex) { return HandleUnhandledException(ex, jsonMode); }

@@ -354,6 +354,15 @@ function Compare-DroverWorkbook {
     return $diff
 }
 
+function Get-DroverKindChangeRefusal {
+    <#
+    Why a rule whose kind changed is not deployed. It would have to be deleted first, and Sentinel answers 409 Conflict when the ID of
+    a recently deleted rule is used again, sometimes for days, so nothing would be detecting in the meantime.
+    #>
+    param([string]$Live, [string]$Wanted)
+    "Not changed: Sentinel cannot turn a $Live rule into a $Wanted rule, and does not accept the ID of a deleted rule again for some time. The live rule is still in place. Give this rule a new id in its file; -Prune then removes the old rule once the new one is deployed."
+}
+
 function Compare-DroverAnalyticRule {
     param([object]$Current, [object]$Desired)
     $ck = if ($Current.Kind) { $Current.Kind } else { 'Scheduled' }
@@ -361,7 +370,7 @@ function Compare-DroverAnalyticRule {
     if ($ck -ine $dk) {
         return @{
             Operation = 'Replace'
-            Reason    = "Kind changed ($ck -> $dk); requires delete + create"
+            Reason    = "Kind changed ($ck -> $dk); Sentinel cannot change it, so the rule needs a new id"
             Changes   = @([PSCustomObject]@{ Field = 'kind'; Before = $ck; After = $dk })
         }
     }
@@ -1166,9 +1175,13 @@ function Invoke-DroverDeployBundle {
     }
     foreach ($r in @($Bundle.AnalyticRules)) {
         $id = Resolve-DroverRuleId $r
+        if ($opMap["AnalyticRule:$id".ToLowerInvariant()] -eq 'Replace') {
+            $change = $plan.Items | Where-Object { $_.ResourceType -eq 'AnalyticRule' -and $_.ResourceId -ieq $id } | ForEach-Object { $_.Changes } | Where-Object { $_ -and $_.Field -eq 'kind' } | Select-Object -First 1
+            $results.Add((New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $false 'Failed' (Get-DroverKindChangeRefusal $(if ($change) { $change.Before } else { 'different' }) $r.Kind)))
+            continue
+        }
         Exec-Step 'AnalyticRule' $id $r.DisplayName {
             param($op)
-            if ($op -eq 'Replace') { Invoke-DroverClient -Client $Client -Action 'DeleteAnalyticRule' -Payload @{ RuleId = $id } }
             Invoke-DroverClient -Client $Client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $r }
         }
     }

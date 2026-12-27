@@ -153,13 +153,20 @@ public static class ReconciliationEngine
         return lines;
     }
 
+    /// <summary>
+    /// Why a rule whose kind changed is not deployed. It would have to be deleted first, and Sentinel answers 409 Conflict when the ID of
+    /// a recently deleted rule is used again, sometimes for days, so nothing would be detecting in the meantime.
+    /// </summary>
+    internal static string KindChangeRefused(string live, string wanted) =>
+        $"Not changed: Sentinel cannot turn a {live} rule into a {wanted} rule, and does not accept the ID of a deleted rule again for some time. The live rule is still in place. Give this rule a new id in its file; --prune then removes the old rule once the new one is deployed.";
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public static DiffResult DiffAnalyticRule(AnalyticRuleDefinition cur, AnalyticRuleDefinition des)
     {
         var curKind = string.IsNullOrWhiteSpace(cur.Kind) ? "Scheduled" : cur.Kind;
         var desKind = string.IsNullOrWhiteSpace(des.Kind) ? "Scheduled" : des.Kind;
         if (!curKind.Equals(desKind, StringComparison.OrdinalIgnoreCase))
-            return new(PlanOperation.Replace, $"Kind changed ({curKind} -> {desKind}); requires delete + create", [new("kind", curKind, desKind)]);
+            return new(PlanOperation.Replace, $"Kind changed ({curKind} -> {desKind}); Sentinel cannot change it, so the rule needs a new id", [new("kind", curKind, desKind)]);
 
         List<FieldDiff>? changed = null;
         if (!NormEqual(cur.DisplayName, des.DisplayName)) Mark(ref changed, "displayName", Preview(cur.DisplayName), Preview(des.DisplayName));

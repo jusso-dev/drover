@@ -83,7 +83,7 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
             ApplyAuth(req, config);
 
             HttpResponseMessage resp;
-            try { resp = await _http.SendAsync(req, ct); }
+            try { resp = await DroverInternal.SendAsync(_http, req, ct); }
             catch (Exception ex) when ((ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested)) && attempt < _maxRetries)
             {
                 var delay = TimeSpan.FromMilliseconds(Math.Min(_maxRetryDelay.TotalMilliseconds, _baseRetryDelay.TotalMilliseconds * (1 << attempt)));

@@ -1,0 +1,101 @@
+using System.Net;
+using Drover.Core.Client;
+using Drover.Core.Models;
+using Drover.Core.Services;
+using Xunit;
+
+namespace Drover.Core.Tests;
+
+public sealed class InterruptedDeploymentTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("drover-stop-").FullName;
+    private string StatePath => Path.Combine(_dir, "state.json");
+    public void Dispose() => Directory.Delete(_dir, true);
+
+    private const string First = "11111111-1111-4111-8111-111111111111", Second = "22222222-2222-4222-8222-222222222222", Third = "33333333-3333-4333-8333-333333333333";
+    private static AnalyticRuleDefinition Rule(string id, string kind = "Scheduled") => new() { Id = id, DisplayName = $"Rule {id[0]}", Kind = kind, Query = "SigninLogs | take 1", Severity = "Low" };
+    private static DroverBundle Bundle(params AnalyticRuleDefinition[] rules) => new() { Name = "b", AnalyticRules = [.. rules] };
+    private IEnumerable<string> Tracked() => ReconciliationEngine.LoadState(StatePath).Resources.Select(r => r.ResourceId);
+
+    private sealed class Api(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>> answer, List<string> puts) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)
+        {
+            if (r.Method == HttpMethod.Put) lock (puts) puts.Add(r.RequestUri!.AbsolutePath.Split('/')[^1]);
+            if (await answer(r, ct) is { } own) return own;
+            var single = r.Method == HttpMethod.Get && r.RequestUri!.AbsolutePath.Contains("alertRules/");
+            return new(single ? HttpStatusCode.NotFound : HttpStatusCode.OK) { Content = new StringContent(r.Method == HttpMethod.Get ? "{\"value\":[]}" : "{}") };
+        }
+    }
+
+    private static SentinelRestClient Client(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>> answer, List<string> puts) =>
+        new(new() { SubscriptionId = "s", ResourceGroupName = "r", WorkspaceName = "w" }, new StaticAccessTokenProvider("t"), new HttpClient(new Api(answer, puts)) { Timeout = TimeSpan.FromMilliseconds(250) }, new SentinelClientOptions { MaxRetries = 2, BaseRetryDelay = TimeSpan.FromMilliseconds(5) });
+
+    [Fact]
+    public async Task ATimeout_IsRetriedAndFailsOnlyThatItem()
+    {
+        var puts = new List<string>();
+        using var client = Client(async (r, ct) => { if (r.Method == HttpMethod.Put && r.RequestUri!.AbsolutePath.EndsWith(First)) await Task.Delay(Timeout.Infinite, ct); return null; }, puts);
+        var summary = await new BundleOrchestrator().DeployBundleAsync(Bundle(Rule(First), Rule(Second)), client, new DeployOptions { StatePath = StatePath, MaxConcurrency = 1 });
+        Assert.Contains("did not answer within 0.3 seconds", Assert.Single(summary.Results, r => !r.Succeeded).Message);
+        Assert.Equal([First, First, First, Second], puts);
+        Assert.Equal([Second], Tracked());
+    }
+
+    [Fact]
+    public async Task AStoppedRun_RecordsWhatItDidAndTheNextRunFinishes()
+    {
+        ReconciliationEngine.SaveState(StatePath, new() { WorkspaceKey = "s/r/w", Resources = [new() { ResourceType = "AnalyticRule", ResourceId = "old-rule", DisplayName = "Old" }] });
+        using var stop = new CancellationTokenSource(); var puts = new List<string>();
+        using (var client = Client((r, _) => { if (r.Method == HttpMethod.Put && r.RequestUri!.AbsolutePath.EndsWith(Second)) stop.Cancel(); return Task.FromResult<HttpResponseMessage?>(null); }, puts))
+        {
+            var stopped = await Assert.ThrowsAsync<DeploymentStoppedException>(() => new BundleOrchestrator().DeployBundleAsync(Bundle(Rule(First), Rule(Second), Rule(Third)), client, new DeployOptions { StatePath = StatePath, MaxConcurrency = 1, Prune = true }, stop.Token));
+            Assert.Contains("Run it again to do the rest", stopped.Message);
+        }
+        // The second may have reached Azure, so it is tracked. The third was never sent, and the old rule was not pruned yet.
+        Assert.Equal([First, Second], puts);
+        Assert.Equal([First, Second, "old-rule"], Tracked());
+
+        using var again = Client((_, _) => Task.FromResult<HttpResponseMessage?>(null), puts);
+        await new BundleOrchestrator().DeployBundleAsync(Bundle(Rule(First), Rule(Second), Rule(Third)), again, new DeployOptions { StatePath = StatePath, MaxConcurrency = 1, Prune = true });
+        Assert.Equal([First, Second, Third], Tracked());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangedKind_NeverDeletesTheLiveRuleFirst(bool force)
+    {
+        var orch = new BundleOrchestrator(); var client = new InMemorySentinelClient();
+        await orch.DeployBundleAsync(Bundle(Rule(First)), client, new DeployOptions { StatePath = StatePath });
+        client.WriteCalls.Clear();
+        if (!force)
+        {
+            var refused = Assert.Single((await orch.DeployBundleAsync(Bundle(Rule(First, "NRT")), client, new DeployOptions { StatePath = StatePath, Prune = true })).Results);
+            Assert.Equal((false, "Failed"), (refused.Succeeded, refused.Action));
+            Assert.Contains("cannot turn a Scheduled rule into a NRT rule", refused.Message);
+            Assert.Empty(client.WriteCalls);
+        }
+        else
+        {
+            var sent = new List<string>();
+            using var rest = Client((r, _) => { lock (sent) sent.Add(r.Method.Method); return Task.FromResult<HttpResponseMessage?>(r.Method == HttpMethod.Get && r.RequestUri!.AbsolutePath.Contains("alertRules/") ? new(HttpStatusCode.OK) { Content = new StringContent("{\"kind\":\"Scheduled\",\"properties\":{}}") } : null); }, []);
+            Assert.Contains("Give this rule a new id", (await Assert.ThrowsAsync<InvalidOperationException>(() => rest.UpsertAnalyticRuleAsync(Rule(First, "NRT")))).Message);
+            Assert.DoesNotContain("DELETE", sent);
+        }
+
+        // The way the message describes: the new rule first, then the old one goes
+        client.WriteCalls.Clear();
+        await orch.DeployBundleAsync(Bundle(Rule(Second, "NRT")), client, new DeployOptions { StatePath = StatePath, Prune = true });
+        Assert.Equal(["AnalyticRule:Rule 2", $"DeleteAnalyticRule:{First}"], client.WriteCalls);
+        Assert.Equal("NRT", Assert.Single(client.AnalyticRules).Kind);
+    }
+
+    [Fact]
+    public void ARecentlyDeletedId_IsExplained()
+    {
+        var message = SentinelApiException.FormatMessage(HttpStatusCode.Conflict, "PUT", "u", "{\"error\":{\"code\":\"Conflict\",\"message\":\"Rule 'x' was recently deleted.\"}}", out _, out _);
+        Assert.Contains("Give the rule a new id", message);
+        Assert.DoesNotContain("etag", message);
+    }
+}

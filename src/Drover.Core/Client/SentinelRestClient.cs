@@ -181,9 +181,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 
         var existing = await TryGetJsonObjectAsync(previewUrl, ct);
         if (existing is not null && Str(existing, "kind") is { Length: > 0 } ek && !ek.Equals(desiredKind, StringComparison.OrdinalIgnoreCase))
-        {
-            await DeleteAnalyticRuleAsync(ruleId, ct); existing = null;
-        }
+            throw new InvalidOperationException(ReconciliationEngine.KindChangeRefused(ek, desiredKind));
         var effectiveUrl = url;
         var payload = SentinelPayloadBuilder.MergeExistingArmResource(existing, SentinelPayloadBuilder.BuildAnalyticRulePayload(rule), "sentinelEntitiesMappings", "alertDynamicProperties");
         SentinelPayloadBuilder.KeepAlertDynamicProperties(existing, payload);
@@ -784,7 +782,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         var token = await _tokenProvider.GetAccessTokenAsync(scope, ct);
         for (var refreshed = false; ;)
         {
-            using var resp = await _retryPipeline.ExecuteAsync(async tct => { using var req = CreateRequest(method, url, token, serialized); return await _http.SendAsync(req, tct); }, ct);
+            using var resp = await _retryPipeline.ExecuteAsync(async tct => { using var req = CreateRequest(method, url, token, serialized); return await DroverInternal.SendAsync(_http, req, tct); }, ct);
             if (resp.StatusCode == HttpStatusCode.Unauthorized && !refreshed) { refreshed = true; _tokenProvider.InvalidateToken(scope); token = await _tokenProvider.GetAccessTokenAsync(scope, ct); continue; }
             var content = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode) throw new SentinelApiException(resp.StatusCode, method.Method, url, content);
@@ -819,7 +817,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
                 await Task.Delay(nextDelay > remaining ? remaining : nextDelay, ct);
             }
             var token = await _tokenProvider.GetAccessTokenAsync(scope, ct);
-            using var resp = await _retryPipeline.ExecuteAsync(async tct => { using var req = CreateRequest(HttpMethod.Get, currentUrl, token, null); return await _http.SendAsync(req, tct); }, ct);
+            using var resp = await _retryPipeline.ExecuteAsync(async tct => { using var req = CreateRequest(HttpMethod.Get, currentUrl, token, null); return await DroverInternal.SendAsync(_http, req, tct); }, ct);
             if (resp.StatusCode == HttpStatusCode.Unauthorized && consecutive401 == 0) { consecutive401++; _tokenProvider.InvalidateToken(scope); nextDelay = TimeSpan.Zero; continue; }
             consecutive401 = 0;
             var content = await resp.Content.ReadAsStringAsync(ct);
@@ -912,6 +910,7 @@ public sealed class SentinelApiException : Exception
             HttpStatusCode.Unauthorized => " Hint: verify your Azure login ('az login' / Connect-AzAccount) or refresh the access token.",
             HttpStatusCode.Forbidden => " Hint: verify RBAC permissions on the workspace (e.g. Microsoft Sentinel Contributor) or run with --check-rbac.",
             HttpStatusCode.NotFound => " Hint: verify --subscription, --rg, --workspace, and that Microsoft Sentinel is enabled on the workspace.",
+            HttpStatusCode.Conflict when responseBody.Contains("recently deleted", StringComparison.OrdinalIgnoreCase) => " Hint: Sentinel does not accept the ID of a recently deleted rule, sometimes for days. Give the rule a new id, or try again later.",
             HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed => " Hint: the resource was modified concurrently (etag mismatch); re-run to refresh.",
             HttpStatusCode.TooManyRequests => " Hint: ARM/Sentinel throttled requests after retries; lower --concurrency and try again.",
             _ => ""

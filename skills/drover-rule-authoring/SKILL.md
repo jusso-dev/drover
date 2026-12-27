@@ -46,6 +46,10 @@ entityMappings:
 For `kind: NRT` drop `queryFrequency`, `queryPeriod`, `triggerOperator`, `triggerThreshold` (NRT runs every minute
 over the last minute of ingested data).
 
+To change the `kind` of a deployed rule, give it a **new `id`** as well. Sentinel cannot change a kind in place, and answers 409
+Conflict when the id of a recently deleted rule is used again, sometimes for days. Drover refuses the change and leaves the live
+rule running. With `--prune`, the old rule is removed once the new one is deployed. Update automation rules that name the old id.
+
 ## Rules of thumb
 
 - **id**: always a fresh GUID for a new rule. Only reuse an id to intentionally overwrite an existing rule

@@ -339,7 +339,7 @@ function Invoke-DroverHttp {
                     401 { " Hint: verify your Azure login (Connect-AzAccount / 'az login') or refresh the access token." }
                     403 { " Hint: verify RBAC permissions on the workspace (e.g. Microsoft Sentinel Contributor)." }
                     404 { " Hint: verify SubscriptionId, ResourceGroupName, WorkspaceName, and that Microsoft Sentinel is enabled." }
-                    409 { " Hint: resource modified concurrently (etag mismatch); re-run to refresh." }
+                    409 { if ($detailMsg -like '*recently deleted*') { " Hint: Sentinel does not accept the ID of a recently deleted rule, sometimes for days. Give the rule a new id, or try again later." } else { " Hint: resource modified concurrently (etag mismatch); re-run to refresh." } }
                     412 { " Hint: resource modified concurrently (etag mismatch); re-run to refresh." }
                     429 { " Hint: ARM/Sentinel throttled requests after retries; slow down or re-run." }
                     default { '' }
@@ -954,8 +954,7 @@ function Invoke-DroverClient {
             $previewUrl = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules/$([Uri]::EscapeDataString($id))?api-version=$($t.SecurityInsightsPreviewApiVersion)"
             $existing = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $previewUrl -AllowNotFound
             if ($existing -and $existing['kind'] -and $existing['kind'] -ine $rule.Kind) {
-                Invoke-DroverClient -Client $Client -Action 'DeleteAnalyticRule' -Payload @{ RuleId = $id }
-                $existing = $null
+                throw (Get-DroverKindChangeRefusal $existing['kind'] $rule.Kind)
             }
             $payload = Build-DroverAnalyticRulePayload -Rule $rule
             if ($existing) {

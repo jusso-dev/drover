@@ -373,32 +373,15 @@ public sealed class ReconciliationTests
     [Fact]
     public async Task ApplyDefaultsToSafeDryRunOnDestructiveChangesUnlessConfirmedWithYesOrSignedPlan()
     {
-        var ruleId = "44444444-4444-4444-4444-444444444444";
         var client = new InMemorySentinelClient();
-        client.AnalyticRules.Add(new AnalyticRuleDefinition
-        {
-            Id = ruleId,
-            Kind = "Scheduled",
-            DisplayName = "Replaceable Rule",
-            Severity = "High",
-            Query = "SecurityEvent | take 1"
-        });
+        await client.UpsertWatchlistAsync(new() { Alias = "Vip", DisplayName = "VIP", ItemsSearchKey = "User", Items = [new() { ["User"] = "a", ["Mail"] = "a@example.com" }] });
+        client.WriteCalls.Clear();
 
-        // Kind change Scheduled -> NRT is destructive (Replace = delete + create)
+        // The search key of a watchlist cannot change, so this one is replaced (deleted and created again)
         var bundle = new DroverBundle
         {
             Name = "safe-apply-test",
-            AnalyticRules =
-            [
-                new AnalyticRuleDefinition
-                {
-                    Id = ruleId,
-                    Kind = "NRT",
-                    DisplayName = "Replaceable Rule",
-                    Severity = "High",
-                    Query = "SecurityEvent | take 1"
-                }
-            ]
+            Watchlists = [new() { Alias = "Vip", DisplayName = "VIP", ItemsSearchKey = "Mail", Items = [new() { ["User"] = "a", ["Mail"] = "a@example.com" }] }]
         };
 
         // 1. Live apply without --yes or --plan-in defaults to dry-run preview and returns exit code 6
@@ -407,7 +390,7 @@ public sealed class ReconciliationTests
             new DeployOptions { DryRun = false }, default);
         Assert.Equal(Drover.Cli.Program.ExitConfirmationRequired, exitBlocked);
         Assert.Empty(client.WriteCalls);
-        Assert.Equal("Scheduled", client.AnalyticRules[0].Kind);
+        Assert.Equal("User", client.Watchlists[0].ItemsSearchKey);
 
         // 2. Live apply with a verified --plan-in proceeds without needing --yes
         var planFile = Path.Combine(Path.GetTempPath(), $"drover-approved-{Guid.NewGuid():N}.json");
@@ -422,7 +405,7 @@ public sealed class ReconciliationTests
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["plan-in"] = planFile },
                 new DeployOptions { DryRun = false }, default);
             Assert.Equal(0, exitWithPlan);
-            Assert.Equal("NRT", client.AnalyticRules[0].Kind);
+            Assert.Equal("Mail", client.Watchlists[0].ItemsSearchKey);
         }
         finally { if (File.Exists(planFile)) File.Delete(planFile); }
 

@@ -91,7 +91,7 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
             req.Headers.Add("x-ms-version", ApiVersion); req.Headers.Add("x-ms-date", DateTimeOffset.UtcNow.ToString("R", CultureInfo.InvariantCulture));
             configure?.Invoke(req);
             HttpResponseMessage resp;
-            try { resp = await _http.SendAsync(req, ct); }
+            try { resp = await DroverInternal.SendAsync(_http, req, ct); }
             catch (Exception ex) when ((ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested)) && attempt < 3)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(500 * (1 << attempt)), ct);

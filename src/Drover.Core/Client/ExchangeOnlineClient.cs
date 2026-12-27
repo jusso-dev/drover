@@ -284,7 +284,7 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
                 req.Headers.TryAddWithoutValidation("X-AnchorMailbox", $"UPN:SystemMailbox{{bb558c35-97f1-4cb9-8ff7-d53741dc928c}}@{org}");
             }
             if (jsonText is not null) req.Content = new StringContent(jsonText, Encoding.UTF8, "application/json");
-            return await _http.SendAsync(req, token).ConfigureAwait(false);
+            return await DroverInternal.SendAsync(_http, req, token).ConfigureAwait(false);
         }
 
         var response = await _retryPipeline.ExecuteAsync(async token => await ExecuteOnceAsync(token), ct).ConfigureAwait(false);

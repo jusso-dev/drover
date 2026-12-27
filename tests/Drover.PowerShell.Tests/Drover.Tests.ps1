@@ -2221,6 +2221,39 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Never deletes a live rule because its kind changed' {
+        InModuleScope Drover -Parameters @{ State = (Join-Path ([System.IO.Path]::GetTempPath()) "drover-kind-$([Guid]::NewGuid().ToString('N')).json") } {
+            param($State)
+            try {
+                $first = '11111111-1111-4111-8111-111111111111'; $second = '22222222-2222-4222-8222-222222222222'
+                $bundle = {
+                    param([string]$Id, [string]$Kind)
+                    $b = Load-DroverBundle -Manifest @{ name = 'b' } -BaseDir ([System.IO.Path]::GetTempPath())
+                    $b.AnalyticRules = @(New-DroverAnalyticRuleObject -Id $Id -DisplayName "Rule $Kind" -Kind $Kind -Query 'SigninLogs | take 1' -Severity 'Low'); $b
+                }
+                $client = New-DroverMockClient -WorkspaceName 'ws-kind'
+                [void](Invoke-DroverDeployBundle -Bundle (& $bundle $first 'Scheduled') -Client $client -StatePath $State)
+                $client.WriteCalls.Clear()
+                $refused = Invoke-DroverDeployBundle -Bundle (& $bundle $first 'NRT') -Client $client -StatePath $State -Prune $true
+                $refused.Results[0].Succeeded | Should -BeFalse
+                $refused.Results[0].Message | Should -Match 'cannot turn a Scheduled rule into a NRT rule'
+                $client.WriteCalls.Count | Should -Be 0
+
+                # The way the message describes: the new rule first, then the old one goes
+                [void](Invoke-DroverDeployBundle -Bundle (& $bundle $second 'NRT') -Client $client -StatePath $State -Prune $true)
+                $client.WriteCalls -join ',' | Should -Be "AnalyticRule:Rule NRT,DeleteAnalyticRule:$first"
+
+                # Against the API as well: it reads the live rule and stops
+                $rest = @{ Target = (New-DroverWorkspaceTarget -SubscriptionId 's' -ResourceGroupName 'r' -WorkspaceName 'w'); Kind = 'Rest' }
+                $script:Methods = [System.Collections.Generic.List[string]]::new()
+                Mock Invoke-DroverHttp { $script:Methods.Add($Method); @{ kind = 'Scheduled'; properties = @{} } }
+                { Invoke-DroverClient -Client $rest -Action 'UpsertAnalyticRule' -Payload @{ Rule = (& $bundle $first 'NRT').AnalyticRules[0] } } | Should -Throw '*Give this rule a new id*'
+                $script:Methods | Should -Not -Contain 'DELETE'
+            }
+            finally { if (Test-Path -LiteralPath $State) { Remove-Item -LiteralPath $State -Force } }
+        }
+    }
+
     It 'Reports misspelt settings and impossible values in content files' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/content-keys.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) "drover-keys-$([Guid]::NewGuid().ToString('N'))")).FullName } {

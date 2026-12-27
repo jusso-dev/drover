@@ -109,7 +109,7 @@ public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = n
         {
             using var req = buildRequest();
             HttpResponseMessage resp;
-            try { resp = await http.SendAsync(req, ct); }
+            try { resp = await DroverInternal.SendAsync(http, req, ct); }
             catch (Exception ex) when ((ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested)) && attempt < maxRetries)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(300 * (1 << attempt)), ct);

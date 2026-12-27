@@ -10,6 +10,19 @@ namespace Drover.Core;
 
 internal static class DroverInternal
 {
+    /// <summary>
+    /// Sends a request, and reports a timeout as a failed request. HttpClient reports one as a cancelled task, which looks as if the
+    /// user had stopped the command: it was not retried, and it ended the whole deployment.
+    /// </summary>
+    public static async Task<HttpResponseMessage> SendAsync(HttpClient http, HttpRequestMessage request, CancellationToken ct)
+    {
+        try { return await http.SendAsync(request, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new HttpRequestException($"{request.RequestUri?.Host} did not answer within {http.Timeout.TotalSeconds:0.#} seconds.", new TimeoutException(ex.Message, ex));
+        }
+    }
+
     /// <summary>Most pages read from one list. Going past it is an error: acting on part of a list could duplicate or miss content.</summary>
     public const int MaxPages = 1000;
     public static InvalidOperationException TooManyPages(string what) => new($"{what} has more than {MaxPages} pages, so it could not be read in full. Nothing was done with the part that was read.");
