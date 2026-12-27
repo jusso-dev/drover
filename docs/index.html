@@ -95,14 +95,14 @@
         <div>
           <h1 class="hero__title">Ship Sentinel content from one manifest.</h1>
           <p class="hero__lede">
-            An open-source C# engine, PowerShell binary module, and cross-platform CLI that imports Scheduled, NRT, and MSIC analytic rules (YAML, ARM templates, Content Hub <code>mainTemplate.json</code>), compiles Sigma &amp; YARA to KQL, ingests STIX 2.1 threat intelligence, and deploys safely from Azure DevOps.
+            An open-source C# engine, pure native PowerShell script module (Windows PowerShell 5.1 &amp; PowerShell 7+), and cross-platform CLI that imports Scheduled, NRT, and MSIC analytic rules (YAML, ARM templates, Content Hub <code>mainTemplate.json</code>), compiles Sigma &amp; YARA to KQL, ingests STIX 2.1 threat intelligence, and deploys safely from Azure DevOps.
           </p>
           <div class="hero__actions">
             <a href="./getting-started.html" class="btn btn--primary">Get started (5 min)</a>
             <a href="./powershell.html" class="btn">PowerShell guide</a>
             <a href="./sample-plan-report.html" class="text-cta">Inspect sample report →</a>
           </div>
-          <p class="hero__meta">v0.3.0 · C# (.NET 10) · PowerShell 7.6+ · Windows, macOS &amp; Linux · MIT licensed</p>
+          <p class="hero__meta">v0.3.0 · C# (.NET 10) · PowerShell 5.1 &amp; 7+ · Windows, macOS &amp; Linux · MIT licensed</p>
         </div>
 
         <div class="code-panel">
@@ -115,8 +115,8 @@
             </div>
             <button type="button" class="copy-btn" data-copy-group="hero">Copy</button>
           </div>
-<pre class="code-panel__body" data-panel-group="hero" data-panel="pwsh"><code><span class="tok-c"># 1. Build &amp; install the PowerShell 7.6+ module once</span>
-./build.ps1 -Install -SkipTests
+<pre class="code-panel__body" data-panel-group="hero" data-panel="pwsh"><code><span class="tok-c"># 1. Install the pure native PowerShell module once (no .NET build needed)</span>
+./build.ps1 -Install -PowerShellOnly -SkipTests
 <span class="tok-k">Import-Module</span> Drover
 
 <span class="tok-c"># 2. Connect via your active Az session (or Connect-DroverSentinel with az login)</span>
@@ -166,11 +166,11 @@
           <div class="stat-item__lbl">Analytic Rule Kinds</div>
         </div>
         <div class="stat-item">
-          <div class="stat-item__num tnum">43</div>
+          <div class="stat-item__num tnum">51</div>
           <div class="stat-item__lbl">PowerShell Commands</div>
         </div>
         <div class="stat-item">
-          <div class="stat-item__num tnum">208</div>
+          <div class="stat-item__num tnum">340+</div>
           <div class="stat-item__lbl">Automated Tests (xUnit + Pester)</div>
         </div>
       </div>
@@ -188,7 +188,7 @@
             <div>
               <span class="path-card__tag">Recommended · Interactive</span>
               <h3>PowerShell Module</h3>
-              <p>Step-by-step setup for PowerShell 7.6+, permanent installation into <code>PSModulePath</code>, Az.Accounts &amp; <code>az login</code> auth, <code>-WhatIf</code> previews, pipeline recipes, and troubleshooting.</p>
+              <p>Step-by-step setup for Windows PowerShell 5.1 and PowerShell 7+, permanent installation into <code>PSModulePath</code>, Az.Accounts &amp; <code>az login</code> auth, <code>-WhatIf</code> previews, pipeline recipes, and troubleshooting.</p>
             </div>
             <span class="path-card__cta">Open PowerShell Guide →</span>
           </a>
@@ -243,7 +243,7 @@
             <div>
               <span class="path-card__tag">Complete Index</span>
               <h3>Cmdlet &amp; CLI Reference</h3>
-              <p>Search and filter all 43 PowerShell cmdlets &amp; functions, C# CLI commands, and Azure DevOps task options with key flags.</p>
+              <p>Search and filter Drover PowerShell functions, C# CLI commands, and Azure DevOps task options with key flags.</p>
             </div>
             <span class="path-card__cta">Browse Full Reference →</span>
           </a>

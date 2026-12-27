@@ -447,11 +447,11 @@
               <td data-label="Purpose">Manifest-free bulk import of YAML globs, ARM JSON templates, or Content Hub <code>mainTemplate.json</code> into Sentinel.</td>
               <td data-label="Key flags"><code>--enable --disable --skip-existing-enabled --check-rbac --dry-run --ado --json</code></td>
             </tr>
-            <tr data-surface="cli" data-search="drover export enabled-only analytic-rules-only pull baseline">
+            <tr data-surface="cli" data-search="drover export enabled-only analytic-rules-only pull baseline json cloud">
               <td data-label="Command"><span class="cmd-name">drover export</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
               <td data-label="Purpose">Pull live workspace content (or only existing enabled analytic rules) into GitOps YAML files.</td>
-              <td data-label="Key flags"><code>--enabled-only --analytic-rules-only --subscription --rg --workspace</code></td>
+              <td data-label="Key flags"><code>--enabled-only --analytic-rules-only --subscription --rg --workspace --cloud --json</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover rules list show enable disable delete incident response agent json">
               <td data-label="Command"><span class="cmd-name">drover rules</span></td>
@@ -465,11 +465,11 @@
               <td data-label="Purpose">Push IOCs (IP, domain, URL, hash, email; defanged OK) to Sentinel threat intelligence, or revoke them by the same STIX id.</td>
               <td data-label="Key flags"><code>--file --confidence --valid-days --tlp --source --reason --json --dry-run</code></td>
             </tr>
-            <tr data-surface="cli" data-search="drover schema export pr-comment">
+            <tr data-surface="cli" data-search="drover schema export pr-comment json cloud">
               <td data-label="Command"><span class="cmd-name">drover schema export / pr-comment</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
               <td data-label="Purpose">Export workspace table schemas for offline KQL linting, or post an isolated Azure Repos PR comment from a Markdown summary.</td>
-              <td data-label="Key flags"><code>schema export &lt;out.json&gt; / pr-comment --summary &lt;file.md&gt;</code></td>
+              <td data-label="Key flags"><code>schema export &lt;out.json&gt; [--json] [--cloud] / pr-comment &lt;file.md&gt;</code></td>
             </tr>
 
             <!-- Azure DevOps (2) -->
@@ -545,17 +545,17 @@
               <td data-label="Purpose">MITRE ATT&amp;CK coverage report and Navigator layer.</td>
               <td data-label="Key flags"><code>--navigator --summary --enabled-only</code></td>
             </tr>
-            <tr data-surface="ado" data-search="droversentinel@1 azure devops extension task wif oidc service principal">
+            <tr data-surface="ado" data-search="droversentinel@1 azure devops extension task wif oidc service principal cloud confirmdestructive">
               <td data-label="Command"><span class="cmd-name">DroverSentinel@1</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ado">Azure DevOps</span></td>
-              <td data-label="Purpose">Cross-platform <code>Node20_1</code> Azure Pipelines task supporting WIF OIDC &amp; Service Principal auth for all commands.</td>
-              <td data-label="Key flags"><code>command: validate|plan|apply|import-rules|export, skipExistingEnabled, checkRbac</code></td>
+              <td data-label="Purpose">Cross-platform <code>Node20_1</code> Azure Pipelines task supporting WIF OIDC &amp; Service Principal auth (including sovereign clouds) for all commands.</td>
+              <td data-label="Key flags"><code>command: validate|plan|apply|import-rules|export, skipExistingEnabled, checkRbac, confirmDestructive, cloud</code></td>
             </tr>
-            <tr data-surface="ado" data-search="drover-validate-plan.yml drover-deploy.yml drover-install.yml templates starter pipeline sentinel-content.yml">
+            <tr data-surface="ado" data-search="drover-validate-plan.yml drover-deploy.yml drover-install.yml templates starter pipeline sentinel-content.yml cloud confirmdestructive">
               <td data-label="Command"><span class="cmd-name">azure-pipelines/templates/*</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ado">Azure DevOps</span></td>
               <td data-label="Purpose">Validate/plan job for PRs, approval-gated deploy job, and an install step. Starter pipeline: <code>azure-pipelines/examples/sentinel-content.yml</code>.</td>
-              <td data-label="Key flags"><code>rulesPath | manifestPath, azureServiceConnection, environmentName, enableRules, skipExistingEnabled, checkRbac, extraArgs</code></td>
+              <td data-label="Key flags"><code>rulesPath | manifestPath, azureServiceConnection, environmentName, enableRules, skipExistingEnabled, checkRbac, confirmDestructive, cloud, extraArgs</code></td>
             </tr>
           </tbody>
         </table>

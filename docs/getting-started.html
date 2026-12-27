@@ -156,7 +156,7 @@
             <tr>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell Module</span></td>
               <td data-label="Best for">Interactive SecOps work, <code>-WhatIf</code> previews, piping Sigma/YARA/CSV, reusing <code>Connect-AzAccount</code></td>
-              <td data-label="Requires">PowerShell 7.6+ (<code>pwsh</code>)</td>
+              <td data-label="Requires">Windows PowerShell 5.1 or PowerShell 7+ (zero .NET build)</td>
               <td data-label="Guide"><a href="./powershell.html">PowerShell Guide →</a></td>
             </tr>
             <tr>
@@ -176,8 +176,8 @@
       </section>
 
       <section class="doc-block" id="prerequisites">
-        <h2>Install .NET 10 SDK and PowerShell 7.6+</h2>
-        <p>Drover targets <strong>.NET 10</strong>. If you plan to use the PowerShell module, make sure you launch <code>pwsh</code> (PowerShell 7.6+), <strong>not</strong> legacy Windows PowerShell 5.1 (<code>powershell.exe</code>).</p>
+        <h2>Prerequisites (PowerShell 5.1 / 7+ or .NET 10 SDK)</h2>
+        <p>The pure native <strong>PowerShell script module</strong> runs directly on <strong>Windows PowerShell 5.1</strong> (<code>powershell.exe</code>) and <strong>PowerShell 7+</strong> (<code>pwsh</code>) with zero <code>.NET</code> build required. If you want to build the standalone C# CLI from source, install the <strong>.NET 10 SDK</strong> and PowerShell 7+.</p>
 
         <div class="code-panel">
           <div class="code-panel__bar">
@@ -211,13 +211,13 @@ dotnet --version      <span class="tok-c"># Expect 10.0.x or newer</span></code>
         </div>
 
         <div class="callout-note">
-          <strong>Important for Windows users:</strong> Windows still ships legacy <em>Windows PowerShell 5.1</em> (blue icon). Always open <strong>PowerShell 7</strong> (black icon, <code>pwsh</code>). Running <code>$PSVersionTable.PSVersion</code> should show <code>7.6</code> or higher.
+          <strong>Windows PowerShell 5.1 vs PowerShell 7+:</strong> Both editions run the pure native PowerShell module (<code>Import-Module Drover</code>) out of the box with no build step. Use <strong>PowerShell 7</strong> (<code>pwsh</code>) if you also plan to build the C# CLI or run the full test suite.
         </div>
       </section>
 
       <section class="doc-block" id="install">
-        <h2>Build &amp; install in two commands</h2>
-        <p>Clone the repository and run <code>./build.ps1 -Install -SkipTests</code>. This builds the C# engine, stages the binary module, and installs <code>Drover</code> into your personal PowerShell <code>Modules</code> folder so you can run <code>Import-Module Drover</code> from anywhere.</p>
+        <h2>Install in two commands</h2>
+        <p>Clone the repository and run <code>./build.ps1 -Install -PowerShellOnly -SkipTests</code>. This installs the pure native <code>Drover</code> script module into your personal PowerShell <code>Modules</code> folder (both Windows PowerShell 5.1 and PowerShell 7+ paths on Windows) so <code>Import-Module Drover</code> works from anywhere.</p>
 
         <div class="code-panel">
           <div class="code-panel__bar">
@@ -227,12 +227,12 @@ dotnet --version      <span class="tok-c"># Expect 10.0.x or newer</span></code>
             </div>
             <button type="button" class="copy-btn" data-copy-group="install">Copy</button>
           </div>
-<pre class="code-panel__body" data-panel-group="install" data-panel="ps-install"><code><span class="tok-c"># Run inside pwsh (PowerShell 7.6+)</span>
+<pre class="code-panel__body" data-panel-group="install" data-panel="ps-install"><code><span class="tok-c"># Run in Windows PowerShell 5.1 or PowerShell 7+ (no .NET SDK needed)</span>
 git clone https://github.com/jusso-dev/drover.git
 cd drover
 
-<span class="tok-c"># Build Release and install module into your user PSModulePath</span>
-./build.ps1 -Install -SkipTests
+<span class="tok-c"># Install the pure native module into your user PSModulePath</span>
+./build.ps1 -Install -PowerShellOnly -SkipTests
 
 <span class="tok-c"># Verify Drover loads from any directory</span>
 <span class="tok-k">Import-Module</span> Drover
@@ -247,7 +247,7 @@ pwsh ./build.ps1 -Configuration Release -SkipTests -Publish
         </div>
 
         <div class="callout-info">
-          <strong>Want to run the full test suite too?</strong> Omit <code>-SkipTests</code> (<code>./build.ps1 -Install</code>) to run all 193 C# xUnit tests and 15 Pester tests.
+          <strong>Want to run the full test suite too?</strong> Omit <code>-SkipTests</code> (<code>./build.ps1 -Install</code>) to run all 300+ C# xUnit tests and 33 Pester tests.
         </div>
       </section>
 
@@ -287,7 +287,7 @@ dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml \
 
       <section class="doc-block" id="scaffold">
         <h2>Scaffold a fresh Sentinel content repository</h2>
-        <p>Ready to organize your own detections? Generate a clean folder layout and starter <code>drover.yaml</code> manifest in one command.</p>
+        <p>Ready to organise your own detections? Generate a clean folder layout and starter <code>drover.yaml</code> manifest in one command.</p>
 
         <div class="code-panel">
           <div class="code-panel__bar">

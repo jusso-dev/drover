@@ -69,7 +69,7 @@
             Tags         = @('MicrosoftSentinel', 'Sentinel', 'SIEM', 'Sigma', 'YARA', 'ThreatIntel', 'STIX', 'KQL', 'ContentHub', 'Security', 'BlueTeam')
             LicenseUri   = 'https://github.com/jusso-dev/drover/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/jusso-dev/drover'
-            ReleaseNotes = '0.3.0: Pure native PowerShell 7.4+ script module (no .NET build or Visual Studio required) alongside the existing C# engine and CLI.'
+            ReleaseNotes = '0.3.0: Pure native Windows PowerShell 5.1 and PowerShell 7+ script module (no .NET build or Visual Studio required) alongside the C# engine and CLI.'
         }
     }
 }

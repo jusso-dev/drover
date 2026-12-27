@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>PowerShell Guide - Drover Documentation</title>
-  <meta name="description" content="Complete getting-started guide for the Drover PowerShell 7.6+ module: installation, Az.Accounts and az login authentication, offline testing, everyday Sentinel recipes, safety switches, and troubleshooting." />
+  <meta name="description" content="Complete getting-started guide for the pure native Drover PowerShell 5.1 and 7+ script module: installation, Az.Accounts and az login authentication, offline testing, everyday Sentinel recipes, safety switches, and troubleshooting." />
   <link rel="icon" type="image/svg+xml" href="./drover-logo.svg" />
   <script>
     (() => {
@@ -98,10 +98,10 @@
       </nav>
       <h1 class="page-head__title">Getting started with PowerShell</h1>
       <p class="page-head__lede">
-        Everything you need to install the <code>Drover</code> binary module, connect to Microsoft Sentinel, pipe Sigma/YARA/ARM content safely with <code>-WhatIf</code>, and fix common PowerShell setup issues.
+        Everything you need to install the pure native <code>Drover</code> PowerShell script module (Windows PowerShell 5.1 &amp; PowerShell 7+), connect to Microsoft Sentinel, pipe Sigma/YARA/ARM content safely with <code>-WhatIf</code>, and fix common PowerShell setup issues.
       </p>
       <div class="page-head__pills">
-        <a href="#pwsh-version" class="jump-pill">Check pwsh 7.6+</a>
+        <a href="#pwsh-version" class="jump-pill">PowerShell 5.1 &amp; 7+</a>
         <a href="#install" class="jump-pill">Install module</a>
         <a href="#offline" class="jump-pill">Try offline</a>
         <a href="#connect" class="jump-pill">Connect to Sentinel</a>
@@ -130,7 +130,7 @@
       <div class="doc-side__section">
         <p class="doc-side__label">On This Page</p>
         <ul class="doc-side__list">
-          <li><a href="#pwsh-version" class="doc-side__sublink">1. Verify PowerShell 7.6+</a></li>
+          <li><a href="#pwsh-version" class="doc-side__sublink">1. Check PowerShell 5.1 / 7+</a></li>
           <li><a href="#install" class="doc-side__sublink">2. Install &amp; load Drover</a></li>
           <li><a href="#offline" class="doc-side__sublink">3. Try offline first</a></li>
           <li><a href="#connect" class="doc-side__sublink">4. Connect to Sentinel</a></li>
@@ -154,11 +154,12 @@
 <pre class="code-panel__body"><code><span class="tok-k">$PSVersionTable</span>.PSVersion
 <span class="tok-c"># Major  Minor  Patch</span>
 <span class="tok-c"># -----  -----  -----</span>
-<span class="tok-c"># 7      6      x       &lt;-- Ready! (If you see 5.1 or 7.4, install PowerShell 7.6+ below)</span></code></pre>
+<span class="tok-c"># 5      1      ...     &lt;-- Supported natively on Windows (Desktop edition)</span>
+<span class="tok-c"># 7      4+     ...     &lt;-- Supported natively on Windows, macOS &amp; Linux (Core edition)</span></code></pre>
         </div>
 
         <div class="callout-note">
-          <strong>Need PowerShell 7.6+?</strong> On Windows run <code>winget install Microsoft.PowerShell</code> and launch <strong>PowerShell 7</strong> (<code>pwsh</code>). On macOS run <code>brew install powershell/tap/powershell</code>.
+          <strong>Prefer PowerShell 7+?</strong> On Windows run <code>winget install Microsoft.PowerShell</code> and launch <strong>PowerShell 7</strong> (<code>pwsh</code>). On macOS run <code>brew install powershell/tap/powershell</code>.
         </div>
       </section>
 
@@ -207,7 +208,7 @@ Expand-Archive -Path ./Drover-PowerShell-Module.zip -DestinationPath $dest -Forc
         </div>
 
         <div class="callout-ok">
-          <strong>Sanity check:</strong> <code>(Get-Command -Module Drover).Count</code> should return <strong>47</strong> pure PowerShell functions (including <code>Connect-DroverFromAzContext</code>, <code>New-DroverBundleScaffold</code>, and <code>Show-DroverPlan</code>).
+          <strong>Sanity check:</strong> <code>(Get-Command -Module Drover).Count</code> should return <strong>51</strong> pure PowerShell functions (including <code>Connect-DroverFromAzContext</code>, <code>New-DroverBundleScaffold</code>, <code>Show-DroverPlan</code>, and the Exchange Online domain-blocking commands).
         </div>
       </section>
 
@@ -224,10 +225,10 @@ Expand-Archive -Path ./Drover-PowerShell-Module.zip -DestinationPath $dest -Forc
 <span class="tok-k">ConvertFrom-SigmaRule</span> -Path ./examples/sigma -Profile DefenderXDR |
   <span class="tok-k">Select-Object</span> DisplayName, Severity, Query | <span class="tok-k">Format-List</span>
 
-<span class="tok-c"># 2. Validate the entire sample bundle offline with Microsoft.Azure.Kusto.Language</span>
+<span class="tok-c"># 2. Validate the entire sample bundle offline (KQL, STIX 2.1, watchlists, MITRE ATT&amp;CK)</span>
 <span class="tok-k">Test-DroverContent</span> -ManifestPath ./examples/drover.yaml
 
-<span class="tok-c"># 3. Preview a colorized Terraform-style deployment plan offline</span>
+<span class="tok-c"># 3. Preview a colourised Terraform-style deployment plan offline</span>
 <span class="tok-k">Get-DroverPlan</span> -ManifestPath ./examples/drover.yaml -Offline | <span class="tok-k">Show-DroverPlan</span>
 
 <span class="tok-c"># 4. Generate a standalone HTML report and open it in your browser</span>
@@ -381,13 +382,13 @@ $yara.ExtractedIndicators | <span class="tok-k">Import-DroverThreatIntel</span> 
               <span class="wt-step__badge">Recipe 4</span>
               <h3>Browse &amp; install Sentinel Content Hub solutions</h3>
             </div>
-            <p>Search the Content Hub catalog, see what is already installed, and install solutions with optional analytic rule template deployment.</p>
+            <p>Search the Content Hub catalogue, see what is already installed, and install solutions with optional analytic rule template deployment.</p>
             <div class="code-panel">
               <div class="code-panel__bar">
-                <span class="code-panel__label">Content Hub catalog &amp; installation</span>
+                <span class="code-panel__label">Content Hub catalogue &amp; installation</span>
                 <button type="button" class="copy-btn" data-copy-panel>Copy</button>
               </div>
-<pre class="code-panel__body"><code><span class="tok-c"># Search catalog or list installed packages</span>
+<pre class="code-panel__body"><code><span class="tok-c"># Search catalogue or list installed packages</span>
 <span class="tok-k">Get-DroverContentHubSolution</span> -Filter 'Entra' | <span class="tok-k">Format-Table</span> DisplayName, ContentId, Version
 <span class="tok-k">Get-DroverContentHubSolution</span> -InstalledOnly
 
@@ -403,7 +404,7 @@ $yara.ExtractedIndicators | <span class="tok-k">Import-DroverThreatIntel</span> 
               <span class="wt-step__badge">Recipe 5</span>
               <h3>Signed Plan &amp; Apply for a full <code>drover.yaml</code> GitOps bundle</h3>
             </div>
-            <p>Save a cryptographically signed plan artifact, inspect it with <code>Show-DroverPlan</code>, and apply that exact plan with concurrency control.</p>
+            <p>Save a cryptographically signed plan artefact, inspect it with <code>Show-DroverPlan</code>, and apply that exact plan with concurrency control.</p>
             <div class="code-panel">
               <div class="code-panel__bar">
                 <span class="code-panel__label">Full GitOps bundle lifecycle</span>
@@ -470,28 +471,19 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
 
         <div class="faq-list">
           <details class="faq-item" open>
-            <summary>“The module 'Drover.psd1' cannot be processed because it requires PowerShell version 7.6”</summary>
-            <div class="faq-item__body">
-              <p>You are either running legacy Windows PowerShell 5.1 (<code>powershell.exe</code>) or PowerShell 7.4/7.5. Drover targets .NET 10, which ships inside PowerShell 7.6+.</p>
-              <p><strong>Fix:</strong> Install PowerShell 7.6+ (<code>winget install Microsoft.PowerShell</code> on Windows, <code>brew install powershell/tap/powershell</code> on macOS), open a fresh <code>pwsh</code> window, and verify <code>$PSVersionTable.PSVersion</code> shows <code>7.6+</code>.</p>
-            </div>
-          </details>
-
-          <details class="faq-item">
             <summary>“The specified module 'Drover' was not loaded because no valid module file was found in any module directory”</summary>
             <div class="faq-item__body">
-              <p>The usual cause is running <code>build.ps1</code> or <code>Import-Module Drover</code> from Windows PowerShell 5.1, which is still the default terminal profile on many Windows machines. <code>./build.ps1 -Install</code> installs into the PowerShell 7 module folder (<code>Documents\PowerShell\Modules</code>), which Windows PowerShell 5.1 never searches. Current versions of <code>build.ps1</code> refuse to run outside <code>pwsh</code> 7.6+. Older versions silently installed to the wrong folder under 5.1.</p>
-              <p>The same message, naming <code>bin/Drover.PowerShell.dll</code> under <code>NestedModules</code>, means the module was imported straight from a fresh clone before it was built. <code>module/Drover/bin</code> is created by <code>build.ps1</code>.</p>
-              <p><strong>Fix:</strong> Open <strong>PowerShell 7</strong> (<code>pwsh</code>), check that <code>$PSVersionTable.PSVersion</code> is <code>7.6</code> or higher, then run <code>./build.ps1 -Install -SkipTests</code> and <code>Import-Module Drover</code> in that same <code>pwsh</code> window.</p>
+              <p>Windows PowerShell 5.1 searches <code>Documents\WindowsPowerShell\Modules</code> while PowerShell 7+ searches <code>Documents\PowerShell\Modules</code>. If you installed the ZIP into only one folder, the other edition will not see it.</p>
+              <p><strong>Fix:</strong> Run <code>./build.ps1 -Install -PowerShellOnly -SkipTests</code> (which installs into both module paths on Windows), or extract <code>Drover-PowerShell-Module.zip</code> into the matching folder for your edition, then run <code>Import-Module Drover</code>.</p>
             </div>
           </details>
 
           <details class="faq-item">
-            <summary>“File cannot be loaded because running scripts is disabled” or DLL blocked on Windows</summary>
+            <summary>“File cannot be loaded because running scripts is disabled” on Windows</summary>
             <div class="faq-item__body">
               <p>Windows marks files extracted from browser-downloaded ZIPs with a Zone.Identifier (Mark of the Web), and may restrict unsigned local scripts.</p>
               <p><strong>Fix:</strong> Unblock the module directory and allow local scripts for your user:</p>
-              <p><code>Get-ChildItem "$HOME\Documents\PowerShell\Modules\Drover" -Recurse | Unblock-File</code><br/><code>Set-ExecutionPolicy -Scope CurrentUser RemoteSigned</code></p>
+              <p><code>Get-ChildItem "$HOME\Documents\WindowsPowerShell\Modules\Drover","$HOME\Documents\PowerShell\Modules\Drover" -Recurse -ErrorAction SilentlyContinue | Unblock-File</code><br/><code>Set-ExecutionPolicy -Scope CurrentUser RemoteSigned</code></p>
             </div>
           </details>
 

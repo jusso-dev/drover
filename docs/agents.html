@@ -288,7 +288,7 @@ mkdir -p ~/.agents/skills &amp;&amp; cp -R skills/drover-* ~/.agents/skills/</co
 
       <section class="doc-block" id="contract">
         <h2>JSON output and exit codes</h2>
-        <p><code>drover validate</code>, <code>plan</code>, <code>apply</code>, <code>import</code>, <code>convert</code>, <code>rules</code>, <code>ti</code>, and <code>exchange</code> print structured results with <code>--json</code>. Warnings go to stderr; results go to stdout.</p>
+        <p><code>drover version</code>, <code>validate</code>, <code>plan</code>, <code>apply</code>, <code>import</code>, <code>export</code>, <code>schema export</code>, <code>hub</code>, <code>convert</code>, <code>rules</code>, <code>ti</code>, <code>exchange</code>, and operational commands print structured JSON with <code>--json</code> (including a single JSON error envelope on stdout when a command fails). Warnings go to stderr; results go to stdout. Set <code>SENTINEL_CLOUD</code> or <code>--cloud</code> for sovereign clouds (<code>AzureUSGovernment</code>, <code>AzureChina</code>).</p>
         <table class="spec-table">
           <thead><tr><th scope="col">Exit code</th><th scope="col">Meaning</th></tr></thead>
           <tbody>
