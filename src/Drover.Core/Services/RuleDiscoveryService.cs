@@ -280,7 +280,12 @@ public static class RuleDiscoveryService
         return rel.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(rel) ? rel : "./" + rel;
     }
 
-    private static string NormalizeManifestEntry(string entry) => entry.Replace('\\', '/').TrimEnd('/');
+    private static string NormalizeManifestEntry(string entry)
+    {
+        var norm = entry.Replace('\\', '/').TrimEnd('/');
+        while (norm.StartsWith("./", StringComparison.Ordinal)) norm = norm[2..];
+        return norm;
+    }
 
     private static bool IsSameOrSubPath(string parentDir, string candidateDir)
     {

@@ -44,6 +44,7 @@ public static class ExchangeBlockService
 
         var listTypes = entries.Select(e => ExchangeDomainLoader.NormalizeListType(e.ListType)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (listTypes.Count == 0) listTypes.Add(ExchangeDomainLoader.NormalizeListType(options.ListType));
+        var activeListTypes = new HashSet<string>(listTypes, StringComparer.OrdinalIgnoreCase);
 
         var liveByType = new Dictionary<string, Dictionary<string, ExchangeBlockItemInfo>>(StringComparer.OrdinalIgnoreCase);
         if (client is not null)
@@ -92,6 +93,7 @@ public static class ExchangeBlockService
             foreach (var (lt, trackedValues) in state.ExchangeBlockedEntries)
             {
                 var normLt = ExchangeDomainLoader.NormalizeListType(lt);
+                if (!activeListTypes.Contains(normLt)) continue;
                 var liveMap = liveByType.GetValueOrDefault(normLt);
                 foreach (var val in trackedValues)
                 {
@@ -125,6 +127,8 @@ public static class ExchangeBlockService
         CancellationToken ct = default)
     {
         options ??= new ExchangeSyncOptions();
+        if (options.MaxChanges is < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaxChanges must be a non-negative integer (got {options.MaxChanges.Value}).");
         var summary = new DeploymentSummary { DryRun = options.DryRun, StartedAt = DateTimeOffset.UtcNow };
         var state = !string.IsNullOrWhiteSpace(options.StatePath) ? ReconciliationEngine.LoadState(options.StatePath) : null;
         var plan = await BuildPlanAsync(entries, client, state, options, ct);

@@ -36,6 +36,12 @@ public sealed class SentinelWorkspaceTarget
             _ => throw new ArgumentException($"Unknown Azure cloud '{cloud}'. Expected: AzurePublic (Commercial), AzureUSGovernment (USGov), or AzureChina (China).")
         };
     }
+
+    public static string ResolveCloudName(string? managementEndpoint) =>
+        string.IsNullOrWhiteSpace(managementEndpoint) ? "AzurePublic"
+        : managementEndpoint.Contains("usgov", StringComparison.OrdinalIgnoreCase) ? "AzureUSGovernment"
+        : managementEndpoint.Contains("china", StringComparison.OrdinalIgnoreCase) ? "AzureChina"
+        : "AzurePublic";
 }
 
 public static class DeterministicGuid

@@ -4,15 +4,20 @@ using System.Text.RegularExpressions;
 using Drover.Core.Client;
 using Drover.Core.Models;
 using Drover.Core.Validation;
+using Kusto.Language;
+using Kusto.Language.Syntax;
 
 namespace Drover.Core.Services;
 
 public sealed class TableMigration
 {
+    private Dictionary<string, string> _columns = new(StringComparer.OrdinalIgnoreCase);
     public string From { get; set; } = ""; public string To { get; set; } = ""; public string? Retired { get; set; } public string Source { get; set; } = "";
     /// <summary><c>prelude</c>, <c>rename</c> or <c>manual</c>.</summary>
     public string Rewrite { get; set; } = "manual";
-    public string? Prelude { get; set; } public Dictionary<string, string> Columns { get; set; } = new(StringComparer.OrdinalIgnoreCase); public string? Notes { get; set; }
+    public string? Prelude { get; set; }
+    public Dictionary<string, string> Columns { get => _columns; set => _columns = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    public string? Notes { get; set; }
 }
 
 public sealed class MigrationCatalog { public string ApiVersion { get; set; } = "drover-migrations/v1"; public List<TableMigration> Migrations { get; set; } = []; }
@@ -68,10 +73,37 @@ public static partial class TableMigrationService
                 foreach (var (oldCol, newCol) in m.Columns)
                     if (!string.IsNullOrWhiteSpace(oldCol)) replacements[oldCol] = newCol;
                 if (replacements.Count == 0) return query;
-                var pattern = @"\b(?:" + string.Join('|', replacements.Keys.OrderByDescending(k => k.Length).Select(Regex.Escape)) + @")\b";
-                return Regex.Replace(query, pattern, match => replacements[match.Value], RegexOptions.None, TimeSpan.FromSeconds(2));
+                return ReplaceKqlIdentifiers(query, replacements);
             }
             default: return null;
+        }
+    }
+
+    private static string ReplaceKqlIdentifiers(string query, Dictionary<string, string> replacements)
+    {
+        try
+        {
+            var code = KustoCode.Parse(query);
+            var edits = new List<(int Start, int End, string Replacement)>();
+            for (var tok = code.Syntax.GetFirstToken(); tok is not null; tok = tok.GetNextToken())
+            {
+                if (tok.Kind == SyntaxKind.IdentifierToken && replacements.TryGetValue(tok.Text, out var rep))
+                    edits.Add((tok.TextStart, tok.End, rep));
+            }
+            if (edits.Count == 0) return query;
+            var sb = new System.Text.StringBuilder(query);
+            for (var i = edits.Count - 1; i >= 0; i--)
+            {
+                var (s, e, rep) = edits[i];
+                sb.Remove(s, e - s);
+                sb.Insert(s, rep);
+            }
+            return sb.ToString();
+        }
+        catch
+        {
+            var pattern = @"\b(?:" + string.Join('|', replacements.Keys.OrderByDescending(k => k.Length).Select(Regex.Escape)) + @")\b";
+            return Regex.Replace(query, pattern, match => replacements[match.Value], RegexOptions.None, TimeSpan.FromSeconds(2));
         }
     }
 
@@ -82,7 +114,6 @@ public static partial class TableMigrationService
             if (!string.IsNullOrWhiteSpace(m.From)) byFrom[m.From] = m;
         var classic = tables.Where(t => t.IsClassicCustomLog).Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var findings = new List<MigrationFinding>();
-        var validator = new ContentValidator { SchemaCache = schema };
         foreach (var (type, id, name, path, query) in content)
         {
             if (string.IsNullOrWhiteSpace(query)) continue;

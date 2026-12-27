@@ -73,7 +73,11 @@ public sealed class BundleOrchestrator
             var opts = new YaraConversionOptions { TargetMode = src.TargetMode ?? manifest.Defaults.YaraTargetMode, OutputKind = src.OutputKind, ExtractThreatIntel = src.ExtractThreatIntel, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
             foreach (var f in ResolveFiles(baseDir, src.Path, ".yar", ".yara")) { var res = _yara.ConvertFile(f, opts); bundle.AnalyticRules.AddRange(res.AnalyticRules); bundle.HuntingQueries.AddRange(res.HuntingQueries); if (src.ExtractThreatIntel) bundle.ThreatIntelIndicators.AddRange(res.ExtractedIndicators); }
         }
-        foreach (var p in manifest.HuntingQueries) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json", ".kql")) bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add));
+        var seenHuntingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in manifest.HuntingQueries)
+            foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json", ".kql"))
+                if (seenHuntingFiles.Add(Path.GetFullPath(f)))
+                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add));
         foreach (var src in manifest.ThreatIntel)
         {
             var opts = new ThreatIntelParseOptions { Format = src.Format, Source = src.Source ?? manifest.Defaults.ThreatIntelSource, TlpLevel = src.TlpLevel ?? manifest.Defaults.ThreatIntelTlp, DefaultConfidence = src.Confidence ?? manifest.Defaults.ThreatIntelConfidence, DefaultValidDays = src.ValidDays ?? manifest.Defaults.ThreatIntelValidDays, DefaultLabels = [.. src.Labels], FeedName = src.FeedName ?? src.Source ?? src.CollectionUrl ?? src.Path };
@@ -108,9 +112,21 @@ public sealed class BundleOrchestrator
         }
         if (bundle.ExchangeBlockedDomains.Count > 1)
             bundle.ExchangeBlockedDomains = ExchangeDomainLoader.Deduplicate(bundle.ExchangeBlockedDomains);
-        foreach (var p in manifest.AutomationRules) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json")) bundle.AutomationRules.Add(ContentLoaders.LoadAutomationRule(f));
-        foreach (var p in manifest.Workbooks) foreach (var f in ResolveFiles(baseDir, p, ".json")) bundle.Workbooks.Add(ContentLoaders.LoadWorkbook(f));
-        foreach (var p in manifest.Parsers) foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".kql")) bundle.Parsers.Add(ContentLoaders.LoadParser(f));
+        var seenAutoFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in manifest.AutomationRules)
+            foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json"))
+                if (seenAutoFiles.Add(Path.GetFullPath(f)))
+                    bundle.AutomationRules.Add(ContentLoaders.LoadAutomationRule(f));
+        var seenWorkbookFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in manifest.Workbooks)
+            foreach (var f in ResolveFiles(baseDir, p, ".json"))
+                if (seenWorkbookFiles.Add(Path.GetFullPath(f)))
+                    bundle.Workbooks.Add(ContentLoaders.LoadWorkbook(f));
+        var seenParserFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in manifest.Parsers)
+            foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".kql"))
+                if (seenParserFiles.Add(Path.GetFullPath(f)))
+                    bundle.Parsers.Add(ContentLoaders.LoadParser(f));
         string Rooted(string f) => Path.IsPathRooted(f) ? f : Path.Combine(baseDir, f);
         var tuningFiles = manifest.Overlays.Concat(overlay?.Overlays ?? []).Select(Rooted).ToList();
         if (tuningFiles.Count > 0)
@@ -436,7 +452,7 @@ public sealed class BundleOrchestrator
                 var stem = SanitizeFileName(wl.Alias);
                 var file = seenWlFiles.Add($"{stem}.csv") ? $"{stem}.csv" : $"{stem}-{DeterministicGuid.FromString(wl.Alias).ToString("N")[..8]}.csv";
                 await File.WriteAllTextAsync(Path.Combine(wlDir, file), SentinelPayloadBuilder.SerializeWatchlistToCsv(def), ct);
-                watchlistSources.Add(new() { Path = $"./watchlists/{file}", Alias = wl.Alias, DisplayName = wl.DisplayName, Description = string.IsNullOrWhiteSpace(wl.Description) ? null : wl.Description, ItemsSearchKey = wl.ItemsSearchKey, Provider = string.IsNullOrWhiteSpace(wl.Provider) ? null : wl.Provider, Labels = wl.Labels });
+                watchlistSources.Add(new() { Path = $"./watchlists/{file}", Alias = wl.Alias, DisplayName = wl.DisplayName, Description = wl.Description ?? "", ItemsSearchKey = wl.ItemsSearchKey, Provider = string.IsNullOrWhiteSpace(wl.Provider) ? null : wl.Provider, Labels = wl.Labels });
             }
             await ExportItemsAsync(Path.Combine(outputDirectory, "workbooks"), wbs, wb => $"{SanitizeFileName(wb.DisplayName)}-{ShortId(wb.ResolveWorkbookId())}.json", wb => { var env = SentinelPayloadBuilder.BuildWorkbookPayload(wb, client.Target); env["name"] = wb.ResolveWorkbookId(); return env.ToJsonString(DroverInternal.JsonIndented); }, ct);
         }
@@ -446,7 +462,7 @@ public sealed class BundleOrchestrator
         {
             Name = $"{client.Target.WorkspaceName}-export",
             Description = $"Exported from Sentinel workspace '{client.Target.WorkspaceName}' on {DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}{(options.EnabledOnly ? " (enabled rules only)" : "")}.",
-            Workspace = new() { SubscriptionId = client.Target.SubscriptionId, ResourceGroupName = client.Target.ResourceGroupName, WorkspaceName = client.Target.WorkspaceName, Location = client.Target.Location },
+            Workspace = new() { SubscriptionId = client.Target.SubscriptionId, ResourceGroupName = client.Target.ResourceGroupName, WorkspaceName = client.Target.WorkspaceName, Location = client.Target.Location, Cloud = SentinelWorkspaceTarget.ResolveCloudName(client.Target.ManagementEndpoint) },
             ContentHub = installed.Select(p => new ContentHubSolutionSpec { ContentId = p.ContentId, DisplayName = p.DisplayName, Version = p.Version }).ToList(),
             AnalyticRules = rules.Count > 0 ? ["./analytic-rules"] : [], HuntingQueries = hunts.Count > 0 ? ["./hunting-queries"] : [],
             Parsers = parsers.Count > 0 ? ["./parsers"] : [], AutomationRules = autos.Count > 0 ? ["./automation-rules"] : [], Workbooks = wbs.Count > 0 ? ["./workbooks"] : [],

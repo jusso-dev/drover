@@ -2750,6 +2750,107 @@ public sealed class ServiceHardeningTests
         Assert.Equal("false", parsedApply["redact-ti"]);
     }
 
+    [Fact]
+    public async Task Pass64_WatchlistMetadataDriftRedactMdExchangeCrossListTypePruneSovereignExportAndAstRename()
+    {
+        // 1. DriftService reports watchlist metadata drift even when items match, AND redacts KQL in RenderMarkdown when redactKql=true
+        var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-drift");
+        await client.UpsertWatchlistAsync(new WatchlistDefinition
+        {
+            Alias = "vip_users", DisplayName = "Old Portal Name", Description = "Old desc", ItemsSearchKey = "User",
+            Items = [new(StringComparer.OrdinalIgnoreCase) { ["User"] = "alice@contoso.com" }]
+        });
+        await client.UpsertAnalyticRuleAsync(new AnalyticRuleDefinition
+        {
+            Id = "99999999-aaaa-bbbb-cccc-000000000064", DisplayName = "Secret Query Rule", Kind = "Scheduled",
+            Severity = "High", Enabled = true, Query = "SecurityEvent | where Account == 'live_secret'"
+        });
+
+        var bundle = new DroverBundle
+        {
+            Name = "drift-meta",
+            Watchlists = [new WatchlistDefinition
+            {
+                Alias = "vip_users", DisplayName = "Repo VIP Users", Description = "Old desc", ItemsSearchKey = "User",
+                Items = [new(StringComparer.OrdinalIgnoreCase) { ["User"] = "alice@contoso.com" }]
+            }],
+            AnalyticRules = [new AnalyticRuleDefinition
+            {
+                Id = "99999999-aaaa-bbbb-cccc-000000000064", DisplayName = "Secret Query Rule", Kind = "Scheduled",
+                Severity = "High", Enabled = true, Query = "SecurityEvent | where Account == 'repo_secret'"
+            }]
+        };
+        var drift = await DriftService.DetectAsync(bundle, client, new DriftOptions());
+        var wlDrift = Assert.Single(drift.Items, i => i.ResourceType == "Watchlist");
+        Assert.Equal(DriftKind.Modified, wlDrift.Kind);
+        Assert.Contains("displayName", wlDrift.Detail);
+
+        var redactedMd = DriftService.RenderMarkdown(drift, redactKql: true);
+        Assert.Contains("[REDACTED KQL diff]", redactedMd);
+        Assert.DoesNotContain("live_secret", redactedMd);
+        Assert.DoesNotContain("repo_secret", redactedMd);
+
+        var unredactedMd = DriftService.RenderMarkdown(drift, redactKql: false);
+        Assert.Contains("repo_secret", unredactedMd);
+
+        // 2. ExchangeBlockService offline plan respects active listType isolation (does not schedule Url deletes when syncing Sender) and rejects negative MaxChanges
+        var exClient = new InMemoryExchangeOnlineClient("contoso.onmicrosoft.com");
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"drover-p64-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var seedState = new DroverStateManifest
+            {
+                ExchangeBlockedEntries = new(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Sender"] = ["bad.example", "removed.example"],
+                    ["Url"] = ["https://phish.example/login"]
+                }
+            };
+            var onlySenders = new List<ExchangeBlockEntry> { new() { Value = "bad.example", ListType = "Sender" } };
+            var offlinePlan = await ExchangeBlockService.BuildPlanAsync(onlySenders, client: null, seedState, new ExchangeSyncOptions { Prune = true, ListType = "Sender" });
+            Assert.Contains(offlinePlan.Items, i => i.Operation == PlanOperation.Delete && i.DisplayName == "removed.example");
+            Assert.DoesNotContain(offlinePlan.Items, i => i.DisplayName == "https://phish.example/login");
+
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                ExchangeBlockService.ApplyAsync(onlySenders, exClient, new ExchangeSyncOptions { MaxChanges = -1 }));
+
+            // 3. ExportWorkspaceBundleAsync preserves sovereign AzureUSGovernment cloud in drover.yaml
+            var govClient = new InMemorySentinelClient("sub-gov", "rg-gov", "ws-gov");
+            govClient.Target.ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint("AzureUSGovernment");
+            var exportDir = Path.Combine(tmpDir, "gov-export");
+            var exportedManifestPath = await new BundleOrchestrator().ExportWorkspaceBundleAsync(govClient, exportDir);
+            var exportedManifest = new BundleOrchestrator().LoadManifest(exportedManifestPath);
+            Assert.Equal("AzureUSGovernment", exportedManifest.Workspace?.Cloud);
+
+            // 4. BundleOrchestrator deduplicates overlapping parser/hunting glob entries
+            var parsersDir = Path.Combine(tmpDir, "parsers");
+            Directory.CreateDirectory(parsersDir);
+            File.WriteAllText(Path.Combine(parsersDir, "p1.yaml"), "functionAlias: MyParser\ndisplayName: My Parser\nquery: SigninLogs | take 1\n");
+            var dupBundle = new BundleOrchestrator().LoadBundle(new DroverManifest
+            {
+                Name = "dup-test",
+                Parsers = ["./parsers", "./parsers/*.yaml"]
+            }, tmpDir);
+            Assert.Single(dupBundle.Parsers);
+        }
+        finally { Directory.Delete(tmpDir, true); }
+
+        // 5. TableMigrationService.ProposeRewrite uses KQL AST tokens: renames identifiers without corrupting string literals or comments
+        var migration = new TableMigration
+        {
+            From = "LegacyTable_CL", To = "ModernTable_CL", Rewrite = "rename",
+            Columns = new(StringComparer.OrdinalIgnoreCase) { ["OldCol_s"] = "NewCol" }
+        };
+        var kqlIn = "// LegacyTable_CL comment mentions OldCol_s\nLegacyTable_CL\n| where OldCol_s == \"LegacyTable_CL OldCol_s\"\n| project OldCol_s";
+        var kqlOut = TableMigrationService.ProposeRewrite(kqlIn, migration)!;
+        Assert.Contains("// LegacyTable_CL comment mentions OldCol_s", kqlOut);
+        Assert.Contains("\"LegacyTable_CL OldCol_s\"", kqlOut);
+        Assert.Contains("\nModernTable_CL\n", kqlOut);
+        Assert.Contains("| where NewCol ==", kqlOut);
+        Assert.Contains("| project NewCol", kqlOut);
+    }
+
     private sealed class TrackingTokenProvider(Action onInvalidate) : IAccessTokenProvider
     {
         public Task<string> GetAccessTokenAsync(string scope, CancellationToken ct = default) => Task.FromResult("fake-token");

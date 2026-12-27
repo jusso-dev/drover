@@ -37,8 +37,19 @@ public static class DriftService
                 case PlanOperation.Update when i.ResourceType == "ContentHubSolution": report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, i.Reason, i.SourcePath, null, i.Changes)); break;
                 case PlanOperation.Update when i.ResourceType == "Watchlist":
                     var wl = bundle.Watchlists.FirstOrDefault(w => w.Alias.Equals(i.ResourceId, StringComparison.OrdinalIgnoreCase));
+                    var metaChanges = i.Changes?.Where(c => !c.Field.Equals("items", StringComparison.OrdinalIgnoreCase)).ToList() ?? [];
                     var (wlDiff, wlChanges) = wl is null ? (null, null) : await DiffWatchlistItemsDetailedAsync(client, wl, ct);
-                    if (wlDiff is null) report.InSyncCount++; else report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, wlDiff, i.SourcePath, null, wlChanges));
+                    if (wlDiff is null && metaChanges.Count == 0) report.InSyncCount++;
+                    else
+                    {
+                        var combinedChanges = new List<FieldDiff>(metaChanges.Count + (wlChanges?.Count ?? 0));
+                        combinedChanges.AddRange(metaChanges);
+                        if (wlChanges is not null) combinedChanges.AddRange(wlChanges);
+                        var parts = new List<string>(2);
+                        if (metaChanges.Count > 0) parts.Add($"Watchlist metadata changed ({string.Join(", ", metaChanges.Select(c => c.Field))})");
+                        if (wlDiff is not null) parts.Add(wlDiff);
+                        report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, string.Join("; ", parts), i.SourcePath, null, combinedChanges));
+                    }
                     break;
                 case PlanOperation.Update: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Modified, i.Reason, i.SourcePath, null, i.Changes)); break;
                 case PlanOperation.Replace: report.Items.Add(new(i.ResourceType, i.ResourceId, i.DisplayName, DriftKind.Replaced, i.Reason, i.SourcePath, null, i.Changes)); break;
@@ -201,7 +212,7 @@ public static class DriftService
         }
     }
 
-    public static string RenderMarkdown(DriftReport r)
+    public static string RenderMarkdown(DriftReport r, bool redactKql = false)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"## Drover drift check: `{r.WorkspaceName}`").AppendLine();
@@ -222,6 +233,11 @@ public static class DriftService
                 sb.AppendLine($"#### {Md(it.ResourceType)}: {Md(it.DisplayName)}").AppendLine();
                 foreach (var ch in it.Changes!)
                 {
+                    if (redactKql && ch.Field.Equals("query", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sb.AppendLine("- **query**: `[REDACTED KQL diff]`");
+                        continue;
+                    }
                     if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
                     {
                         var fence = MarkdownFenceFor(ch.UnifiedDiff);
