@@ -585,57 +585,165 @@ function Build-DroverNavigatorLayer {
     return ($layer | ConvertTo-Json -Depth 10)
 }
 
+function Get-DroverTableFreshnessQuery {
+    <# Lists which of the given tables have data. Plain names, because withsource only reports real tables for direct union legs. #>
+    param([string[]]$Tables, [int]$Days)
+    $names = @($Tables | ForEach-Object { "['$($_ -replace '[''\[\]\\\r\n]', '')']" }) -join ', '
+    return "union withsource=_DroverTable isfuzzy=true $names`n| where TimeGenerated > ago(${Days}d)`n| summarize by _DroverTable"
+}
+
+function Get-DroverTablesWithData {
+    param([object]$Client, [string[]]$Tables, [int]$Days)
+    $found = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $sorted = @($Tables | Sort-Object -Unique)
+    for ($i = 0; $i -lt $sorted.Count; $i += 40) {
+        $chunk = @($sorted[$i..([Math]::Min($i + 39, $sorted.Count - 1))])
+        $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = (Get-DroverTableFreshnessQuery $chunk $Days); Timespan = [TimeSpan]::FromDays($Days + 1) }
+        foreach ($row in @($res.Rows)) { $name = [string](Get-DroverDictValue $row @('_DroverTable') ''); if ($name) { [void]$found.Add($name) } }
+    }
+    return , $found
+}
+
+function ConvertTo-DroverCount {
+    param([object]$Value)
+    $n = 0.0
+    if ($null -ne $Value -and [double]::TryParse([Convert]::ToString($Value, [System.Globalization.CultureInfo]::InvariantCulture), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n) -and -not [double]::IsNaN($n) -and -not [double]::IsInfinity($n)) {
+        return [int][Math]::Max([int]::MinValue, [Math]::Min([int]::MaxValue, $n))
+    }
+    return 0
+}
+
 function Invoke-DroverRuleHealth {
-    param([object]$Client, [int]$Days = 30, [bool]$CheckDependencies = $true)
+    <#
+    Per-rule health from the workspace's own telemetry: SentinelHealth (runs, failures), SecurityAlert (volume, last fired),
+    SecurityIncident (how incidents were closed) and data dependencies. A source that cannot be read becomes a warning.
+    #>
+    param([object]$Client, [int]$Days = 30, [bool]$CheckDependencies = $true, [int]$NoisyAlerts = 500, [double]$FalsePositiveRate = 0.8, [int]$MinClosed = 5)
     $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
     $warnings = [System.Collections.Generic.List[string]]::new()
-    $tables = $null
-    $parsers = $null
-    $watchlists = $null
 
-    if ($CheckDependencies) {
+    $queries = [ordered]@{
+        'SentinelHealth (enable health monitoring for run/failure data)' = @"
+SentinelHealth
+| where TimeGenerated > ago(${Days}d)
+| where SentinelResourceType == "Analytics rule"
+| extend RuleId = tolower(coalesce(tostring(ExtendedProperties.RuleId), extract(@"(?i)alertRules/([^/]+)", 1, SentinelResourceId)))
+| summarize Runs = count(), Failures = countif(Status == "Failure"), LastFailure = maxif(TimeGenerated, Status == "Failure"),
+            LastFailureReason = take_anyif(Description, Status == "Failure") by RuleId
+"@
+        'SecurityAlert' = @"
+SecurityAlert
+| where TimeGenerated > ago(${Days}d)
+| where ProductName == "Azure Sentinel" or ProductName == "Microsoft Sentinel" or ProviderName == "ASI Scheduled Alerts" or ProviderName == "ASI NRT Alerts"
+| summarize arg_max(TimeGenerated, ExtendedProperties) by SystemAlertId
+| extend Ids = todynamic(tostring(todynamic(ExtendedProperties)["Analytic Rule Ids"]))
+| mv-expand RuleId = Ids to typeof(string)
+| summarize Alerts = count(), LastAlert = max(TimeGenerated) by RuleId = tolower(RuleId)
+"@
+        'SecurityIncident' = @"
+SecurityIncident
+| where TimeGenerated > ago(${Days}d)
+| summarize arg_max(TimeGenerated, Status, Classification, RelatedAnalyticRuleIds) by IncidentNumber
+| where Status == "Closed"
+| mv-expand RuleId = RelatedAnalyticRuleIds to typeof(string)
+| summarize Closed = count(), TruePositive = countif(Classification == "TruePositive"), FalsePositive = countif(Classification == "FalsePositive"),
+            BenignPositive = countif(Classification == "BenignPositive") by RuleId = tolower(RuleId)
+"@
+    }
+    $byRule = @{}
+    foreach ($label in $queries.Keys) {
+        $source = $label.Split(' ')[0]
         try {
-            $tSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-            foreach ($t in (Invoke-DroverClient -Client $Client -Action 'ListTables')) { [void]$tSet.Add($t.Name) }
-            if ($tSet.Count -gt 0) { $tables = $tSet }
-        } catch { $warnings.Add("Workspace table list unavailable: $($_.Exception.Message)") }
-        try {
-            $pSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-            foreach ($p in (Invoke-DroverClient -Client $Client -Action 'ListParsers')) { [void]$pSet.Add($p.FunctionAlias) }
-            $parsers = $pSet
-        } catch { $warnings.Add("Saved-search functions unavailable: $($_.Exception.Message)") }
-        try {
-            $wSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-            foreach ($w in (Invoke-DroverClient -Client $Client -Action 'ListWatchlists')) { [void]$wSet.Add($w.Alias) }
-            $watchlists = $wSet
-        } catch { $warnings.Add("Watchlists unavailable: $($_.Exception.Message)") }
+            $index = @{}
+            $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $queries[$label]; Timespan = [TimeSpan]::FromDays($Days + 1) }
+            foreach ($row in @($res.Rows)) { $rid = ([string](Get-DroverDictValue $row @('RuleId') '')).Trim(); if ($rid) { $index[$rid.ToLowerInvariant()] = $row } }
+            $byRule[$source] = $index
+        }
+        catch { $warnings.Add("$label unavailable: $(($_.Exception.Message -split "`n")[0])") }
     }
 
-    $entries = foreach ($r in $rules) {
+    $tables = $null; $parsers = $null; $watchlists = $null
+    if ($CheckDependencies) {
+        $listNames = {
+            param([string]$Action, [string]$Property, [string]$Label)
+            try {
+                $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                foreach ($x in (Invoke-DroverClient -Client $Client -Action $Action)) { if ($x.$Property) { [void]$set.Add([string]$x.$Property) } }
+                return , $set
+            }
+            catch { $warnings.Add("$Label unavailable: $($_.Exception.Message)"); return $null }
+        }
+        $tables = & $listNames 'ListTables' 'Name' 'Workspace table list'
+        if ($null -ne $tables -and $tables.Count -eq 0) { $tables = $null }
+        $parsers = & $listNames 'ListParsers' 'FunctionAlias' 'Saved-search functions'
+        $watchlists = & $listNames 'ListWatchlists' 'Alias' 'Watchlists'
+    }
+
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in ($rules | Sort-Object DisplayName)) {
+        $id = Resolve-DroverRuleId $r
+        $pick = { param($Source, $Name) if ($byRule.ContainsKey($Source) -and $byRule[$Source].ContainsKey($id.ToLowerInvariant())) { Get-DroverDictValue $byRule[$Source][$id.ToLowerInvariant()] @($Name) } }
+        $closed = ConvertTo-DroverCount (& $pick 'SecurityIncident' 'Closed')
+        $falsePositives = ConvertTo-DroverCount (& $pick 'SecurityIncident' 'FalsePositive')
+        $lastFailure = ConvertTo-DroverUtcTime (& $pick 'SentinelHealth' 'LastFailure')
+        $e = [PSCustomObject]@{
+            PSTypeName        = 'Drover.RuleHealthEntry'
+            RuleId            = $id
+            DisplayName       = $r.DisplayName
+            Kind              = $r.Kind
+            Enabled           = $r.Enabled
+            Severity          = $r.Severity
+            Runs              = ConvertTo-DroverCount (& $pick 'SentinelHealth' 'Runs')
+            Failures          = ConvertTo-DroverCount (& $pick 'SentinelHealth' 'Failures')
+            LastFailure       = if ($lastFailure -and $lastFailure.Year -gt 1970) { $lastFailure } else { $null }
+            LastFailureReason = & $pick 'SentinelHealth' 'LastFailureReason'
+            Alerts            = ConvertTo-DroverCount (& $pick 'SecurityAlert' 'Alerts')
+            LastAlert         = ConvertTo-DroverUtcTime (& $pick 'SecurityAlert' 'LastAlert')
+            ClosedIncidents   = $closed
+            TruePositives     = ConvertTo-DroverCount (& $pick 'SecurityIncident' 'TruePositive')
+            FalsePositives    = $falsePositives
+            BenignPositives   = ConvertTo-DroverCount (& $pick 'SecurityIncident' 'BenignPositive')
+            FalsePositiveRate = if ($closed -gt 0) { [Math]::Round($falsePositives / $closed, 3) } else { $null }
+            MissingTables     = @()
+            MissingWatchlists = @()
+            TablesWithoutData = @()
+            Flags             = @()
+        }
         $flags = [System.Collections.Generic.List[string]]::new()
+        if (-not $r.Enabled -and ([string]$r.DisplayName).TrimStart().StartsWith('AUTO DISABLED', [StringComparison]::OrdinalIgnoreCase)) { $flags.Add('auto-disabled') }
+        if ($r.Enabled -and $e.Failures -gt 0) { $flags.Add('failing') }
+        if ($r.Enabled -and $r.Kind -in 'Scheduled', 'NRT' -and $byRule.ContainsKey('SecurityAlert') -and $e.Alerts -eq 0) { $flags.Add('never-fired') }
+        if ($e.Alerts -ge $NoisyAlerts) { $flags.Add('noisy') }
+        if ($closed -ge $MinClosed -and $closed -gt 0 -and $falsePositives / $closed -ge $FalsePositiveRate) { $flags.Add('high-false-positive') }
+
+        $present = @()
         if ($CheckDependencies -and $r.Query) {
             $deps = Get-DroverKqlDependencies $r.Query
-            if ($null -ne $tables) {
-                foreach ($tbl in $deps.Tables) {
-                    if ($tbl -like '_ASim_*' -or $tbl -like '_Im_*') { continue }
-                    if ($null -ne $parsers -and $parsers.Contains($tbl)) { continue }
-                    if (-not $tables.Contains($tbl)) { if (-not $flags.Contains('missing-table')) { $flags.Add('missing-table') } }
-                }
-            }
-            if ($null -ne $watchlists) {
-                foreach ($wl in $deps.Watchlists) { if (-not $watchlists.Contains($wl)) { if (-not $flags.Contains('missing-dependency')) { $flags.Add('missing-dependency') } } }
-            }
+            $candidates = @($deps.Tables | Where-Object { $_ -notlike '_ASim_*' -and $_ -notlike '_Im_*' -and -not ($null -ne $parsers -and $parsers.Contains($_)) })
+            if ($null -ne $tables) { $e.MissingTables = @($candidates | Where-Object { -not $tables.Contains($_) }) }
+            $present = @($candidates | Where-Object { $e.MissingTables -notcontains $_ })
+            if ($null -ne $watchlists) { $e.MissingWatchlists = @($deps.Watchlists | Where-Object { -not $watchlists.Contains($_) }) }
         }
-        [PSCustomObject]@{
-            PSTypeName  = 'Drover.RuleHealthEntry'
-            RuleId      = Resolve-DroverRuleId $r
-            DisplayName = $r.DisplayName
-            Enabled     = $r.Enabled
-            Severity    = $r.Severity
-            Flags       = $flags.ToArray()
-        }
+        $entries.Add(@{ Entry = $e; Flags = $flags; Tables = $present })
     }
-    return [PSCustomObject]@{ Rules = @($entries); Warnings = $warnings.ToArray() }
+
+    $withData = $null
+    $allTables = @($entries | ForEach-Object { $_.Tables } | Where-Object { $_ } | Sort-Object -Unique)
+    if ($allTables.Count -gt 0) {
+        try { $withData = Get-DroverTablesWithData $Client $allTables $Days }
+        catch { $warnings.Add("Table freshness check failed: $(($_.Exception.Message -split "`n")[0])") }
+    }
+    foreach ($x in $entries) {
+        if ($null -ne $withData) { $x.Entry.TablesWithoutData = @($x.Tables | Where-Object { -not $withData.Contains($_) }) }
+        if ($x.Entry.Enabled) {
+            # A rule over several tables is only blind when none of them has data
+            if ($x.Tables.Count -gt 0 -and $x.Entry.TablesWithoutData.Count -eq $x.Tables.Count) { $x.Flags.Add('no-data') }
+            if ($x.Entry.MissingTables.Count -gt 0) { $x.Flags.Add('missing-table') }
+            if ($x.Entry.MissingWatchlists.Count -gt 0) { $x.Flags.Add('missing-dependency') }
+        }
+        $x.Entry.Flags = $x.Flags.ToArray()
+    }
+    return [PSCustomObject]@{ Rules = @($entries | ForEach-Object { $_.Entry }); Warnings = $warnings.ToArray() }
 }
 
 function Invoke-DroverSourceHealth {
@@ -817,32 +925,119 @@ function Invoke-DroverTableMigrationScan {
     return ,$findings.ToArray()
 }
 
+function Set-DroverQueryClock {
+    <# Pins now() and ago() to one instant, so a query replayed over a past window sees what the scheduler would have seen then. #>
+    param([string]$Query, [DateTimeOffset]$At)
+    $pinned = "datetime($($At.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", [System.Globalization.CultureInfo]::InvariantCulture)))"
+    $declared = @([Regex]::Matches((Strip-DroverKqlCommentsAndStrings $Query), '\blet\s+(ago|now)\s*=') | ForEach-Object { $_.Groups[1].Value })
+    $rx = [Regex]'//[^\n]*|@''(?:''''|[^''])*''|@"(?:""|[^"])*"|''(?:\\.|[^''\\])*''|"(?:\\.|[^"\\])*"|(?<![A-Za-z0-9_.])(?<fn>ago|now)\s*\(|(?<open>\()|(?<close>\))'
+    $out = [System.Text.StringBuilder]::new()
+    $pos = 0
+    $m = $rx.Match($Query)
+    while ($m.Success) {
+        $next = $m.Index + $m.Length
+        if ($m.Groups['fn'].Success -and $declared -cnotcontains $m.Groups['fn'].Value) {
+            $depth = 1
+            $c = $rx.Match($Query, $next)
+            while ($c.Success) {
+                if ($c.Groups['open'].Success -or $c.Groups['fn'].Success) { $depth++ }
+                elseif ($c.Groups['close'].Success) { $depth--; if ($depth -eq 0) { break } }
+                $c = $rx.Match($Query, $c.Index + $c.Length)
+            }
+            if (-not $c.Success) { break }
+            $arg = $Query.Substring($next, $c.Index - $next).Trim()
+            $isAgo = $m.Groups['fn'].Value -ceq 'ago'
+            if ($arg -or -not $isAgo) {
+                [void]$out.Append($Query, $pos, $m.Index - $pos)
+                if ($arg) { [void]$out.Append("($pinned $(if ($isAgo) { '-' } else { '+' }) ($(Set-DroverQueryClock $arg $At)))") } else { [void]$out.Append($pinned) }
+                $pos = $c.Index + 1
+                $next = $pos
+            }
+        }
+        $m = $rx.Match($Query, $next)
+    }
+    return $out.Append($Query, $pos, $Query.Length - $pos).ToString()
+}
+
+function Test-DroverTriggerFires {
+    param([int]$Count, [string]$Operator, [int]$Threshold)
+    switch (Normalize-DroverTriggerOperator $Operator) {
+        'LessThan' { return $Count -lt $Threshold }
+        'Equal'    { return $Count -eq $Threshold }
+        'NotEqual' { return $Count -ne $Threshold }
+        default    { return $Count -gt $Threshold }
+    }
+}
+
 function Invoke-DroverBacktest {
-    param([object]$Client, [object[]]$Rules, [int]$Days = 7, [double]$MaxAlertsPerDay = 20, [bool]$RequireData = $true)
+    <#
+    Replays each rule over past windows on its own schedule and estimates alerts per day, sampling evenly when there would be more
+    than MaxWindows windows. NRT rules count the distinct minutes with results. These are estimates: suppression, entity grouping
+    and late data are not modelled.
+    #>
+    param([object]$Client, [object[]]$Rules, [int]$Days = 7, [double]$MaxAlertsPerDay = 20, [bool]$RequireData = $true, [int]$MaxWindows = 48, [Nullable[DateTimeOffset]]$Now = $null)
     $out = [System.Collections.Generic.List[object]]::new()
-    foreach ($r in $Rules) {
-        if ([string]::IsNullOrWhiteSpace($r.Query)) {
-            $out.Add([PSCustomObject]@{ PSTypeName = 'Drover.BacktestResult'; RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; Windows = 0; Alerts = 0; AlertsPerDay = 0.0; HasData = $false; Verdict = 'skipped'; Note = 'No query' })
+    $end = if ($Now) { ([DateTimeOffset]$Now).ToUniversalTime() } else { [DateTimeOffset]::UtcNow }
+    $result = {
+        param($Rule, [int]$Windows, [int]$Alerts, [int]$Results, [double]$PerDay, [bool]$HasData, [string]$Verdict, [string]$Note)
+        $out.Add([PSCustomObject]@{ PSTypeName = 'Drover.BacktestResult'; RuleId = Resolve-DroverRuleId $Rule; DisplayName = $Rule.DisplayName; Windows = $Windows; Alerts = $Alerts; Results = $Results; AlertsPerDay = $PerDay; HasData = $HasData; Verdict = $Verdict; Note = $(if ($Note) { $Note } else { $null }) })
+    }
+
+    $withData = $null
+    $tablesOf = @{}
+    if ($RequireData) {
+        $parsers = @()
+        try { $parsers = @(Invoke-DroverClient -Client $Client -Action 'ListParsers' | ForEach-Object { $_.FunctionAlias }) } catch { Write-Verbose "Parsers unavailable: $($_.Exception.Message)" }
+        for ($i = 0; $i -lt $Rules.Count; $i++) {
+            $tablesOf[$i] = @((Get-DroverKqlDependencies ([string]$Rules[$i].Query)).Tables | Where-Object { $_ -notlike '_ASim_*' -and $_ -notlike '_Im_*' -and $parsers -notcontains $_ })
+        }
+        $all = @($tablesOf.Values | ForEach-Object { $_ } | Where-Object { $_ } | Sort-Object -Unique)
+        # When the check itself fails, replay the rules anyway instead of calling them blind
+        if ($all.Count -gt 0) { try { $withData = Get-DroverTablesWithData $Client $all $Days } catch { Write-Verbose "Table freshness check failed: $($_.Exception.Message)" } }
+    }
+
+    for ($ri = 0; $ri -lt $Rules.Count; $ri++) {
+        $r = $Rules[$ri]
+        $nrt = $r.Kind -ieq 'NRT'
+        if ([string]::IsNullOrWhiteSpace($r.Query) -or -not ($nrt -or $r.Kind -ieq 'Scheduled')) { & $result $r 0 0 0 0 $false 'skipped' 'No query to replay'; continue }
+        if ($null -ne $withData -and $tablesOf[$ri].Count -gt 0 -and @($tablesOf[$ri] | Where-Object { $withData.Contains($_) }).Count -eq 0) {
+            & $result $r 0 0 0 0 $false 'no-data' "No data in the last ${Days}d for: $($tablesOf[$ri] -join ', ')."
             continue
         }
-        try {
-            $trimmedQuery = $r.Query.TrimEnd().TrimEnd(';').TrimEnd()
-            $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = "$trimmedQuery`n| count"; Timespan = [TimeSpan]::FromDays($Days) }
-            $rawCnt = $null
-            if ($res -and $res.Rows -and @($res.Rows).Count -gt 0) {
-                $firstRow = @($res.Rows)[0]
-                if ($firstRow -is [System.Collections.IDictionary]) { $rawCnt = Get-DroverDictValue $firstRow @('Count') }
-                elseif ($firstRow.PSObject.Properties['Count']) { $rawCnt = $firstRow.Count }
+
+        $freq = [TimeSpan]::FromHours(1); $period = [TimeSpan]::Zero
+        if (-not $nrt) {
+            if (-not (TryParse-DroverIsoDuration (ConvertTo-DroverIsoDuration $r.QueryFrequency 'PT1H') ([ref]$freq))) { $freq = [TimeSpan]::FromHours(1) }
+            if (-not (TryParse-DroverIsoDuration (ConvertTo-DroverIsoDuration $r.QueryPeriod 'PT1H') ([ref]$period))) { $period = $freq }
+        }
+        else { $period = $freq }
+        [long]$total = [Math]::Max(1, [Math]::Floor([TimeSpan]::FromDays($Days).Ticks / $freq.Ticks))
+        [long]$stride = [Math]::Max(1, [Math]::Ceiling($total / [Math]::Max(1, $MaxWindows)))
+        $perResult = $r.EventGroupingAggregationKind -ieq 'AlertPerResult'
+        $windows = 0; [long]$alerts = 0; [long]$rows = 0; $failure = $null
+        for ([long]$w = 0; $w -lt $total; $w += $stride) {
+            $to = $end.AddTicks(-$freq.Ticks * $w)
+            $body = Get-DroverQueryBody (Set-DroverQueryClock $r.Query $to)
+            $kql = if ($nrt) { "$body`n| summarize _n = count() by _m = bin(TimeGenerated, 1m)`n| summarize Minutes = count(), Rows = sum(_n)" } else { "$body`n| count" }
+            try { $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $kql; From = $to - $period; To = $to } }
+            catch { $failure = ($_.Exception.Message -split "`n")[0]; break }
+            $row = @($res.Rows) | Select-Object -First 1
+            $windows++
+            if ($nrt) {
+                $n = ConvertTo-DroverCount (Get-DroverDictValue $row @('Rows'))
+                $alerts += if ($perResult) { $n } else { ConvertTo-DroverCount (Get-DroverDictValue $row @('Minutes')) }
             }
-            $cntInt = 0
-            $cnt = if ($null -ne $rawCnt -and [int]::TryParse([string]$rawCnt, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$cntInt)) { $cntInt } else { 0 }
-            $perDay = [Math]::Round($cnt / [Math]::Max(1, $Days), 2)
-            $verdict = if ($cnt -eq 0 -and $RequireData) { 'no-data' } elseif ($perDay -gt $MaxAlertsPerDay) { 'noisy' } else { 'ok' }
-            $out.Add([PSCustomObject]@{ PSTypeName = 'Drover.BacktestResult'; RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; Windows = $Days; Alerts = $cnt; AlertsPerDay = $perDay; HasData = ($cnt -gt 0); Verdict = $verdict; Note = $null })
+            else {
+                $n = ConvertTo-DroverCount (Get-DroverDictValue $row @('Count'))
+                if (Test-DroverTriggerFires $n $r.TriggerOperator $r.TriggerThreshold) { $alerts += if ($perResult) { [Math]::Max(1, $n) } else { 1 } }
+            }
+            $rows += $n
         }
-        catch {
-            $out.Add([PSCustomObject]@{ PSTypeName = 'Drover.BacktestResult'; RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; Windows = 0; Alerts = 0; AlertsPerDay = 0.0; HasData = $false; Verdict = 'error'; Note = $_.Exception.Message })
-        }
+        $alertCount = [int][Math]::Min([int]::MaxValue, $alerts); $rowCount = [int][Math]::Min([int]::MaxValue, $rows)
+        if ($failure) { & $result $r $windows $alertCount $rowCount 0 $true 'error' $failure; continue }
+        # Scale sampled windows back up to the full schedule
+        $perDay = [Math]::Round($alerts * [double]$total / $windows / $Days, 2)
+        & $result $r $windows $alertCount $rowCount $perDay $true $(if ($perDay -gt $MaxAlertsPerDay) { 'noisy' } else { 'ok' }) $(if ($stride -gt 1) { "Sampled $windows of $total windows (every $stride)." })
     }
-    return ,$out.ToArray()
+    return , $out.ToArray()
 }

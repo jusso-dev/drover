@@ -1303,9 +1303,9 @@ function Invoke-DroverClient {
         }
         'QueryLogs' {
             $kql = $Payload.Kql
-            $timespan = if ($Payload.Timespan) { $Payload.Timespan } else { [TimeSpan]::FromHours(24) }
+            $timespan = if ($Payload['Timespan']) { $Payload['Timespan'] } else { [TimeSpan]::FromHours(24) }
             if ($isMock) {
-                if ($Client.QueryHandler) { return (& $Client.QueryHandler $kql $timespan) }
+                if ($Client.QueryHandler) { return (& $Client.QueryHandler $kql $timespan $Payload['From'] $Payload['To']) }
                 return [PSCustomObject]@{ Columns = @(); Rows = @() }
             }
             $wsId = $t.WorkspaceId
@@ -1316,7 +1316,10 @@ function Invoke-DroverClient {
             }
             $laEndpoint = if ($t.ManagementEndpoint -like '*usgov*') { 'https://api.loganalytics.us' } elseif ($t.ManagementEndpoint -like '*china*') { 'https://api.loganalytics.azure.cn' } else { 'https://api.loganalytics.io' }
             $url = "$laEndpoint/v1/workspaces/$([Uri]::EscapeDataString($wsId))/query"
-            $tsStr = [System.Xml.XmlConvert]::ToString($timespan)
+            $tsStr = if ($Payload['From']) {
+                $iso = { param([DateTimeOffset]$at) $at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture) }
+                "$(& $iso $Payload['From'])/$(& $iso $Payload['To'])"
+            } else { [System.Xml.XmlConvert]::ToString($timespan) }
             $res = Invoke-DroverHttp -Client $Client -Method 'POST' -Url $url -Body @{ query = $kql; timespan = $tsStr } -Scope "$laEndpoint/.default"
             $tbl = if ($res -and $res['tables'] -and $res['tables'].Count -gt 0) { $res['tables'][0] } else { $null }
             $cols = if ($tbl) { @($tbl['columns'] | ForEach-Object { $_['name'] }) } else { @() }

@@ -1304,11 +1304,11 @@ rule Yara_Count_Op {
             # 4. Invoke-DroverBacktest reads Count column value from hashtable row (not hashtable key count!)
             InModuleScope Drover -Parameters @{ MockClient = $mock } {
                 param($MockClient)
-                $MockClient.QueryHandler = { param($kql, $ts) [PSCustomObject]@{ Rows = @(@{ Count = 42; Extra = 'x' }) } }
+                $MockClient.QueryHandler = { param($kql, $ts) [PSCustomObject]@{ Rows = @($(if ($kql -like '*_DroverTable*') { @{ _DroverTable = 'SecurityEvent' } } else { @{ Count = 42; Extra = 'x' } })) } }
                 $rule = New-DroverAnalyticRuleObject -Id 'r-bt' -DisplayName 'BT Rule' -Query 'SecurityEvent | take 5'
                 $bt = @(Invoke-DroverBacktest -Client $MockClient -Rules @($rule) -Days 7 -MaxAlertsPerDay 20 -RequireData $true)
                 $bt.Count | Should -Be 1
-                $bt[0].Alerts | Should -Be 42
+                $bt[0].Results | Should -Be (42 * $bt[0].Windows)
             }
 
             # 5. TI & Watchlist pipeline templates forward --cloud and never fetch/echo tokens
@@ -2004,7 +2004,7 @@ rule YaraCommentSafety {
                 $script:btCapturedKql = $null
                 $btMock.QueryHandler = { param($kql, $ts) $script:btCapturedKql = $kql; [PSCustomObject]@{ Columns = @('Count'); Rows = @([PSCustomObject]@{ Count = 3 }) } }
                 $btRule = New-DroverAnalyticRuleObject -Id 'bt-1' -DisplayName 'SemicolonRule' -Query "SecurityEvent | take 5;`n"
-                $btRes = Invoke-DroverBacktest -Client $btMock -Rules @($btRule) -Days 7 -RequireData $false
+                $btRes = Invoke-DroverBacktest -Client $btMock -Rules @($btRule) -Days 7 -MaxAlertsPerDay 30 -RequireData $false
                 $btRes.Count | Should -Be 1
                 $btRes[0].Verdict | Should -Be 'ok'
                 $script:btCapturedKql | Should -Not -Match ';\s*\| count'
@@ -2846,6 +2846,100 @@ rule YaraCommentSafety {
             $vendor = "T | take 1`n| where B != 1"
             $merged = Merge-DroverOverlayQuery -VendorQuery $vendor -Overlay @{ replaceQuery = 'T | take 2'; whenQuerySha256 = (Get-DroverQueryFingerprint $vendor); queryAppend = '| where B != 1' }
             $merged.Query | Should -BeExactly "T | take 2`n| where B != 1"
+        }
+    }
+
+    It 'Replays rules on their own schedule and trigger when backtesting' {
+        InModuleScope Drover {
+            $now = [DateTimeOffset]'2027-01-10T00:00:00Z'
+            $script:Seen = [System.Collections.Generic.List[object]]::new()
+            $mock = New-DroverMockClient -WorkspaceName 'ws-replay'
+            $mock.QueryHandler = {
+                param($kql, $ts, $from, $to)
+                if ($kql -like '*_DroverTable*') { return [PSCustomObject]@{ Rows = @(@{ _DroverTable = 'SecurityEvent' }) } }
+                $script:Seen.Add(@{ Kql = $kql; From = $from; To = $to })
+                if ($kql -like '*Broken*') { throw "Semantic error`nmore" }
+                if ($kql -like '*Minutes*') { return [PSCustomObject]@{ Rows = @(@{ Minutes = 2; Rows = 10 }) } }
+                # Six results in the window ending at midnight, none otherwise
+                [PSCustomObject]@{ Rows = @(@{ Count = $(if ($to.UtcDateTime.Hour -eq 0) { 6 } else { 0 }) }) }
+            }
+            $make = { param([hashtable]$With) $a = @{ DisplayName = 'R'; Query = 'SecurityEvent | where TimeGenerated > ago(2h)'; QueryFrequency = 'PT6H'; QueryPeriod = 'PT12H'; TriggerThreshold = 5 }; foreach ($k in $With.Keys) { $a[$k] = $With[$k] }; New-DroverAnalyticRuleObject @a }
+            $run = { param([hashtable]$With) $script:Seen.Clear(); @(Invoke-DroverBacktest -Client $mock -Rules @(& $make $With) -Days 2 -Now $now)[0] }
+
+            $plain = & $run @{}
+            $plain.Windows | Should -Be 8 -Because 'two days hold eight six-hour runs'
+            $plain.Alerts | Should -Be 2
+            $plain.AlertsPerDay | Should -Be 1
+            $plain.Verdict | Should -Be 'ok'
+            ($script:Seen[1].To - $script:Seen[1].From).TotalHours | Should -Be 12
+            $script:Seen[1].To | Should -Be $now.AddHours(-6)
+            $script:Seen[1].Kql | Should -Match ([Regex]::Escape('(datetime(2027-01-09T18:00:00.0000000Z) - (2h))'))
+
+            (& $run @{ TriggerThreshold = 6 }).Alerts | Should -Be 0
+            (& $run @{ TriggerThreshold = 6 }).Verdict | Should -Be 'ok' -Because 'a quiet rule is not a rule without data'
+            (& $run @{ TriggerOperator = 'LessThan'; TriggerThreshold = 1 }).Alerts | Should -Be 6
+            (& $run @{ EventGroupingAggregationKind = 'AlertPerResult' }).Alerts | Should -Be 12
+            (& $run @{ Kind = 'NRT' }).AlertsPerDay | Should -Be 48
+            $sampled = & $run @{ QueryFrequency = 'PT5M'; QueryPeriod = 'PT5M' }
+            $sampled.Windows | Should -Be 48
+            $sampled.Note | Should -Match 'Sampled 48 of 576'
+            $broken = & $run @{ Query = 'SecurityEvent | where Broken' }
+            $broken.Verdict | Should -Be 'error'
+            $broken.Note | Should -BeExactly 'Semantic error'
+            (& $run @{ Query = 'OtherTable | take 1' }).Verdict | Should -Be 'no-data'
+            (& $run @{ Kind = 'Fusion' }).Verdict | Should -Be 'skipped'
+
+            $pin = { param($q) Set-DroverQueryClock $q ([DateTimeOffset]'2027-01-01T00:00:00Z') }
+            $t = 'datetime(2027-01-01T00:00:00.0000000Z)'
+            (& $pin "T | where A > ago(1h) and B < now() // ago(5m)") | Should -BeExactly "T | where A > ($t - (1h)) and B < $t // ago(5m)"
+            (& $pin "T | where C == 'ago(1h)' and startofday(ago(1d + (2h))) < now(-1d)") | Should -BeExactly "T | where C == 'ago(1h)' and startofday(($t - (1d + (2h)))) < ($t + (-1d))"
+            (& $pin "let ago = (x:timespan) { now() - x }; T | where A > ago(1h) and my_ago(1h) > 0") | Should -BeExactly "let ago = (x:timespan) { $t - x }; T | where A > ago(1h) and my_ago(1h) > 0"
+        }
+    }
+
+    It 'Reports failing, silent, noisy, false-positive-heavy and blind rules' {
+        InModuleScope Drover {
+            $mock = New-DroverMockClient -WorkspaceName 'ws-health'
+            $id = { param([int]$n) "0000000$n-0000-4000-8000-00000000000$n" }
+            $n = 0
+            foreach ($spec in @(
+                @{ DisplayName = 'Healthy' }, @{ DisplayName = 'Failing' }, @{ DisplayName = 'Silent' }, @{ DisplayName = 'Noisy' },
+                @{ DisplayName = 'Blind'; Query = 'OldTable' }, @{ DisplayName = 'Missing'; Query = 'GoneTable | join kind=inner (_GetWatchlist(''Gone'')) on X' },
+                @{ DisplayName = 'AUTO DISABLED Rule'; Enabled = $false })) {
+                $n++
+                $a = @{ Id = (& $id $n); Query = 'SecurityEvent'; Enabled = $true }
+                foreach ($k in $spec.Keys) { $a[$k] = $spec[$k] }
+                $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject @a))
+            }
+            $mock.Tables.Add([PSCustomObject]@{ Name = 'SecurityEvent'; Plan = 'Analytics'; SubType = '' })
+            $mock.Tables.Add([PSCustomObject]@{ Name = 'OldTable'; Plan = 'Analytics'; SubType = '' })
+            $mock.QueryHandler = {
+                param($kql, $ts)
+                $rows = if ($kql -like 'SentinelHealth*') { @(@{ RuleId = '00000002-0000-4000-8000-000000000002'; Runs = 10; Failures = 3; LastFailure = '2027-01-01T00:00:00Z'; LastFailureReason = 'Bad KQL' }) }
+                elseif ($kql -like 'SecurityAlert*') { @(1, 2, 5, 6 | ForEach-Object { @{ RuleId = "0000000$_-0000-4000-8000-00000000000$_"; Alerts = 1 } }) + @{ RuleId = '00000004-0000-4000-8000-000000000004'; Alerts = '900' } }
+                elseif ($kql -like 'SecurityIncident*') { @(@{ RuleId = '00000004-0000-4000-8000-000000000004'; Closed = 10; FalsePositive = 9; TruePositive = 1 }) }
+                else { @(@{ _DroverTable = 'SecurityEvent' }) }
+                [PSCustomObject]@{ Rows = @($rows) }
+            }
+            $report = Invoke-DroverRuleHealth -Client $mock -Days 14
+            $report.Warnings.Count | Should -Be 0
+            $flags = @{}
+            foreach ($r in $report.Rules) { $flags[$r.DisplayName] = @($r.Flags) -join ',' }
+            $flags['Healthy'] | Should -BeExactly ''
+            $flags['Failing'] | Should -BeExactly 'failing'
+            $flags['Silent'] | Should -BeExactly 'never-fired'
+            $flags['Noisy'] | Should -BeExactly 'noisy,high-false-positive'
+            $flags['Blind'] | Should -BeExactly 'no-data'
+            $flags['Missing'] | Should -BeExactly 'missing-table,missing-dependency'
+            $flags['AUTO DISABLED Rule'] | Should -BeExactly 'auto-disabled'
+            ($report.Rules | Where-Object DisplayName -eq 'Failing').LastFailureReason | Should -Be 'Bad KQL'
+            ($report.Rules | Where-Object DisplayName -eq 'Noisy').FalsePositiveRate | Should -Be 0.9
+
+            # An unavailable source is a warning, and must not make every rule look silent
+            $mock.QueryHandler = { param($kql, $ts) if ($kql -like 'SecurityAlert*') { throw 'No access' }; [PSCustomObject]@{ Rows = @(@{ _DroverTable = 'SecurityEvent' }) } }
+            $partial = Invoke-DroverRuleHealth -Client $mock -Days 14 -CheckDependencies $false
+            @($partial.Rules | Where-Object { $_.Flags -contains 'never-fired' }).Count | Should -Be 0
+            ($partial.Warnings -join ' ') | Should -Match 'SecurityAlert unavailable: No access'
         }
     }
 }
