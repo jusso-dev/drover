@@ -23,13 +23,13 @@ $script:DroverBoolFlags = [System.Collections.Generic.HashSet[string]]::new([str
     'help', 'json', 'dry-run', 'offline', 'prune', 'yes', 'auto-approve', 'diff', 'add', 'discover',
     'skip-existing-enabled', 'force-target', 'force', 'sync-revocations', 'skip-validation',
     'redact-ti', 'redact-kql', 'unmanaged', 'absorb',
-    'attribute', 'enabled-only', 'analytic-rules-only', 'overwrite', 'disable-rules'
+    'attribute', 'enabled-only', 'analytic-rules-only', 'overwrite', 'disable-rules', 'defender-portal'
 ), [StringComparer]::OrdinalIgnoreCase)
 
 $script:DroverValueFlags = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
     'subscription', 'rg', 'workspace', 'location', 'token', 'cloud',
     'junit', 'html', 'schema', 'state', 'plan-out', 'plan-in', 'max-changes',
-    'out', 'storage-account', 'container', 'prefix', 'kinds', 'navigator'
+    'out', 'storage-account', 'container', 'prefix', 'keep', 'kinds', 'navigator'
 ), [StringComparer]::OrdinalIgnoreCase)
 
 function Parse-CliFlags {
@@ -77,6 +77,42 @@ function Parse-CliFlags {
     return @{ Positional = $pos.ToArray(); Flags = $flags }
 }
 
+# Options each command takes, beyond the ones every command takes. Anything else stops the command before it does any work:
+# a mistyped --dry-run must never turn into a live deployment.
+$script:DroverCommonFlags = 'help', 'json', 'subscription', 'rg', 'workspace', 'location', 'token', 'cloud'
+$script:DroverCommandFlags = @{
+    version  = @()
+    init     = 'discover', 'dry-run'
+    discover = 'add', 'dry-run'
+    validate = 'schema', 'junit', 'html', 'redact-ti', 'redact-kql'
+    plan     = 'offline', 'diff', 'redact-ti', 'redact-kql', 'prune', 'state', 'skip-existing-enabled', 'plan-out', 'html'
+    apply    = 'dry-run', 'yes', 'auto-approve', 'force', 'prune', 'state', 'plan-in', 'max-changes', 'skip-existing-enabled', 'skip-validation', 'sync-revocations', 'force-target'
+    export   = 'enabled-only', 'analytic-rules-only'
+    backup   = 'out', 'storage-account', 'container', 'prefix', 'keep', 'dry-run'
+    restore  = 'kinds', 'overwrite', 'disable-rules', 'dry-run'
+    drift    = 'unmanaged', 'absorb', 'attribute'
+    coverage = 'navigator', 'enabled-only'
+    lint     = @('defender-portal')
+    tuning   = 'out', 'dry-run'
+}
+
+function Assert-CliArguments {
+    param([string]$CommandName, [hashtable]$Flags, [string[]]$Positional)
+    if (-not $script:DroverCommandFlags.ContainsKey($CommandName)) { return }
+    $allowed = @($script:DroverCommandFlags[$CommandName]) + $script:DroverCommonFlags
+    foreach ($name in $Flags.Keys) {
+        if ($allowed -contains $name) { continue }
+        $plain = $name -replace '[^a-z0-9]', ''
+        $near = @($allowed | Where-Object { $c = $_ -replace '-', ''; $c -eq $plain -or ($plain.Length -ge 4 -and ($c.StartsWith($plain) -or $plain.StartsWith($c))) }) | Select-Object -First 1
+        throw "Unknown option '--$name' for '$CommandName'.$(if ($near) { " Did you mean '--$near'?" }) Nothing was done. Run './drover.ps1 $CommandName --help' for its options."
+    }
+    foreach ($p in $Positional) {
+        if ($p.StartsWith('-')) { throw "Unknown argument '$p' for '$CommandName': options start with two dashes. Nothing was done." }
+    }
+    $most = switch ($CommandName) { 'version' { 0 } 'tuning' { 0 } default { 1 } }
+    if ($Positional.Count -gt $most) { throw "Unexpected argument '$($Positional[$most])' for '$CommandName'. Nothing was done." }
+}
+
 function Show-DroverPsHelp {
     param([string]$Topic = '')
     switch ($Topic.ToLowerInvariant()) {
@@ -87,7 +123,7 @@ function Show-DroverPsHelp {
         'apply'    { Write-Output 'Usage: ./drover.ps1 apply [drover.yaml] [--dry-run] [--yes] [--force] [--prune] [--state <file>] [--plan-in <file>] [--max-changes <n>] [--skip-existing-enabled] [--skip-validation] [--force-target] [--cloud <cloud>] [--json]' }
         'export'   { Write-Output 'Usage: ./drover.ps1 export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'drift'    { Write-Output 'Usage: ./drover.ps1 drift [drover.yaml] [--unmanaged] [--absorb] [--attribute] [--json]' }
-        'backup'   { Write-Output 'Usage: ./drover.ps1 backup create --out <file.zip> [--storage-account <acct> --container <name> --prefix <path>] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
+        'backup'   { Write-Output 'Usage: ./drover.ps1 backup create --out <file.zip> [--storage-account <acct> --container <name> --prefix <path> --keep <n>] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'restore'  { Write-Output 'Usage: ./drover.ps1 restore <backup.zip> [--kinds alertRules,...] [--overwrite] [--disable-rules] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'coverage' { Write-Output 'Usage: ./drover.ps1 coverage [drover.yaml] [--navigator <layer.json>] [--enabled-only] [--json]' }
         'lint'     { Write-Output 'Usage: ./drover.ps1 lint [drover.yaml] [--json]' }
@@ -140,13 +176,14 @@ try {
     $cmdLower = $Command.ToLowerInvariant()
 
     if ($cmdLower -in 'help', '-h', '--help') {
-        Show-DroverPsHelp (if ($pos.Count -gt 0) { $pos[0] } else { '' })
+        Show-DroverPsHelp $(if ($pos.Count -gt 0) { $pos[0] } else { '' })
         exit 0
     }
     if ($f['help']) {
         Show-DroverPsHelp $cmdLower
         exit 0
     }
+    Assert-CliArguments -CommandName $(if ($cmdLower -in '-v', '--version') { 'version' } else { $cmdLower }) -Flags $f -Positional $pos
 
     switch ($cmdLower) {
         { $_ -in 'version', '-v', '--version' } {
@@ -270,6 +307,11 @@ try {
             if ($f['storage-account'] -and $f['container']) {
                 $bp['StorageAccount'] = $f['storage-account']; $bp['Container'] = $f['container']
                 if ($f['prefix']) { $bp['Prefix'] = $f['prefix'] }
+                if ($f.ContainsKey('keep')) {
+                    $keep = 0
+                    if (-not [int]::TryParse([string]$f['keep'], [ref]$keep) -or $keep -lt 1) { throw "Invalid --keep value '$($f['keep'])'. Expected a whole number of at least 1." }
+                    $bp['Keep'] = $keep
+                }
             }
             elseif ($f['out']) { $bp['OutputPath'] = $f['out'] }
             else { Show-DroverPsHelp 'backup'; exit 1 }

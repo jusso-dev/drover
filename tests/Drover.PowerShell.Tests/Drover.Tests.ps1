@@ -747,6 +747,29 @@ entityMappings:
         }
     }
 
+    It 'Refuses options drover.ps1 does not know instead of ignoring them' {
+        $cli = Join-Path $script:RepoRoot 'drover.ps1'
+        $target = Join-Path $TestDrive 'typo'
+        # A mistyped dry run must not do the real thing
+        $out = & $cli init $target --dryrun --json
+        $LASTEXITCODE | Should -Be 1
+        ($out | ConvertFrom-Json).error | Should -BeLike "Unknown option '--dryrun' for 'init'. Did you mean '--dry-run'*Nothing was done*"
+        Test-Path $target | Should -BeFalse
+        foreach ($bad in @(@('apply', '--dry_run'), @('apply', '-dry-run'), @('apply', '--max-change', '5'), @('plan', '--offline', '--absorb'), @('validate', 'a.yaml', 'b.yaml'), @('backup', 'create', '--storage-account', 'a', '--container', 'b', '--keep', '0'))) {
+            $reply = & $cli @bad --json
+            $LASTEXITCODE | Should -Be 1 -Because ($bad -join ' ')
+            ($reply | ConvertFrom-Json).error | Should -Match 'Unknown|Unexpected|Invalid' -Because ($bad -join ' ')
+        }
+        (& $cli help plan) -join "`n" | Should -Match 'Usage: ./drover.ps1 plan'
+
+        # Every option the help mentions is accepted
+        $text = [System.IO.File]::ReadAllText($cli)
+        foreach ($m in [regex]::Matches($text, "Usage: \./drover\.ps1 (?<c>[a-z]+)(?<rest>[^']*)'")) {
+            $line = [regex]::Match($text, "(?m)^    $($m.Groups['c'].Value)\s+= (?<f>.*)$").Groups['f'].Value + " 'help', 'json', 'subscription', 'rg', 'workspace', 'location', 'token', 'cloud'"
+            foreach ($o in [regex]::Matches($m.Groups['rest'].Value, '--(?<o>[a-z-]+)')) { $line | Should -Match "'$($o.Groups['o'].Value)'" -Because "$($m.Groups['c'].Value) --$($o.Groups['o'].Value)" }
+        }
+    }
+
     It 'Supports --help, inline --flag=value, and flags before positional args in drover.ps1' {
         $cli = Join-Path $script:RepoRoot 'drover.ps1'
         $manifest = Join-Path $script:ExamplesDir 'drover.yaml'
