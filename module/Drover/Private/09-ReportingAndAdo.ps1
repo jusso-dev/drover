@@ -18,6 +18,22 @@ function ConvertTo-DroverVsoData {
     return ([Regex]::Replace($InputString.Replace('%', '%AZP25').Replace("`r", '%0D').Replace("`n", '%0A'), '##vso\[', '##vso%5B', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))
 }
 
+function Get-DroverSensitiveThreatIntelNames {
+    param([PSCustomObject]$Bundle)
+    $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if ($null -eq $Bundle) { return $set }
+    foreach ($ti in (Get-DroverDictList $Bundle @('ThreatIntelIndicators'))) {
+        $tlp = [string](Get-DroverDictValue $ti @('TlpLevel') '')
+        if ($tlp -match 'RED|AMBER') {
+            foreach ($prop in @('Name', 'RawValue', 'Pattern')) {
+                $v = [string](Get-DroverDictValue $ti @($prop) '')
+                if (-not [string]::IsNullOrWhiteSpace($v)) { [void]$set.Add($v) }
+            }
+        }
+    }
+    return $set
+}
+
 function Render-DroverHtmlReport {
     param(
         [PSCustomObject]$Bundle,
@@ -45,7 +61,9 @@ function Render-DroverHtmlReport {
     elseif ($Deployment) {
         foreach ($r in $Deployment.Results) {
             $status = if ($r.Succeeded) { 'Succeeded' } else { 'Failed' }
-            [void]$rowsSb.AppendLine("<tr><td>$(Escape-DroverHtml $r.ResourceType)</td><td>$(Escape-DroverHtml $r.DisplayName)</td><td>$(Escape-DroverHtml $r.Action) ($status)</td><td>$(Escape-DroverHtml (Get-DroverCoalesce $r.Message ''))</td></tr>")
+            $disp = if ($RedactThreatIntel -and $r.ResourceType -ieq 'ThreatIntel') { '[REDACTED TLP Indicator Batch]' } else { $r.DisplayName }
+            $msg  = if ($RedactThreatIntel -and $r.ResourceType -ieq 'ThreatIntel') { '[REDACTED Threat Intel detail]' } else { Get-DroverCoalesce $r.Message '' }
+            [void]$rowsSb.AppendLine("<tr><td>$(Escape-DroverHtml $r.ResourceType)</td><td>$(Escape-DroverHtml $disp)</td><td>$(Escape-DroverHtml $r.Action) ($status)</td><td>$(Escape-DroverHtml $msg)</td></tr>")
         }
     }
     elseif ($Bundle) {
@@ -129,21 +147,33 @@ $($issuesSb.ToString())
 }
 
 function Build-DroverJUnitXml {
-    param([PSCustomObject]$Bundle, [PSCustomObject]$Validation)
+    param(
+        [PSCustomObject]$Bundle,
+        [PSCustomObject]$Validation,
+        [bool]$RedactThreatIntel = $false
+    )
     $cases = [System.Text.StringBuilder]::new()
     $matchedIssues = [System.Collections.Generic.HashSet[object]]::new()
+    $sensitiveTi = if ($RedactThreatIntel) { Get-DroverSensitiveThreatIntelNames $Bundle } else { $null }
     $testCount = 0
     $failCount = 0
 
-    function Add-JUnitCase([string]$ResType, [string]$ResName) {
+    function Add-JUnitCase([string]$ResType, [string]$ResName, [bool]$ForceRedactTi = $false) {
         $script:jTestCount++
         $errs = @($Validation.Issues | Where-Object { $_.Severity -eq 'Error' -and $_.ResourceType -ieq $ResType -and $_.ResourceName -ieq $ResName })
         foreach ($e in $errs) { [void]$matchedIssues.Add($e) }
+        $shouldRedact = $RedactThreatIntel -and $ResType -ieq 'ThreatIntel' -and ($ForceRedactTi -or $null -eq $sensitiveTi -or $sensitiveTi.Count -eq 0 -or $sensitiveTi.Contains($ResName))
+        $displayName = if ($shouldRedact) { "[REDACTED TLP Indicator #$($script:jTestCount)]" } else { $ResName }
         $escClass = [System.Security.SecurityElement]::Escape("Drover.$ResType")
-        $escName  = [System.Security.SecurityElement]::Escape($ResName)
+        $escName  = [System.Security.SecurityElement]::Escape($displayName)
         if ($errs.Count -gt 0) {
             $script:jFailCount++
-            $msg = [System.Security.SecurityElement]::Escape(($errs | ForEach-Object { "[$($_.Code)] $($_.Message)" }) -join '; ')
+            $msgRaw = if ($shouldRedact) {
+                ($errs | ForEach-Object { "[$($_.Code)] [REDACTED Threat Intel validation detail]" }) -join '; '
+            } else {
+                ($errs | ForEach-Object { "[$($_.Code)] $($_.Message)" }) -join '; '
+            }
+            $msg = [System.Security.SecurityElement]::Escape($msgRaw)
             [void]$cases.AppendLine("    <testcase classname=`"$escClass`" name=`"$escName`"><failure message=`"$msg`" /></testcase>")
         }
         else {
@@ -159,16 +189,24 @@ function Build-DroverJUnitXml {
     foreach ($p in @($Bundle.Parsers))        { Add-JUnitCase 'KqlParser' ([string](Get-DroverCoalesce $p.FunctionAlias '(unnamed)')) }
     foreach ($a in @($Bundle.AutomationRules)){ Add-JUnitCase 'AutomationRule' ([string](Get-DroverCoalesce $a.DisplayName '(unnamed)')) }
     foreach ($b in @($Bundle.Workbooks))      { Add-JUnitCase 'Workbook' ([string](Get-DroverCoalesce $b.DisplayName '(unnamed)')) }
-    foreach ($ti in (Get-DroverDictList $Bundle @('ThreatIntelIndicators'))) { Add-JUnitCase 'ThreatIntel' ([string](Get-DroverCoalesce $ti.Name $ti.RawValue '(unnamed)')) }
+    foreach ($ti in (Get-DroverDictList $Bundle @('ThreatIntelIndicators'))) {
+        $tlp = [string](Get-DroverDictValue $ti @('TlpLevel') '')
+        $tiLabel = [string](Get-DroverDictValue $ti @('Name', 'RawValue') '(unnamed)')
+        Add-JUnitCase 'ThreatIntel' $tiLabel ($tlp -match 'RED|AMBER')
+    }
     foreach ($ex in (Get-DroverDictList $Bundle @('ExchangeBlockedDomains'))) { Add-JUnitCase 'ExchangeBlockDomain' ([string](Get-DroverCoalesce $ex.Value '(unnamed)')) }
 
     foreach ($iss in @($Validation.Issues | Where-Object { $_.Severity -eq 'Error' })) {
         if (-not $matchedIssues.Contains($iss)) {
             $script:jTestCount++
             $script:jFailCount++
+            $rawName = [string](Get-DroverCoalesce $iss.ResourceName '(unnamed)')
+            $shouldRedact = $RedactThreatIntel -and $iss.ResourceType -ieq 'ThreatIntel' -and ($null -eq $sensitiveTi -or $sensitiveTi.Count -eq 0 -or $sensitiveTi.Contains($rawName))
+            $dispName = if ($shouldRedact) { "[REDACTED TLP Indicator #$($script:jTestCount)]" } else { $rawName }
+            $msgRaw   = if ($shouldRedact) { "[$($iss.Code)] [REDACTED Threat Intel validation detail]" } else { "[$($iss.Code)] $($iss.Message)" }
             $escClass = [System.Security.SecurityElement]::Escape("Drover.$($iss.ResourceType)")
-            $escName  = [System.Security.SecurityElement]::Escape([string](Get-DroverCoalesce $iss.ResourceName '(unnamed)'))
-            $msg      = [System.Security.SecurityElement]::Escape("[$($iss.Code)] $($iss.Message)")
+            $escName  = [System.Security.SecurityElement]::Escape($dispName)
+            $msg      = [System.Security.SecurityElement]::Escape($msgRaw)
             [void]$cases.AppendLine("    <testcase classname=`"$escClass`" name=`"$escName`"><failure message=`"$msg`" /></testcase>")
         }
     }
@@ -188,7 +226,11 @@ $($cases.ToString())  </testsuite>
 }
 
 function Render-DroverPlanMarkdown {
-    param([PSCustomObject]$Plan)
+    param(
+        [PSCustomObject]$Plan,
+        [bool]$RedactKql = $false,
+        [bool]$RedactThreatIntel = $false
+    )
     $sb = [System.Text.StringBuilder]::new()
     [void]$sb.AppendLine('<!-- drover-sentinel-plan -->')
     [void]$sb.AppendLine("## Drover Sentinel Plan ($(if ($Plan.OfflineMode) { 'Offline' } else { $Plan.WorkspaceName }))")
@@ -198,9 +240,30 @@ function Render-DroverPlanMarkdown {
     [void]$sb.AppendLine('| Op | Type | Resource | Reason |')
     [void]$sb.AppendLine('|---|---|---|---|')
     foreach ($it in $Plan.Items) {
-        $mdName   = ([string]$it.DisplayName -replace '\r?\n', ' ' -replace '\|', '\|')
-        $mdReason = ([string]$it.Reason -replace '\r?\n', ' ' -replace '\|', '\|')
+        $rawName = if ($RedactThreatIntel -and $it.ResourceType -ieq 'ThreatIntel') { '[REDACTED TLP Indicator Batch]' } else { [string]$it.DisplayName }
+        $rawReason = if ($RedactThreatIntel -and $it.ResourceType -ieq 'ThreatIntel') { '[REDACTED Threat Intel detail]' } else { [string]$it.Reason }
+        $mdName   = ($rawName -replace '\r?\n', ' ' -replace '\|', '\|')
+        $mdReason = ($rawReason -replace '\r?\n', ' ' -replace '\|', '\|')
         [void]$sb.AppendLine("| $($it.Operation) | $($it.ResourceType) | $mdName | $mdReason |")
+    }
+    $itemsWithChanges = @($Plan.Items | Where-Object { $_.PSObject.Properties['Changes'] -and $_.Changes -and @($_.Changes).Count -gt 0 })
+    if ($itemsWithChanges.Count -gt 0) {
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('### Field diffs')
+        foreach ($it in $itemsWithChanges) {
+            $hdrName = if ($RedactThreatIntel -and $it.ResourceType -ieq 'ThreatIntel') { '[REDACTED TLP Indicator Batch]' } else { [string]$it.DisplayName }
+            [void]$sb.AppendLine("- **$($it.ResourceType)/$hdrName** ($($it.Operation))")
+            foreach ($ch in @($it.Changes)) {
+                if ($RedactKql -and ([string]$ch.Field) -ieq 'query') {
+                    [void]$sb.AppendLine('  - `query`: [REDACTED KQL diff]')
+                }
+                else {
+                    $bText = ([string](Get-DroverCoalesce $ch.Before '(none)') -replace '\r?\n', ' ')
+                    $aText = ([string](Get-DroverCoalesce $ch.After '(none)') -replace '\r?\n', ' ')
+                    [void]$sb.AppendLine("  - ``$($ch.Field)``: ``$bText`` -> ``$aText``")
+                }
+            }
+        }
     }
     return $sb.ToString()
 }

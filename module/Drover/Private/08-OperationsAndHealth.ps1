@@ -52,11 +52,17 @@ function Invoke-DroverDriftDetect {
         }
     }
 
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    foreach ($lw in @($Bundle.LoadWarnings)) { if (-not [string]::IsNullOrWhiteSpace([string]$lw)) { $warnings.Add([string]$lw) } }
+
     if ($Absorb) {
         $liveById = @{}
         foreach ($lr in $liveRules) { $liveById[(Resolve-DroverRuleId $lr).ToLowerInvariant()] = $lr }
+        $bundleById = @{}
+        foreach ($br in @($Bundle.AnalyticRules)) { $bundleById[(Resolve-DroverRuleId $br).ToLowerInvariant()] = $br }
         foreach ($it in ($items | Where-Object { $_.ResourceType -eq 'AnalyticRule' -and $_.Kind -eq 'Modified' -and $_.SourcePath })) {
-            $lr = $liveById[$it.ResourceId.ToLowerInvariant()]
+            $ridKey = $it.ResourceId.ToLowerInvariant()
+            $lr = $liveById[$ridKey]
             if (-not $lr) { continue }
             $toWrite = $lr.PSObject.Copy()
             if ($Bundle.Overlays -and $lr.Query) {
@@ -65,8 +71,28 @@ function Invoke-DroverDriftDetect {
                     if ($cand -and $Bundle.Overlays.Contains($cand)) { $ovKey = $cand; break }
                 }
                 if ($ovKey) {
-                    $stripped = Remove-DroverOverlayFromQuery -LiveQuery $lr.Query -Overlay $Bundle.Overlays[$ovKey]
-                    if ($null -ne $stripped) { $toWrite.Query = $stripped }
+                    $vendorQuery = $null
+                    if (Test-Path -LiteralPath $it.SourcePath) {
+                        try {
+                            $gitRules = @(Load-DroverAnalyticRulesFromFile -FilePath $it.SourcePath)
+                            $gitMatch = $gitRules | Where-Object { (Resolve-DroverRuleId $_) -ieq $it.ResourceId } | Select-Object -First 1
+                            if (-not $gitMatch -and $gitRules.Count -eq 1) { $gitMatch = $gitRules[0] }
+                            if ($gitMatch -and -not [string]::IsNullOrWhiteSpace($gitMatch.Query)) { $vendorQuery = $gitMatch.Query }
+                        } catch { }
+                    }
+                    if ([string]::IsNullOrWhiteSpace($vendorQuery) -and $bundleById.ContainsKey($ridKey)) {
+                        $vendorQuery = $bundleById[$ridKey].Query
+                    }
+                    $stripped = Remove-DroverOverlayFromQuery -LiveQuery $lr.Query -Overlay $Bundle.Overlays[$ovKey] -VendorQuery $vendorQuery
+                    if ($null -ne $stripped) {
+                        $toWrite.Query = $stripped
+                    }
+                    else {
+                        if (-not [string]::IsNullOrWhiteSpace($vendorQuery)) {
+                            $toWrite.Query = $vendorQuery
+                        }
+                        $warnings.Add("Rule '$($lr.DisplayName)': could not cleanly strip query overlay '$ovKey' from live query; kept Git vendor query unchanged.")
+                    }
                 }
             }
             Write-DroverAtomicFile -Path $it.SourcePath -Content (ConvertTo-DroverYaml $toWrite) | Out-Null
@@ -80,7 +106,7 @@ function Invoke-DroverDriftDetect {
         InSyncCount   = $inSync
         HasDrift      = ($items.Count -gt 0)
         Items         = $items.ToArray()
-        Warnings      = @($Bundle.LoadWarnings)
+        Warnings      = $warnings.ToArray()
     }
 }
 
@@ -90,6 +116,17 @@ function Invoke-DroverBackupCreate {
     $counts = [ordered]@{}
     $warnings = [System.Collections.Generic.List[string]]::new()
 
+    function Resolve-BackupEntryKey([string]$Prefix, [string]$RawSafe) {
+        $base = if ([string]::IsNullOrEmpty($RawSafe)) { 'item' } else { $RawSafe }
+        $candidate = "$Prefix/$base.json"
+        $suffix = 2
+        while ($files.Contains($candidate)) {
+            $candidate = "$Prefix/${base}-${suffix}.json"
+            $suffix++
+        }
+        return $candidate
+    }
+
     foreach ($kind in $script:DroverRawResourceKinds) {
         try {
             $rawItems = @(Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = $kind })
@@ -98,9 +135,9 @@ function Invoke-DroverBackupCreate {
                 $n = [string](Get-DroverDictValue $o @('name') '')
                 if ([string]::IsNullOrWhiteSpace($n)) { continue }
                 $safe = ($n -replace '[^A-Za-z0-9._-]', '_').Trim('.')
-                if ([string]::IsNullOrEmpty($safe)) { $safe = 'item' }
+                $entryKey = Resolve-BackupEntryKey "raw/$kind" $safe
                 $json = $o | ConvertTo-Json -Depth 40
-                $files["raw/$kind/$safe.json"] = [System.Text.Encoding]::UTF8.GetBytes($json)
+                $files[$entryKey] = [System.Text.Encoding]::UTF8.GetBytes($json)
             }
             if ($kind -eq 'watchlists') {
                 $wlTotal = 0
@@ -110,8 +147,8 @@ function Invoke-DroverBackupCreate {
                     try {
                         $rows = @(Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = "watchlistItems:$alias" })
                         $safe = ($alias -replace '[^A-Za-z0-9._-]', '_').Trim('.')
-                        if ([string]::IsNullOrEmpty($safe)) { $safe = 'item' }
-                        $files["raw/watchlistItems/$safe.json"] = [System.Text.Encoding]::UTF8.GetBytes((@{ alias = $alias; items = $rows } | ConvertTo-Json -Depth 40))
+                        $entryKey = Resolve-BackupEntryKey 'raw/watchlistItems' $safe
+                        $files[$entryKey] = [System.Text.Encoding]::UTF8.GetBytes((@{ alias = $alias; items = $rows } | ConvertTo-Json -Depth 40))
                         $wlTotal += $rows.Count
                     }
                     catch {
@@ -489,6 +526,58 @@ function Invoke-DroverTableUsage {
     }))
 }
 
+function Update-DroverKqlIdentifiers {
+    param([string]$Kql, [hashtable]$Replacements)
+    if ([string]::IsNullOrEmpty($Kql) -or $null -eq $Replacements -or $Replacements.Count -eq 0) { return $Kql }
+    $sb = [System.Text.StringBuilder]::new($Kql.Length)
+    $i = 0; $n = $Kql.Length
+    while ($i -lt $n) {
+        $ch = $Kql[$i]
+        if ($ch -eq '/' -and $i + 1 -lt $n -and $Kql[$i + 1] -eq '/') {
+            while ($i -lt $n -and $Kql[$i] -ne "`n") { [void]$sb.Append($Kql[$i]); $i++ }
+            continue
+        }
+        if ($ch -eq '@' -and $i + 1 -lt $n -and ($Kql[$i + 1] -eq "'" -or $Kql[$i + 1] -eq '"')) {
+            $q = $Kql[$i + 1]; [void]$sb.Append($ch); [void]$sb.Append($q); $i += 2
+            while ($i -lt $n) {
+                [void]$sb.Append($Kql[$i])
+                if ($Kql[$i] -eq $q) {
+                    if ($i + 1 -lt $n -and $Kql[$i + 1] -eq $q) { [void]$sb.Append($Kql[$i + 1]); $i += 2; continue }
+                    $i++; break
+                }
+                $i++
+            }
+            continue
+        }
+        if ($ch -eq "'" -or $ch -eq '"') {
+            $q = $ch; [void]$sb.Append($q); $i++
+            while ($i -lt $n) {
+                if ($Kql[$i] -eq '\' -and $i + 1 -lt $n) { [void]$sb.Append($Kql[$i]); [void]$sb.Append($Kql[$i + 1]); $i += 2; continue }
+                [void]$sb.Append($Kql[$i])
+                if ($Kql[$i] -eq $q) { $i++; break }
+                $i++
+            }
+            continue
+        }
+        if (($ch -ge 'A' -and $ch -le 'Z') -or ($ch -ge 'a' -and $ch -le 'z') -or $ch -eq '_') {
+            $start = $i
+            $i++
+            while ($i -lt $n) {
+                $c2 = $Kql[$i]
+                if (($c2 -ge 'A' -and $c2 -le 'Z') -or ($c2 -ge 'a' -and $c2 -le 'z') -or ($c2 -ge '0' -and $c2 -le '9') -or $c2 -eq '_') { $i++ }
+                else { break }
+            }
+            $ident = $Kql.Substring($start, $i - $start)
+            if ($Replacements.ContainsKey($ident)) { [void]$sb.Append([string]$Replacements[$ident]) }
+            else { [void]$sb.Append($ident) }
+            continue
+        }
+        [void]$sb.Append($ch)
+        $i++
+    }
+    return $sb.ToString()
+}
+
 function Invoke-DroverTableMigrationScan {
     param([object]$Client, [string[]]$ExtraCatalogPaths = @())
     $catPath = Join-Path $script:DroverModuleRoot 'Catalogs/migrations.yaml'
@@ -522,8 +611,9 @@ function Invoke-DroverTableMigrationScan {
                         foreach ($ck in $cols.Keys) { if (-not [string]::IsNullOrWhiteSpace([string]$ck)) { $repMap[[string]$ck] = [string]$cols[$ck] } }
                     }
                     if ($repMap.Count -gt 0) {
-                        $pat = '\b(?:' + ((@($repMap.Keys | Sort-Object { -$_.Length }) | ForEach-Object { [Regex]::Escape($_) }) -join '|') + ')\b'
-                        $proposed = [Regex]::Replace($r.Query, $pat, [System.Text.RegularExpressions.MatchEvaluator]{ param($mm) $repMap[$mm.Value] })
+                        $exactMap = [hashtable]::new([StringComparer]::Ordinal)
+                        foreach ($rk in $repMap.Keys) { $exactMap[[string]$rk] = [string]$repMap[$rk] }
+                        $proposed = Update-DroverKqlIdentifiers -Kql $r.Query -Replacements $exactMap
                     }
                 }
                 $findings.Add([PSCustomObject]@{
@@ -552,7 +642,8 @@ function Invoke-DroverBacktest {
             continue
         }
         try {
-            $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = "$($r.Query)`n| count"; Timespan = [TimeSpan]::FromDays($Days) }
+            $trimmedQuery = $r.Query.TrimEnd().TrimEnd(';').TrimEnd()
+            $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = "$trimmedQuery`n| count"; Timespan = [TimeSpan]::FromDays($Days) }
             $rawCnt = $null
             if ($res -and $res.Rows -and @($res.Rows).Count -gt 0) {
                 $firstRow = @($res.Rows)[0]

@@ -36,11 +36,12 @@ function Export-DroverJUnitReport {
     [CmdletBinding()]
     param(
         [Parameter(Position = 0, Mandatory)][string]$ManifestPath,
-        [Parameter(Position = 1, Mandatory)][string]$OutputPath
+        [Parameter(Position = 1, Mandatory)][string]$OutputPath,
+        [switch]$RedactThreatIntel
     )
     $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
     $val = Invoke-DroverValidateBundle -Bundle $bundle
-    $xml = Build-DroverJUnitXml -Bundle $bundle -Validation $val
+    $xml = Build-DroverJUnitXml -Bundle $bundle -Validation $val -RedactThreatIntel:$RedactThreatIntel
     Write-Output (Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $OutputPath) -Content $xml)
 }
 
@@ -50,11 +51,13 @@ function Publish-DroverAdoSummary {
         [Parameter(Position = 0, ParameterSetName = 'Object', Mandatory, ValueFromPipeline)]
         [Alias('Plan', 'Deployment', 'Validation')]
         [object]$InputObject,
-        [string]$SummaryMarkdownPath
+        [string]$SummaryMarkdownPath,
+        [switch]$RedactKql,
+        [switch]$RedactThreatIntel
     )
     process {
         $tn = ($InputObject.PSObject.TypeNames | Select-Object -First 1)
-        $md = if ($tn -eq 'Drover.DeploymentPlan') { Render-DroverPlanMarkdown $InputObject }
+        $md = if ($tn -eq 'Drover.DeploymentPlan') { Render-DroverPlanMarkdown -Plan $InputObject -RedactKql:$RedactKql -RedactThreatIntel:$RedactThreatIntel }
               elseif ($tn -eq 'Drover.DeploymentSummary') { Render-DroverDeploymentMarkdown $InputObject }
               else { "## Drover Validation ($($InputObject.ErrorCount) error(s), $($InputObject.WarningCount) warning(s))" }
         if (-not [string]::IsNullOrWhiteSpace($SummaryMarkdownPath)) {
@@ -67,7 +70,9 @@ function Publish-DroverAdoSummary {
                 if ($iss.Severity -ne 'Error' -and $iss.Severity -ne 'Warning') { continue }
                 $t = if ($iss.Severity -eq 'Error') { 'error' } else { 'warning' }
                 $src = if ($iss.SourcePath) { "sourcepath=$(ConvertTo-DroverVsoValue $iss.SourcePath);" } else { '' }
-                Write-Host "##vso[task.logissue type=$t;${src}code=$(ConvertTo-DroverVsoValue $iss.Code)]$(ConvertTo-DroverVsoData "$($iss.ResourceType)/$($iss.ResourceName): $($iss.Message)")"
+                $rName = if ($RedactThreatIntel -and $iss.ResourceType -ieq 'ThreatIntel') { '[REDACTED]' } else { $iss.ResourceName }
+                $rMsg  = if ($RedactThreatIntel -and $iss.ResourceType -ieq 'ThreatIntel') { '[REDACTED Threat Intel validation detail]' } else { $iss.Message }
+                Write-Host "##vso[task.logissue type=$t;${src}code=$(ConvertTo-DroverVsoValue $iss.Code)]$(ConvertTo-DroverVsoData "$($iss.ResourceType)/${rName}: $rMsg")"
             }
         }
     }
@@ -80,7 +85,9 @@ function Publish-DroverAdoPrComment {
         [Alias('Plan', 'Deployment')]
         [object]$InputObject,
         [Parameter(ParameterSetName = 'Markdown', Mandatory)]
-        [string]$Markdown
+        [string]$Markdown,
+        [switch]$RedactKql,
+        [switch]$RedactThreatIntel
     )
     process {
         $content = if ($PSCmdlet.ParameterSetName -eq 'Markdown') {
@@ -88,7 +95,7 @@ function Publish-DroverAdoPrComment {
         } else {
             $tn = ($InputObject.PSObject.TypeNames | Select-Object -First 1)
             if ($tn -eq 'Drover.DeploymentSummary') { Render-DroverDeploymentMarkdown $InputObject }
-            else { Render-DroverPlanMarkdown $InputObject }
+            else { Render-DroverPlanMarkdown -Plan $InputObject -RedactKql:$RedactKql -RedactThreatIntel:$RedactThreatIntel }
         }
         $prId = if ($env:SYSTEM_PULLREQUEST_PULLREQUESTID) { $env:SYSTEM_PULLREQUEST_PULLREQUESTID } else { 'unknown' }
         if (-not $PSCmdlet.ShouldProcess("PR #$prId", 'Post or update Azure DevOps PR comment')) {

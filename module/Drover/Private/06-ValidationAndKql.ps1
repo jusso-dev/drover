@@ -389,7 +389,7 @@ function Invoke-DroverValidateAnalyticRule {
 
     foreach ($t in @($Rule.Tactics)) {
         if (-not $script:DroverValidTactics.Contains($t)) {
-            Add-DroverValidationIssue $Report 'Warning' 'DR-AR-014' 'AnalyticRule' $name "Unrecognized MITRE tactic '$t'." $p
+            Add-DroverValidationIssue $Report 'Warning' 'DR-AR-014' 'AnalyticRule' $name "Unrecognised MITRE tactic '$t'." $p
         }
     }
     foreach ($tech in @($Rule.Techniques) + @($Rule.SubTechniques)) {
@@ -530,6 +530,11 @@ function Invoke-DroverValidateWatchlist {
         }
         else {
             $firstKeys = if ($wlItems[0] -is [System.Collections.IDictionary]) { @($wlItems[0].Keys) } else { @($wlItems[0].PSObject.Properties.Name) }
+            $hasBlankCol = $false
+            foreach ($fk in $firstKeys) { if ([string]::IsNullOrWhiteSpace([string]$fk)) { $hasBlankCol = $true; break } }
+            if ($hasBlankCol) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-WL-010' 'Watchlist' $wlAlias 'Watchlist contains an empty or blank column header.' $wlSrc
+            }
             $matchedKey = $firstKeys | Where-Object { $_ -ieq $wlKey } | Select-Object -First 1
             if (-not $matchedKey) {
                 Add-DroverValidationIssue $Report 'Error' 'DR-WL-003' 'Watchlist' $wlAlias "itemsSearchKey '$wlKey' does not exist in watchlist columns ($($firstKeys -join ', '))." $wlSrc
@@ -614,11 +619,70 @@ function Invoke-DroverValidateWorkbook {
     }
 }
 
+function Test-DroverExchangeUrlEntry {
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+    $s = $Value.Trim()
+    if ($s.Length -gt 2048 -or ($s -match '\s')) { return $false }
+    if ($s.Contains('://')) {
+        $schemeEnd = $s.IndexOf('://')
+        $scheme = $s.Substring(0, $schemeEnd)
+        if ($scheme -ine 'http' -and $scheme -ine 'https') { return $false }
+        $s = $s.Substring($schemeEnd + 3)
+        if ([string]::IsNullOrEmpty($s)) { return $false }
+    }
+    $cutIdx = $s.IndexOfAny([char[]]@('/', '?', '#'))
+    $authority = if ($cutIdx -ge 0) { $s.Substring(0, $cutIdx) } else { $s }
+    if ([string]::IsNullOrEmpty($authority)) { return $false }
+    $colonIdx = $authority.LastIndexOf(':')
+    $hostPart = $authority
+    if ($colonIdx -ge 0) {
+        $portStr = $authority.Substring($colonIdx + 1)
+        $port = 0
+        if (-not ([int]::TryParse($portStr, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$port) -and $port -ge 1 -and $port -le 65535)) { return $false }
+        $hostPart = $authority.Substring(0, $colonIdx)
+    }
+    $hostPart = $hostPart.TrimEnd('.')
+    if ($hostPart.StartsWith('*.')) { $hostPart = $hostPart.Substring(2) }
+    if ([string]::IsNullOrEmpty($hostPart) -or $hostPart.Length -gt 253 -or $hostPart.Contains('..') -or -not $hostPart.Contains('.')) { return $false }
+    return ($hostPart -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$')
+}
+
+function Invoke-DroverValidateExchangeBlockEntry {
+    param([object]$Entry, [PSCustomObject]$Report)
+    $val = [string](Get-DroverDictValue $Entry @('Value') '')
+    $listType = [string](Get-DroverDictValue $Entry @('ListType') 'Sender')
+    $src = Get-DroverDictValue $Entry @('SourcePath') $null
+    $disp = if ([string]::IsNullOrWhiteSpace($val)) { '(empty)' } else { $val }
+    if ([string]::IsNullOrWhiteSpace($val)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-EX-001' 'ExchangeBlockDomain' $disp 'Exchange block entry value is required.' $src
+        return
+    }
+    if ($listType -ieq 'Url') {
+        if (-not (Test-DroverExchangeUrlEntry $val)) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-EX-001' 'ExchangeBlockDomain' $disp "Invalid Exchange URL block entry '$val' (expected a domain/host or http(s) URL, optional TABL wildcard)." $src
+        }
+    }
+}
+
 function Invoke-DroverValidateParser {
-    param([object]$Parser, [PSCustomObject]$Report, [object]$SchemaCache = $null)
-    if ([string]::IsNullOrWhiteSpace($Parser.FunctionAlias)) { Add-DroverValidationIssue $Report 'Error' 'DR-PR-001' 'KqlParser' $Parser.DisplayName 'FunctionAlias is required.' $Parser.SourcePath }
-    if ([string]::IsNullOrWhiteSpace($Parser.Query)) { Add-DroverValidationIssue $Report 'Error' 'DR-PR-002' 'KqlParser' $Parser.FunctionAlias 'Parser query is required.' $Parser.SourcePath }
-    else { Test-DroverKqlStatic -Query $Parser.Query -ResourceType 'KqlParser' -ResourceName $Parser.FunctionAlias -SourcePath $Parser.SourcePath -Report $Report -SchemaCache $SchemaCache }
+    param([object]$Parser, [PSCustomObject]$Report, [object]$SchemaCache = $null, [System.Collections.Generic.HashSet[string]]$SeenAliases = $null)
+    $alias = [string](Get-DroverDictValue $Parser @('FunctionAlias') '')
+    $pDispName = [string](Get-DroverDictValue $Parser @('DisplayName') '')
+    $pSrc = Get-DroverDictValue $Parser @('SourcePath') $null
+    $pQuery = [string](Get-DroverDictValue $Parser @('Query') '')
+    $disp = if (-not [string]::IsNullOrWhiteSpace($alias)) { $alias } elseif (-not [string]::IsNullOrWhiteSpace($pDispName)) { $pDispName } else { '(unnamed)' }
+    if ([string]::IsNullOrWhiteSpace($alias)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-PR-001' 'KqlParser' $disp 'FunctionAlias is required.' $pSrc
+    }
+    elseif (-not ($alias -cmatch '^[A-Za-z_][A-Za-z0-9_]{0,127}\z')) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-KP-003' 'KqlParser' $disp "Invalid parser functionAlias '$alias' (must be a valid KQL identifier: letters, digits, underscore, starting with a letter or underscore)." $pSrc
+    }
+    elseif ($null -ne $SeenAliases -and -not $SeenAliases.Add($alias)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-KP-004' 'KqlParser' $disp "Duplicate parser functionAlias '$alias' in bundle." $pSrc
+    }
+    if ([string]::IsNullOrWhiteSpace($pQuery)) { Add-DroverValidationIssue $Report 'Error' 'DR-PR-002' 'KqlParser' $disp 'Parser query is required.' $pSrc }
+    else { Test-DroverKqlStatic -Query $pQuery -ResourceType 'KqlParser' -ResourceName $disp -SourcePath $pSrc -Report $Report -SchemaCache $SchemaCache }
 }
 
 function Invoke-DroverValidateBundle {
@@ -661,8 +725,13 @@ function Invoke-DroverValidateBundle {
         Invoke-DroverValidateWorkbook -Workbook $wb -Report $report
     }
 
+    $seenParserAliases = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($p in @($Bundle.Parsers)) {
-        Invoke-DroverValidateParser -Parser $p -Report $report -SchemaCache $SchemaCache
+        Invoke-DroverValidateParser -Parser $p -Report $report -SchemaCache $SchemaCache -SeenAliases $seenParserAliases
+    }
+
+    foreach ($ex in (Get-DroverDictList $Bundle @('ExchangeBlockedDomains'))) {
+        Invoke-DroverValidateExchangeBlockEntry -Entry $ex -Report $report
     }
 
     foreach ($w in @($Bundle.LoadWarnings)) {

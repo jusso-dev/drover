@@ -174,7 +174,7 @@ try {
             $valParams = @{ ManifestPath = $mp }
             if ($f['schema']) { $valParams['SchemaPath'] = [string]$f['schema'] }
             $rep = Test-DroverContent @valParams
-            if ($f['junit']) { Export-DroverJUnitReport -ManifestPath $mp -OutputPath $f['junit'] | Out-Null }
+            if ($f['junit']) { Export-DroverJUnitReport -ManifestPath $mp -OutputPath $f['junit'] -RedactThreatIntel:([bool]$f['redact-ti']) | Out-Null }
             if ($f['html'])  { Export-DroverHtmlReport -ManifestPath $mp -ReportType Validation -OutputPath $f['html'] -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
             if ($f['json'])  { $rep | ConvertTo-Json -Depth 10 } else { Write-Host "Validation: $($rep.ErrorCount) error(s), $($rep.WarningCount) warning(s)" }
             exit $(if ($rep.IsValid) { 0 } else { 2 })

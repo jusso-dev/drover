@@ -1910,7 +1910,8 @@ rule YaraCommentSafety {
             $ycRule.Query | Should -Not -Match 'ignored'
 
             # 12. PowerShell TI parity (SHA-512, MISP filename + ip|port, STIX TLP markings), URL STIX validation, KQL comment watchlist filtering, sovereign authority host
-            InModuleScope Drover {
+            InModuleScope Drover -Parameters @{ TmpDir = $tmp } {
+                param($TmpDir)
                 (Resolve-DroverAuthorityHost 'https://outlook.office365.us') | Should -Be 'https://login.microsoftonline.us'
                 (Resolve-DroverAuthorityHost 'https://api.ti.sentinel.azure.us') | Should -Be 'https://login.microsoftonline.us'
                 (Resolve-DroverAuthorityHost 'https://api.ti.sentinel.azure.cn') | Should -Be 'https://login.chinacloudapi.cn'
@@ -1937,6 +1938,99 @@ rule YaraCommentSafety {
                 $deps = Get-DroverKqlDependencies -Kql "SigninLogs`n// _GetWatchlist('commented_out')`n| where UserPrincipalName in (_GetWatchlist('active_wl'))"
                 @($deps.Watchlists) | Should -Contain 'active_wl'
                 @($deps.Watchlists) | Should -Not -Contain 'commented_out'
+
+                # 13. Pass 70: parser alias & watchlist header & Exchange URL validation, drift absorb overlay safety, backup collision disambiguation, KQL identifier rewrite, backtest semicolon trim, JUnit/Markdown TLP+KQL redaction
+                $p70Bundle = [PSCustomObject]@{
+                    Name = 'p70-val'
+                    AnalyticRules = @()
+                    HuntingQueries = @()
+                    ThreatIntelIndicators = @(
+                        [PSCustomObject]@{ Name = 'secret-red-ioc'; RawValue = 'secret-red.evil.example'; Pattern = "[ipv4-addr:value = '999.1.1.1']"; TlpLevel = 'TLP:RED'; Confidence = 80 }
+                        [PSCustomObject]@{ Name = 'public-green-ioc'; RawValue = 'green.example'; Pattern = "[domain-name:value = 'green.example']"; TlpLevel = 'TLP:GREEN'; Confidence = 80 }
+                    )
+                    Watchlists = @(
+                        [PSCustomObject]@{ Alias = 'bad_hdr'; ItemsSearchKey = 'User'; Items = @([ordered]@{ User = 'a'; '' = 'blank' }) }
+                    )
+                    AutomationRules = @()
+                    Workbooks = @()
+                    Parsers = @(
+                        [PSCustomObject]@{ FunctionAlias = '123-bad alias'; Query = 'SecurityEvent | take 1' }
+                        [PSCustomObject]@{ FunctionAlias = 'DupParser'; Query = 'SecurityEvent | take 1' }
+                        [PSCustomObject]@{ FunctionAlias = 'DupParser'; Query = 'SecurityEvent | take 2' }
+                    )
+                    ExchangeBlockedDomains = @(
+                        [PSCustomObject]@{ Value = 'https://'; ListType = 'Url' }
+                        [PSCustomObject]@{ Value = 'notahost'; ListType = 'Url' }
+                        [PSCustomObject]@{ Value = '*.phish.example/login*'; ListType = 'Url' }
+                        [PSCustomObject]@{ Value = 'https://evil.example:8443/reset'; ListType = 'Url' }
+                    )
+                    LoadWarnings = @()
+                }
+                $p70Rep = Invoke-DroverValidateBundle -Bundle $p70Bundle
+                $p70Codes = @($p70Rep.Issues | ForEach-Object { $_.Code })
+                $p70Codes | Should -Contain 'DR-WL-010'
+                $p70Codes | Should -Contain 'DR-KP-003'
+                $p70Codes | Should -Contain 'DR-KP-004'
+                (@($p70Rep.Issues | Where-Object { $_.Code -eq 'DR-EX-001' })).Count | Should -Be 2
+
+                $junitRedacted = Build-DroverJUnitXml -Bundle $p70Bundle -Validation $p70Rep -RedactThreatIntel $true
+                $junitRedacted | Should -Not -Match 'secret-red-ioc'
+                $junitRedacted | Should -Not -Match '999\.1\.1\.1'
+                $junitRedacted | Should -Match 'public-green-ioc'
+                $junitRedacted | Should -Match '\[REDACTED TLP Indicator'
+
+                $mockPlan = [PSCustomObject]@{
+                    PSTypeName = 'Drover.DeploymentPlan'; OfflineMode = $true; WorkspaceName = 'ws'
+                    CreateCount = 0; UpdateCount = 2; ReplaceCount = 0; DeleteCount = 0; UploadCount = 0; UnchangedCount = 0
+                    Items = @(
+                        [PSCustomObject]@{ Operation = 'Update'; ResourceType = 'AnalyticRule'; DisplayName = 'RuleA'; Reason = 'Changed: query'; Changes = @([PSCustomObject]@{ Field = 'query'; Before = 'SecretTable | take 1'; After = 'SecretTable | take 2' }) }
+                        [PSCustomObject]@{ Operation = 'Upload'; ResourceType = 'ThreatIntel'; DisplayName = 'secret-red-ioc'; Reason = 'Upload 1 indicator'; Changes = @() }
+                    )
+                }
+                $mdRedacted = Render-DroverPlanMarkdown -Plan $mockPlan -RedactKql $true -RedactThreatIntel $true
+                $mdRedacted | Should -Not -Match 'SecretTable'
+                $mdRedacted | Should -Match '\[REDACTED KQL diff\]'
+                $mdRedacted | Should -Not -Match 'secret-red-ioc'
+                $mdRedacted | Should -Match '\[REDACTED TLP Indicator Batch\]'
+
+                $rewritten = Update-DroverKqlIdentifiers -Kql "// LegacyTable comment`nLegacyTable | where Msg != 'LegacyTable' and Path != @'LegacyTable' | project OldCol" -Replacements @{ LegacyTable = 'NewTable'; OldCol = 'NewCol' }
+                $rewritten | Should -Match '^// LegacyTable comment'
+                $rewritten | Should -Match "`nNewTable \|"
+                $rewritten | Should -Match "'LegacyTable'"
+                $rewritten | Should -Match "@'LegacyTable'"
+                $rewritten | Should -Match 'project NewCol'
+
+                $btMock = New-DroverMockClient -WorkspaceName 'ws-bt'
+                $script:btCapturedKql = $null
+                $btMock.QueryHandler = { param($kql, $ts) $script:btCapturedKql = $kql; [PSCustomObject]@{ Columns = @('Count'); Rows = @([PSCustomObject]@{ Count = 3 }) } }
+                $btRule = New-DroverAnalyticRuleObject -Id 'bt-1' -DisplayName 'SemicolonRule' -Query "SecurityEvent | take 5;`n"
+                $btRes = Invoke-DroverBacktest -Client $btMock -Rules @($btRule) -Days 7 -RequireData $false
+                $btRes.Count | Should -Be 1
+                $btRes[0].Verdict | Should -Be 'ok'
+                $script:btCapturedKql | Should -Not -Match ';\s*\| count'
+
+                $colMock = New-DroverMockClient -WorkspaceName 'ws-col'
+                $colMock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id 'a/b' -DisplayName 'One' -Query 'SecurityEvent | take 1'))
+                $colMock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id 'a:b' -DisplayName 'Two' -Query 'SecurityEvent | take 2'))
+                $bak = Invoke-DroverBackupCreate -Client $colMock
+                @($bak.Manifest.Files.Keys | Where-Object { $_ -like 'raw/alertRules/*' }).Count | Should -Be 2
+
+                $absDir = Join-Path $TmpDir 'abs-ov'; New-Item -ItemType Directory -Path $absDir -Force | Out-Null
+                $absFile = Join-Path $absDir 'rule.yaml'
+                "id: abs-1`nname: AbsorbRule`nquery: SecurityEvent | take 5`nseverity: High`nenabled: true`n" | Set-Content -LiteralPath $absFile
+                $absMock = New-DroverMockClient -WorkspaceName 'ws-abs'
+                $absMock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id 'abs-1' -DisplayName 'AbsorbRule' -Severity 'Medium' -Query "SecurityEvent | take 5`n| where CustomManualEdit == 1"))
+                $absBundle = [PSCustomObject]@{
+                    Name = 'abs-b'
+                    AnalyticRules = @((New-DroverAnalyticRuleObject -Id 'abs-1' -DisplayName 'AbsorbRule' -Severity 'High' -Query 'SecurityEvent | take 5' -SourcePath $absFile))
+                    HuntingQueries = @(); ThreatIntelIndicators = @(); ContentHubSolutions = @(); Watchlists = @(); AutomationRules = @(); Workbooks = @(); Parsers = @(); ExchangeBlockedDomains = @()
+                    Overlays = @{ 'abs-1' = @{ queryAppend = '| where ExpectedOverlay == 1' } }
+                    LoadWarnings = @()
+                }
+                $driftRes = Invoke-DroverDriftDetect -Bundle $absBundle -Client $absMock -Absorb $true
+                (@($driftRes.Warnings | Where-Object { $_ -like '*kept Git vendor query unchanged*' })).Count | Should -Be 1
+                (Get-Content -LiteralPath $absFile -Raw) | Should -Match 'SecurityEvent \| take 5'
+                (Get-Content -LiteralPath $absFile -Raw) | Should -Not -Match 'CustomManualEdit'
             }
         }
         finally {
