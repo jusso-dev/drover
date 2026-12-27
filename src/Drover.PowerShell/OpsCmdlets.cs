@@ -33,7 +33,7 @@ public sealed class BackupDroverWorkspaceCmdlet : DroverCmdletBase
         var version = typeof(BackupService).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
         var (zip, manifest) = BackupService.CreateAsync(client, version, m => WriteVerbose(m), CancellationToken).GetAwaiter().GetResult();
         foreach (var w in manifest.Warnings) WriteWarning(w);
-        if (ParameterSetName == "File") { var p = ResolvePsPath(OutputPath); Directory.CreateDirectory(Path.GetDirectoryName(p)!); File.WriteAllBytes(p, zip); WriteHostInfo($"Wrote backup -> {p}"); }
+        if (ParameterSetName == "File") { var p = ResolvePsPath(OutputPath); WriteBytesEnsuringDir(p, zip); WriteHostInfo($"Wrote backup -> {p}"); }
         else
         {
             using var store = new AzureBlobStore(AzureBlobStore.BuildContainerUri(StorageAccount, Container, client.Target.ManagementEndpoint), new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(client.Target.ManagementEndpoint), subscriptionId: client.Target.SubscriptionId));
@@ -87,7 +87,7 @@ public sealed class SetDroverAnalyticRuleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0)] public string[] Name { get; set; } = [];
     [Parameter] public string? WhereSeverity { get; set; } [Parameter] public string? WhereTactic { get; set; } [Parameter] public string? WhereTechnique { get; set; }
-    [Parameter, ValidateSet("contenthub", "custom")] public string? WhereSource { get; set; } [Parameter] public string? WhereKind { get; set; } [Parameter] public SwitchParameter EnabledOnly { get; set; }
+    [Parameter, ValidateSet("contenthub", "custom")] public string? WhereSource { get; set; } [Parameter] public string? WhereKind { get; set; } [Parameter] public SwitchParameter EnabledOnly { get; set; } [Parameter] public SwitchParameter DisabledOnly { get; set; }
     [Parameter, ValidateSet("High", "Medium", "Low", "Informational")] public string? Severity { get; set; }
     [Parameter] public string? QueryFrequency { get; set; } [Parameter] public string? QueryPeriod { get; set; }
     [Parameter] public bool? SuppressionEnabled { get; set; } [Parameter] public string? SuppressionDuration { get; set; } [Parameter] public bool? CreateIncident { get; set; }
@@ -95,13 +95,16 @@ public sealed class SetDroverAnalyticRuleCmdlet : DroverCmdletBase
     [Parameter] public SwitchParameter AllMatches { get; set; }
     protected override void EndProcessing()
     {
+        if (EnabledOnly.IsPresent && DisabledOnly.IsPresent) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("Specify either -EnabledOnly or -DisabledOnly, not both."), "ConflictingEnabledFilters", ErrorCategory.InvalidArgument, null)); return; }
         var normFreq = string.IsNullOrWhiteSpace(QueryFrequency) ? null : Drover.Core.Loaders.ContentLoaders.NormalizeDuration(QueryFrequency, QueryFrequency);
         var normPeriod = string.IsNullOrWhiteSpace(QueryPeriod) ? null : Drover.Core.Loaders.ContentLoaders.NormalizeDuration(QueryPeriod, QueryPeriod);
         var normSupp = string.IsNullOrWhiteSpace(SuppressionDuration) ? null : Drover.Core.Loaders.ContentLoaders.NormalizeDuration(SuppressionDuration, SuppressionDuration);
         if (normFreq is not null && !ContentValidator.TryParseIsoDuration(normFreq, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryFrequency '{QueryFrequency}'."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryFrequency)); return; }
         if (normPeriod is not null && !ContentValidator.TryParseIsoDuration(normPeriod, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryPeriod '{QueryPeriod}'."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryPeriod)); return; }
         if (normSupp is not null && !ContentValidator.TryParseIsoDuration(normSupp, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -SuppressionDuration '{SuppressionDuration}'."), "InvalidDuration", ErrorCategory.InvalidArgument, SuppressionDuration)); return; }
-        var filter = new RuleFilter { Severity = WhereSeverity, Tactic = WhereTactic, Technique = WhereTechnique, Source = WhereSource, Kind = WhereKind, Enabled = EnabledOnly.IsPresent ? true : null };
+        if (!string.IsNullOrWhiteSpace(AppendQuery) && !AppendQuery.TrimStart().StartsWith('|')) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("-AppendQuery must start with a KQL pipe '|', e.g. \"| where Account !in~ ('svc-ci')\"."), "InvalidAppendQuery", ErrorCategory.InvalidArgument, AppendQuery)); return; }
+        foreach (var t in AddTactic) if (!ContentValidator.IsValidTactic(t)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid MITRE tactic '{t}' passed to -AddTactic."), "InvalidTactic", ErrorCategory.InvalidArgument, t)); return; }
+        var filter = new RuleFilter { Severity = WhereSeverity, Tactic = WhereTactic, Technique = WhereTechnique, Source = WhereSource, Kind = WhereKind, Enabled = EnabledOnly.IsPresent ? true : DisabledOnly.IsPresent ? false : null };
         var edit = new RuleEdit { Severity = Severity, QueryFrequency = normFreq, QueryPeriod = normPeriod, SuppressionEnabled = SuppressionEnabled, SuppressionDuration = normSupp, CreateIncident = CreateIncident, AddTactics = [.. AddTactic], RemoveTactics = [.. RemoveTactic], QueryAppend = AppendQuery };
         if (edit.IsEmpty) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("Nothing to change."), "NoEdit", ErrorCategory.InvalidArgument, null)); return; }
         if (Name.Length == 0 && filter.IsEmpty) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("Pass -Name and/or a -Where* filter; refusing to edit every rule."), "Unscoped", ErrorCategory.InvalidArgument, null)); return; }

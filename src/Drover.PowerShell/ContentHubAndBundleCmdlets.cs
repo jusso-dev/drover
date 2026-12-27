@@ -66,8 +66,9 @@ public sealed class TestDroverContentCmdlet : DroverCmdletBase
                 case ThreatIntelIndicator ti: _piped.ThreatIntelIndicators.Add(ti); break; case WatchlistDefinition wl: _piped.Watchlists.Add(wl); break;
                 case AutomationRuleDefinition ar: _piped.AutomationRules.Add(ar); break; case WorkbookDefinition wb: _piped.Workbooks.Add(wb); break;
                 case KqlParserDefinition kp: _piped.Parsers.Add(kp); break;
+                case ExchangeBlockEntry ex: _piped.ExchangeBlockedDomains.Add(ex); break;
                 case YaraConversionResult y: _piped.AnalyticRules.AddRange(y.AnalyticRules); _piped.HuntingQueries.AddRange(y.HuntingQueries); _piped.ThreatIntelIndicators.AddRange(y.ExtractedIndicators); break;
-                case DroverBundle b: _piped.AnalyticRules.AddRange(b.AnalyticRules); _piped.HuntingQueries.AddRange(b.HuntingQueries); _piped.ThreatIntelIndicators.AddRange(b.ThreatIntelIndicators); _piped.Watchlists.AddRange(b.Watchlists); _piped.AutomationRules.AddRange(b.AutomationRules); _piped.Workbooks.AddRange(b.Workbooks); _piped.Parsers.AddRange(b.Parsers); break;
+                case DroverBundle b: _piped.AnalyticRules.AddRange(b.AnalyticRules); _piped.HuntingQueries.AddRange(b.HuntingQueries); _piped.ThreatIntelIndicators.AddRange(b.ThreatIntelIndicators); _piped.Watchlists.AddRange(b.Watchlists); _piped.AutomationRules.AddRange(b.AutomationRules); _piped.Workbooks.AddRange(b.Workbooks); _piped.Parsers.AddRange(b.Parsers); _piped.ExchangeBlockedDomains.AddRange(b.ExchangeBlockedDomains); break;
                 default: WriteError(new ErrorRecord(new ArgumentException($"Unsupported input type '{obj?.GetType().FullName ?? "null"}' passed to Test-DroverContent."), "UnsupportedContentType", ErrorCategory.InvalidData, raw)); break;
             }
         }
@@ -108,6 +109,11 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
 
     protected override void EndProcessing()
     {
+        if (MaxChanges is < 0)
+        {
+            ThrowTerminatingError(new ErrorRecord(new ArgumentException($"-MaxChanges must be zero or positive (got {MaxChanges})."), "InvalidMaxChanges", ErrorCategory.InvalidArgument, MaxChanges));
+            return;
+        }
         var orch = new BundleOrchestrator(); var resolved = ResolvePsPath(ManifestPath);
         var manifest = orch.LoadManifest(resolved); var bundle = orch.LoadBundle(manifest, Path.GetDirectoryName(resolved) ?? Directory.GetCurrentDirectory());
         if (!ForceTarget.IsPresent && DroverSession.Target is { } st && manifest.Workspace is { } mw &&
@@ -121,6 +127,7 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
         if (!SkipValidation.IsPresent)
         {
             var report = new ContentValidator().ValidateBundle(bundle);
+            foreach (var w in report.Issues.Where(x => x.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {w.ResourceType}/{w.ResourceName}: {w.Message}");
             if (!report.IsValid) { foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) WriteError(new ErrorRecord(new InvalidOperationException($"[{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"), i.Code, ErrorCategory.InvalidData, i)); return; }
         }
         if (!ShouldProcess(bundle.Name, "Deploy Drover Bundle to Microsoft Sentinel"))

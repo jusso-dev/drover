@@ -275,7 +275,7 @@ public static partial class Program
             var rules = resList.SelectMany(x => x.AnalyticRules).ToList(); var hunts = resList.SelectMany(x => x.HuntingQueries).ToList(); var tis = resList.SelectMany(x => x.ExtractedIndicators).ToList();
             var json = opts.ContainsKey("json");
             var strict = opts.ContainsKey("strict");
-            var warnCount = rules.Sum(r => r.Warnings.Count);
+            var warnCount = rules.Sum(r => r.Warnings.Count) + hunts.Sum(h => h.Warnings.Count);
             if (opts.TryGetValue("out", out var outDir))
             {
                 Directory.CreateDirectory(outDir);
@@ -284,20 +284,24 @@ public static partial class Program
                 foreach (var h in hunts) WriteFile(UniqueFilePath(outDir, SafeName(h.DisplayName), "yaml", usedNames), YamlSer.Serialize(h));
                 if (tis.Count > 0) WriteFile(Path.Combine(outDir, "yara-extracted-ti.json"), SentinelPayloadBuilder.BuildThreatIntelUploadPayload(tis, "Drover-YARA").ToJsonString(IndentedJson));
                 if (json)
-                    PrintJson(new { outputDirectory = Path.GetFullPath(outDir), analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query }), extractedIndicators = tis.Count, warningCount = warnCount });
+                    PrintJson(new { outputDirectory = Path.GetFullPath(outDir), analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query, warnings = h.Warnings }), extractedIndicators = tis.Count, warningCount = warnCount });
                 else
                     Console.WriteLine($"Converted YARA: {rules.Count} analytic rule(s), {hunts.Count} hunting quer(ies), {tis.Count} TI indicator(s) -> {outDir}");
             }
             else if (json)
             {
-                PrintJson(new { analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query }), extractedIndicators = tis.Count, warningCount = warnCount });
+                PrintJson(new { analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query, warnings = h.Warnings }), extractedIndicators = tis.Count, warningCount = warnCount });
             }
             else
             {
                 foreach (var r in rules) Console.WriteLine(YamlSer.Serialize(r));
                 foreach (var h in hunts) Console.WriteLine(YamlSer.Serialize(h));
             }
-            if (!json) foreach (var r in rules) foreach (var w in r.Warnings) Console.Error.WriteLine($"  warning ({r.DisplayName}): {w}");
+            if (!json)
+            {
+                foreach (var r in rules) foreach (var w in r.Warnings) Console.Error.WriteLine($"  warning ({r.DisplayName}): {w}");
+                foreach (var h in hunts) foreach (var w in h.Warnings) Console.Error.WriteLine($"  warning ({h.DisplayName}): {w}");
+            }
             return strict && warnCount > 0 ? 2 : 0;
         }
         if (sub == "ti")

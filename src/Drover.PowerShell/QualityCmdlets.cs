@@ -55,6 +55,11 @@ public sealed class TestDroverRuleBacktestCmdlet : DroverCmdletBase
     }
     protected override void EndProcessing()
     {
+        if (double.IsNaN(MaxAlertsPerDay) || double.IsInfinity(MaxAlertsPerDay) || MaxAlertsPerDay < 0)
+        {
+            ThrowTerminatingError(new ErrorRecord(new ArgumentException($"-MaxAlertsPerDay must be a finite non-negative number (got {MaxAlertsPerDay})."), "InvalidMaxAlertsPerDay", ErrorCategory.InvalidArgument, MaxAlertsPerDay));
+            return;
+        }
         foreach (var r in BacktestService.RunAsync(DroverSession.RequireClient(), _rules, new() { Days = Days, MaxAlertsPerDay = MaxAlertsPerDay, RequireData = !AllowNoData.IsPresent }, null, CancellationToken).GetAwaiter().GetResult()) WriteObject(r);
     }
 }

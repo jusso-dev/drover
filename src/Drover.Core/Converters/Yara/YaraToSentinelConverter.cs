@@ -65,7 +65,7 @@ public sealed class YaraToSentinelConverter
                 : yara.Meta.TryGetValue("threat_level", out var tl) ? SentinelPayloadBuilder.NormalizeSeverity(tl) : "High";
 
             if (options.OutputKind.Equals("HuntingQuery", StringComparison.OrdinalIgnoreCase))
-                result.HuntingQueries.Add(new() { DisplayName = displayName, Description = desc, Query = kql, Tactics = tactics, Techniques = techniques, Author = yara.Meta.GetValueOrDefault("author"), SourcePath = sourcePath });
+                result.HuntingQueries.Add(new() { DisplayName = displayName, Description = desc, Query = kql, Tactics = tactics, Techniques = techniques, Author = yara.Meta.GetValueOrDefault("author"), SourcePath = sourcePath, Warnings = warnings });
             else
             {
                 var isXdr = options.TargetMode.Equals("DefenderXDR", StringComparison.OrdinalIgnoreCase);

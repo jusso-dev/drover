@@ -243,6 +243,7 @@ public sealed partial class ContentValidator
         if (string.IsNullOrWhiteSpace(h.DisplayName)) Add(r, ValidationSeverity.Error, "DR-HQ-001", "HuntingQuery", name, "Hunting query displayName is required.", h.SourcePath);
         if (string.IsNullOrWhiteSpace(h.Query)) Add(r, ValidationSeverity.Error, "DR-HQ-002", "HuntingQuery", name, "Hunting query KQL body is required.", h.SourcePath);
         else KustoSchemaValidator.ValidateKqlWithSchema(h.Query, "HuntingQuery", name, h.SourcePath, r, schema);
+        if (h.HasWarnings) foreach (var w in h.Warnings) Add(r, ValidationSeverity.Warning, "DR-CV-001", "HuntingQuery", name, w, h.SourcePath);
         return r;
     }
 

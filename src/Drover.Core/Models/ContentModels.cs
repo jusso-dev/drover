@@ -2,10 +2,13 @@ namespace Drover.Core.Models;
 
 public sealed class HuntingQueryDefinition
 {
+    private List<string>? _warnings;
     public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public string Description { get; set; } = "";
     public string Query { get; set; } = ""; public string Category { get; set; } = "Hunting Queries";
     public List<string> Tactics { get; set; } = []; public List<string> Techniques { get; set; } = [];
     public string Version { get; set; } = "1.0.0"; public string? Author { get; set; } public Dictionary<string, string> Tags { get; set; } = []; public string? SourcePath { get; set; }
+    public List<string> Warnings { get => _warnings ??= []; set => _warnings = value; }
+    internal bool HasWarnings => _warnings is { Count: > 0 };
     public string ResolveSearchId() => !string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-hunt-{DeterministicGuid.FromString($"hunting:{DisplayName}"):N}";
 }
 

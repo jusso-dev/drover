@@ -1588,6 +1588,42 @@ public sealed class ServiceHardeningTests
         Assert.Throws<ArgumentException>(() => _ = new ExchangeTenantTarget { TenantId = "t", Cloud = "MarsCloud" }.AdminApiEndpoint);
     }
 
+    [Fact]
+    public void YaraHuntingQuery_PreservesConversionWarningsInValidator_AndMalformedKqlNeverCrashesParser()
+    {
+        var yara = """
+            import "pe"
+            rule HuntingWarnSample {
+                strings:
+                    $s = "suspicious-token" xor
+                    $h = { 4D 5A 90 00 }
+                condition:
+                    any of them
+            }
+            """;
+        var res = new Drover.Core.Converters.Yara.YaraToSentinelConverter().ConvertSource(
+            yara,
+            new Drover.Core.Converters.Yara.YaraConversionOptions { OutputKind = "HuntingQuery" });
+
+        var hunt = Assert.Single(res.HuntingQueries);
+        Assert.NotEmpty(hunt.Warnings);
+        Assert.Contains(hunt.Warnings, w => w.Contains("imports module", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(hunt.Warnings, w => w.Contains("binary transform", StringComparison.OrdinalIgnoreCase));
+
+        var val = new ContentValidator().ValidateHuntingQuery(hunt);
+        Assert.Contains(val.Issues, i => i.Code == "DR-CV-001" && i.ResourceType == "HuntingQuery");
+
+        // Regression: malformed KQL that triggers an internal Kusto.Language ArgumentNullException ("a({t }=") must never crash
+        const string crashKql = "a({t }=";
+        var deps = KqlDependencyExtractor.Extract(crashKql);
+        Assert.Empty(deps.Tables);
+        var kqlRep = new ValidationReport();
+        KustoSchemaValidator.ValidateKql(crashKql, "AnalyticRule", "Malformed", null, kqlRep);
+        Assert.Contains(kqlRep.Issues, i => i.Code == "DR-KQL-001" && i.Severity == ValidationSeverity.Error);
+        var (_, prob) = OverlayService.MergeQuery("SecurityEvent | take 1", new RuleOverlay { QueryAppend = "| " + crashKql });
+        Assert.NotNull(prob);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

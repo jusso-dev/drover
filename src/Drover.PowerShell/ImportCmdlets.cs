@@ -99,12 +99,29 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true, ValueFromPipelineByPropertyName = true), Alias("FullName")] public string[] Path { get; set; } = [];
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)] public HuntingQueryDefinition[] InputObject { get; set; } = [];
+    [Parameter] public SwitchParameter SkipValidation { get; set; }
     private readonly List<HuntingQueryDefinition> _hunts = [];
+    private readonly ContentValidator _validator = new();
     protected override void ProcessRecord()
     {
         foreach (var h in ParameterSetName == "Object" ? InputObject : ResolveInputFiles(Path, ".kql", ".yaml", ".yml", ".json").SelectMany(f => { var hs = ContentLoaders.LoadDeployableHuntingQueries(f, WriteWarning); WriteVerbose($"Loaded {hs.Count} hunting query(s) from '{f}'."); return hs; }))
-            if (h is null || string.IsNullOrWhiteSpace(h.DisplayName)) WriteError(new ErrorRecord(new ArgumentException("HuntingQueryDefinition input object is null or missing DisplayName."), "MalformedHuntingQuery", ErrorCategory.InvalidData, h));
-            else _hunts.Add(h);
+        {
+            if (h is null || string.IsNullOrWhiteSpace(h.DisplayName)) { WriteError(new ErrorRecord(new ArgumentException("HuntingQueryDefinition input object is null or missing DisplayName."), "MalformedHuntingQuery", ErrorCategory.InvalidData, h)); continue; }
+            if (!SkipValidation.IsPresent)
+            {
+                var val = _validator.ValidateHuntingQuery(h);
+                foreach (var w in val.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {h.DisplayName}: {w.Message}");
+                var errs = val.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+                if (errs.Count > 0)
+                {
+                    var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
+                    WriteError(new ErrorRecord(new InvalidOperationException($"Cannot import hunting query '{h.DisplayName}': {reasons}"), "HuntingQueryValidationFailed", ErrorCategory.InvalidData, h));
+                    WriteObject(new ItemDeploymentResult("HuntingQuery", h.ResolveSearchId(), h.DisplayName, false, "Failed", reasons));
+                    continue;
+                }
+            }
+            _hunts.Add(h);
+        }
     }
     protected override void EndProcessing() { WriteHostInfo($"Importing {_hunts.Count} hunting query(s)."); foreach (var h in _hunts) { var id = h.ResolveSearchId(); ExecuteUpsert("HuntingQuery", id, h.DisplayName, $"{h.DisplayName} ({id})", "Upsert Sentinel Hunting Query", "UpsertHuntingQueryFailed", h, async () => { await DroverSession.RequireClient().UpsertHuntingQueryAsync(h, CancellationToken); return "Upserted"; }); } }
 }
@@ -116,7 +133,7 @@ public sealed class ImportDroverThreatIntelCmdlet : DroverCmdletBase
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)] public ThreatIntelIndicator[] InputObject { get; set; } = [];
     [Parameter, ValidateSet("Auto", "Stix", "Misp", "Csv", "Txt")] public string Format { get; set; } = "Auto";
     [Parameter] public string Source { get; set; } = "Drover"; [Parameter] public string TlpLevel { get; set; } = "TLP:AMBER";
-    [Parameter, ValidateRange(0, 100)] public int Confidence { get; set; } = 75; [Parameter] public int ValidDays { get; set; } = 90; [Parameter] public string[] Labels { get; set; } = [];
+    [Parameter, ValidateRange(0, 100)] public int Confidence { get; set; } = 75; [Parameter, ValidateRange(1, 3650)] public int ValidDays { get; set; } = 90; [Parameter] public string[] Labels { get; set; } = [];
     [Parameter] public SwitchParameter SkipValidation { get; set; }
     private readonly List<ThreatIntelIndicator> _indicators = []; private readonly ThreatIntelParser _parser = new();
     protected override void ProcessRecord()

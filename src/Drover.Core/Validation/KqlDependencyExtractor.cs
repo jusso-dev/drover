@@ -33,7 +33,9 @@ public static class KqlDependencyExtractor
     public static KqlDependencies Extract(string? query)
     {
         if (string.IsNullOrWhiteSpace(query)) return KqlDependencies.Empty;
-        var code = KustoCode.Parse(query); // reports syntax errors as diagnostics, never throws (KqlTablesOracle L3 holds this)
+        KustoCode code;
+        try { code = KustoCode.Parse(query); }
+        catch { return KqlDependencies.Empty; }
 
         var tables = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var localTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

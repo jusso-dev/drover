@@ -520,6 +520,17 @@ public sealed class CliHelpAndErrorTests
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 Drover.Cli.Program.ExecuteDeployWithClientAsync(exBundle, okClient, "test", new(StringComparer.OrdinalIgnoreCase) { ["yes"] = "true" }, new DeployOptions { DryRun = false, MaxChanges = 1 }, default, exClient));
             Assert.Empty(exClient.BlockedItems);
+
+            // 5. convert yara --kind HuntingQuery preserves warnings in --json and fails under --strict
+            var yarFile = Path.Combine(dir, "hunt-warn.yar");
+            File.WriteAllText(yarFile, "import \"pe\"\nrule HuntWarnTest {\n  strings:\n    $a = \"beacon\" xor\n    $h = { 4D 5A 90 00 }\n  condition:\n    any of them\n}\n");
+            var (rcYaraHunt, outYaraHunt, _) = RunCliProcess(["convert", "yara", yarFile, "--kind", "HuntingQuery", "--strict", "--json"]);
+            Assert.Equal(2, rcYaraHunt);
+            using (var doc = JsonDocument.Parse(outYaraHunt))
+            {
+                Assert.True(doc.RootElement.GetProperty("warningCount").GetInt32() >= 2);
+                Assert.True(doc.RootElement.GetProperty("huntingQueries")[0].GetProperty("warnings").GetArrayLength() >= 2);
+            }
         }
         finally { Directory.Delete(dir, true); }
     }

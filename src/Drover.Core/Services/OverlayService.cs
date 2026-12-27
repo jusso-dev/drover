@@ -117,8 +117,19 @@ public static class OverlayService
             var toks = ParseTokens(append);
             if (toks.Count == 0) problems.Add("queryAppend contains no KQL operators (comment or semicolon only); append skipped.");
             else if (toks[0].Kind != Kusto.Language.Syntax.SyntaxKind.BarToken) problems.Add("queryAppend must start with '|' (for example '| where ...'); append skipped.");
-            else if (Kusto.Language.KustoCode.Parse("T\n" + append).GetSyntaxDiagnostics() is { Count: > 0 } diags) problems.Add($"queryAppend is not valid KQL ({diags[0].Message}); append skipped.");
-            else parts.Add(append);
+            else
+            {
+                try
+                {
+                    if (Kusto.Language.KustoCode.Parse("T\n" + append).GetSyntaxDiagnostics() is { Count: > 0 } diags)
+                        problems.Add($"queryAppend is not valid KQL ({diags[0].Message}); append skipped.");
+                    else parts.Add(append);
+                }
+                catch (Exception ex)
+                {
+                    problems.Add($"queryAppend is not valid KQL ({ex.Message}); append skipped.");
+                }
+            }
         }
         return (string.Join('\n', parts), problems);
     }
@@ -159,8 +170,12 @@ public static class OverlayService
     private static List<Kusto.Language.Syntax.SyntaxToken> ParseTokens(string q)
     {
         var list = new List<Kusto.Language.Syntax.SyntaxToken>();
-        for (var t = Kusto.Language.KustoCode.Parse(q).Syntax.GetFirstToken(); t is not null; t = t.GetNextToken())
-            if (t.Kind != Kusto.Language.Syntax.SyntaxKind.EndOfTextToken && t.Text.Length > 0) list.Add(t);
+        try
+        {
+            for (var t = Kusto.Language.KustoCode.Parse(q).Syntax.GetFirstToken(); t is not null; t = t.GetNextToken())
+                if (t.Kind != Kusto.Language.Syntax.SyntaxKind.EndOfTextToken && t.Text.Length > 0) list.Add(t);
+        }
+        catch { return []; }
         while (list.Count > 0 && list[^1].Kind == Kusto.Language.Syntax.SyntaxKind.SemicolonToken) list.RemoveAt(list.Count - 1);
         return list;
     }

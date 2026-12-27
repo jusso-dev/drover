@@ -57,6 +57,11 @@ public sealed class ImportDroverExchangeBlockedDomainCmdlet : DroverCmdletBase
 
     protected override void EndProcessing()
     {
+        if (ExpiresDays is <= 0 or > 3650)
+        {
+            ThrowTerminatingError(new ErrorRecord(new ArgumentException($"-ExpiresDays must be between 1 and 3650 (got {ExpiresDays})."), "InvalidExpiresDays", ErrorCategory.InvalidArgument, ExpiresDays));
+            return;
+        }
         var parseOpts = new ExchangeDomainParseOptions
         {
             ListType = ListType,

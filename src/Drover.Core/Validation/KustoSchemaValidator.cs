@@ -80,7 +80,13 @@ public static partial class KustoSchemaValidator
 
         var globals = schema?.GetOrBuildGlobalState();
         var hasSchema = globals is not null;
-        var code = hasSchema ? KustoCode.ParseAndAnalyze(query, globals!) : KustoCode.Parse(query);
+        KustoCode code;
+        try { code = hasSchema ? KustoCode.ParseAndAnalyze(query, globals!) : KustoCode.Parse(query); }
+        catch (Exception ex)
+        {
+            report.Issues.Add(new(ValidationSeverity.Error, "DR-KQL-001", resourceType, resourceName, $"KQL syntax error: {ex.Message}", sourcePath));
+            return;
+        }
         var syntaxDiags = code.GetSyntaxDiagnostics();
         foreach (var d in syntaxDiags)
             report.Issues.Add(new(ValidationSeverity.Error, ClassifySyntaxCode(d.Message), resourceType, resourceName, $"KQL syntax error (pos {d.Start}): {d.Message}", sourcePath));

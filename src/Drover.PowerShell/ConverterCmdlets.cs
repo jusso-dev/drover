@@ -5,6 +5,7 @@ using Drover.Core.Converters.Sigma;
 using Drover.Core.Converters.Yara;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
+using Drover.Core.Validation;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -24,12 +25,20 @@ public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
     [Parameter] public string? NamePrefix { get; set; } [Parameter] public string? OutputDirectory { get; set; }
     [Parameter, ValidateSet("Yaml", "ArmJson")] public string OutputFormat { get; set; } = "Yaml";
     private readonly SigmaToSentinelConverter _converter = new(); private SigmaConversionOptions _options = new();
+    private readonly HashSet<string> _usedOutputNames = new(StringComparer.OrdinalIgnoreCase);
 
-    protected override void BeginProcessing() => _options = new() { Profile = Profile, CustomMappingYaml = string.IsNullOrWhiteSpace(MappingFile) ? null : File.ReadAllText(ResolvePsPath(MappingFile)), Enabled = !Disabled.IsPresent, QueryFrequency = QueryFrequency, QueryPeriod = QueryPeriod, NamePrefix = NamePrefix };
+    protected override void BeginProcessing()
+    {
+        var normFreq = ContentLoaders.NormalizeDuration(QueryFrequency, "PT1H");
+        var normPeriod = ContentLoaders.NormalizeDuration(QueryPeriod, "PT1H");
+        if (!ContentValidator.TryParseIsoDuration(normFreq, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryFrequency '{QueryFrequency}'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryFrequency)); return; }
+        if (!ContentValidator.TryParseIsoDuration(normPeriod, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryPeriod '{QueryPeriod}'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryPeriod)); return; }
+        _options = new() { Profile = Profile, CustomMappingYaml = string.IsNullOrWhiteSpace(MappingFile) ? null : File.ReadAllText(ResolvePsPath(MappingFile)), Enabled = !Disabled.IsPresent, QueryFrequency = normFreq, QueryPeriod = normPeriod, NamePrefix = NamePrefix };
+    }
     protected override void ProcessRecord()
     {
         var rules = ParameterSetName == "Yaml" ? _converter.ConvertYaml(Yaml, _options) : ResolveInputFiles(Path, ".yaml", ".yml").SelectMany(f => _converter.ConvertFile(f, _options)).ToList();
-        if (!string.IsNullOrWhiteSpace(OutputDirectory)) WriteAnalyticRuleFiles(rules, ResolvePsPath(OutputDirectory), OutputFormat);
+        if (!string.IsNullOrWhiteSpace(OutputDirectory)) WriteAnalyticRuleFiles(rules, ResolvePsPath(OutputDirectory), OutputFormat, _usedOutputNames);
         foreach (var r in rules)
         {
             foreach (var w in r.Warnings) WriteWarning($"{r.DisplayName}: {w}");
@@ -37,24 +46,28 @@ public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
         }
     }
 
-    internal static void WriteAnalyticRuleFiles(IEnumerable<AnalyticRuleDefinition> rules, string outDir, string format)
+    internal static void WriteAnalyticRuleFiles(IEnumerable<AnalyticRuleDefinition> rules, string outDir, string format, HashSet<string>? usedNames = null)
     {
         Directory.CreateDirectory(outDir);
+        usedNames ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in rules)
         {
             var safe = new string(r.DisplayName.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-').ToArray()).Trim('-');
             var isJson = format.Equals("ArmJson", StringComparison.OrdinalIgnoreCase);
-            WriteFileEnsuringDir(System.IO.Path.Combine(outDir, $"{(string.IsNullOrWhiteSpace(safe) ? r.ResolveRuleId() : safe)}.{(isJson ? "json" : "yaml")}"), isJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
+            var outPath = UniqueFilePath(outDir, string.IsNullOrWhiteSpace(safe) ? r.ResolveRuleId() : safe, isJson ? "json" : "yaml", usedNames);
+            WriteFileEnsuringDir(outPath, isJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
         }
     }
 
-    internal static void WriteHuntingQueryFiles(IEnumerable<HuntingQueryDefinition> hunts, string outDir)
+    internal static void WriteHuntingQueryFiles(IEnumerable<HuntingQueryDefinition> hunts, string outDir, HashSet<string>? usedNames = null)
     {
         Directory.CreateDirectory(outDir);
+        usedNames ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var h in hunts)
         {
             var safe = new string(h.DisplayName.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-').ToArray()).Trim('-');
-            WriteFileEnsuringDir(System.IO.Path.Combine(outDir, $"{(string.IsNullOrWhiteSpace(safe) ? h.ResolveSearchId() : safe)}.yaml"), YamlSer.Serialize(h));
+            var outPath = UniqueFilePath(outDir, string.IsNullOrWhiteSpace(safe) ? h.ResolveSearchId() : safe, "yaml", usedNames);
+            WriteFileEnsuringDir(outPath, YamlSer.Serialize(h));
         }
     }
 
@@ -77,22 +90,34 @@ public sealed class ConvertFromYaraRuleCmdlet : DroverCmdletBase
     [Parameter] public string QueryFrequency { get; set; } = "PT1H"; [Parameter] public string QueryPeriod { get; set; } = "PT1H";
     [Parameter] public string? NamePrefix { get; set; } [Parameter] public string? OutputDirectory { get; set; }
     private readonly YaraToSentinelConverter _converter = new();
+    private YaraConversionOptions _options = new();
+    private readonly HashSet<string> _usedOutputNames = new(StringComparer.OrdinalIgnoreCase);
+
+    protected override void BeginProcessing()
+    {
+        var normFreq = ContentLoaders.NormalizeDuration(QueryFrequency, "PT1H");
+        var normPeriod = ContentLoaders.NormalizeDuration(QueryPeriod, "PT1H");
+        if (!ContentValidator.TryParseIsoDuration(normFreq, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryFrequency '{QueryFrequency}'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryFrequency)); return; }
+        if (!ContentValidator.TryParseIsoDuration(normPeriod, out _)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid -QueryPeriod '{QueryPeriod}'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), "InvalidDuration", ErrorCategory.InvalidArgument, QueryPeriod)); return; }
+        _options = new YaraConversionOptions { TargetMode = TargetMode, OutputKind = OutputKind, ExtractThreatIntel = IncludeExtractedThreatIntel.IsPresent, Enabled = !Disabled.IsPresent, QueryFrequency = normFreq, QueryPeriod = normPeriod, NamePrefix = NamePrefix };
+    }
 
     protected override void ProcessRecord()
     {
-        var opts = new YaraConversionOptions { TargetMode = TargetMode, OutputKind = OutputKind, ExtractThreatIntel = IncludeExtractedThreatIntel.IsPresent, Enabled = !Disabled.IsPresent, QueryFrequency = QueryFrequency, QueryPeriod = QueryPeriod, NamePrefix = NamePrefix };
-        var results = ParameterSetName == "Source" ? [_converter.ConvertSource(Source, opts)] : ResolveInputFiles(Path, ".yar", ".yara").Select(f => _converter.ConvertFile(f, opts)).ToList();
+        var results = ParameterSetName == "Source" ? [_converter.ConvertSource(Source, _options)] : ResolveInputFiles(Path, ".yar", ".yara").Select(f => _converter.ConvertFile(f, _options)).ToList();
         if (!string.IsNullOrWhiteSpace(OutputDirectory))
         {
             var outDir = ResolvePsPath(OutputDirectory);
-            ConvertFromSigmaRuleCmdlet.WriteAnalyticRuleFiles(results.SelectMany(r => r.AnalyticRules), outDir, "Yaml");
-            ConvertFromSigmaRuleCmdlet.WriteHuntingQueryFiles(results.SelectMany(r => r.HuntingQueries), outDir);
+            ConvertFromSigmaRuleCmdlet.WriteAnalyticRuleFiles(results.SelectMany(r => r.AnalyticRules), outDir, "Yaml", _usedOutputNames);
+            ConvertFromSigmaRuleCmdlet.WriteHuntingQueryFiles(results.SelectMany(r => r.HuntingQueries), outDir, _usedOutputNames);
             ConvertFromSigmaRuleCmdlet.WriteThreatIntelFile(results.SelectMany(r => r.ExtractedIndicators).ToList(), outDir, "Drover-YARA");
         }
         foreach (var res in results)
         {
             foreach (var a in res.AnalyticRules)
                 foreach (var w in a.Warnings) WriteWarning($"{a.DisplayName}: {w}");
+            foreach (var h in res.HuntingQueries)
+                foreach (var w in h.Warnings) WriteWarning($"{h.DisplayName}: {w}");
             if (IncludeExtractedThreatIntel.IsPresent) WriteObject(res);
             else if (OutputKind.Equals("HuntingQuery", StringComparison.OrdinalIgnoreCase)) foreach (var h in res.HuntingQueries) WriteObject(h);
             else foreach (var a in res.AnalyticRules) WriteObject(a);
