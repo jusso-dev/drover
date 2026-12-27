@@ -627,6 +627,93 @@ function Get-DroverRequiredClient {
     return $script:DroverSession.Client
 }
 
+function ConvertTo-DroverAutomationRulePayload {
+    <#
+    Builds the ARM body for an automation rule. Conditions and actions may use Drover's short form (propertyName, labels,
+    taskTitle, ...) or the full ARM form (conditionProperties, actionConfiguration); the full form passes through unchanged.
+    #>
+    param([object]$Rule)
+
+    $conditions = [System.Collections.Generic.List[object]]::new()
+    foreach ($c in (Get-DroverDictList $Rule @('Conditions'))) {
+        $rawJson = [string](Get-DroverDictValue $c @('rawJson') '')
+        $type = [string](Get-DroverDictValue $c @('conditionType') '')
+        if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
+            $parsed = ConvertFrom-DroverJson $rawJson
+            if (-not ($parsed -is [System.Collections.IDictionary])) { throw "Automation rule '$($Rule.DisplayName)' condition rawJson must be a JSON object." }
+            $conditions.Add($parsed)
+        }
+        elseif ($null -ne (Get-DroverDictValue $c @('conditionProperties'))) {
+            $conditions.Add([ordered]@{
+                conditionType       = if ($type) { $type } else { 'Property' }
+                conditionProperties = Get-DroverDictValue $c @('conditionProperties')
+            })
+        }
+        elseif ($type -and $type -notin 'Property', 'PropertyChanged') { $conditions.Add($c) }
+        else {
+            $props = [ordered]@{ propertyName = [string](Get-DroverDictValue $c @('propertyName') '') }
+            $changeType = [string](Get-DroverDictValue $c @('changeType') '')
+            if ($changeType) { $props['changeType'] = $changeType }
+            $props['operator'] = [string](Get-DroverDictValue $c @('operator') 'Contains')
+            $props['propertyValues'] = @(ConvertTo-DroverStringList (Get-DroverDictValue $c @('propertyValues')) | ForEach-Object { $_ })
+            $conditions.Add([ordered]@{ conditionType = if ($type) { $type } else { 'Property' }; conditionProperties = $props })
+        }
+    }
+
+    $actions = [System.Collections.Generic.List[object]]::new()
+    foreach ($a in (Get-DroverDictList $Rule @('Actions'))) {
+        $type = [string](Get-DroverDictValue $a @('actionType') 'ModifyProperties')
+        $config = Get-DroverDictValue $a @('actionConfiguration')
+        if ($null -eq $config) {
+            $config = [ordered]@{}
+            $copy = {
+                param([string]$Name, [string]$As = $Name)
+                $v = [string](Get-DroverDictValue $a @($Name) '')
+                if (-not [string]::IsNullOrWhiteSpace($v)) { $config[$As] = $v }
+            }
+            switch ($type) {
+                'ModifyProperties' {
+                    foreach ($n in 'severity', 'status', 'classification', 'classificationReason', 'classificationComment') { & $copy $n }
+                    $labels = @(ConvertTo-DroverStringList (Get-DroverDictValue $a @('labels')) | ForEach-Object { $_ })
+                    if ($labels.Count -gt 0) { $config['labels'] = @($labels | ForEach-Object { [ordered]@{ labelName = $_; labelType = 'User' } }) }
+                    $owner = [string](Get-DroverDictValue $a @('ownerObjectId') '')
+                    if ($owner) { $config['owner'] = [ordered]@{ objectId = $owner } }
+                }
+                'RunPlaybook' { & $copy 'logicAppResourceId'; & $copy 'tenantId' }
+                'AddIncidentTask' {
+                    $config['title'] = [string](Get-DroverDictValue $a @('taskTitle') 'Automated Task')
+                    $config['description'] = [string](Get-DroverDictValue $a @('taskDescription') '')
+                }
+            }
+        }
+        $actions.Add([ordered]@{ order = [int](Get-DroverDictValue $a @('order') 1); actionType = $type; actionConfiguration = $config })
+    }
+
+    $logic = [ordered]@{
+        isEnabled    = [bool]$Rule.Enabled
+        triggersOn   = $Rule.TriggersOn
+        triggersWhen = $Rule.TriggersWhen
+        conditions   = $conditions.ToArray()
+    }
+    $expires = Get-DroverDictValue $Rule @('ExpirationTimeUtc')
+    if ($null -ne $expires -and -not [string]::IsNullOrWhiteSpace([string]$expires)) {
+        $when = [DateTimeOffset]::MinValue
+        $text = if ($expires -is [IFormattable]) { $expires.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture) } else { [string]$expires }
+        if (-not [DateTimeOffset]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$when)) {
+            throw "Automation rule '$($Rule.DisplayName)' has an invalid expirationTimeUtc '$expires' (expected ISO-8601, for example 2027-01-31T00:00:00Z)."
+        }
+        $logic['expirationTimeUtc'] = $when.UtcDateTime.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    return @{
+        properties = [ordered]@{
+            displayName     = $Rule.DisplayName
+            order           = [int]$Rule.Order
+            triggeringLogic = $logic
+            actions         = @($actions | Sort-Object { $_['order'] })
+        }
+    }
+}
+
 function Invoke-DroverClient {
     [CmdletBinding()]
     param(
@@ -875,6 +962,7 @@ function Invoke-DroverClient {
                     source             = if ($wl.SourcePath) { [System.IO.Path]::GetFileName($wl.SourcePath) } else { "$($wl.Alias).csv" }
                     sourceType         = 'Local'
                     itemsSearchKey     = $wl.ItemsSearchKey
+                    defaultDuration    = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $wl @('DefaultDuration') '')) 'P14D'
                     labels             = @($wl.Labels)
                     rawContent         = $wl.RawCsvContent
                     contentType        = 'text/csv'
@@ -910,6 +998,7 @@ function Invoke-DroverClient {
                     Enabled      = [bool](Get-DroverCoalesce $p['triggeringLogic']['isEnabled'] $true)
                     TriggersOn   = [string](Get-DroverCoalesce $p['triggeringLogic']['triggersOn'] 'Incidents')
                     TriggersWhen = [string](Get-DroverCoalesce $p['triggeringLogic']['triggersWhen'] 'Created')
+                    ExpirationTimeUtc = $p['triggeringLogic']['expirationTimeUtc']
                     Conditions   = @($p['triggeringLogic']['conditions'])
                     Actions      = @($p['actions'])
                 }
@@ -926,19 +1015,7 @@ function Invoke-DroverClient {
                 }
                 $Client.AutomationRules.Add($a); return
             }
-            $payload = @{
-                properties = @{
-                    displayName     = $a.DisplayName
-                    order           = [int]$a.Order
-                    triggeringLogic = @{
-                        isEnabled    = [bool]$a.Enabled
-                        triggersOn   = $a.TriggersOn
-                        triggersWhen = $a.TriggersWhen
-                        conditions   = @($a.Conditions)
-                    }
-                    actions         = @($a.Actions)
-                }
-            }
+            $payload = ConvertTo-DroverAutomationRulePayload $a
             $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/automationRules/$([Uri]::EscapeDataString($id))?api-version=$($t.SecurityInsightsApiVersion)"
             [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite)
             return

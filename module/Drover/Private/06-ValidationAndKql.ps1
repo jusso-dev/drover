@@ -327,6 +327,169 @@ function Test-DroverKqlStatic {
     }
 }
 
+# Known identifiers per entity type; an empty list means the type is valid but its identifiers are not checked
+$script:DroverEntityIdentifiers = @{
+    Account          = @('FullName', 'Name', 'UPNSuffix', 'Sid', 'AadUserId', 'AadTenantId', 'PUID', 'ObjectGuid', 'DisplayName', 'NTDomain', 'DnsDomain', 'IsDomainJoined')
+    Host             = @('FullName', 'HostName', 'NetBiosName', 'NTDomain', 'DnsDomain', 'AzureID', 'OMSAgentID', 'OSFamily', 'OSVersion', 'IsDomainJoined')
+    IP               = @('Address')
+    Malware          = @('Name', 'Category')
+    File             = @('Name', 'Directory')
+    Process          = @('ProcessId', 'CommandLine', 'ElevationToken', 'CreationTimeUtc')
+    CloudApplication = @('AppId', 'Name', 'InstanceName')
+    DNS              = @('DomainName')
+    AzureResource    = @('ResourceId')
+    FileHash         = @('Algorithm', 'Value')
+    RegistryKey      = @('Hive', 'Key')
+    RegistryValue    = @('Name', 'Value', 'ValueType')
+    SecurityGroup    = @('DistinguishedName', 'SID', 'ObjectGuid')
+    URL              = @('Url')
+    IoTDevice        = @('DeviceId', 'DeviceName', 'Source', 'IoTHub', 'DeviceType', 'Vendor', 'Model', 'FirmwareVersion', 'OperatingSystem', 'MacAddress', 'Protocols', 'Importance', 'ImportanceLevel', 'Owner')
+    SecurityAlert    = @()
+    MailCluster      = @('NetworkMessageIds', 'CountByDeliveryStatus', 'CountByThreatType', 'CountByProtectionStatus', 'Threats', 'Query', 'QueryTime', 'MailCount', 'IsVolumeAnomaly', 'Source', 'ClusterSourceIdentifier', 'ClusterSourceType', 'ClusterQueryStartTime', 'ClusterQueryEndTime', 'ClusterGroup')
+    MailMessage      = @('Recipient', 'Urls', 'Threats', 'Sender', 'P1Sender', 'P1SenderDisplayName', 'P1SenderDomain', 'SenderIP', 'P2Sender', 'P2SenderDisplayName', 'P2SenderDomain', 'ReceivedDate', 'NetworkMessageId', 'InternetMessageId', 'Subject', 'BodyFingerprintBin1', 'BodyFingerprintBin2', 'BodyFingerprintBin3', 'BodyFingerprintBin4', 'BodyFingerprintBin5', 'AntispamDirection', 'DeliveryAction', 'DeliveryLocation', 'Language', 'ThreatDetectionMethods')
+    Mailbox          = @('MailboxPrimaryAddress', 'DisplayName', 'Upn', 'ExternalDirectoryObjectId', 'RiskLevel')
+    SubmissionMail   = @('NetworkMessageId', 'Timestamp', 'Recipient', 'Sender', 'SenderIp', 'Subject', 'ReportType', 'SubmissionId', 'SubmissionDate', 'Submitter')
+    NIC              = @('MacAddress', 'IpAddress', 'Location')
+}
+
+$script:DroverMitreTactics = @{
+    T1003 = @('CredentialAccess')
+    T1005 = @('Collection')
+    T1021 = @('LateralMovement')
+    T1027 = @('DefenseEvasion')
+    T1036 = @('DefenseEvasion')
+    T1041 = @('Exfiltration')
+    T1046 = @('Discovery')
+    T1047 = @('Execution')
+    T1048 = @('Exfiltration')
+    T1053 = @('Execution', 'Persistence', 'PrivilegeEscalation')
+    T1055 = @('DefenseEvasion', 'PrivilegeEscalation')
+    T1059 = @('Execution')
+    T1068 = @('PrivilegeEscalation')
+    T1070 = @('DefenseEvasion')
+    T1071 = @('CommandAndControl')
+    T1078 = @('DefenseEvasion', 'Persistence', 'PrivilegeEscalation', 'InitialAccess')
+    T1082 = @('Discovery')
+    T1087 = @('Discovery')
+    T1090 = @('CommandAndControl')
+    T1098 = @('Persistence', 'PrivilegeEscalation')
+    T1105 = @('CommandAndControl')
+    T1110 = @('CredentialAccess')
+    T1136 = @('Persistence')
+    T1140 = @('DefenseEvasion')
+    T1190 = @('InitialAccess')
+    T1204 = @('Execution')
+    T1213 = @('Collection')
+    T1218 = @('DefenseEvasion')
+    T1219 = @('CommandAndControl')
+    T1486 = @('Impact')
+    T1490 = @('Impact')
+    T1505 = @('Persistence')
+    T1543 = @('Persistence', 'PrivilegeEscalation')
+    T1546 = @('Persistence', 'PrivilegeEscalation')
+    T1547 = @('Persistence', 'PrivilegeEscalation')
+    T1550 = @('DefenseEvasion', 'LateralMovement')
+    T1552 = @('CredentialAccess')
+    T1558 = @('CredentialAccess')
+    T1562 = @('DefenseEvasion')
+    T1566 = @('InitialAccess')
+    T1567 = @('Exfiltration')
+    T1569 = @('Execution')
+    T1572 = @('CommandAndControl')
+    T1574 = @('Persistence', 'PrivilegeEscalation', 'DefenseEvasion')
+    T1580 = @('Discovery')
+    T1588 = @('ResourceDevelopment')
+    T1592 = @('Reconnaissance')
+    T1594 = @('Reconnaissance')
+    T1595 = @('Reconnaissance')
+    T1611 = @('PrivilegeEscalation')
+    T1620 = @('DefenseEvasion')
+    T1621 = @('CredentialAccess')
+    T1651 = @('Execution')
+}
+
+function Get-DroverMitreIssues {
+    <# Explains techniques Sentinel would reject or that do not fit the rule's tactics. #>
+    param([string[]]$Tactics = @(), [string[]]$Techniques = @())
+    $out = [System.Collections.Generic.List[string]]::new()
+    $tacticList = @($Tactics | Where-Object { $_ })
+    foreach ($id in @($Techniques | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim().ToUpperInvariant() } | Select-Object -Unique)) {
+        if ($id -notmatch '^T(\d{4})(\.\d{3})?$') {
+            $out.Add("Invalid MITRE ATT&CK technique format '$id'. Expected T#### or T####.###.")
+            continue
+        }
+        if ([int]$Matches[1] -lt 1001 -or [int]$Matches[1] -gt 1665) {
+            $out.Add("MITRE technique '$id' is outside Microsoft Sentinel's supported ATT&CK range (T1001-T1665) and will be rejected by the Sentinel API.")
+            continue
+        }
+        if ($tacticList.Count -eq 0) {
+            $out.Add("MITRE technique '$id' is declared without any matching tactic in 'tactics'; Sentinel requires at least one valid corresponding tactic.")
+            continue
+        }
+        $valid = $script:DroverMitreTactics[$id.Substring(0, 5)]
+        if ($valid -and @($valid | Where-Object { $tacticList -contains $_ }).Count -eq 0) {
+            $out.Add("MITRE technique '$id' does not match rule tactics [$($tacticList -join ', ')]; Sentinel requires at least one matching tactic ($($valid -join ', ')).")
+        }
+    }
+    return , $out.ToArray()
+}
+
+function Test-DroverRuleDetails {
+    <# Checks description and override lengths, event grouping, incident grouping and custom details. #>
+    param([object]$Rule, [string]$Name, [bool]$IsMsic, [PSCustomObject]$Report)
+    $p = $Rule.SourcePath
+    if (([string]$Rule.Description).Length -gt 5000) {
+        Add-DroverValidationIssue $Report 'Warning' 'DR-AR-022' 'AnalyticRule' $Name "Description length ($($Rule.Description.Length)) exceeds Sentinel's 5,000-character limit." $p
+    }
+    foreach ($limit in @(@{ Key = 'alertDisplayNameFormat'; Max = 256 }, @{ Key = 'alertDescriptionFormat'; Max = 5000 })) {
+        $len = ([string](Get-DroverDictValue $Rule.AlertDetailsOverride @($limit.Key) '')).Length
+        if ($len -gt $limit.Max) {
+            Add-DroverValidationIssue $Report 'Warning' 'DR-AR-022' 'AnalyticRule' $Name "alertDetailsOverride.$($limit.Key) ($len chars) exceeds Sentinel's $($limit.Max)-character limit." $p
+        }
+    }
+    if ($Rule.Kind -ieq 'Scheduled' -and $Rule.EventGroupingAggregationKind -and $Rule.EventGroupingAggregationKind -notin 'SingleAlert', 'AlertPerResult') {
+        Add-DroverValidationIssue $Report 'Error' 'DR-AR-024' 'AnalyticRule' $Name "Invalid eventGroupingSettings.aggregationKind '$($Rule.EventGroupingAggregationKind)'. Must be SingleAlert or AlertPerResult." $p
+    }
+
+    $grp = if ($IsMsic) { $null } else { Get-DroverDictValue $Rule.IncidentConfiguration @('groupingConfiguration') }
+    if ($null -ne $grp) {
+        $on = ConvertTo-DroverBool (Get-DroverDictValue $grp @('enabled')) $false
+        $lookback = [string](Get-DroverDictValue $grp @('lookbackDuration') '')
+        if (-not [string]::IsNullOrWhiteSpace($lookback)) {
+            $span = [TimeSpan]::Zero
+            if (-not (TryParse-DroverIsoDuration (ConvertTo-DroverIsoDuration $lookback $lookback) ([ref]$span))) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AR-029' 'AnalyticRule' $Name "Invalid ISO-8601 incident grouping lookbackDuration '$lookback' (examples: PT5H, P1D)." $p
+            }
+            elseif ($on -and ($span -lt [TimeSpan]::FromMinutes(5) -or $span -gt [TimeSpan]::FromDays(7))) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AR-029' 'AnalyticRule' $Name "Incident grouping lookbackDuration '$lookback' must be between PT5M and P7D when grouping is enabled." $p
+            }
+        }
+        $method = [string](Get-DroverDictValue $grp @('matchingMethod') '')
+        if ($method -and $method -notin 'AllEntities', 'AnyAlert', 'Selected') {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-029' 'AnalyticRule' $Name "Invalid incident grouping matchingMethod '$method'. Must be AllEntities, AnyAlert, or Selected." $p
+        }
+        elseif ($on -and $method -ieq 'Selected') {
+            $groupBy = @('groupByEntities', 'groupByAlertDetails', 'groupByCustomDetails' | Where-Object { (Get-DroverDictList $grp @($_)).Count -gt 0 })
+            if ($groupBy.Count -eq 0) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AR-029' 'AnalyticRule' $Name "Incident grouping matchingMethod 'Selected' requires at least one groupByEntities, groupByAlertDetails, or groupByCustomDetails entry." $p
+            }
+        }
+    }
+
+    $details = $Rule.CustomDetails
+    if ($details -is [System.Collections.IDictionary]) {
+        if ($details.Count -gt 20) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-018' 'AnalyticRule' $Name "Rule defines $($details.Count) customDetails; Sentinel supports at most 20." $p }
+        foreach ($k in $details.Keys) {
+            if ($k -notmatch '^[A-Za-z][A-Za-z0-9_]{0,19}\z') {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AR-028' 'AnalyticRule' $Name "Invalid customDetails key '$k'. Sentinel requires 1-20 ASCII letters, digits, or underscores starting with a letter." $p
+            }
+            if ([string]::IsNullOrWhiteSpace([string]$details[$k])) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AR-028' 'AnalyticRule' $Name "customDetails key '$k' must map to a non-empty KQL column name." $p
+            }
+        }
+    }
+}
+
 function Invoke-DroverValidateAnalyticRule {
     param([object]$Rule, [PSCustomObject]$Report, [object]$SchemaCache = $null)
     $name = if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { '(unnamed)' } else { $Rule.DisplayName }
@@ -391,7 +554,7 @@ function Invoke-DroverValidateAnalyticRule {
 
     $emList = @($Rule.EntityMappings | Where-Object { $null -ne $_ })
     if ($emList.Count -gt 10) {
-        Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings has $($emList.Count) entries, exceeding Sentinel's limit of 10 entity mappings per rule." $p
+        Add-DroverValidationIssue $Report 'Error' 'DR-AR-015' 'AnalyticRule' $name "entityMappings has $($emList.Count) entries, exceeding Sentinel's limit of 10 entity mappings per rule." $p
     }
     for ($emIdx = 0; $emIdx -lt $emList.Count; $emIdx++) {
         $em = $emList[$emIdx]
@@ -403,6 +566,9 @@ function Invoke-DroverValidateAnalyticRule {
         if ([string]::IsNullOrWhiteSpace($et)) {
             Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx] is missing required 'entityType'." $p
         }
+        elseif (-not $script:DroverEntityIdentifiers.ContainsKey($et)) {
+            Add-DroverValidationIssue $Report 'Warning' 'DR-AR-016' 'AnalyticRule' $name "Unrecognised entityType '$et'." $p
+        }
         $fms = Get-DroverDictList $em @('fieldMappings')
         if ($VerbosePreference -ne 'SilentlyContinue') {
             Write-Verbose "Entity mapping type: $($em.GetType().FullName)"
@@ -413,10 +579,10 @@ function Invoke-DroverValidateAnalyticRule {
             }
         }
         if ($fms.Count -eq 0) {
-            Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx] ('$et') must define at least one fieldMappings entry." $p
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-017' 'AnalyticRule' $name "entityMappings[$emIdx] ('$et') must define at least one fieldMappings entry." $p
         }
         elseif ($fms.Count -gt 3) {
-            Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx] ('$et') has $($fms.Count) fieldMappings, exceeding Sentinel's limit of 3 per entity." $p
+            Add-DroverValidationIssue $Report 'Error' 'DR-AR-017' 'AnalyticRule' $name "entityMappings[$emIdx] ('$et') has $($fms.Count) fieldMappings, exceeding Sentinel's limit of 3 per entity." $p
         }
         for ($fmIdx = 0; $fmIdx -lt $fms.Count; $fmIdx++) {
             $fm = $fms[$fmIdx]
@@ -424,6 +590,9 @@ function Invoke-DroverValidateAnalyticRule {
             $fmCol = [string](Get-DroverDictValue $fm @('columnName') '')
             if ([string]::IsNullOrWhiteSpace($fmId) -or [string]::IsNullOrWhiteSpace($fmCol)) {
                 Add-DroverValidationIssue $Report 'Error' 'DR-AR-025' 'AnalyticRule' $name "entityMappings[$emIdx].fieldMappings[$fmIdx] ('$et') requires both 'identifier' and 'columnName'." $p
+            }
+            elseif ($et -and $script:DroverEntityIdentifiers.ContainsKey($et) -and $script:DroverEntityIdentifiers[$et].Count -gt 0 -and $script:DroverEntityIdentifiers[$et] -notcontains $fmId) {
+                Add-DroverValidationIssue $Report 'Warning' 'DR-AR-027' 'AnalyticRule' $name "Unrecognised identifier '$fmId' for entityType '$et' (known: $($script:DroverEntityIdentifiers[$et] -join ', '))." $p
             }
         }
     }
@@ -433,11 +602,10 @@ function Invoke-DroverValidateAnalyticRule {
             Add-DroverValidationIssue $Report 'Warning' 'DR-AR-014' 'AnalyticRule' $name "Unrecognised MITRE tactic '$t'." $p
         }
     }
-    foreach ($tech in @($Rule.Techniques) + @($Rule.SubTechniques)) {
-        if ($tech -and -not ($tech -match '^T\d{4}(\.\d{3})?$')) {
-            Add-DroverValidationIssue $Report 'Warning' 'DR-AR-015' 'AnalyticRule' $name "Invalid MITRE technique ID '$tech'." $p
-        }
+    foreach ($msg in (Get-DroverMitreIssues -Tactics @($Rule.Tactics) -Techniques (@($Rule.Techniques) + @($Rule.SubTechniques)))) {
+        Add-DroverValidationIssue $Report 'Warning' 'DR-AR-019' 'AnalyticRule' $name $msg $p
     }
+    Test-DroverRuleDetails -Rule $Rule -Name $name -IsMsic $isMsic -Report $Report
     $wProp = $Rule.PSObject.Properties['Warnings']
     if ($wProp -and $wProp.Value) {
         foreach ($rw in @($wProp.Value)) {
@@ -540,6 +708,9 @@ function Invoke-DroverValidateThreatIntel {
             if ($vuTs -le $vfTs) {
                 Add-DroverValidationIssue $Report 'Warning' 'DR-TI-003' 'ThreatIntel' $indName 'Indicator valid_until is earlier than or equal to valid_from.' $indSrc
             }
+            elseif ($vuTs -lt [DateTimeOffset]::UtcNow -and -not (ConvertTo-DroverBool (Get-DroverDictValue $Indicator @('Revoked')) $false)) {
+                Add-DroverValidationIssue $Report 'Warning' 'DR-TI-007' 'ThreatIntel' $indName "Indicator expired at $($vuTs.UtcDateTime.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)) and is not revoked." $indSrc
+            }
         } catch { }
     }
     $tlpVal = [string](Get-DroverDictValue $Indicator @('TlpLevel') '')
@@ -560,6 +731,20 @@ function Invoke-DroverValidateWatchlist {
     }
     elseif ($null -ne $SeenAliases -and -not $SeenAliases.Add($wlAlias)) {
         Add-DroverValidationIssue $Report 'Error' 'DR-WL-004' 'Watchlist' $wlAlias "Duplicate watchlist alias '$wlAlias' in bundle." $wlSrc
+    }
+    $wlName = [string](Get-DroverDictValue $Watchlist @('DisplayName') '')
+    if ($wlName.Length -gt 255) {
+        Add-DroverValidationIssue $Report 'Warning' 'DR-WL-009' 'Watchlist' $wlAlias "Watchlist displayName length ($($wlName.Length)) exceeds Sentinel's 255-character limit." $wlSrc
+    }
+    $wlDuration = [string](Get-DroverDictValue $Watchlist @('DefaultDuration') '')
+    $wlSpan = [TimeSpan]::Zero
+    if ($wlDuration -and -not (TryParse-DroverIsoDuration $wlDuration ([ref]$wlSpan))) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-WL-008' 'Watchlist' $wlAlias "Invalid ISO-8601 defaultDuration '$wlDuration' (examples: P14D, P30D)." $wlSrc
+    }
+    $wlBytes = [System.Text.Encoding]::UTF8.GetByteCount([string](Get-DroverDictValue $Watchlist @('RawCsvContent') ''))
+    if ($wlBytes -gt 3800000) {
+        $wlMb = ($wlBytes / 1000000.0).ToString('F1', [System.Globalization.CultureInfo]::InvariantCulture)
+        Add-DroverValidationIssue $Report 'Error' 'DR-WL-009' 'Watchlist' $wlAlias "Watchlist CSV is $wlMb MB, over Sentinel's 3.8 MB inline limit. Split it, or deploy it with the drover CLI, which uploads large watchlists item by item." $wlSrc
     }
     if ([string]::IsNullOrWhiteSpace($wlKey)) {
         Add-DroverValidationIssue $Report 'Error' 'DR-WL-002' 'Watchlist' $wlAlias 'itemsSearchKey is required.' $wlSrc
@@ -609,6 +794,40 @@ function Invoke-DroverValidateAutomationRule {
     if ($aActions.Count -eq 0) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-003' 'AutomationRule' $aName 'Automation rule must contain at least one action.' $aSrc }
     if (-not [string]::IsNullOrWhiteSpace($aTrigOn) -and $aTrigOn -notin @('Incidents', 'Alerts')) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid triggersOn '$aTrigOn'." $aSrc }
     if (-not [string]::IsNullOrWhiteSpace($aTrigWhen) -and $aTrigWhen -notin @('Created', 'Updated')) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid triggersWhen '$aTrigWhen'." $aSrc }
+    $aExpires = Get-DroverDictValue $Rule @('ExpirationTimeUtc')
+    $aWhen = [DateTimeOffset]::MinValue
+    if ($aExpires -is [string] -and $aExpires.Trim() -and -not [DateTimeOffset]::TryParse($aExpires, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$aWhen)) {
+        Add-DroverValidationIssue $Report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid expirationTimeUtc '$aExpires' (expected ISO-8601, for example 2027-01-31T00:00:00Z)." $aSrc
+    }
+    $seenOrders = [System.Collections.Generic.HashSet[string]]::new()
+    for ($ai = 0; $ai -lt $aActions.Count; $ai++) {
+        $act = $aActions[$ai]
+        $actOrder = [string](Get-DroverDictValue $act @('order') 1)
+        if (-not $seenOrders.Add($actOrder)) { Add-DroverValidationIssue $Report 'Warning' 'DR-AU-007' 'AutomationRule' $aName "Duplicate automation action order $actOrder." $aSrc }
+        $actType = [string](Get-DroverDictValue $act @('actionType') 'ModifyProperties')
+        # Settings sit in actionConfiguration (ARM form) or directly on the action (short form)
+        $actCfg = Get-DroverDictValue $act @('actionConfiguration')
+        $from = if ($null -ne $actCfg) { $actCfg } else { $act }
+        if ($actType -ieq 'RunPlaybook') {
+            if (-not ([string](Get-DroverDictValue $from @('logicAppResourceId') '')).TrimStart().StartsWith('/subscriptions/', [StringComparison]::OrdinalIgnoreCase)) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AU-005' 'AutomationRule' $aName "RunPlaybook action at actions[$ai] requires an ARM logicAppResourceId starting with '/subscriptions/'." $aSrc
+            }
+        }
+        elseif ($actType -ieq 'AddIncidentTask') {
+            $titleKey = if ($null -ne $actCfg) { 'title' } else { 'taskTitle' }
+            if ([string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $from @($titleKey) ''))) {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AU-006' 'AutomationRule' $aName "AddIncidentTask action at actions[$ai] requires a non-empty $titleKey." $aSrc
+            }
+            if ($aTrigOn -ieq 'Alerts') { Add-DroverValidationIssue $Report 'Error' 'DR-AU-006' 'AutomationRule' $aName "AddIncidentTask actions are only supported when triggersOn is 'Incidents'." $aSrc }
+        }
+        elseif ($actType -ieq 'ModifyProperties') {
+            $sets = @('severity', 'status', 'classification', 'ownerObjectId', 'owner', 'labels' | Where-Object { @(Get-DroverDictList $from @($_) | ForEach-Object { $_ } | Where-Object { $_ }).Count -gt 0 })
+            if ($sets.Count -eq 0) { Add-DroverValidationIssue $Report 'Warning' 'DR-AU-007' 'AutomationRule' $aName "ModifyProperties action at actions[$ai] does not set any incident properties or labels." $aSrc }
+        }
+        else {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AU-005' 'AutomationRule' $aName "Unsupported automation actionType '$actType' at actions[$ai] (allowed: ModifyProperties, RunPlaybook, AddIncidentTask)." $aSrc
+        }
+    }
     $aConds = Get-DroverDictList $Rule @('Conditions')
     for ($ci = 0; $ci -lt $aConds.Count; $ci++) {
         $cond = $aConds[$ci]
@@ -808,7 +1027,7 @@ function Invoke-DroverDefenderReadinessCheck {
     }
     foreach ($auto in $AutomationRules) {
         foreach ($cond in @($auto.Conditions)) {
-            $prop = [string](Get-DroverDictValue $cond @('propertyName') '')
+            $prop = [string](Get-DroverDictValue $cond @('propertyName') (Get-DroverDictValue (Get-DroverDictValue $cond @('conditionProperties')) @('propertyName') ''))
             if ($prop -in 'IncidentProviderName', 'IncidentDescription') {
                 Add-DroverValidationIssue $r 'Warning' 'DR-DEF-004' 'AutomationRule' $auto.DisplayName "Automation condition on '$prop' behaves differently after moving to the Defender portal." $auto.SourcePath
             }

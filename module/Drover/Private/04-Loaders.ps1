@@ -712,7 +712,7 @@ function Load-DroverHuntingQueriesFromFile {
             $out.Add([PSCustomObject]@{
                 PSTypeName  = 'Drover.HuntingQuery'
                 Id          = [string](Get-DroverDictValue $doc @('id') '')
-                DisplayName = [string](Get-DroverDictValue $doc @('displayName', 'name') [System.IO.Path]::GetFileNameWithoutExtension($full))
+                DisplayName = [string](Get-DroverDictValue $doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
                 Category    = 'Hunting Queries'
                 Description = [string](Get-DroverDictValue $doc @('description') '')
                 Query       = $q.TrimEnd()
@@ -808,6 +808,8 @@ function Load-DroverWatchlistFromFile {
     $provider = [string](Get-DroverDictValue $Config @('provider') '')
     if ([string]::IsNullOrWhiteSpace($provider) -and $metaFromFile) { $provider = [string](Get-DroverDictValue $metaFromFile @('provider') '') }
     if ([string]::IsNullOrWhiteSpace($provider)) { $provider = 'Drover' }
+    $duration = [string](Get-DroverDictValue $Config @('defaultDuration') '')
+    if ([string]::IsNullOrWhiteSpace($duration) -and $metaFromFile) { $duration = [string](Get-DroverDictValue $metaFromFile @('defaultDuration') '') }
     $labels = ConvertTo-DroverStringList (Get-DroverDictValue $Config @('labels'))
     if ($labels.Count -eq 0 -and $metaFromFile) { $labels = ConvertTo-DroverStringList (Get-DroverDictValue $metaFromFile @('labels')) }
 
@@ -818,6 +820,7 @@ function Load-DroverWatchlistFromFile {
         Description    = $desc
         ItemsSearchKey = $searchKey
         Provider       = $provider
+        DefaultDuration = ConvertTo-DroverIsoDuration $duration 'P14D'
         Labels         = $labels
         Items          = $items.ToArray()
         RawCsvContent  = $rawCsv
@@ -853,11 +856,12 @@ function Load-DroverAutomationRuleFromFile {
     [PSCustomObject]@{
         PSTypeName   = 'Drover.AutomationRule'
         Id           = $rawId
-        DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') [System.IO.Path]::GetFileNameWithoutExtension($full))
+        DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
         Order        = [int](Get-DroverDictValue $src @('order') 1)
         Enabled      = ConvertTo-DroverBool $enabledRaw $true
         TriggersOn   = $triggersOn
         TriggersWhen = $triggersWhen
+        ExpirationTimeUtc = Get-DroverDictValue $src @('expirationTimeUtc') (Get-DroverDictValue $tl @('expirationTimeUtc'))
         Conditions   = $conds
         Actions      = Get-DroverDictList $src @('actions')
         SourcePath   = $full
@@ -901,7 +905,7 @@ function Load-DroverWorkbookFromFile {
                     return [PSCustomObject]@{
                         PSTypeName     = 'Drover.Workbook'
                         Id             = $rawId
-                        DisplayName    = [string](Get-DroverDictValue $rProps @('displayName') [System.IO.Path]::GetFileNameWithoutExtension($full))
+                        DisplayName    = [string](Get-DroverDictValue $rProps @('displayName') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
                         Category       = [string](Get-DroverDictValue $rProps @('category') 'sentinel')
                         Version        = [string](Get-DroverDictValue $rProps @('version') 'Notebook/1.0')
                         SerializedData = $sd
@@ -919,7 +923,7 @@ function Load-DroverWorkbookFromFile {
         return [PSCustomObject]@{
             PSTypeName     = 'Drover.Workbook'
             Id             = [string](Get-DroverDictValue $doc @('name', 'id') '')
-            DisplayName    = [string](Get-DroverDictValue $props @('displayName') [System.IO.Path]::GetFileNameWithoutExtension($full))
+            DisplayName    = [string](Get-DroverDictValue $props @('displayName') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
             Category       = [string](Get-DroverDictValue $props @('category') 'sentinel')
             Version        = [string](Get-DroverDictValue $props @('version') 'Notebook/1.0')
             SerializedData = $sd
@@ -930,7 +934,7 @@ function Load-DroverWorkbookFromFile {
     [PSCustomObject]@{
         PSTypeName     = 'Drover.Workbook'
         Id             = ''
-        DisplayName    = [string](Get-DroverDictValue $doc @('displayName') [System.IO.Path]::GetFileNameWithoutExtension($full))
+        DisplayName    = [string](Get-DroverDictValue $doc @('displayName') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
         Category       = 'sentinel'
         Version        = 'Notebook/1.0'
         SerializedData = $text
@@ -968,7 +972,7 @@ function Load-DroverParserFromFile {
         }
     }
     $doc = ConvertFrom-DroverYaml $text
-    $alias = [string](Get-DroverDictValue $doc @('functionAlias', 'alias', 'name') [System.IO.Path]::GetFileNameWithoutExtension($full))
+    $alias = [string](Get-DroverDictValue $doc @('functionAlias', 'alias', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
     [PSCustomObject]@{
         PSTypeName         = 'Drover.KqlParser'
         Id                 = [string](Get-DroverDictValue $doc @('id') '')

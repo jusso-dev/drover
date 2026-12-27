@@ -2256,4 +2256,131 @@ rule YaraCommentSafety {
             { Convert-DroverSigmaYaml -YamlText "title: E`nlogsource:`n  category: process_creation`ndetection:`n  sel:`n    CommandLine: []`n  condition: sel`n" } | Should -Throw '*empty value list*'
         }
     }
+
+    It 'Builds ARM automation rule payloads from short-form YAML and passes full ARM shapes through' {
+        InModuleScope Drover -Parameters @{ Examples = $script:ExamplesDir } {
+            param($Examples)
+            $rule = Load-DroverAutomationRuleFromFile (Join-Path $Examples 'automation-rules/tag-sigma-high.yaml')
+            $json = ConvertTo-DroverAutomationRulePayload $rule | ConvertTo-Json -Depth 20 -Compress
+            $json | Should -Match ([Regex]::Escape('{"conditionType":"Property","conditionProperties":{"propertyName":"IncidentSeverity","operator":"Equals","propertyValues":["High"]}}'))
+            $json | Should -Match ([Regex]::Escape('"actionConfiguration":{"labels":[{"labelName":"sigma-sourced","labelType":"User"},{"labelName":"priority-triage","labelType":"User"}]}'))
+            $json | Should -Match ([Regex]::Escape('"actionConfiguration":{"title":"Validate process tree and host isolation readiness"'))
+            $json | Should -Not -Match 'taskTitle'
+            $json | Should -Not -Match 'expirationTimeUtc'
+
+            $arm = [PSCustomObject]@{
+                DisplayName = 'Arm'; Order = 2; Enabled = $true; TriggersOn = 'Incidents'; TriggersWhen = 'Updated'; ExpirationTimeUtc = '2027-01-31T10:00:00+10:00'
+                Conditions = @(
+                    @{ conditionType = 'PropertyArray'; conditionProperties = @{ arrayType = 'CustomDetails' } }
+                    @{ rawJson = '{"conditionType":"Boolean","conditionProperties":{"operator":"And"}}' }
+                    @{ conditionType = 'PropertyChanged'; propertyName = 'IncidentStatus'; changeType = 'ChangedTo'; operator = 'Equals'; propertyValues = 'Closed' }
+                )
+                Actions = @(
+                    @{ order = 2; actionType = 'RunPlaybook'; logicAppResourceId = '/subscriptions/s/x' }
+                    @{ order = 1; actionType = 'ModifyProperties'; actionConfiguration = @{ severity = 'Low' } }
+                )
+            }
+            $body = (ConvertTo-DroverAutomationRulePayload $arm).properties
+            $body.triggeringLogic.expirationTimeUtc | Should -Match '^2027-01-31T00:00:00'
+            $body.triggeringLogic.conditions[0].conditionProperties.arrayType | Should -Be 'CustomDetails'
+            $body.triggeringLogic.conditions[1].conditionType | Should -Be 'Boolean'
+            $body.triggeringLogic.conditions[2].conditionProperties.changeType | Should -Be 'ChangedTo'
+            @($body.triggeringLogic.conditions[2].conditionProperties.propertyValues) | Should -Be @('Closed')
+            @($body.actions | ForEach-Object { $_.order }) | Should -Be @(1, 2)
+            $body.actions[0].actionConfiguration.severity | Should -Be 'Low'
+            $body.actions[1].actionConfiguration.logicAppResourceId | Should -Be '/subscriptions/s/x'
+        }
+    }
+
+    It 'Reports every documented pre-deploy validation code from native PowerShell' {
+        InModuleScope Drover {
+            $codes = {
+                param([hashtable]$With)
+                $base = @{ DisplayName = 'R'; Query = 'SecurityEvent | take 1'; Tactics = @('Execution'); Techniques = @('T1059.001') }
+                foreach ($k in $With.Keys) { $base[$k] = $With[$k] }
+                $rep = New-DroverValidationReport
+                Invoke-DroverValidateAnalyticRule -Rule (New-DroverAnalyticRuleObject @base) -Report $rep
+                @($rep.Issues | ForEach-Object { $_.Code } | Sort-Object -Unique) -join ','
+            }
+            $map = { param($Type, [string[]]$Ids) @{ entityType = $Type; fieldMappings = @($Ids | ForEach-Object { @{ identifier = $_; columnName = 'C' } }) } }
+            $group = { param([hashtable]$G) @{ createIncident = $true; groupingConfiguration = $G } }
+
+            (& $codes @{}) | Should -BeExactly ''
+            (& $codes @{ EntityMappings = @(1..11 | ForEach-Object { & $map 'IP' @('Address') }) }) | Should -BeExactly 'DR-AR-015'
+            (& $codes @{ EntityMappings = @(& $map 'Hosts' @('HostName')) }) | Should -BeExactly 'DR-AR-016'
+            (& $codes @{ EntityMappings = @(@{ entityType = 'IP'; fieldMappings = @() }) }) | Should -BeExactly 'DR-AR-017'
+            (& $codes @{ EntityMappings = @(& $map 'IP' @('Addr')) }) | Should -BeExactly 'DR-AR-027'
+            $many = @{}; 1..21 | ForEach-Object { $many["k$_"] = 'C' }
+            (& $codes @{ CustomDetails = $many }) | Should -BeExactly 'DR-AR-018'
+            (& $codes @{ CustomDetails = @{ 'bad key' = 'C' } }) | Should -BeExactly 'DR-AR-028'
+            (& $codes @{ CustomDetails = @{ ok = '' } }) | Should -BeExactly 'DR-AR-028'
+            foreach ($bad in 'T10', 'T9999') { (& $codes @{ Techniques = @($bad) }) | Should -BeExactly 'DR-AR-019' }
+            (& $codes @{ Tactics = @('Impact') }) | Should -BeExactly 'DR-AR-019'
+            (& $codes @{ Tactics = @() }) | Should -BeExactly 'DR-AR-019'
+            (& $codes @{ Description = 'd' * 5001 }) | Should -BeExactly 'DR-AR-022'
+            (& $codes @{ AlertDetailsOverride = @{ alertDisplayNameFormat = 'n' * 257 } }) | Should -BeExactly 'DR-AR-022'
+            (& $codes @{ EventGroupingAggregationKind = 'Nope' }) | Should -BeExactly 'DR-AR-024'
+            (& $codes @{ IncidentConfiguration = (& $group @{ enabled = $true; lookbackDuration = 'P8D'; matchingMethod = 'AllEntities' }) }) | Should -BeExactly 'DR-AR-029'
+            (& $codes @{ IncidentConfiguration = (& $group @{ enabled = $true; lookbackDuration = 'PT5H'; matchingMethod = 'Selected' }) }) | Should -BeExactly 'DR-AR-029'
+            (& $codes @{ IncidentConfiguration = (& $group @{ enabled = $true; lookbackDuration = '5h'; matchingMethod = 'Selected'; groupByEntities = @('Host') }) }) | Should -BeExactly ''
+
+            $auto = {
+                param([object[]]$Actions, [string]$On = 'Incidents')
+                $rep = New-DroverValidationReport
+                Invoke-DroverValidateAutomationRule -Report $rep -Rule ([PSCustomObject]@{ DisplayName = 'A'; Order = 1; TriggersOn = $On; TriggersWhen = 'Created'; Conditions = @(); Actions = $Actions })
+                @($rep.Issues | ForEach-Object { $_.Code } | Sort-Object -Unique) -join ','
+            }
+            (& $auto @(@{ order = 1; actionType = 'ModifyProperties'; labels = @('x') })) | Should -BeExactly ''
+            (& $auto @(@{ order = 1; actionType = 'ModifyProperties'; actionConfiguration = @{ owner = @{ objectId = 'o' } } })) | Should -BeExactly ''
+            (& $auto @(@{ order = 1; actionType = 'ModifyProperties' })) | Should -BeExactly 'DR-AU-007'
+            (& $auto @(@{ order = 1; actionType = 'Explode' })) | Should -BeExactly 'DR-AU-005'
+            (& $auto @(@{ order = 1; actionType = 'RunPlaybook'; logicAppResourceId = 'my-app' })) | Should -BeExactly 'DR-AU-005'
+            (& $auto @(@{ order = 1; actionType = 'AddIncidentTask' })) | Should -BeExactly 'DR-AU-006'
+            (& $auto @(@{ order = 1; actionType = 'AddIncidentTask'; actionConfiguration = @{ title = 'T' } }) 'Alerts') | Should -BeExactly 'DR-AU-006'
+
+            $wl = {
+                param([hashtable]$With)
+                $base = @{ Alias = 'Vip'; DisplayName = 'Vip'; ItemsSearchKey = 'K'; Items = @([ordered]@{ K = '1' }); DefaultDuration = 'P14D'; RawCsvContent = "K`n1" }
+                foreach ($k in $With.Keys) { $base[$k] = $With[$k] }
+                $rep = New-DroverValidationReport
+                Invoke-DroverValidateWatchlist -Watchlist ([PSCustomObject]$base) -Report $rep
+                @($rep.Issues | ForEach-Object { $_.Code } | Sort-Object -Unique) -join ','
+            }
+            (& $wl @{}) | Should -BeExactly ''
+            (& $wl @{ DefaultDuration = 'soon' }) | Should -BeExactly 'DR-WL-008'
+            (& $wl @{ DisplayName = 'n' * 256 }) | Should -BeExactly 'DR-WL-009'
+            (& $wl @{ RawCsvContent = 'x' * 3800001 }) | Should -BeExactly 'DR-WL-009'
+
+            $ti = New-DroverValidationReport
+            $old = [DateTimeOffset]::UtcNow.AddDays(-10)
+            $ind = @{ Name = 'i'; Pattern = "[ipv4-addr:value = '203.0.113.7']"; Confidence = 50; ValidFrom = $old; ValidUntil = $old.AddDays(1) }
+            Invoke-DroverValidateThreatIntel -Indicator ([PSCustomObject]$ind) -Report $ti
+            $ind['Revoked'] = $true
+            Invoke-DroverValidateThreatIntel -Indicator ([PSCustomObject]$ind) -Report $ti
+            @($ti.Issues | ForEach-Object { $_.Code }) | Should -Be @('DR-TI-007')
+        }
+    }
+
+    It 'Falls back to the file name for unnamed content and keeps watchlist durations' {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "drover-names-$([Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        try {
+            InModuleScope Drover -Parameters @{ Dir = $dir } {
+                param($Dir)
+                $auto = Join-Path $Dir 'close-noise.yaml'
+                [System.IO.File]::WriteAllText($auto, "order: 1`nexpirationTimeUtc: '2027-01-31T00:00:00Z'`nactions:`n  - order: 1`n    actionType: ModifyProperties`n    status: Closed`n")
+                $rule = Load-DroverAutomationRuleFromFile $auto
+                $rule.DisplayName | Should -BeExactly 'close-noise'
+                (ConvertTo-DroverAutomationRulePayload $rule).properties.triggeringLogic.expirationTimeUtc | Should -Match '^2027-01-31T00:00:00'
+
+                $csv = Join-Path $Dir 'vip.csv'
+                [System.IO.File]::WriteAllText($csv, "K`n1`n")
+                (Load-DroverWatchlistFromFile -Config @{ alias = 'Vip'; itemsSearchKey = 'K'; defaultDuration = '30d' } -ResolvedPath $csv).DefaultDuration | Should -BeExactly 'P30D'
+                (Load-DroverWatchlistFromFile -Config @{ alias = 'Vip'; itemsSearchKey = 'K' } -ResolvedPath $csv).DefaultDuration | Should -BeExactly 'P14D'
+            }
+            $source = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'module/Drover/Private/04-Loaders.ps1') -Raw
+            $source | Should -Not -Match "\) \[System\.IO\.Path\]::" -Because 'an unparenthesised call is passed as literal text'
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }

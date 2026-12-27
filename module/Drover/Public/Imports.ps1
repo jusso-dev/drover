@@ -401,7 +401,7 @@ function Import-DroverWatchlist {
         if ($sidecar -and (Get-DroverDictValue $sidecar @('labels'))) { $effLabels = @($effLabels + @(Get-DroverDictValue $sidecar @('labels'))) | Select-Object -Unique }
 
         try {
-            $wl = Load-DroverWatchlistFromFile -Config @{ alias = $effAlias; displayName = $effDisplay; description = $effDesc; itemsSearchKey = $effKey; provider = $effProvider; labels = $effLabels } -ResolvedPath $resolved
+            $wl = Load-DroverWatchlistFromFile -Config @{ alias = $effAlias; displayName = $effDisplay; description = $effDesc; itemsSearchKey = $effKey; provider = $effProvider; labels = $effLabels; defaultDuration = [string](Get-DroverDictValue $sidecar @('defaultDuration') '') } -ResolvedPath $resolved
         }
         catch {
             $fullMsg = "Cannot import watchlist from '$resolved': $($_.Exception.Message)"
