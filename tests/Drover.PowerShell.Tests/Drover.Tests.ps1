@@ -3114,6 +3114,37 @@ rule YaraCommentSafety {
             }
         }
 
+        It 'Reports who reads each table, through parsers and workbooks, with volumes and advice' {
+            InModuleScope Drover {
+                $mock = New-DroverMockClient -WorkspaceName 'ws-usage'
+                $n = 0
+                foreach ($spec in @(@('via parser', 'Wrapper() | where x == 1', $true), @('direct', 'SigninLogs | take 1', $true), @('off', 'AuditLogs | take 1', $false), @('remote', "workspace('soc').Heartbeat | take 1", $true), @('gone', 'GoneTable | take 1', $true), @('wild', 'union Security*', $true))) {
+                    $n++; $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id "0000000$n-0000-4000-8000-00000000000$n" -DisplayName $spec[0] -Query $spec[1] -Enabled $spec[2]))
+                }
+                $mock.Parsers.Add([PSCustomObject]@{ Id = 'p1'; FunctionAlias = 'Wrapper'; DisplayName = 'Wrapper'; Query = 'MyDns() | extend a = 1' })
+                $mock.Parsers.Add([PSCustomObject]@{ Id = 'p2'; FunctionAlias = 'MyDns'; DisplayName = 'MyDns'; Query = 'DnsEvents | union (Wrapper())' })
+                $mock.Workbooks.Add([PSCustomObject]@{ Id = '11111111-1111-4111-8111-111111111111'; DisplayName = 'wb'; SerializedData = '{"items":[{"content":{"query":"AuditLogs | count"}},{"content":{"query":"AuditLogs | take 1"}}]}' })
+                foreach ($t in @(@('DnsEvents', 'Basic', ''), @('SigninLogs', 'Analytics', ''), @('AuditLogs', 'Analytics', ''), @('Heartbeat', 'Analytics', ''), @('SecurityEvent', 'Analytics', ''), @('SecurityAlert', 'Analytics', ''), @('Noisy_CL', 'Analytics', 'Classic'), @('Quiet', 'Analytics', ''))) { $mock.Tables.Add([PSCustomObject]@{ Name = $t[0]; Plan = $t[1]; SubType = $t[2] }) }
+                $script:Kql = ''
+                $mock.QueryHandler = { param($kql, $ts) $script:Kql = $kql; [PSCustomObject]@{ Rows = @(@{ DataType = 'Noisy_CL'; Mb = '700'; Last = '2027-01-01T00:00:00Z' }, @{ DataType = 'AuditLogs'; Mb = '14'; Last = '2027-01-01T00:00:00Z' }) } }
+
+                $usage = Invoke-DroverTableUsage -Client $mock -Days 7
+                $script:Kql | Should -Match 'ago\(7d\)'
+                $by = @{}; foreach ($u in $usage) { $by[$u.Table] = $u }
+                $usage[0].Table | Should -Be 'Noisy_CL'
+                $by.Noisy_CL.MbPerDay | Should -Be 100
+                $by.Noisy_CL.LegacyIngestion | Should -BeTrue
+                $by.Noisy_CL.Advice | Should -Match 'No content reads this table'
+                ($by.DnsEvents.References.DisplayName | Sort-Object) -join ',' | Should -Be 'MyDns,via parser,Wrapper'
+                $by.DnsEvents.Advice | Should -Match 'can only query Analytics-plan data'
+                @($by.AuditLogs.References | Where-Object ContentType -eq 'Workbook').Count | Should -Be 1
+                $by.AuditLogs.Advice | Should -Match 'Only hunting/workbook/parser use \(2\)'
+                $by.GoneTable.Exists | Should -BeFalse
+                ($usage.Table | Sort-Object) -join ',' | Should -Be 'AuditLogs,DnsEvents,GoneTable,Noisy_CL,SecurityAlert,SecurityEvent,SigninLogs'
+                @(Invoke-DroverTableUsage -Client $mock -FilterTable 'quiet')[0].Table | Should -Be 'Quiet'
+            }
+        }
+
         It 'Uses the CLI''s code for each kind of query problem' {
             InModuleScope Drover {
                 $schema = [PSCustomObject]@{ Tables = @{ T = @{ A = 'string' } } }

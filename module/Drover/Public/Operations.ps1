@@ -357,7 +357,7 @@ function Test-DroverRuleBacktest {
 function Get-DroverTableUsage {
     [CmdletBinding()]
     param([Parameter(Position = 0)][string]$Table, [ValidateRange(1, 90)][int]$Days = 30)
-    foreach ($u in (Invoke-DroverTableUsage -Client (Get-DroverRequiredClient) -FilterTable $Table)) { Write-Output $u }
+    foreach ($u in (Invoke-DroverTableUsage -Client (Get-DroverRequiredClient) -FilterTable $Table -Days $Days)) { Write-Output $u }
 }
 
 function Find-DroverTableMigration {

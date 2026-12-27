@@ -931,15 +931,11 @@ function Invoke-DroverSourceHealth {
         $sources[$t.ToLowerInvariant()] = $e
     }
 
-    # Detections that read each source, following workspace functions one level down, and templates nobody uses yet
+    # Detections that read each source, following workspace functions, and templates nobody uses yet
     $rules = & $list 'ListAnalyticRules'
-    $viaParser = @{}
-    foreach ($p in (& $list 'ListParsers')) { if ($p.FunctionAlias) { $viaParser[$p.FunctionAlias.ToLowerInvariant()] = @((Get-DroverKqlDependencies $p.Query).Tables) } }
-    $tablesOf = {
-        param([string]$Kql)
-        $deps = Get-DroverKqlDependencies $Kql
-        foreach ($n in @($deps.Tables) + @($deps.Functions)) { if ($viaParser.ContainsKey($n.ToLowerInvariant())) { $viaParser[$n.ToLowerInvariant()] } else { $n } }
-    }
+    $reads = Get-DroverParserDependencies (& $list 'ListParsers')
+    $sourceNames = @($sources.Values | ForEach-Object { $_.Table })
+    $tablesOf = { param([string]$Kql) Resolve-DroverContentTables $Kql $reads $sourceNames }
     $enabled = @($rules | Where-Object { $_.Enabled -and $_.Query } | ForEach-Object { @{ Name = $_.DisplayName; Query = $_.Query; Tables = @(& $tablesOf $_.Query) } })
     $usedTemplates = @($rules | ForEach-Object { $_.AlertRuleTemplateName } | Where-Object { $_ })
     $templates = @(foreach ($t in (& $list 'ListContentTemplates')) {
@@ -1040,33 +1036,97 @@ function Invoke-DroverSourceHealth {
     return [PSCustomObject]@{ WorkspaceName = $Client.Target.WorkspaceName; Sources = $ordered; Connectors = $connectors; Warnings = $warnings.ToArray() }
 }
 
+function Get-DroverParserDependencies {
+    <# What each workspace function reads, by alias #>
+    param([object[]]$Parsers)
+    $map = @{}
+    foreach ($p in $Parsers) { if ($p.FunctionAlias -and -not $map.ContainsKey($p.FunctionAlias)) { $map[$p.FunctionAlias] = Get-DroverKqlDependencies $p.Query } }
+    return $map
+}
+
+function Resolve-DroverContentTables {
+    <#
+    The workspace tables a query reads, following workspace functions however deeply they nest. Leaves out tables read from
+    another workspace and the built-in ASIM parsers, and counts a union wildcard as every table it matches.
+    #>
+    param([string]$Kql, [hashtable]$ParserDependencies = @{}, [string[]]$Known = @())
+    $found = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $visited = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $queue = [System.Collections.Generic.Queue[object]]::new()
+    $queue.Enqueue((Get-DroverKqlDependencies $Kql))
+    while ($queue.Count -gt 0) {
+        $deps = $queue.Dequeue()
+        $names = @($deps.Tables | Where-Object { $deps.RemoteOnlyTables -notcontains $_ }) + @($deps.Functions | Where-Object { $deps.RemoteOnlyFunctions -notcontains $_ -and $ParserDependencies.ContainsKey($_) })
+        foreach ($name in $names) {
+            if ($ParserDependencies.ContainsKey($name)) { if ($visited.Add($name)) { $queue.Enqueue($ParserDependencies[$name]) }; continue }
+            if ($name -like '_ASim_*' -or $name -like '_Im_*') { continue }
+            $matched = @(if ($name.EndsWith('*')) { $prefix = $name.Substring(0, $name.Length - 1); $Known | Where-Object { $_ -and $_.StartsWith($prefix, [StringComparison]::Ordinal) } })
+            if ($matched.Count -eq 0) { $matched = @($name) }
+            foreach ($m in $matched) { [void]$found.Add($m) }
+        }
+    }
+    return @($found)
+}
+
 function Invoke-DroverTableUsage {
-    param([object]$Client, [string]$FilterTable = $null)
-    $wsTables = @(Invoke-DroverClient -Client $Client -Action 'ListTables')
+    <# Every table that content reads or that takes in data: its plan, volume, readers, and what that suggests. #>
+    param([object]$Client, [string]$FilterTable = $null, [int]$Days = 30)
     $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
     $hunts = @(Invoke-DroverClient -Client $Client -Action 'ListHuntingQueries')
     $parsers = @(Invoke-DroverClient -Client $Client -Action 'ListParsers')
-
-    $byTable = @{}
-    foreach ($t in $wsTables) {
-        $byTable[$t.Name.ToLowerInvariant()] = [PSCustomObject]@{
-            PSTypeName = 'Drover.TableUsage'; Table = $t.Name; Plan = $t.Plan; SubType = $t.SubType; Exists = $true; References = [System.Collections.Generic.List[object]]::new()
+    $workbooks = @(Invoke-DroverClient -Client $Client -Action 'ListWorkbooks')
+    $wsTables = @(); $volume = @{}
+    try { $wsTables = @(Invoke-DroverClient -Client $Client -Action 'ListTables') }
+    catch { Write-Warning "Workspace table list unavailable, so missing tables are not reported: $(($_.Exception.Message -split "`n")[0])" }
+    try {
+        $kql = "Usage | where TimeGenerated > ago(${Days}d) | summarize Mb = sum(Quantity), Last = max(TimeGenerated) by DataType"
+        $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $kql; Timespan = [TimeSpan]::FromDays($Days + 1) }
+        foreach ($row in @($res.Rows)) {
+            $name = [string](Get-DroverDictValue $row @('DataType') '')
+            if ($name) { $volume[$name] = @{ MbPerDay = [Math]::Round((ConvertTo-DroverNumber (Get-DroverDictValue $row @('Mb'))) / $Days, 2); LastSeen = ConvertTo-DroverUtcTime (Get-DroverDictValue $row @('Last')) } }
         }
     }
-    function Add-Ref([string]$Tbl, [string]$Type, [string]$Id, [string]$Name, [bool]$Enabled) {
-        $k = $Tbl.ToLowerInvariant()
-        if (-not $byTable.ContainsKey($k)) {
-            $byTable[$k] = [PSCustomObject]@{ PSTypeName = 'Drover.TableUsage'; Table = $Tbl; Plan = $null; SubType = $null; Exists = $false; References = [System.Collections.Generic.List[object]]::new() }
-        }
-        $byTable[$k].References.Add([PSCustomObject]@{ ContentType = $Type; Id = $Id; DisplayName = $Name; Enabled = $Enabled })
-    }
-    foreach ($r in $rules) { foreach ($tb in (Get-DroverKqlDependencies $r.Query).Tables) { Add-Ref $tb 'AnalyticRule' (Resolve-DroverRuleId $r) $r.DisplayName $r.Enabled } }
-    foreach ($h in $hunts) { foreach ($tb in (Get-DroverKqlDependencies $h.Query).Tables) { Add-Ref $tb 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName $true } }
-    foreach ($p in $parsers) { foreach ($tb in (Get-DroverKqlDependencies $p.Query).Tables) { Add-Ref $tb 'KqlParser' (Resolve-DroverSearchId $p 'parser') $p.FunctionAlias $true } }
+    catch { Write-Warning "Table volumes unavailable: $(($_.Exception.Message -split "`n")[0])" }
 
-    return ,(@($byTable.Values | Where-Object { -not $FilterTable -or $_.Table -ieq $FilterTable } | Sort-Object Table | ForEach-Object {
-        [PSCustomObject]@{ PSTypeName = 'Drover.TableUsage'; Table = $_.Table; Plan = $_.Plan; SubType = $_.SubType; Exists = $_.Exists; References = $_.References.ToArray(); EnabledRuleCount = (@($_.References | Where-Object { $_.ContentType -eq 'AnalyticRule' -and $_.Enabled })).Count }
-    }))
+    $known = @($wsTables | ForEach-Object { $_.Name })
+    $info = @{}; foreach ($t in $wsTables) { $info[$t.Name] = $t }
+    $reads = Get-DroverParserDependencies $parsers
+    $refs = @{}
+    $add = {
+        param([string]$Kql, [string]$Type, [string]$Id, [string]$Name, [bool]$Enabled)
+        foreach ($t in (Resolve-DroverContentTables $Kql $reads $known)) {
+            if (-not $refs.ContainsKey($t)) { $refs[$t] = [ordered]@{} }
+            $refs[$t]["$Type|$Id"] = [PSCustomObject]@{ ContentType = $Type; Id = $Id; DisplayName = $Name; Enabled = $Enabled }
+        }
+    }
+    foreach ($r in $rules) { & $add $r.Query 'AnalyticRule' (Resolve-DroverRuleId $r) $r.DisplayName $r.Enabled }
+    foreach ($h in $hunts) { & $add $h.Query 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName $true }
+    foreach ($p in $parsers) { & $add $p.Query 'Parser' (Resolve-DroverSearchId $p 'parser') $p.FunctionAlias $true }
+    foreach ($w in $workbooks) { foreach ($q in (Get-DroverWorkbookQueries $w.SerializedData)) { & $add $q 'Workbook' (Resolve-DroverWorkbookId $w) $w.DisplayName $true } }
+
+    $legacy = { param($t) $t.SubType -ieq 'Classic' -and $t.Name -like '*_CL' }
+    $names = @($refs.Keys) + @($volume.Keys) + @($wsTables | Where-Object { (& $legacy $_) -or ($FilterTable -and $_.Name -ieq $FilterTable) } | ForEach-Object { $_.Name })
+    $out = foreach ($n in ($names | Sort-Object -Unique)) {
+        if ($FilterTable -and $n -ine $FilterTable) { continue }
+        $t = $info[$n]; $v = $volume[$n]
+        $readers = @(if ($refs.ContainsKey($n)) { $refs[$n].Values })
+        $on = @($readers | Where-Object { $_.ContentType -eq 'AnalyticRule' -and $_.Enabled }).Count
+        $plan = if ($t) { $t.Plan } else { $null }
+        # Without a table list a table is unknown, not missing
+        $exists = [bool]($t -or $v -or $wsTables.Count -eq 0)
+        $mb = if ($v) { $v.MbPerDay } else { $null }
+        $advice = if (-not $exists) { 'Referenced by content but not present in the workspace (connector not installed, or renamed).' }
+                  elseif ($plan -and $plan -ine 'Analytics' -and $on -gt 0) { "On the $plan plan but $on enabled analytics rule(s) read it; analytics rules can only query Analytics-plan data." }
+                  elseif ($readers.Count -eq 0 -and $mb -gt 0) { 'No content reads this table: candidate for Basic/Auxiliary (data lake) tier or a DCR filter.' }
+                  elseif ($on -eq 0 -and $readers.Count -gt 0) { "Only hunting/workbook/parser use ($($readers.Count)); no enabled analytics rule needs the Analytics plan." }
+                  else { '' }
+        [PSCustomObject]@{
+            PSTypeName = 'Drover.TableUsage'; Table = $(if ($t) { $t.Name } else { $n }); Plan = $plan; SubType = $(if ($t) { $t.SubType } else { $null }); Exists = $exists
+            MbPerDay = $mb; LastSeen = $(if ($v) { $v.LastSeen } else { $null }); References = $readers; EnabledRuleCount = $on
+            LegacyIngestion = [bool]($t -and (& $legacy $t)); Advice = $advice
+        }
+    }
+    return , @($out | Sort-Object @{ Expression = { [double]$_.MbPerDay }; Descending = $true }, Table)
 }
 
 function Update-DroverKqlIdentifiers {

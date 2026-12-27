@@ -63,6 +63,20 @@ public static class DependencyIndex
             .GroupBy(p => p.FunctionAlias, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => KqlDependencyExtractor.Extract(g.First().Query), StringComparer.OrdinalIgnoreCase);
 
+        // Tables this workspace is asked for: not ones read from another workspace, nor built-in ASIM parsers called by bare name.
+        // A union wildcard (Security*) counts as every table it matches.
+        IEnumerable<string> LocalTables(KqlDependencies deps)
+        {
+            foreach (var t in deps.Tables)
+            {
+                if (deps.RemoteOnlyTables.Contains(t, StringComparer.OrdinalIgnoreCase)
+                    || (!parserRawDeps.ContainsKey(t) && (t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) || t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase)))) continue;
+                var matched = t.EndsWith('*') ? tables.Where(k => k.Name.StartsWith(t[..^1], StringComparison.Ordinal)).Select(k => k.Name).ToList() : [];
+                if (matched.Count == 0) yield return t; else foreach (var m in matched) yield return m;
+            }
+        }
+        static IEnumerable<string> LocalFunctions(KqlDependencies deps) => deps.Functions.Except(deps.RemoteOnlyFunctions, StringComparer.OrdinalIgnoreCase);
+
         // Transitive, cycle-safe resolution so nested ASIM/custom parsers (Rule -> Wrapper -> LeafParser -> Table) resolve to real tables.
         var parserTables = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var alias in parserRawDeps.Keys)
@@ -75,9 +89,9 @@ public static class DependencyIndex
             {
                 var cur = queue.Dequeue();
                 if (!parserRawDeps.TryGetValue(cur, out var pDeps)) continue;
-                foreach (var fn in pDeps.Functions)
+                foreach (var fn in LocalFunctions(pDeps))
                     if (parserRawDeps.ContainsKey(fn) && visited.Add(fn)) queue.Enqueue(fn);
-                foreach (var tbl in pDeps.Tables)
+                foreach (var tbl in LocalTables(pDeps))
                 {
                     if (parserRawDeps.ContainsKey(tbl))
                     {
@@ -95,8 +109,9 @@ public static class DependencyIndex
         void AddQuery(string? query, ContentReference reference)
         {
             var deps = KqlDependencyExtractor.Extract(query);
-            var direct = deps.Tables.Where(t => !parserTables.ContainsKey(t));
-            var viaParsers = deps.Functions.Concat(deps.Tables).Where(parserTables.ContainsKey).SelectMany(f => parserTables[f]);
+            var local = LocalTables(deps).ToList();
+            var direct = local.Where(t => !parserTables.ContainsKey(t));
+            var viaParsers = LocalFunctions(deps).Concat(local).Where(parserTables.ContainsKey).SelectMany(f => parserTables[f]);
             foreach (var t in direct.Concat(viaParsers).Distinct(StringComparer.OrdinalIgnoreCase)) Get(t).References.Add(reference);
         }
 

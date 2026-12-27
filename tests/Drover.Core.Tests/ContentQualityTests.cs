@@ -433,6 +433,20 @@ public sealed class ContentQualityTests
     }
 
     [Fact]
+    public void DependencyIndex_LeavesOutOtherWorkspacesAndExpandsWildcards()
+    {
+        var rules = new List<AnalyticRuleDefinition>
+        {
+            Rule("remote", "workspace('soc').SigninLogs | join (workspace('soc').MyDns()) on a"), Rule("wild", "union Security* | take 1"), Rule("asim", "_Im_Dns | take 1")
+        };
+        var parsers = new List<KqlParserDefinition> { new() { Id = "p", FunctionAlias = "MyDns", Query = "DnsEvents" } };
+        var tables = new List<TableInfo> { new() { Name = "SigninLogs" }, new() { Name = "DnsEvents" }, new() { Name = "SecurityEvent" }, new() { Name = "SecurityAlert" } };
+        var idx = DependencyIndex.Build(rules, [], parsers, [], tables, new(StringComparer.OrdinalIgnoreCase)).ToDictionary(u => u.Table);
+        Assert.Equal(["DnsEvents", "SecurityAlert", "SecurityEvent"], idx.Keys.Order());
+        Assert.DoesNotContain(idx["DnsEvents"].References, r => r.ContentType == "AnalyticRule");
+    }
+
+    [Fact]
     public async Task MigrateTables_PreludeRewriteCompiles_ClassicTablesAndPlaybooksFlagged()
     {
         var c = new InMemorySentinelClient();
