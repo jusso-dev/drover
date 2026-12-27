@@ -347,33 +347,55 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             var hasRaw = (payload["properties"] as JsonObject)?.ContainsKey("rawContent") == true;
             await WaitForWatchlistProvisioningAsync(wlUrl, await SendJsonAsync(HttpMethod.Put, wlUrl, payload, ct) as JsonObject, ct);
             if (!hasRaw && wl.Items.Count > 0)
-                foreach (var item in wl.Items)
-                    await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{DeterministicGuid.FromString($"watchlist:{wl.Alias}:{TryGetDictCI(item, wl.ItemsSearchKey) ?? JsonSerializer.Serialize(item)}")}"), SentinelPayloadBuilder.BuildWatchlistItemPayload(item), ct);
+            {
+                var rows = wl.Items.Select(SentinelPayloadBuilder.BuildWatchlistItemPayload).ToList();
+                var fresh = wl.Items.Zip(rows, (item, body) => new WatchlistRow(null, TryGetDictCI(item, wl.ItemsSearchKey) ?? "", CanonicalizeFlat((body["properties"] as JsonObject)!["itemsKeyValue"] as JsonObject))).ToList();
+                foreach (var (index, id) in PlanWatchlistRows(wl.Alias, fresh, []).Puts) await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{id}"), rows[index], ct);
+            }
             return;
         }
 
         await WaitForWatchlistProvisioningAsync(wlUrl, await SendJsonAsync(HttpMethod.Put, wlUrl, SentinelPayloadBuilder.MergeExistingArmResource(existing, SentinelPayloadBuilder.BuildWatchlistPayload(wl, false)), ct) as JsonObject, ct);
-        var existingByKey = new Dictionary<string, (string ItemId, string Canonical)>(StringComparer.OrdinalIgnoreCase);
+        // A file without rows says nothing about them, so it must not clear the live ones
+        if (wl.Items.Count == 0) return;
+        var live = new List<WatchlistRow>();
         foreach (var obj in (await GetPagedArrayAsync(SiUrl($"watchlists/{alias}/watchlistItems"), ct)).OfType<JsonObject>())
+            if (Str(obj, "name") is { Length: > 0 } name && (obj["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
+                live.Add(new(name, TryGetJsonCI(kvp, wl.ItemsSearchKey) ?? "", CanonicalizeFlat(kvp)));
+        var desired = wl.Items.Select(item => (JsonObject)SentinelPayloadBuilder.BuildWatchlistItemPayload(item)).ToList();
+        var (puts, deletes) = PlanWatchlistRows(wl.Alias, [.. wl.Items.Zip(desired, (item, body) =>
+            new WatchlistRow(null, TryGetDictCI(item, wl.ItemsSearchKey) ?? "", CanonicalizeFlat((body["properties"] as JsonObject)!["itemsKeyValue"] as JsonObject)))], live);
+        foreach (var (index, id) in puts) await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{Uri.EscapeDataString(id)}"), desired[index], ct);
+        foreach (var id in deletes) await SendDeleteIgnoreNotFoundAsync(SiUrl($"watchlists/{alias}/watchlistItems/{Uri.EscapeDataString(id)}"), ct);
+    }
+
+    internal sealed record WatchlistRow(string? Id, string Key, string Canonical);
+
+    /// <summary>
+    /// Which rows to write (index into <paramref name="desired"/>, and the item ID to write it to) and which live items to delete.
+    /// Search key values can repeat, so rows are paired one to one: identical rows first, then a changed row with a live one that has
+    /// the same key, and only then are new items added.
+    /// </summary>
+    internal static (List<(int Index, string Id)> Puts, List<string> Deletes) PlanWatchlistRows(string alias, IReadOnlyList<WatchlistRow> desired, IReadOnlyList<WatchlistRow> live)
+    {
+        var pending = new List<int>(); var puts = new List<(int, string)>();
+        var byContent = live.GroupBy(r => r.Canonical, StringComparer.Ordinal).ToDictionary(g => g.Key, g => new Queue<WatchlistRow>(g), StringComparer.Ordinal);
+        var kept = new HashSet<WatchlistRow>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < desired.Count; i++)
+            if (byContent.TryGetValue(desired[i].Canonical, out var same) && same.TryDequeue(out var match)) kept.Add(match); else pending.Add(i);
+
+        var byKey = live.Where(r => !kept.Contains(r) && !string.IsNullOrWhiteSpace(r.Key)).GroupBy(r => r.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => new Queue<WatchlistRow>(g), StringComparer.OrdinalIgnoreCase);
+        var used = live.Select(r => r.Id!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var i in pending)
         {
-            var name = Str(obj, "name");
-            if (string.IsNullOrWhiteSpace(name) || (obj["properties"] as JsonObject)?["itemsKeyValue"] is not JsonObject kvp) continue;
-            var kv = TryGetJsonCI(kvp, wl.ItemsSearchKey);
-            existingByKey[!string.IsNullOrWhiteSpace(kv) ? kv : name] = (name, CanonicalizeFlat(kvp));
+            var row = desired[i];
+            if (!string.IsNullOrWhiteSpace(row.Key) && byKey.TryGetValue(row.Key, out var changed) && changed.TryDequeue(out var target)) { kept.Add(target); puts.Add((i, target.Id!)); continue; }
+            var seed = $"watchlist:{alias}:{(string.IsNullOrWhiteSpace(row.Key) ? row.Canonical : row.Key)}";
+            var id = DeterministicGuid.FromString(seed).ToString();
+            for (var n = 2; !used.Add(id); n++) id = DeterministicGuid.FromString($"{seed}#{n}").ToString();
+            puts.Add((i, id));
         }
-        var desiredKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in wl.Items)
-        {
-            var kv = TryGetDictCI(item, wl.ItemsSearchKey);
-            var itemId = DeterministicGuid.FromString($"watchlist:{wl.Alias}:{kv ?? JsonSerializer.Serialize(item)}").ToString();
-            var lookup = !string.IsNullOrWhiteSpace(kv) ? kv : itemId;
-            desiredKeys.Add(lookup);
-            var payload = SentinelPayloadBuilder.BuildWatchlistItemPayload(item);
-            var canon = CanonicalizeFlat((payload["properties"] as JsonObject)!["itemsKeyValue"] as JsonObject);
-            if (existingByKey.TryGetValue(lookup, out var ex)) { if (string.Equals(ex.Canonical, canon, StringComparison.Ordinal)) continue; itemId = ex.ItemId; }
-            await SendJsonAsync(HttpMethod.Put, SiUrl($"watchlists/{alias}/watchlistItems/{Uri.EscapeDataString(itemId)}"), payload, ct);
-        }
-        foreach (var (k, ex) in existingByKey) if (!desiredKeys.Contains(k)) await SendDeleteIgnoreNotFoundAsync(SiUrl($"watchlists/{alias}/watchlistItems/{Uri.EscapeDataString(ex.ItemId)}"), ct);
+        return (puts, [.. live.Where(r => !kept.Contains(r)).Select(r => r.Id!)]);
     }
 
     public Task DeleteWatchlistAsync(string alias, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"watchlists/{Uri.EscapeDataString(alias)}"), ct);

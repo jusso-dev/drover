@@ -690,6 +690,47 @@ function Build-DroverParserPayload {
     return [ordered]@{ etag = '*'; properties = $props }
 }
 
+function Get-DroverWatchlistRowPlan {
+    <#
+    Pairs the rows a watchlist should hold with the live ones. Returns Puts (Index into Desired, and the item Id to write to) and
+    Deletes (item IDs). Search key values can repeat, so rows pair one to one: identical rows first, then a changed row with a
+    live one that has the same key, and only then are new items added. Same rules as the CLI.
+    #>
+    param([string]$Alias, [string]$SearchKey, [object[]]$Desired, [object[]]$Live)
+    $read = {
+        param($Row)
+        $cells = @(foreach ($n in @($Row.Keys)) { $value = ([string]$Row[$n]).Trim(); if ($value) { "$(([string]$n).ToLowerInvariant())=$value" } }) | Sort-Object -CaseSensitive
+        @{ Key = ([string](Get-DroverDictValue $Row @($SearchKey) '')).Trim(); Content = @($cells) -join [char]0x1F; Used = $false }
+    }
+    $have = @(foreach ($item in $Live) {
+        $values = Get-DroverDictValue (Get-DroverDictValue $item @('properties')) @('itemsKeyValue')
+        $id = [string](Get-DroverDictValue $item @('name') '')
+        if ($id -and $values -is [System.Collections.IDictionary]) { $r = & $read $values; $r.Id = $id; $r }
+    })
+    $byContent = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal); $byKey = @{}
+    $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($h in $have) {
+        [void]$ids.Add($h.Id)
+        if (-not $byContent.ContainsKey($h.Content)) { $byContent[$h.Content] = [System.Collections.Generic.Queue[object]]::new() }
+        $byContent[$h.Content].Enqueue($h)
+        if ($h.Key) { if (-not $byKey.ContainsKey($h.Key)) { $byKey[$h.Key] = [System.Collections.Generic.Queue[object]]::new() }; $byKey[$h.Key].Enqueue($h) }
+    }
+    $pending = @(for ($i = 0; $i -lt $Desired.Count; $i++) {
+        $w = & $read $Desired[$i]; $w.Index = $i
+        if ($byContent.ContainsKey($w.Content) -and $byContent[$w.Content].Count -gt 0) { $byContent[$w.Content].Dequeue().Used = $true } else { $w }
+    })
+    $puts = @(foreach ($w in $pending) {
+        $target = $null
+        if ($w.Key -and $byKey.ContainsKey($w.Key)) { while (-not $target -and $byKey[$w.Key].Count -gt 0) { $next = $byKey[$w.Key].Dequeue(); if (-not $next.Used) { $target = $next } } }
+        if ($target) { $target.Used = $true; [PSCustomObject]@{ Index = $w.Index; Id = $target.Id }; continue }
+        $seed = "watchlist:${Alias}:$(if ($w.Key) { $w.Key } else { $w.Content })"
+        $id = (Get-DroverDeterministicGuid $seed).ToString('D')
+        for ($n = 2; -not $ids.Add($id); $n++) { $id = (Get-DroverDeterministicGuid "$seed#$n").ToString('D') }
+        [PSCustomObject]@{ Index = $w.Index; Id = $id }
+    })
+    return [PSCustomObject]@{ Puts = $puts; Deletes = @($have | Where-Object { -not $_.Used } | ForEach-Object { $_.Id }) }
+}
+
 function ConvertTo-DroverAutomationRulePayload {
     <#
     Builds the ARM body for an automation rule. Conditions and actions may use Drover's short form (propertyName, labels,
@@ -1090,7 +1131,28 @@ function Invoke-DroverClient {
                     numberOfLinesToSkip = 0
                 }
             }
+            $current = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound
+            $liveKey = [string](Get-DroverDictValue (Get-DroverDictValue $current @('properties')) @('itemsSearchKey') '')
+            if ($current -and $liveKey -and $liveKey -ine $wl.ItemsSearchKey) {
+                # Sentinel does not allow the search key to change
+                [void](Invoke-DroverHttp -Client $Client -Method 'DELETE' -Url $url -IsWrite -AllowNotFound)
+                $current = $null
+            }
+            if (-not $current) { [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite); return }
+
+            # Sending the file again would not remove rows, so change, add and remove them one by one
+            foreach ($k in 'rawContent', 'contentType', 'numberOfLinesToSkip') { $payload.properties.Remove($k) }
+            $etag = [string](Get-DroverDictValue $current @('etag') '')
+            if ($etag) { $payload['etag'] = $etag }
             [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite)
+            $rows = @($wl.Items | Where-Object { $_ })
+            # A file without rows says nothing about them, so it must not clear the live ones
+            if ($rows.Count -eq 0) { return }
+            $itemUrl = { param([string]$Id) "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($wl.Alias))/watchlistItems$(if ($Id) { '/' + [Uri]::EscapeDataString($Id) })?api-version=$($t.SecurityInsightsApiVersion)" }
+            $live = Invoke-DroverArmPagedList -Client $Client -Url (& $itemUrl '')
+            $plan = Get-DroverWatchlistRowPlan -Alias $wl.Alias -SearchKey $wl.ItemsSearchKey -Desired $rows -Live $live
+            foreach ($put in $plan.Puts) { [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url (& $itemUrl $put.Id) -Body @{ properties = @{ itemsKeyValue = $rows[$put.Index] } } -IsWrite) }
+            foreach ($id in $plan.Deletes) { [void](Invoke-DroverHttp -Client $Client -Method 'DELETE' -Url (& $itemUrl $id) -IsWrite -AllowNotFound) }
             return
         }
         'DeleteWatchlist' {

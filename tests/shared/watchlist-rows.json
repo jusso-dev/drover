@@ -1,0 +1,13 @@
+[
+  {"name": "unchanged rows are left alone", "desired": [{"User": "a", "Ip": "1"}], "live": {"i1": {"User": "a", "Ip": "1"}}, "puts": [], "deletes": []},
+  {"name": "removed row is deleted", "desired": [{"User": "a", "Ip": "1"}], "live": {"i1": {"User": "a", "Ip": "1"}, "i2": {"User": "b", "Ip": "2"}}, "puts": [], "deletes": ["i2"]},
+  {"name": "changed row keeps its item", "desired": [{"User": "a", "Ip": "9"}], "live": {"i1": {"User": "a", "Ip": "1"}}, "puts": [[0, "i1"]], "deletes": []},
+  {"name": "new row gets a new item", "desired": [{"User": "a", "Ip": "1"}, {"User": "c", "Ip": "3"}], "live": {"i1": {"User": "a", "Ip": "1"}}, "puts": [[1, "new"]], "deletes": []},
+  {"name": "repeated key, nothing changed", "desired": [{"User": "a", "Ip": "1"}, {"User": "a", "Ip": "2"}], "live": {"i1": {"User": "a", "Ip": "1"}, "i2": {"User": "a", "Ip": "2"}}, "puts": [], "deletes": []},
+  {"name": "repeated key, one row changed", "desired": [{"User": "a", "Ip": "9"}, {"User": "a", "Ip": "2"}], "live": {"i1": {"User": "a", "Ip": "1"}, "i2": {"User": "a", "Ip": "2"}}, "puts": [[0, "i1"]], "deletes": []},
+  {"name": "repeated key, one row removed", "desired": [{"User": "a", "Ip": "2"}], "live": {"i1": {"User": "a", "Ip": "1"}, "i2": {"User": "a", "Ip": "2"}}, "puts": [], "deletes": ["i1"]},
+  {"name": "repeated key, one row added", "desired": [{"User": "a", "Ip": "1"}, {"User": "a", "Ip": "2"}], "live": {"i1": {"User": "a", "Ip": "1"}}, "puts": [[1, "new"]], "deletes": []},
+  {"name": "identical rows are both kept", "desired": [{"User": "a", "Ip": "1"}, {"User": "a", "Ip": "1"}], "live": {}, "puts": [[0, "new"], [1, "new"]], "deletes": []},
+  {"name": "keys and column names ignore case, values do not", "desired": [{"user": "A", "ip": "x"}], "live": {"i1": {"User": "a", "Ip": "x"}}, "puts": [[0, "i1"]], "deletes": []},
+  {"name": "renamed key is a new row", "desired": [{"User": "z", "Ip": "1"}], "live": {"i1": {"User": "a", "Ip": "1"}}, "puts": [[0, "new"]], "deletes": ["i1"]}
+]

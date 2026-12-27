@@ -309,6 +309,41 @@ public sealed class TransportAndWatchlistTests
         Assert.Equal("item-remove", itemDeletes[0]);
     }
 
+    /// <summary>The same cases run against the PowerShell module.</summary>
+    [Fact]
+    public void WatchlistRows_PairOneToOneEvenWhenSearchKeysRepeat()
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "watchlist-rows.json"));
+        static SentinelRestClient.WatchlistRow Row(string? id, JsonNode row) => new(id,
+            row.AsObject().First(kv => kv.Key.Equals("User", StringComparison.OrdinalIgnoreCase)).Value!.ToString(),
+            string.Join('|', row.AsObject().OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key.ToLowerInvariant()}={kv.Value}")));
+        foreach (var c in JsonNode.Parse(File.ReadAllText(path))!.AsArray())
+        {
+            var live = c!["live"]!.AsObject().Select(kv => Row(kv.Key, kv.Value!)).ToList();
+            var (puts, deletes) = SentinelRestClient.PlanWatchlistRows("Vip", [.. c["desired"]!.AsArray().Select(r => Row(null, r!))], live);
+            var name = c["name"]!.ToString();
+            Assert.Equal((name, string.Join(',', c["puts"]!.AsArray().Select(p => $"{p![0]}:{p[1]}"))), (name, string.Join(',', puts.Select(p => $"{p.Index}:{(live.Any(l => l.Id == p.Id) ? p.Id : "new")}"))));
+            Assert.Equal((name, string.Join(',', c["deletes"]!.AsArray())), (name, string.Join(',', deletes.Order())));
+            Assert.Equal(puts.Count, puts.Select(p => p.Id).Distinct().Count());
+        }
+        Assert.Equal("81b23084-fddc-54fe-947a-f2b546cf8e36", SentinelRestClient.PlanWatchlistRows("Vip", [new(null, "a", "x")], []).Puts[0].Id);
+    }
+
+    [Fact]
+    public async Task WatchlistWithoutRows_UpdatesSettingsAndLeavesLiveRowsAlone()
+    {
+        var calls = new List<string>();
+        var handler = new DelegateHandler((req, _) =>
+        {
+            calls.Add(req.Method.Method);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"properties":{"itemsSearchKey":"UPN","provisioningState":"Succeeded"},"value":[{"name":"i1","properties":{"itemsKeyValue":{"UPN":"a"}}}]}""", Encoding.UTF8, "application/json") };
+        });
+        using var http = new HttpClient(handler);
+        using var client = new SentinelRestClient(CreateTarget(), new StaticAccessTokenProvider("tok"), http, FastOptions());
+        await client.UpsertWatchlistAsync(new WatchlistDefinition { Alias = "Vip", DisplayName = "New name", ItemsSearchKey = "UPN" });
+        Assert.Equal(["GET", "PUT"], calls);
+    }
+
     [Fact]
     public async Task RetriesOnMsRetryAfterHeadersAndBoundsConsecutive401DuringLroPolling()
     {

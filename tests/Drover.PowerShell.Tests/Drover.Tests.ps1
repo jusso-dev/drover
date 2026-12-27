@@ -3382,6 +3382,58 @@ rule YaraCommentSafety {
         }
     }
 
+    Context 'Syncing watchlist rows' {
+        It 'Matches rows the way the CLI does, including repeated search keys' {
+            $path = Join-Path $PSScriptRoot '../shared/watchlist-rows.json'
+            InModuleScope Drover -Parameters @{ Path = $path } {
+                param($Path)
+                $cases = ConvertFrom-DroverJson (Get-Content -LiteralPath $Path -Raw)
+                foreach ($c in $cases) {
+                    $live = @(foreach ($id in $c['live'].Keys) { @{ name = $id; properties = @{ itemsKeyValue = $c['live'][$id] } } })
+                    $plan = Get-DroverWatchlistRowPlan -Alias 'Vip' -SearchKey 'User' -Desired @($c['desired']) -Live $live
+                    $puts = @($plan.Puts | ForEach-Object { "$($_.Index):$(if ($c['live'].Keys -contains $_.Id) { $_.Id } else { 'new' })" }) -join ','
+                    $puts | Should -Be (@($c['puts'] | Where-Object { $_ } | ForEach-Object { "$($_[0]):$($_[1])" }) -join ',') -Because $c['name']
+                    (@($plan.Deletes) | Sort-Object) -join ',' | Should -Be (@($c['deletes']) -join ',') -Because $c['name']
+                    @($plan.Puts | ForEach-Object { $_.Id } | Select-Object -Unique).Count | Should -Be @($plan.Puts).Count -Because $c['name']
+                }
+                # The CLI's item ID for the same row, so the two tools do not add it twice
+                (Get-DroverWatchlistRowPlan -Alias 'Vip' -SearchKey 'User' -Desired @(@{ User = 'a' }) -Live @()).Puts[0].Id | Should -Be '81b23084-fddc-54fe-947a-f2b546cf8e36'
+            }
+        }
+
+        It 'Removes, changes and adds rows on an existing watchlist without sending the whole file' {
+            InModuleScope Drover {
+                $client = @{ Kind = 'Rest'; Target = (New-DroverMockClient -WorkspaceName 'ws-rows').Target }
+                $script:Http = [System.Collections.Generic.List[string]]::new(); $script:Bodies = [System.Collections.Generic.List[object]]::new()
+                $script:SearchKey = 'User'
+                Mock Invoke-DroverHttp {
+                    $tail = ($Url -split '\?')[0] -replace '^.*/watchlists/', ''
+                    if ($Method -ne 'GET') { $script:Http.Add("$Method $tail"); $script:Bodies.Add($Body); return @{} }
+                    if ($tail -like '*/watchlistItems') {
+                        return @{ value = @(@{ name = 'i1'; properties = @{ itemsKeyValue = @{ User = 'a'; Ip = '1' } } }, @{ name = 'i2'; properties = @{ itemsKeyValue = @{ User = 'b'; Ip = '2' } } }, @{ name = 'i3'; properties = @{ itemsKeyValue = @{ User = 'c'; Ip = '3' } } }) }
+                    }
+                    return @{ etag = '"e1"'; properties = @{ itemsSearchKey = $script:SearchKey } }
+                }
+                $wl = [PSCustomObject]@{ Alias = 'Vip'; DisplayName = 'VIP'; Description = ''; Provider = ''; SourcePath = $null; ItemsSearchKey = 'User'; Labels = @(); RawCsvContent = "User,Ip`na,1"; Items = @([ordered]@{ User = 'a'; Ip = '1' }, [ordered]@{ User = 'b'; Ip = '9' }) }
+                Invoke-DroverClient -Client $client -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
+                $script:Http -join ' | ' | Should -Be 'PUT Vip | PUT Vip/watchlistItems/i2 | DELETE Vip/watchlistItems/i3'
+                $script:Bodies[0].properties.ContainsKey('rawContent') | Should -BeFalse
+                $script:Bodies[0].etag | Should -Be '"e1"'
+                $script:Bodies[1].properties.itemsKeyValue.Ip | Should -Be '9'
+
+                # No rows in the file: settings only
+                $script:Http.Clear(); $wl.Items = @()
+                Invoke-DroverClient -Client $client -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
+                $script:Http -join ' | ' | Should -Be 'PUT Vip'
+
+                # A different search key means starting again
+                $script:Http.Clear(); $script:SearchKey = 'Ip'
+                Invoke-DroverClient -Client $client -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
+                $script:Http -join ' | ' | Should -Be 'DELETE Vip | PUT Vip'
+            }
+        }
+    }
+
     Context 'Upgrading rules from Content Hub templates' {
         BeforeEach {
             $script:TplMock = New-DroverMockClient -WorkspaceName 'ws-upgrade-tpl'
