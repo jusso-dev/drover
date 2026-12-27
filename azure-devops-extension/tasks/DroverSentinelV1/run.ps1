@@ -2,8 +2,8 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$command            = if ([string]::IsNullOrWhiteSpace($env:INPUT_COMMAND)) { 'plan' } else { $env:INPUT_COMMAND }
-$manifestPath       = if ([string]::IsNullOrWhiteSpace($env:INPUT_MANIFESTPATH)) { 'drover.yaml' } else { $env:INPUT_MANIFESTPATH }
+$command            = if ([string]::IsNullOrWhiteSpace($env:INPUT_COMMAND)) { 'plan' } else { $env:INPUT_COMMAND.Trim() }
+$manifestPath       = if ([string]::IsNullOrWhiteSpace($env:INPUT_MANIFESTPATH)) { 'drover.yaml' } else { $env:INPUT_MANIFESTPATH.Trim() }
 $subscriptionId     = $env:INPUT_SUBSCRIPTIONID
 $resourceGroupName  = $env:INPUT_RESOURCEGROUPNAME
 $workspaceName      = $env:INPUT_WORKSPACENAME
@@ -15,13 +15,31 @@ $confirmDestructive = ($env:INPUT_CONFIRMDESTRUCTIVE -eq 'true')
 $statePath          = $env:INPUT_STATEPATH
 $planOut            = $env:INPUT_PLANOUT
 $planIn             = $env:INPUT_PLANIN
+$schemaPath         = $env:INPUT_SCHEMAPATH
 $maxChanges         = $env:INPUT_MAXCHANGES
+$syncRevocations    = ($env:INPUT_SYNCREVOCATIONS -eq 'true')
 $skipExisting       = ($env:INPUT_SKIPEXISTINGENABLED -eq 'true')
 $enabledOnly        = ($env:INPUT_ENABLEDONLY -eq 'true')
 $analyticRulesOnly  = ($env:INPUT_ANALYTICRULESONLY -eq 'true')
+$redactThreatIntel  = if ([string]::IsNullOrWhiteSpace($env:INPUT_REDACTTHREATINTEL)) { $true } else { $env:INPUT_REDACTTHREATINTEL -eq 'true' }
 $postPrComment      = ($env:INPUT_POSTPRCOMMENT -eq 'true')
 $junitReportPath    = $env:INPUT_JUNITREPORTPATH
+$htmlReportPath     = $env:INPUT_HTMLREPORTPATH
 $outputDirectory    = $env:INPUT_OUTPUTDIRECTORY
+
+function ConvertTo-DroverVsoEscaped {
+    param([string]$Value)
+    return ([string]$Value) -replace '%', '%AZP25' -replace "`r", '%0D' -replace "`n", '%0A' -replace '\[', '%5B' -replace '\]', '%5D' -replace ';', '%3B'
+}
+
+function ConvertTo-DroverSafeInt {
+    param([string]$Raw, [string]$Name, [int]$Min, [int]$Max)
+    $parsed = 0
+    if (-not [int]::TryParse($Raw.Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -or $parsed -lt $Min -or $parsed -gt $Max) {
+        throw "Invalid $Name '$Raw'. Expected an integer between $Min and $Max."
+    }
+    return $parsed
+}
 
 $summaryPath = Join-Path ($env:AGENT_TEMPDIRECTORY ?? [System.IO.Path]::GetTempPath()) "drover-$command-summary.md"
 
@@ -55,9 +73,14 @@ if ($subscriptionId -and $resourceGroupName -and $workspaceName) {
 
 switch ($command.ToLowerInvariant()) {
     'validate' {
-        $report = Test-DroverContent -ManifestPath $manifestPath
+        $valParams = @{ ManifestPath = $manifestPath }
+        if ($schemaPath) { $valParams['SchemaPath'] = $schemaPath }
+        $report = Test-DroverContent @valParams
         if ($junitReportPath) {
             Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath | Out-Null
+        }
+        if ($htmlReportPath) {
+            Export-DroverHtmlReport -ManifestPath $manifestPath -ReportType Validation -OutputPath $htmlReportPath -RedactThreatIntel:$redactThreatIntel | Out-Null
         }
         $report | Publish-DroverAdoSummary
         if (-not $report.IsValid) { exit 2 }
@@ -71,6 +94,9 @@ switch ($command.ToLowerInvariant()) {
         $plan | Show-DroverPlan -ShowDiff
         if ($junitReportPath) {
             Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath | Out-Null
+        }
+        if ($htmlReportPath) {
+            Export-DroverHtmlReport -ManifestPath $manifestPath -ReportType Plan -Offline:$isOffline -OutputPath $htmlReportPath -RedactThreatIntel:$redactThreatIntel | Out-Null
         }
         $plan | Publish-DroverAdoSummary -SummaryMarkdownPath $summaryPath
         if ($postPrComment -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID -and $env:SYSTEM_ACCESSTOKEN) {
@@ -89,16 +115,20 @@ switch ($command.ToLowerInvariant()) {
                 exit 6
             }
         }
-        $applyParams = @{ ManifestPath = $manifestPath; WhatIf = $dryRun; Force = $force; Prune = $prune; SkipExistingEnabled = $skipExisting }
+        $applyParams = @{ ManifestPath = $manifestPath; WhatIf = $dryRun; Force = $force; Prune = $prune; SyncRevocations = $syncRevocations; SkipExistingEnabled = $skipExisting }
         if ($statePath) { $applyParams['StatePath'] = $statePath }
         if ($planIn) { $applyParams['PlanIn'] = $planIn }
-        if ($maxChanges) { $applyParams['MaxChanges'] = [int]$maxChanges }
+        if ($maxChanges) { $applyParams['MaxChanges'] = ConvertTo-DroverSafeInt -Raw $maxChanges -Name 'maxChanges' -Min 0 -Max 100000 }
         $summary = Import-DroverBundle @applyParams
+        if ($htmlReportPath) {
+            Export-DroverHtmlReport -Deployment $summary -BundleName ([System.IO.Path]::GetFileNameWithoutExtension($manifestPath)) -OutputPath $htmlReportPath | Out-Null
+        }
         $summary | Publish-DroverAdoSummary -SummaryMarkdownPath $summaryPath
         if (-not $summary.AllSucceeded) { exit 1 }
     }
     'import-rules' {
-        $specs = ($env:INPUT_RULESPATH ? $env:INPUT_RULESPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        $specs = @(($env:INPUT_RULESPATH ? $env:INPUT_RULESPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($specs.Count -eq 0) { throw "Input 'rulesPath' is required when command is 'import-rules'." }
         $importParams = @{ Path = $specs; WhatIf = $dryRun; SkipExistingEnabled = $skipExisting }
         if ($env:INPUT_ENABLERULES -eq 'true') { $importParams['Enable'] = $true }
         elseif ($env:INPUT_ENABLERULES -eq 'false') { $importParams['Disable'] = $true }
@@ -107,19 +137,21 @@ switch ($command.ToLowerInvariant()) {
         if ($failed.Count -gt 0) { exit 1 }
     }
     'import-ti' {
-        $specs = ($env:INPUT_THREATINTELPATH ? $env:INPUT_THREATINTELPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        $specs = @(($env:INPUT_THREATINTELPATH ? $env:INPUT_THREATINTELPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($specs.Count -eq 0) { throw "Input 'threatIntelPath' is required when command is 'import-ti'." }
         $tiParams = @{ Path = $specs; WhatIf = $dryRun }
         if ($env:INPUT_TISOURCE) { $tiParams['Source'] = $env:INPUT_TISOURCE }
         if ($env:INPUT_TITLP) { $tiParams['TlpLevel'] = $env:INPUT_TITLP }
-        if ($env:INPUT_TICONFIDENCE) { $tiParams['Confidence'] = [int]$env:INPUT_TICONFIDENCE }
-        if ($env:INPUT_TIVALIDDAYS) { $tiParams['ValidDays'] = [int]$env:INPUT_TIVALIDDAYS }
-        if ($env:INPUT_TILABELS) { $tiParams['Labels'] = ($env:INPUT_TILABELS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+        if ($env:INPUT_TICONFIDENCE) { $tiParams['Confidence'] = ConvertTo-DroverSafeInt -Raw $env:INPUT_TICONFIDENCE -Name 'tiConfidence' -Min 0 -Max 100 }
+        if ($env:INPUT_TIVALIDDAYS) { $tiParams['ValidDays'] = ConvertTo-DroverSafeInt -Raw $env:INPUT_TIVALIDDAYS -Name 'tiValidDays' -Min 1 -Max 3650 }
+        if ($env:INPUT_TILABELS) { $tiParams['Labels'] = @($env:INPUT_TILABELS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
         $results = Import-DroverThreatIntel @tiParams
         $failed = @($results | Where-Object { -not $_.Succeeded })
         if ($failed.Count -gt 0) { exit 1 }
     }
     'import-watchlists' {
-        $specs = ($env:INPUT_WATCHLISTSPATH ? $env:INPUT_WATCHLISTSPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        $specs = @(($env:INPUT_WATCHLISTSPATH ? $env:INPUT_WATCHLISTSPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($specs.Count -eq 0) { throw "Input 'watchlistsPath' is required when command is 'import-watchlists'." }
         $wlParams = @{ Path = $specs; WhatIf = $dryRun }
         if ($env:INPUT_WATCHLISTALIAS) { $wlParams['Alias'] = $env:INPUT_WATCHLISTALIAS }
         if ($env:INPUT_WATCHLISTSEARCHKEY) { $wlParams['ItemsSearchKey'] = $env:INPUT_WATCHLISTSEARCHKEY }
@@ -128,16 +160,21 @@ switch ($command.ToLowerInvariant()) {
         if ($failed.Count -gt 0) { exit 1 }
     }
     'exchange-block-domains' {
-        $specs = ($env:INPUT_EXCHANGEDOMAINSPATH ? $env:INPUT_EXCHANGEDOMAINSPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        $specs = @(($env:INPUT_EXCHANGEDOMAINSPATH ? $env:INPUT_EXCHANGEDOMAINSPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($specs.Count -eq 0) { throw "Input 'exchangeDomainsPath' is required when command is 'exchange-block-domains'." }
         if ($env:INPUT_EXCHANGETENANTID) {
             $exConn = @{ TenantId = $env:INPUT_EXCHANGETENANTID }
             if ($env:INPUT_EXCHANGEORGANIZATION) { $exConn['Organization'] = $env:INPUT_EXCHANGEORGANIZATION }
             if ($cloud) { $exConn['Cloud'] = if ($cloud -match 'usgov|gov') { 'USGov' } else { 'Commercial' } }
+            if ($env:EXCHANGE_ACCESS_TOKEN) { $exConn['AccessToken'] = $env:EXCHANGE_ACCESS_TOKEN }
             Connect-DroverExchange @exConn | Out-Null
         }
         $exParams = @{ Path = $specs; WhatIf = $dryRun }
         if ($env:INPUT_EXCHANGENOTES) { $exParams['Notes'] = $env:INPUT_EXCHANGENOTES }
-        if ($env:INPUT_EXCHANGEEXPIRESDAYS -and [int]$env:INPUT_EXCHANGEEXPIRESDAYS -gt 0) { $exParams['ExpiresDays'] = [int]$env:INPUT_EXCHANGEEXPIRESDAYS }
+        if ($env:INPUT_EXCHANGEEXPIRESDAYS) {
+            $expDays = ConvertTo-DroverSafeInt -Raw $env:INPUT_EXCHANGEEXPIRESDAYS -Name 'exchangeExpiresDays' -Min 0 -Max 3650
+            if ($expDays -gt 0) { $exParams['ExpiresDays'] = $expDays }
+        }
         if ($env:INPUT_EXCHANGEPROTECTEDDOMAINS) {
             $exParams['ProtectedDomains'] = @($env:INPUT_EXCHANGEPROTECTEDDOMAINS -split '[,;]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         }
@@ -147,8 +184,14 @@ switch ($command.ToLowerInvariant()) {
     }
     'export' {
         $exported = Export-DroverBundle -OutputDirectory $outputDirectory -EnabledOnly:$enabledOnly -AnalyticRulesOnly:$analyticRulesOnly
-        $safeExported = ([string]$exported) -replace '%', '%AZP25' -replace "`r", '%0D' -replace "`n", '%0A' -replace '\]', '%5D' -replace ';', '%3B'
+        $safeExported = ConvertTo-DroverVsoEscaped $exported
         Write-Host "##vso[task.setvariable variable=DROVER_EXPORTED_MANIFEST;isOutput=true]$safeExported"
+    }
+    'schema-export' {
+        $outSchema = if ([string]::IsNullOrWhiteSpace($outputDirectory)) { Join-Path ($env:AGENT_TEMPDIRECTORY ?? [System.IO.Path]::GetTempPath()) 'workspace-schema.json' } else { $outputDirectory }
+        $written = Export-DroverSchema -OutputPath $outSchema
+        $safeSchema = ConvertTo-DroverVsoEscaped $written
+        Write-Host "##vso[task.setvariable variable=DROVER_EXPORTED_SCHEMA;isOutput=true]$safeSchema"
     }
     default {
         throw "Unsupported Drover command '$command'."

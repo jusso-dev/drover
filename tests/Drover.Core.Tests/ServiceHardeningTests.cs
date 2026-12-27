@@ -2235,6 +2235,97 @@ public sealed class ServiceHardeningTests
         Assert.Contains("| Execution\\|Bad |", md);
     }
 
+    [Fact]
+    public async Task Pass56_CloudEndpointsApplyDiffRedactKqlAndExchangeFilterHardening()
+    {
+        // 1. Trailing-slash ARM & Exchange endpoints + HTTPS enforcement on AdminApiEndpointOverride
+        Assert.Equal("https://management.azure.com", SentinelWorkspaceTarget.ResolveManagementEndpoint("https://management.azure.com/"));
+        Assert.Equal("https://management.usgovcloudapi.net", SentinelWorkspaceTarget.ResolveManagementEndpoint("https://management.usgovcloudapi.net/"));
+        Assert.Equal("https://management.chinacloudapi.cn", SentinelWorkspaceTarget.ResolveManagementEndpoint("https://management.chinacloudapi.cn/"));
+
+        Assert.Equal("https://outlook.office365.us", new ExchangeTenantTarget { Cloud = "https://outlook.office365.us/" }.AdminApiEndpoint);
+        Assert.Equal("http://127.0.0.1:8080", new ExchangeTenantTarget { AdminApiEndpointOverride = "http://127.0.0.1:8080/" }.AdminApiEndpoint);
+        Assert.Throws<ArgumentException>(() => new ExchangeTenantTarget { AdminApiEndpointOverride = "http://evil.example.com" }.AdminApiEndpoint);
+
+        // 2. drover apply --dry-run --diff prints field & KQL diffs; --redact-kql redacts KQL in diffs and destructive previews
+        var ruleId = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+        var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        client.AnalyticRules.Add(new AnalyticRuleDefinition
+        {
+            Id = ruleId, DisplayName = "Secret Query Rule", Severity = "Medium", Kind = "Scheduled",
+            Query = "SecurityEvent | where Account == 'secret_old_token'", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+        });
+        var updatedBundle = new DroverBundle
+        {
+            Name = "diff-bundle",
+            AnalyticRules =
+            [
+                new AnalyticRuleDefinition
+                {
+                    Id = ruleId, DisplayName = "Secret Query Rule", Severity = "High", Kind = "Scheduled",
+                    Query = "SecurityEvent | where Account == 'secret_new_token'", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+                }
+            ]
+        };
+
+        using var outPlain = new StringWriter();
+        using var errPlain = new StringWriter();
+        var rcDiff = await Drover.Cli.Program.ExecuteDeployWithClientAsync(
+            updatedBundle, client, "diff-test",
+            new(StringComparer.OrdinalIgnoreCase) { ["dry-run"] = "true", ["diff"] = "true" },
+            new DeployOptions { DryRun = true }, default, stdout: outPlain, stderr: errPlain);
+        Assert.Equal(0, rcDiff);
+        Assert.Contains("secret_new_token", outPlain.ToString());
+        Assert.Contains("severity:", outPlain.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        using var outRedact = new StringWriter();
+        using var errRedact = new StringWriter();
+        var rcRedact = await Drover.Cli.Program.ExecuteDeployWithClientAsync(
+            updatedBundle, client, "diff-test",
+            new(StringComparer.OrdinalIgnoreCase) { ["dry-run"] = "true", ["diff"] = "true", ["redact-kql"] = "true" },
+            new DeployOptions { DryRun = true }, default, stdout: outRedact, stderr: errRedact);
+        Assert.Equal(0, rcRedact);
+        Assert.DoesNotContain("secret_new_token", outRedact.ToString());
+        Assert.Contains("REDACTED", outRedact.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        // Destructive Replace preview respects --redact-kql and exits 6 without writing
+        var replaceBundle = new DroverBundle
+        {
+            Name = "replace-bundle",
+            AnalyticRules =
+            [
+                new AnalyticRuleDefinition
+                {
+                    Id = ruleId, DisplayName = "Secret Query Rule", Severity = "High", Kind = "NRT",
+                    Query = "SecurityEvent | where Account == 'nrt_secret_value'", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+                }
+            ]
+        };
+        using var outDestr = new StringWriter();
+        using var errDestr = new StringWriter();
+        var rcDestr = await Drover.Cli.Program.ExecuteDeployWithClientAsync(
+            replaceBundle, client, "replace-test",
+            new(StringComparer.OrdinalIgnoreCase) { ["redact-kql"] = "true" },
+            new DeployOptions { DryRun = false }, default, stdout: outDestr, stderr: errDestr);
+        Assert.Equal(6, rcDestr);
+        Assert.DoesNotContain("nrt_secret_value", errDestr.ToString());
+        Assert.Empty(client.WriteCalls);
+
+        // 3. Exchange list-blocked linear-time wildcard filter handles pathological patterns safely
+        var exClient = new InMemoryExchangeOnlineClient();
+        await exClient.BlockSendersAsync([
+            new ExchangeBlockEntry { Value = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa.example", Notes = "IR-1" },
+            new ExchangeBlockEntry { Value = "phish.contoso.test", Notes = "IR-2" }
+        ]);
+        var rcEx = await Drover.Cli.Program.RunExchangeListCoreAsync(
+            exClient,
+            new(StringComparer.OrdinalIgnoreCase) { ["filter"] = "*a*a*a*a*a*a*a*a*b", ["json"] = "true" },
+            default);
+        Assert.Equal(0, rcEx);
+        Assert.True(Drover.Core.Converters.Sigma.SigmaConditionCompiler.WildcardMatch("*contoso*", "phish.contoso.test"));
+        Assert.False(Drover.Core.Converters.Sigma.SigmaConditionCompiler.WildcardMatch("*a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"));
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

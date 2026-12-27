@@ -15,12 +15,22 @@ public sealed class ExchangeTenantTarget
     {
         get
         {
-            if (!string.IsNullOrWhiteSpace(AdminApiEndpointOverride)) return AdminApiEndpointOverride.TrimEnd('/');
-            var c = Cloud?.Trim().ToLowerInvariant() ?? "";
+            if (!string.IsNullOrWhiteSpace(AdminApiEndpointOverride))
+            {
+                var ov = AdminApiEndpointOverride.Trim().TrimEnd('/');
+                if (!Uri.TryCreate(ov, UriKind.Absolute, out var u) ||
+                    (!u.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                     !(u.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && u.IsLoopback)))
+                {
+                    throw new ArgumentException($"Refusing insecure or invalid Exchange Admin API endpoint override '{AdminApiEndpointOverride}' (HTTPS required).");
+                }
+                return ov;
+            }
+            var c = Cloud?.Trim().TrimEnd('/').ToLowerInvariant() ?? "";
             return c switch
             {
-                "" or "commercial" or "public" or "azurepublic" or "azurecloud" => "https://outlook.office365.com",
-                "usgov" or "azureusgovernment" or "gcc" or "gcchigh" or "dod" => "https://outlook.office365.us",
+                "" or "commercial" or "public" or "azurepublic" or "azurecloud" or "https://outlook.office365.com" => "https://outlook.office365.com",
+                "usgov" or "azureusgovernment" or "gcc" or "gcchigh" or "dod" or "https://outlook.office365.us" => "https://outlook.office365.us",
                 _ => throw new ArgumentException($"Unknown Exchange Online cloud '{Cloud}'. Expected: Commercial or USGov.")
             };
         }

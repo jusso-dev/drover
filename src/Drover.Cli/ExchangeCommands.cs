@@ -1,6 +1,7 @@
 using System.Globalization;
 using Drover.Core.AzureDevOps;
 using Drover.Core.Client;
+using Drover.Core.Converters.Sigma;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
 using Drover.Core.Reporting;
@@ -391,8 +392,7 @@ public static partial class Program
         if (opts.TryGetValue("filter", out var filter) && !string.IsNullOrWhiteSpace(filter))
         {
             var pat = filter.IndexOfAny(['*', '?']) < 0 ? $"*{filter}*" : filter;
-            var rx = new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(pat).Replace("\\*", ".*").Replace("\\?", ".") + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
-            items = items.Where(i => rx.IsMatch(i.Value) || (!string.IsNullOrWhiteSpace(i.Notes) && rx.IsMatch(i.Notes))).ToList();
+            items = items.Where(i => SigmaConditionCompiler.WildcardMatch(pat, i.Value) || (!string.IsNullOrWhiteSpace(i.Notes) && SigmaConditionCompiler.WildcardMatch(pat, i.Notes))).ToList();
         }
         items = items.OrderBy(i => i.Value, StringComparer.OrdinalIgnoreCase).ToList();
         if (opts.ContainsKey("json"))

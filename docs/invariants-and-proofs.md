@@ -75,7 +75,7 @@ This document records the complete formal analysis of **Drover** (`src/Drover.Co
 **Statement.** Let $\mathcal{S}$ be a workspace schema cache, $E$ a set of entity mappings, and $q \in \Sigma^*$ a KQL query. Define the reference oracle $\text{RefValid}(q, \mathcal{S}, E)$ to hold iff `KustoCode.ParseAndAnalyze(q, BuildGlobalState(S))` yields zero syntax diagnostics, zero semantic diagnostics, zero numeric-vs-string `==`/`!=` mismatches, zero RE2 errors, zero `search *` warnings, and all `EntityMappings` column names appear in the output `TableSymbol`. Then:
 $$\text{TryVerifySimpleLinearKql}(q, \mathcal{S}, E) = \text{true} \implies \text{RefValid}(q, \mathcal{S}, E).$$
 
-**Proof.** By structural induction on the grammar $G_{\text{fast}}$ recognized by `TryVerifySimpleLinearKql`:
+**Proof.** By structural induction on the grammar $G_{\text{fast}}$ recognised by `TryVerifySimpleLinearKql`:
 1. **Base (Table Head):** `TryVerifySimpleLinearKql` consumes optional whitespace/`//` comments and a single non-reserved identifier $T$. If $\mathcal{S} \neq \emptyset$, it requires $T \in \text{Tables}(\mathcal{S})$ (exact ordinal match, matching KQL case-sensitive table resolution) and initializes the visible column set $V_0 = \text{Cols}_{\mathcal{S}}(T)$ (`projCount = -1`). Because `search` is rejected by `IsReservedHead`, no `search *` can be accepted.
 2. **Inductive Step (Pipeline Stages):** Each subsequent stage begins with `|` followed by an operator in $\{\texttt{where}, \texttt{project}, \texttt{take}, \texttt{limit}\}$:
    - `| where B`: `ParseBoolExpr` accepts only boolean combinations (`and`, `or`, `not(...)`, parentheses) of atoms over identifiers $c \in V_k$:
@@ -145,11 +145,11 @@ Every character in the slice $u_r = \text{Base64}(A_r)[\text{start}(r) .. |\text
 
 ### Theorem 6: Reconciliation Idempotency (`DiffAnalyticRule(Parse(Build(r)), r) = Unchanged`)
 
-**Statement.** For any valid `AnalyticRuleDefinition` $r$ whose fields are representable in ARM JSON (canonical kind, severity, normalized durations, tactics, techniques), let $p = \text{BuildAnalyticRulePayload}(r)$ with `p["name"] = r.ResolveRuleId()` and $r' = \text{ParseAnalyticRuleFromArm}(p)$. Then:
+**Statement.** For any valid `AnalyticRuleDefinition` $r$ whose fields are representable in ARM JSON (canonical kind, severity, normalised durations, tactics, techniques), let $p = \text{BuildAnalyticRulePayload}(r)$ with `p["name"] = r.ResolveRuleId()` and $r' = \text{ParseAnalyticRuleFromArm}(p)$. Then:
 $$\text{DiffAnalyticRule}(r', r).\text{Operation} = \text{PlanOperation.Unchanged}.$$
 
 **Proof.** Every field compared by `DiffAnalyticRule` is invariant under $\text{Parse} \circ \text{Build}$ modulo the equivalence relations used by `DiffAnalyticRule`:
-- `Kind`: `Build` emits `r.Kind` (default `"Scheduled"`); `Parse` normalizes identically.
+- `Kind`: `Build` emits `r.Kind` (default `"Scheduled"`); `Parse` normalises identically.
 - `DisplayName`, `Description`, `Query`: compared via `NormEqual` (trimmed, `\r\n` $\equiv$ `\n`).
 - `Severity`: both `Build` and `DiffAnalyticRule` apply the idempotent function `NormalizeSeverity` ($f(f(s)) = f(s)$).
 - `QueryFrequency`, `QueryPeriod`, `TriggerOperator`, `SuppressionDuration`, `EventGroupingAggregationKind`: compared via `OrDefEqual` with the exact defaults emitted by `Build`.
@@ -181,7 +181,7 @@ Moreover, $\text{Allowed}$ is monotone under adding role grants: $G_1 \subseteq 
    the rendered HTML outputs satisfy $\text{RenderValidationReport}(B_1, R_1, o) = \text{RenderValidationReport}(B_2, R_2, o)$ (modulo non-sensitive metadata). In particular, no high-confidentiality secret string can appear anywhere in the HTML output (rows, `data-search`, `<pre><code>`, or `<ul class="issue-list">`).
 
 **Proof.**
-1. `ResolveTlpFromMarkings` folds `max` over integer ranks $r \in \{0,1,2,3,4\}$ via `hit.Rank > bestRank`. Since $(\{0,1,2,3,4\}, \max)$ is a finite join-semilattice, the result depends only on the underlying set of recognized markings, never their order or multiplicity (verified in `Inv06`).
+1. `ResolveTlpFromMarkings` folds `max` over integer ranks $r \in \{0,1,2,3,4\}$ via `hit.Rank > bestRank`. Since $(\{0,1,2,3,4\}, \max)$ is a finite join-semilattice, the result depends only on the underlying set of recognised markings, never their order or multiplicity (verified in `Inv06`).
 2. When `RedactThreatIntel = true`, every sensitive indicator's table row replaces `displayName` with `"[REDACTED - {TlpLevel}] ({IndicatorKind})"`, `codeSnippet` with `"[REDACTED STIX pattern - {TlpLevel}]"`, and any matched issue message with `"[REDACTED sensitive indicator finding ({Code})]"`. Likewise `WriteIssues` replaces both `issue.ResourceName` and `issue.Message` for every `ThreatIntel` issue matching `sensitiveTi`. When `RedactKql = true`, every KQL snippet is replaced by the constant `"// [REDACTED KQL payload]"`. Because no code path reads the redacted fields into any other output slot, the HTML output is functionally independent of the redacted secrets (verified in `Bug30` and `Inv07_08_09_10`). $\square$
 
 ---

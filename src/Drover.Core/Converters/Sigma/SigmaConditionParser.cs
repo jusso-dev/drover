@@ -91,7 +91,7 @@ public static partial class SigmaConditionCompiler
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    internal static bool WildcardMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text)
+    public static bool WildcardMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text)
     {
         int p = 0, t = 0, star = -1, match = 0;
         while (t < text.Length)

@@ -28,7 +28,7 @@ public sealed class SentinelWorkspaceTarget
     public static string ResolveManagementEndpoint(string? cloud)
     {
         if (string.IsNullOrWhiteSpace(cloud)) return "https://management.azure.com";
-        return cloud.Trim().ToLowerInvariant() switch
+        return cloud.Trim().TrimEnd('/').ToLowerInvariant() switch
         {
             "azurepublic" or "azurecloud" or "commercial" or "public" or "https://management.azure.com" => "https://management.azure.com",
             "azureusgovernment" or "usgov" or "gcc" or "gcchigh" or "dod" or "https://management.usgovcloudapi.net" => "https://management.usgovcloudapi.net",
