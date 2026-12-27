@@ -911,6 +911,29 @@ function Invoke-DroverClient {
             }
             return
         }
+        'EditAnalyticRule' {
+            # Changes only the requested settings on the live resource, so anything Drover does not model survives
+            $rule = $Payload.Rule
+            $id = Resolve-DroverRuleId $rule
+            if ($isMock) {
+                $Client.WriteCalls.Add("AnalyticRule:$($rule.DisplayName)")
+                $props = ConvertFrom-DroverJson ((Build-DroverAnalyticRulePayload $rule).properties | ConvertTo-Json -Depth 40)
+                [void](Edit-DroverRuleProperties -Properties $props -Kind $rule.Kind -Edit $Payload.Edit)
+                $updated = ConvertFrom-DroverArmAnalyticRule -ArmObject @{ name = $id; kind = $rule.Kind; properties = $props } -SourcePath $rule.SourcePath
+                for ($i = 0; $i -lt $Client.AnalyticRules.Count; $i++) { if ((Get-DroverLiveResourceId $Client.AnalyticRules[$i] 'AnalyticRule') -ieq $id) { $Client.AnalyticRules[$i] = $updated } }
+                return
+            }
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules/$([Uri]::EscapeDataString($id))?api-version=$($t.SecurityInsightsPreviewApiVersion)"
+            $existing = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound
+            if (-not $existing) { throw "Analytic rule '$($rule.DisplayName)' ($id) was not found in workspace '$($t.WorkspaceName)'." }
+            $props = $existing['properties']
+            [void](Edit-DroverRuleProperties -Properties $props -Kind ([string]$existing['kind']) -Edit $Payload.Edit)
+            [void]$props.Remove('lastModifiedUtc')
+            $body = [ordered]@{ kind = $existing['kind']; properties = $props }
+            if ($existing['etag']) { $body['etag'] = $existing['etag'] }
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $body -IsWrite)
+            return
+        }
         'DeleteAnalyticRule' {
             $id = $Payload.RuleId
             if ($isMock) {
@@ -1259,7 +1282,7 @@ function Invoke-DroverClient {
         }
         'ListContentTemplates' {
             if ($isMock) { return @($Client.ContentTemplates) }
-            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentTemplates?api-version=$($t.SecurityInsightsApiVersion)"
+            $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentTemplates?api-version=$($t.SecurityInsightsApiVersion)&`$expand=properties/mainTemplate"
             $raw = Invoke-DroverArmPagedList -Client $Client -Url $url
             return (@($raw | ForEach-Object {
                 $p = $_['properties']

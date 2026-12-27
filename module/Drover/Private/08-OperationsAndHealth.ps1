@@ -521,6 +521,107 @@ function Invoke-DroverBlobRequest {
     return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 120
 }
 
+function Get-DroverTemplateRule {
+    <# Reads the analytic rule inside a Content Hub template, or returns $null when the template carries no usable content. #>
+    param([object]$Template, [object]$Target)
+    $main = Get-DroverDictValue $Template @('MainTemplate')
+    if ($main -is [string]) { try { $main = ConvertFrom-DroverJson $main } catch { return $null } }
+    if (-not ($main -is [System.Collections.IDictionary])) { return $null }
+    $parameters = @{}
+    $declared = Get-DroverDictValue $main @('parameters')
+    if ($declared -is [System.Collections.IDictionary]) {
+        foreach ($k in $declared.Keys) { $default = Get-DroverDictValue $declared[$k] @('defaultValue'); if ($null -ne $default) { $parameters[[string]$k] = $default } }
+    }
+    if ($Target.WorkspaceName) { $parameters['workspace'] = $Target.WorkspaceName; $parameters['workspaceName'] = $Target.WorkspaceName }
+    if ($Target.Location) { $parameters['workspace-location'] = $Target.Location; $parameters['location'] = $Target.Location }
+    $variables = @{}
+    $vars = Get-DroverDictValue $main @('variables')
+    if ($vars -is [System.Collections.IDictionary]) { foreach ($k in $vars.Keys) { $variables[[string]$k] = $vars[$k] } }
+    foreach ($res in (Get-DroverDictList $main @('resources'))) {
+        if ([string](Get-DroverDictValue $res @('type') '') -notlike '*alertRule*' -or -not ($res -is [System.Collections.IDictionary])) { continue }
+        $rule = ConvertFrom-DroverArmAnalyticRule -ArmObject $res -DefaultEnabled $false -Parameters $parameters -Variables $variables
+        if ($rule) { return $rule }
+    }
+    return $null
+}
+
+function Merge-DroverTemplateRule {
+    <#
+    Builds the upgraded rule. The template supplies the query, description, MITRE mapping, entity mappings, custom details and alert
+    details; the live rule keeps its name, state, severity, schedule, trigger, suppression, grouping and incident settings.
+    Content Hub only serves the newest template, so when the live query differs nobody can tell a vendor change from a local edit.
+    Unless an overlay accounts for the difference, that is a conflict for a person to review.
+    #>
+    param([object]$Live, [object]$Template, [string]$ToVersion, [System.Collections.IDictionary]$Overlay = $null)
+    $merged = $Live.PSObject.Copy()
+    $changes = [System.Collections.Generic.List[string]]::new()
+    foreach ($field in 'Query', 'Description', 'Tactics', 'Techniques', 'SubTechniques', 'EntityMappings', 'CustomDetails', 'AlertDetailsOverride') {
+        $before = if ($field -eq 'Query') { Normalize-DroverQueryText $Live.Query } else { ConvertTo-DroverCanonicalText $Live.$field }
+        $after = if ($field -eq 'Query') { Normalize-DroverQueryText $Template.Query } else { ConvertTo-DroverCanonicalText $Template.$field }
+        if ($before -cne $after) { $changes.Add([char]::ToLowerInvariant($field[0]) + $field.Substring(1)) }
+        $merged.$field = $Template.$field
+    }
+    $merged.TemplateVersion = $ToVersion
+    $merged.Metadata = @{}
+
+    $conflict = $false
+    $note = $null
+    $changesQuery = $null -ne $Overlay -and ((Get-DroverDictValue $Overlay @('queryAppend')) -or (Get-DroverDictValue $Overlay @('replaceQuery')) -or (Get-DroverDictList $Overlay @('excludeWatchlists')).Count -gt 0)
+    if ($null -ne $Overlay) {
+        $applied = Invoke-DroverApplyOverlays -Rules @($merged) -OverlayMap ([ordered]@{ ([string]$merged.DisplayName) = $Overlay })
+        $problem = @($applied | ForEach-Object { $_.Problem } | Where-Object { $_ }) -join ' '
+        if ($changesQuery -and $problem) { $conflict = $true; $note = $problem }
+    }
+    if ($changes.Contains('query') -and -not $conflict) {
+        if (-not $changesQuery) { $conflict = $true; $note = 'The live query differs from the new template and may hold local edits. Keep them in an overlay, or pass -AcceptTemplateQuery to take the template query.' }
+        elseif (-not (Get-DroverDictValue $Overlay @('replaceQuery'))) {
+            $suffix = Normalize-DroverQueryText (Build-DroverOverlaySuffix $Overlay).Suffix
+            if ($suffix -and -not (Normalize-DroverQueryText (Get-DroverQueryBody $Live.Query)).EndsWith((Normalize-DroverQueryText (Get-DroverQueryBody $suffix)), [StringComparison]::Ordinal)) {
+                $conflict = $true; $note = "The live query does not end with this rule's overlay, so it was edited some other way."
+            }
+        }
+    }
+    return [PSCustomObject]@{ Rule = $merged; Changes = $changes.ToArray(); QueryConflict = $conflict; Note = $note }
+}
+
+function Edit-DroverRuleProperties {
+    <#
+    Applies a bulk edit to a rule's ARM properties and returns the names of the fields that changed. Settings that do not exist
+    for the rule's kind are left out, and everything the edit does not mention stays as it is.
+    #>
+    param([System.Collections.IDictionary]$Properties, [string]$Kind, [hashtable]$Edit)
+    $changed = [System.Collections.Generic.List[string]]::new()
+    $scheduled = $Kind -ieq 'Scheduled'
+    $queryable = $scheduled -or $Kind -ieq 'NRT'
+    $msic = $Kind -ieq 'MicrosoftSecurityIncidentCreation'
+    $applies = @{ severity = -not $msic; suppressionEnabled = -not $msic; suppressionDuration = -not $msic; queryFrequency = $scheduled; queryPeriod = $scheduled }
+    foreach ($field in 'severity', 'queryFrequency', 'queryPeriod', 'suppressionEnabled', 'suppressionDuration') {
+        if ($Edit.ContainsKey($field) -and $applies[$field] -and (ConvertTo-DroverCanonicalText $Properties[$field]) -cne (ConvertTo-DroverCanonicalText $Edit[$field])) {
+            $Properties[$field] = $Edit[$field]
+            $changed.Add($field)
+        }
+    }
+    if ($Edit.ContainsKey('createIncident') -and $queryable) {
+        $incident = $Properties['incidentConfiguration']
+        if (-not ($incident -is [System.Collections.IDictionary])) { $incident = [ordered]@{} }
+        if ($null -eq $incident['createIncident'] -or [bool]$incident['createIncident'] -ne $Edit['createIncident']) {
+            $incident['createIncident'] = $Edit['createIncident']
+            $Properties['incidentConfiguration'] = $incident
+            $changed.Add('incidentConfiguration.createIncident')
+        }
+    }
+    if (($Edit.ContainsKey('addTactics') -or $Edit.ContainsKey('removeTactics')) -and -not $msic) {
+        $current = @($Properties['tactics'] | Where-Object { $_ })
+        $next = @(@($current | Where-Object { @($Edit['removeTactics']) -notcontains $_ }) + @($Edit['addTactics'] | Where-Object { $_ -and $current -notcontains $_ }) | Select-Object -Unique)
+        if (($next -join ',') -ine ($current -join ',')) { $Properties['tactics'] = $next; $changed.Add('tactics') }
+    }
+    if ($Edit.ContainsKey('queryAppend') -and $queryable -and $Properties['query']) {
+        $merged = (Merge-DroverOverlayQuery -VendorQuery $Properties['query'] -Overlay @{ queryAppend = $Edit['queryAppend'] }).Query
+        if ((Normalize-DroverQueryText $merged) -cne (Normalize-DroverQueryText $Properties['query'])) { $Properties['query'] = $merged; $changed.Add('query') }
+    }
+    return , $changed.ToArray()
+}
+
 function Select-DroverAnalyticRules {
     param([object[]]$LiveRules, [string[]]$Selectors, [bool]$AllowMultiple = $false)
     $selected = [System.Collections.Generic.List[object]]::new()

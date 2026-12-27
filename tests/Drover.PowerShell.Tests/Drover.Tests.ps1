@@ -2942,4 +2942,94 @@ rule YaraCommentSafety {
             ($partial.Warnings -join ' ') | Should -Match 'SecurityAlert unavailable: No access'
         }
     }
+
+    Context 'Upgrading rules from Content Hub templates' {
+        BeforeEach {
+            $script:TplMock = New-DroverMockClient -WorkspaceName 'ws-upgrade-tpl'
+            $live = New-DroverAnalyticRule -Id 'aaaaaaaa-1111-4111-8111-111111111111' -DisplayName 'My name for it' -Kind 'Scheduled' -Severity 'High' -Enabled $true -Query 'SecurityEvent | where EventID == 1' -QueryFrequency 'PT30M'
+            $live.AlertRuleTemplateName = 'tpl-x'; $live.TemplateVersion = '1.0.0'
+            $script:TplMock.AnalyticRules.Add($live)
+            $script:TplMock.ContentTemplates.Add([PSCustomObject]@{
+                ContentId = 'tpl-x'; ContentKind = 'AnalyticsRule'; Version = '2.0.0'
+                MainTemplate = @{
+                    parameters = @{ workspace = @{ type = 'string' } }
+                    variables = @{ ver = '2.0.0' }
+                    resources = @(@{
+                        type = 'Microsoft.SecurityInsights/AlertRuleTemplates'; name = 'tpl-x'; kind = 'Scheduled'
+                        properties = @{ displayName = 'Vendor name'; description = "[concat('For ', parameters('workspace'))]"; severity = 'Low'; enabled = $false; query = 'SecurityEvent | where EventID == 2'; queryFrequency = 'P1D'; queryPeriod = 'P1D'; tactics = @('Execution'); techniques = @('T1059') }
+                    })
+                }
+            })
+            Set-DroverTestClient -Client $script:TplMock
+        }
+
+        It 'Holds a rule whose query differs until it is reviewed' {
+            $res = @(Update-DroverRuleTemplate -WarningAction SilentlyContinue)
+            $res[0].Action | Should -Be 'SkippedQueryConflict'
+            $res[0].QueryConflict | Should -BeTrue
+            $script:TplMock.WriteCalls.Count | Should -Be 0
+            $script:TplMock.AnalyticRules[0].TemplateVersion | Should -Be '1.0.0'
+        }
+
+        It 'Takes the vendor content and keeps local settings when accepted' {
+            (Update-DroverRuleTemplate -AcceptTemplateQuery -WhatIf).Action | Should -Be 'WouldUpgrade'
+            $script:TplMock.AnalyticRules[0].Query | Should -Match 'EventID == 1'
+
+            $res = Update-DroverRuleTemplate -AcceptTemplateQuery
+            $res.Action | Should -Be 'Upgraded'
+            $res.TemplateChanges | Should -Contain 'query'
+            $rule = $script:TplMock.AnalyticRules[0]
+            $rule.Query | Should -Be 'SecurityEvent | where EventID == 2'
+            $rule.Description | Should -Be 'For ws-upgrade-tpl'
+            $rule.Techniques | Should -Be @('T1059')
+            $rule.TemplateVersion | Should -Be '2.0.0'
+            $rule.DisplayName | Should -Be 'My name for it'
+            $rule.Severity | Should -Be 'High'
+            $rule.Enabled | Should -BeTrue
+            $rule.QueryFrequency | Should -Be 'PT30M'
+            @(Update-DroverRuleTemplate).Count | Should -Be 0
+        }
+
+        It 'Upgrades without review when an overlay accounts for the local part, and not when it does not' {
+            $overlay = Join-Path ([System.IO.Path]::GetTempPath()) "drover-ov-$([Guid]::NewGuid().ToString('N')).yaml"
+            [System.IO.File]::WriteAllText($overlay, "rules:`n  tpl-x:`n    queryAppend: '| where Computer != `"lab`"'`n")
+            try {
+                (Update-DroverRuleTemplate -OverlayPath $overlay -WarningAction SilentlyContinue).Action | Should -Be 'SkippedQueryConflict' -Because 'the live query does not carry the overlay'
+                $script:TplMock.AnalyticRules[0].Query += "`n| where Computer != `"lab`""
+                (Update-DroverRuleTemplate -OverlayPath $overlay).Action | Should -Be 'Upgraded'
+                $script:TplMock.AnalyticRules[0].Query | Should -BeExactly "SecurityEvent | where EventID == 2`n| where Computer != `"lab`""
+            }
+            finally { Remove-Item -LiteralPath $overlay -ErrorAction SilentlyContinue }
+        }
+
+        It 'Never raises the version of a rule it could not upgrade' {
+            $script:TplMock.ContentTemplates[0].MainTemplate = $null
+            (Update-DroverRuleTemplate -AcceptTemplateQuery).Action | Should -Be 'Skipped'
+            $script:TplMock.AnalyticRules[0].TemplateVersion | Should -Be '1.0.0'
+        }
+    }
+
+    It 'Edits only the requested settings on live rules and reports each outcome' {
+        InModuleScope Drover {
+            $props = [ordered]@{ severity = 'Low'; query = 'T'; tactics = @('Execution'); futureSetting = @{ a = 1 }; incidentConfiguration = [ordered]@{ createIncident = $true; other = 'keep' } }
+            $fields = Edit-DroverRuleProperties -Properties $props -Kind 'Scheduled' -Edit @{ severity = 'High'; createIncident = $false; addTactics = @('Impact'); removeTactics = @('Execution'); queryAppend = '| where A' }
+            $fields | Should -Be @('severity', 'incidentConfiguration.createIncident', 'tactics', 'query')
+            $props['futureSetting'].a | Should -Be 1
+            $props['incidentConfiguration']['other'] | Should -Be 'keep'
+            $props['tactics'] | Should -Be @('Impact')
+            (Edit-DroverRuleProperties -Properties $props -Kind 'Scheduled' -Edit @{ severity = 'High'; queryAppend = '| where A' }).Count | Should -Be 0
+            (Edit-DroverRuleProperties -Properties @{ severity = 'Low' } -Kind 'MicrosoftSecurityIncidentCreation' -Edit @{ severity = 'High'; queryFrequency = 'PT1H' }).Count | Should -Be 0
+        }
+        $mock = New-DroverMockClient -WorkspaceName 'ws-edit'
+        $mock.AnalyticRules.Add((New-DroverAnalyticRule -Id 'bbbbbbbb-1111-4111-8111-111111111111' -DisplayName 'One' -Severity 'Low' -Query 'T' -Techniques @('T1059.001')))
+        $mock.AnalyticRules.Add((New-DroverAnalyticRule -Id 'bbbbbbbb-2222-4222-8222-222222222222' -DisplayName 'Two' -Severity 'High' -Query 'T' -Techniques @('T1078')))
+        Set-DroverTestClient -Client $mock
+        $dry = Set-DroverAnalyticRule -WhereTechnique 'T1059' -Severity High -WhatIf
+        $dry.DisplayName | Should -Be 'One'
+        $dry.Message | Should -Be 'severity'
+        $mock.AnalyticRules[0].Severity | Should -Be 'Low'
+        $res = @(Set-DroverAnalyticRule -Name 'One', 'Two' -Severity High)
+        ($res | ForEach-Object { $_.Action }) | Should -Be @('Updated', 'Unchanged')
+        $mock.AnalyticRules[0].Severity | Should -Be 'High'
+    }
 }

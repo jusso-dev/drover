@@ -149,29 +149,44 @@ function Set-DroverAnalyticRule {
         (-not $WhereSeverity -or $_.Severity -ieq (Normalize-DroverSeverity $WhereSeverity)) -and
         (-not $WhereKind -or $_.Kind -ieq $WhereKind) -and
         (-not $WhereTactic -or ($_.Tactics -contains $WhereTactic)) -and
-        (-not $WhereTechnique -or ($_.Techniques -contains $WhereTechnique)) -and
+        (-not $WhereTechnique -or @(@($_.Techniques) + @($_.SubTechniques) | Where-Object { $_ -ieq $WhereTechnique -or $_ -like "$WhereTechnique.*" }).Count -gt 0) -and
         (-not $EnabledOnly -or $_.Enabled) -and
         (-not $DisabledOnly -or -not $_.Enabled) -and
         (-not $WhereSource -or ($WhereSource -eq 'contenthub' -and -not [string]::IsNullOrWhiteSpace($_.AlertRuleTemplateName)) -or ($WhereSource -eq 'custom' -and [string]::IsNullOrWhiteSpace($_.AlertRuleTemplateName)))
     })
 
+    $edit = @{}
+    if ($Severity) { $edit['severity'] = Normalize-DroverSeverity $Severity }
+    if ($normFreq) { $edit['queryFrequency'] = $normFreq }
+    if ($normPeriod) { $edit['queryPeriod'] = $normPeriod }
+    if ($null -ne $SuppressionEnabled) { $edit['suppressionEnabled'] = [bool]$SuppressionEnabled }
+    if ($normSupp) { $edit['suppressionDuration'] = $normSupp }
+    if ($null -ne $CreateIncident) { $edit['createIncident'] = [bool]$CreateIncident }
+    if ($AddTactic.Count -gt 0) { $edit['addTactics'] = $AddTactic }
+    if ($RemoveTactic.Count -gt 0) { $edit['removeTactics'] = $RemoveTactic }
+    if (-not [string]::IsNullOrWhiteSpace($AppendQuery)) { $edit['queryAppend'] = $AppendQuery }
+
     $dry = -not $PSCmdlet.ShouldProcess("$($targets.Count) analytic rule(s)", 'Update analytic rule properties')
     foreach ($r in $targets) {
-        if ($Severity) { $r.Severity = Normalize-DroverSeverity $Severity }
-        if ($normFreq) { $r.QueryFrequency = $normFreq }
-        if ($normPeriod) { $r.QueryPeriod = $normPeriod }
-        if ($null -ne $SuppressionEnabled) { $r.SuppressionEnabled = [bool]$SuppressionEnabled }
-        if ($normSupp) { $r.SuppressionDuration = $normSupp }
-        if ($null -ne $CreateIncident -and $r.IncidentConfiguration) {
-            if ($r.IncidentConfiguration -is [System.Collections.IDictionary]) { $r.IncidentConfiguration['createIncident'] = [bool]$CreateIncident }
-            else { $r.IncidentConfiguration.CreateIncident = [bool]$CreateIncident }
+        $id = Resolve-DroverRuleId $r
+        $preview = ConvertFrom-DroverJson ((Build-DroverAnalyticRulePayload $r).properties | ConvertTo-Json -Depth 40)
+        $fields = Edit-DroverRuleProperties -Properties $preview -Kind $r.Kind -Edit $edit
+        if ($fields.Count -eq 0) {
+            Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $true 'Unchanged' 'Already matches, or the change does not apply to this kind of rule')
+            continue
         }
-        if ($AddTactic.Count -gt 0) { $r.Tactics = @(@($r.Tactics) + $AddTactic | Select-Object -Unique) }
-        if ($RemoveTactic.Count -gt 0) { $r.Tactics = @($r.Tactics | Where-Object { $RemoveTactic -notcontains $_ }) }
-        if (-not [string]::IsNullOrWhiteSpace($AppendQuery)) { $r.Query = (Merge-DroverOverlayQuery -VendorQuery $r.Query -Overlay @{ queryAppend = $AppendQuery }).Query }
-
-        if (-not $dry) { Invoke-DroverClient -Client $client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $r } }
-        Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' (Resolve-DroverRuleId $r) $r.DisplayName $true $(if ($dry) { 'WouldUpdate' } else { 'Updated' }))
+        if ($dry) {
+            Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $true 'WouldUpdate' ($fields -join ', '))
+            continue
+        }
+        try {
+            Invoke-DroverClient -Client $client -Action 'EditAnalyticRule' -Payload @{ Rule = $r; Edit = $edit }
+            Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $true 'Updated' ($fields -join ', '))
+        }
+        catch {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'EditAnalyticRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
+            Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $false 'Failed' $_.Exception.Message)
+        }
     }
 }
 
@@ -203,12 +218,37 @@ function Update-DroverRuleTemplate {
         $hasUpgrade = ($tplVer -gt $depVer) -or ($tplVer -eq $zeroVer -and $depVer -eq $zeroVer -and ($tpl.Version -ine $r.TemplateVersion))
         if (-not $hasUpgrade) { continue }
         $oldVersion = $r.TemplateVersion
-        if ($PSCmdlet.ShouldProcess($r.DisplayName, "Upgrade template v$oldVersion -> v$($tpl.Version)")) {
-            $r.TemplateVersion = $tpl.Version
-            if ($overlays) { [void](Invoke-DroverApplyOverlays -Rules @($r) -OverlayMap $overlays) }
-            Invoke-DroverClient -Client $client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $r }
+        $id = Resolve-DroverRuleId $r
+        $report = {
+            param([string]$Action, [string[]]$Changes = @(), [bool]$Conflict = $false, [string]$Message)
+            Write-Output ([PSCustomObject]@{ RuleId = $id; DisplayName = $r.DisplayName; FromVersion = $oldVersion; ToVersion = $tpl.Version; Action = $Action; TemplateChanges = $Changes; QueryConflict = $Conflict; Message = $(if ($Message) { $Message } else { $null }) })
         }
-        Write-Output ([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; FromVersion = $oldVersion; ToVersion = $tpl.Version; QueryConflict = $false })
+        $fresh = Get-DroverTemplateRule -Template $tpl -Target $client.Target
+        if (-not $fresh) {
+            # Raising only the version would mark the rule as current while it still ran the old query
+            & $report 'Skipped' @() $false 'The template content is not available, so the rule was left as it is.'
+            continue
+        }
+        $overlay = $null
+        if ($overlays) { foreach ($key in (Get-DroverRuleKeys $r) + @($r.DisplayName)) { if ($key -and $overlays.Contains($key)) { $overlay = $overlays[$key]; if ($null -eq $overlay) { $overlay = @{} }; break } } }
+        $merge = Merge-DroverTemplateRule -Live $r -Template $fresh -ToVersion $tpl.Version -Overlay $overlay
+        if ($merge.QueryConflict -and -not $AcceptTemplateQuery) {
+            Write-Warning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $($merge.Note)"
+            & $report 'SkippedQueryConflict' $merge.Changes $true $merge.Note
+            continue
+        }
+        if (-not $PSCmdlet.ShouldProcess($r.DisplayName, "Upgrade template v$oldVersion -> v$($tpl.Version)")) {
+            & $report 'WouldUpgrade' $merge.Changes $merge.QueryConflict
+            continue
+        }
+        try {
+            Invoke-DroverClient -Client $client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $merge.Rule }
+            & $report 'Upgraded' $merge.Changes $merge.QueryConflict
+        }
+        catch {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'TemplateUpgradeFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
+            & $report 'Failed' $merge.Changes $merge.QueryConflict $_.Exception.Message
+        }
     }
 }
 
