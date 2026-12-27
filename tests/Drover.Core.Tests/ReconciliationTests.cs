@@ -125,6 +125,31 @@ public sealed class ReconciliationTests
     }
 
     [Fact]
+    public void AlertDynamicProperties_LoadDeployCompareAndSurviveWhenTheFileIsSilent()
+    {
+        const string Yaml = "id: r\nname: R\nkind: Scheduled\nquery: T\nalertDetailsOverride:\n  alertDisplayNameFormat: Hit\n";
+        var silent = Drover.Core.Loaders.ContentLoaders.ParseAnalyticRuleYaml(Yaml);
+        var set = Drover.Core.Loaders.ContentLoaders.ParseAnalyticRuleYaml(Yaml + "  alertDynamicProperties:\n    - alertProperty: AlertLink\n      value: Url\n");
+        var sent = SentinelPayloadBuilder.BuildAnalyticRulePayload(set);
+        Assert.Equal("Url", sent["properties"]!["alertDetailsOverride"]!["alertDynamicProperties"]![0]!["value"]!.GetValue<string>());
+
+        // What the workspace has is read back, and is not a difference for a file that does not mention it
+        var live = Drover.Core.Loaders.ContentLoaders.ParseAnalyticRuleJsonObject((JsonObject)sent.DeepClone());
+        live.Id = "r";
+        Assert.Equal("AlertLink", Assert.Single(live.AlertDetailsOverride!.AlertDynamicProperties!).AlertProperty);
+        bool Differs(AnalyticRuleDefinition desired) => ReconciliationEngine.DiffAnalyticRule(live, desired).Changes?.Any(c => c.Field == "alertDetailsOverride") == true;
+        Assert.False(Differs(silent));
+        Assert.False(Differs(set));
+        set.AlertDetailsOverride!.AlertDynamicProperties![0].Value = "Other";
+        Assert.True(Differs(set));
+
+        var payload = SentinelPayloadBuilder.BuildAnalyticRulePayload(silent);
+        SentinelPayloadBuilder.KeepAlertDynamicProperties(sent, payload);
+        Assert.Equal("Url", payload["properties"]!["alertDetailsOverride"]!["alertDynamicProperties"]![0]!["value"]!.GetValue<string>());
+        Assert.Equal("Hit", payload["properties"]!["alertDetailsOverride"]!["alertDisplayNameFormat"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void SignedPlanArtifactVerifiesIntegrityAndRejectsTampering()
     {
         var tempFile = Path.Combine(Path.GetTempPath(), $"drover-plan-{Guid.NewGuid():N}.json");

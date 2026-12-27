@@ -56,7 +56,10 @@ public sealed class AnalyticRuleDefinition : Services.IDeployable
 
 public sealed class EntityMappingDefinition { public string EntityType { get; set; } = ""; public List<FieldMappingDefinition> FieldMappings { get; set; } = []; }
 public sealed class FieldMappingDefinition { public string Identifier { get; set; } = ""; public string ColumnName { get; set; } = ""; }
-public sealed class AlertDetailsOverrideDefinition { public string? AlertDisplayNameFormat { get; set; } public string? AlertDescriptionFormat { get; set; } public string? AlertTacticsColumnName { get; set; } public string? AlertSeverityColumnName { get; set; } }
+public sealed class AlertDetailsOverrideDefinition { public string? AlertDisplayNameFormat { get; set; } public string? AlertDescriptionFormat { get; set; } public string? AlertTacticsColumnName { get; set; } public string? AlertSeverityColumnName { get; set; }
+    /// <summary>Alert properties filled from query columns. Null means the file does not say, so what the workspace has is kept.</summary>
+    public List<AlertDynamicPropertyDefinition>? AlertDynamicProperties { get; set; } }
+public sealed class AlertDynamicPropertyDefinition { public string AlertProperty { get; set; } = ""; public string Value { get; set; } = ""; }
 
 public sealed class IncidentConfigurationDefinition
 {

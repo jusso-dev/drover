@@ -381,6 +381,8 @@ function Compare-DroverAnalyticRule {
     $cp = (Build-DroverAnalyticRulePayload $Current).properties
     $dp = (Build-DroverAnalyticRulePayload $Desired).properties
     if (-not $cp['subTechniques']) { [void]$dp.Remove('subTechniques') }
+    # A deployment keeps these unless the file sets them, so they are not a difference
+    Merge-DroverAlertDynamicProperties $cp $dp
     if ($dp['techniques']) {
         # Sentinel drops techniques outside its supported range, so they would show as drift forever
         $dp['techniques'] = @($dp['techniques'] | Where-Object { $cp['techniques'] -contains $_ -or ($_ -match '^T(\d{4})$' -and [int]$Matches[1] -ge 1001 -and [int]$Matches[1] -le 1665) })

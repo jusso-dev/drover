@@ -3505,6 +3505,32 @@ rule YaraCommentSafety {
             }
         }
 
+        It 'Keeps alert properties set in the portal unless the file sets them' {
+            InModuleScope Drover {
+                $live = @{ alertDetailsOverride = @{ alertDisplayNameFormat = 'x'; alertDynamicProperties = @(@{ alertProperty = 'AlertLink'; value = 'Url' }) } }
+                $rule = New-DroverAnalyticRuleObject -Id '11111111-1111-4111-8111-111111111111' -DisplayName 'R' -Query 'T' -AlertDetailsOverride @{ alertDisplayNameFormat = 'x' }
+                $props = (Build-DroverAnalyticRulePayload $rule).properties
+                Merge-DroverAlertDynamicProperties $live $props
+                $props['alertDetailsOverride']['alertDynamicProperties'][0]['value'] | Should -Be 'Url'
+                $rule.AlertDetailsOverride.ContainsKey('alertDynamicProperties') | Should -BeFalse
+
+                $current = ConvertFrom-DroverArmAnalyticRule -ArmObject @{ name = $rule.Id; kind = 'Scheduled'; properties = @{ displayName = 'R'; query = 'T'; severity = 'Medium'; alertDetailsOverride = $live.alertDetailsOverride } }
+                $rule.Severity = 'Medium'; $rule.Enabled = $current.Enabled
+                (Compare-DroverAnalyticRule -Current $current -Desired $rule).Reason | Should -Not -Match 'alertDetailsOverride'
+                $rule.AlertDetailsOverride = @{ alertDisplayNameFormat = 'x'; alertDynamicProperties = @(@{ alertProperty = 'AlertLink'; value = 'Other' }) }
+                (Compare-DroverAnalyticRule -Current $current -Desired $rule).Reason | Should -Match 'alertDetailsOverride'
+            }
+        }
+
+        It 'Keeps comments inside a .kql query and drops the header' {
+            InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
+                param($Dir)
+                Set-Content -LiteralPath "$Dir/c.kql" -Value "// name: C`n`n// more prose`nT`n// why this filter`n| where A == 1"
+                (Load-DroverHuntingQueriesFromFile "$Dir/c.kql" | ForEach-Object { $_ }).Query | Should -BeExactly "T`n// why this filter`n| where A == 1"
+                (Load-DroverParserFromFile "$Dir/c.kql").Query | Should -BeExactly "T`n// why this filter`n| where A == 1"
+            }
+        }
+
         It 'Says when it skips a hunting query without a query' {
             InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
                 param($Dir)

@@ -661,6 +661,23 @@ function Build-DroverSavedSearchTags {
     })
 }
 
+function Merge-DroverAlertDynamicProperties {
+    <#
+    Carries over alert properties set in the portal when the rule being sent does not mention them. They sit inside
+    alertDetailsOverride, which is copied first because it can be the rule's own object.
+    #>
+    param([object]$Live, [System.Collections.IDictionary]$Desired)
+    $kept = Get-DroverDictList (Get-DroverDictValue $Live @('alertDetailsOverride')) @('alertDynamicProperties')
+    if ($kept.Count -eq 0) { return }
+    $copy = [ordered]@{}
+    $override = Get-DroverDictValue $Desired @('alertDetailsOverride')
+    if ($override -is [System.Collections.IDictionary]) { foreach ($k in $override.Keys) { $copy[$k] = $override[$k] } }
+    elseif ($null -ne $override) { foreach ($p in $override.PSObject.Properties) { $copy[$p.Name] = $p.Value } }
+    if ($copy.Contains('alertDynamicProperties') -and $null -ne $copy['alertDynamicProperties']) { return }
+    $copy['alertDynamicProperties'] = $kept
+    $Desired['alertDetailsOverride'] = $copy
+}
+
 function Build-DroverHuntingQueryPayload {
     param([object]$Hunt)
     return [ordered]@{
@@ -938,6 +955,7 @@ function Invoke-DroverClient {
                             $payload['properties'][$preserve] = $exProps[$preserve]
                         }
                     }
+                    Merge-DroverAlertDynamicProperties $exProps $payload['properties']
                 }
             }
             try {

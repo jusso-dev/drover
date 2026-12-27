@@ -186,6 +186,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         }
         var effectiveUrl = url;
         var payload = SentinelPayloadBuilder.MergeExistingArmResource(existing, SentinelPayloadBuilder.BuildAnalyticRulePayload(rule), "sentinelEntitiesMappings", "alertDynamicProperties");
+        SentinelPayloadBuilder.KeepAlertDynamicProperties(existing, payload);
         try
         {
             try { await SendJsonAsync(HttpMethod.Put, effectiveUrl, payload, ct); }

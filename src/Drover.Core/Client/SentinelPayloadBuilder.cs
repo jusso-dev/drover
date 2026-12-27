@@ -42,7 +42,9 @@ public static class SentinelPayloadBuilder
             props["entityMappings"] = mappings;
         }
         if (rule.HasCustomDetails) DroverInternal.SetDictIf(props, "customDetails", rule.CustomDetails);
-        if (rule.AlertDetailsOverride is { } a) { var ado = new JsonObject(); DroverInternal.SetIf(ado, "alertDisplayNameFormat", a.AlertDisplayNameFormat); DroverInternal.SetIf(ado, "alertDescriptionFormat", a.AlertDescriptionFormat); DroverInternal.SetIf(ado, "alertTacticsColumnName", a.AlertTacticsColumnName); DroverInternal.SetIf(ado, "alertSeverityColumnName", a.AlertSeverityColumnName); if (ado.Count > 0) props["alertDetailsOverride"] = ado; }
+        if (rule.AlertDetailsOverride is { } a) { var ado = new JsonObject(); DroverInternal.SetIf(ado, "alertDisplayNameFormat", a.AlertDisplayNameFormat); DroverInternal.SetIf(ado, "alertDescriptionFormat", a.AlertDescriptionFormat); DroverInternal.SetIf(ado, "alertTacticsColumnName", a.AlertTacticsColumnName); DroverInternal.SetIf(ado, "alertSeverityColumnName", a.AlertSeverityColumnName);
+            if (a.AlertDynamicProperties is { } dyn) ado["alertDynamicProperties"] = new JsonArray([.. dyn.Select(x => (JsonNode)new JsonObject { ["alertProperty"] = x.AlertProperty, ["value"] = x.Value })]);
+            if (ado.Count > 0) props["alertDetailsOverride"] = ado; }
         if (!isMsic)
         {
             var grp = rule.IncidentConfiguration.GroupingConfiguration;
@@ -330,6 +332,15 @@ public static class SentinelPayloadBuilder
         if (existing["properties"] is JsonObject ep && merged["properties"] is JsonObject dp)
             foreach (var k in preservePropertyKeys) if (!dp.ContainsKey(k) && ep[k] is { } pv) dp[k] = pv.DeepClone();
         return merged;
+    }
+
+    /// <summary>Carries over alert properties set in the portal when the rule being sent does not mention them. They sit inside alertDetailsOverride.</summary>
+    internal static void KeepAlertDynamicProperties(JsonObject? existing, JsonObject payload)
+    {
+        if ((existing?["properties"] as JsonObject)?["alertDetailsOverride"] is not JsonObject live || live["alertDynamicProperties"] is not JsonArray { Count: > 0 } dynamic) return;
+        if (payload["properties"] is not JsonObject props) return;
+        if (props["alertDetailsOverride"] is not JsonObject ado) props["alertDetailsOverride"] = ado = [];
+        if (!ado.ContainsKey("alertDynamicProperties")) ado["alertDynamicProperties"] = dynamic.DeepClone();
     }
 
     public static JsonObject BuildWatchlistItemPayload(Dictionary<string, object?> item) { var kvp = new JsonObject(); foreach (var (k, v) in item) kvp[k] = v is null ? null : JsonSerializer.SerializeToNode(v); return new JsonObject { ["properties"] = new JsonObject { ["itemsKeyValue"] = kvp } }; }

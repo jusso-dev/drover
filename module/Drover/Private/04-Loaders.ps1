@@ -590,6 +590,15 @@ function Load-DroverAnalyticRulesFromFile {
     return ,$out.ToArray()
 }
 
+function Remove-DroverKqlHeader {
+    <# The query in a .kql file: everything after the comment lines at the top. Comments inside the query stay. #>
+    param([string[]]$Lines)
+    $start = 0
+    while ($start -lt $Lines.Count -and (-not $Lines[$start].Trim() -or $Lines[$start].Trim().StartsWith('//'))) { $start++ }
+    if ($start -ge $Lines.Count) { return '' }
+    return ($Lines[$start..($Lines.Count - 1)] -join "`n").Trim()
+}
+
 function Load-DroverHuntingQueriesFromFile {
     param([string]$FilePath, [scriptblock]$OnWarning = $null)
     $full = [System.IO.Path]::GetFullPath($FilePath)
@@ -671,7 +680,7 @@ function Load-DroverHuntingQueriesFromFile {
             }
         }
         else {
-            $qBody = (($lines | Where-Object { -not $_.Trim().StartsWith('//') }) -join "`n").Trim()
+            $qBody = Remove-DroverKqlHeader $lines
             if ($qBody) {
                 $out.Add([PSCustomObject]@{
                     PSTypeName  = 'Drover.HuntingQuery'
@@ -986,7 +995,7 @@ function Load-DroverParserFromFile {
             elseif ($t -match '^//\s*description\s*:\s*(.+)$') { $desc = $Matches[1].Trim() }
             elseif ($t -match '^//\s*parameters\s*:\s*(.+)$') { $funcParams = $Matches[1].Trim() }
         }
-        $q = (($lines | Where-Object { -not $_.Trim().StartsWith('//') }) -join "`n").Trim()
+        $q = Remove-DroverKqlHeader $lines
         return [PSCustomObject]@{
             PSTypeName         = 'Drover.KqlParser'
             Id                 = $kqlId

@@ -58,8 +58,12 @@ public static class ReconciliationEngine
         if (!string.IsNullOrWhiteSpace(o.AlertDescriptionFormat)) parts.Add($"desc={Preview(o.AlertDescriptionFormat, 60)}");
         if (!string.IsNullOrWhiteSpace(o.AlertSeverityColumnName)) parts.Add($"severityCol={o.AlertSeverityColumnName}");
         if (!string.IsNullOrWhiteSpace(o.AlertTacticsColumnName)) parts.Add($"tacticsCol={o.AlertTacticsColumnName}");
+        if (o.AlertDynamicProperties is { Count: > 0 } dyn) parts.Add($"properties={DynamicKey(dyn)}");
         return parts.Count == 0 ? "(none)" : string.Join(", ", parts);
     }
+
+    private static string DynamicKey(List<AlertDynamicPropertyDefinition>? list) =>
+        string.Join("; ", (list ?? []).Select(x => $"{x.AlertProperty}={x.Value}").Order(StringComparer.Ordinal));
 
     private static string Preview(string? value, int maxLen = 100)
     {
@@ -343,6 +347,8 @@ public static class ReconciliationEngine
 
     private static bool AlertDetailsOverrideEqual(AlertDetailsOverrideDefinition? a, AlertDetailsOverrideDefinition? b)
     {
+        // Only when the desired rule mentions them: a deployment keeps the live ones otherwise
+        if (b?.AlertDynamicProperties is { } want && DynamicKey(want) != DynamicKey(a?.AlertDynamicProperties)) return false;
         static bool Empty(AlertDetailsOverrideDefinition? x) => x is null || (string.IsNullOrWhiteSpace(x.AlertDisplayNameFormat) && string.IsNullOrWhiteSpace(x.AlertDescriptionFormat) && string.IsNullOrWhiteSpace(x.AlertTacticsColumnName) && string.IsNullOrWhiteSpace(x.AlertSeverityColumnName));
         if (Empty(a) && Empty(b)) return true;
         if (Empty(a) || Empty(b)) return false;

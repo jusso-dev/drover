@@ -105,7 +105,9 @@ public static partial class ContentLoaders
         if (dict.TryGetValue("eventGroupingSettings", out var egRaw) && egRaw is Dictionary<string, object?> egDict)
             rule.EventGroupingAggregationKind = GetStr(egDict, "aggregationKind") ?? rule.EventGroupingAggregationKind;
         if (dict.TryGetValue("alertDetailsOverride", out var adoRaw) && adoRaw is Dictionary<string, object?> ado)
-            rule.AlertDetailsOverride = new() { AlertDisplayNameFormat = GetStr(ado, "alertDisplayNameFormat"), AlertDescriptionFormat = GetStr(ado, "alertDescriptionFormat"), AlertTacticsColumnName = GetStr(ado, "alertTacticsColumnName"), AlertSeverityColumnName = GetStr(ado, "alertSeverityColumnName") };
+            rule.AlertDetailsOverride = new() { AlertDisplayNameFormat = GetStr(ado, "alertDisplayNameFormat"), AlertDescriptionFormat = GetStr(ado, "alertDescriptionFormat"), AlertTacticsColumnName = GetStr(ado, "alertTacticsColumnName"), AlertSeverityColumnName = GetStr(ado, "alertSeverityColumnName"),
+                AlertDynamicProperties = ado.TryGetValue("alertDynamicProperties", out var dynRaw) && dynRaw is List<object?> dyn
+                    ? [.. dyn.OfType<Dictionary<string, object?>>().Select(x => new AlertDynamicPropertyDefinition { AlertProperty = GetStr(x, "alertProperty") ?? "", Value = GetStr(x, "value") ?? "" })] : null };
         if (dict.TryGetValue("incidentConfiguration", out var incRaw) && incRaw is Dictionary<string, object?> inc)
         {
             rule.IncidentConfiguration.CreateIncident = GetBool(inc, "createIncident", true);
@@ -325,7 +327,9 @@ public static partial class ContentLoaders
         if (props["customDetails"] is JsonObject cd) foreach (var (k, v) in cd) if (S(v) is { } sv) rule.CustomDetails[k] = sv;
         if (props["eventGroupingSettings"] is JsonObject eg) rule.EventGroupingAggregationKind = S(eg["aggregationKind"]) ?? "SingleAlert";
         if (props["alertDetailsOverride"] is JsonObject ado)
-            rule.AlertDetailsOverride = new() { AlertDisplayNameFormat = S(ado["alertDisplayNameFormat"]), AlertDescriptionFormat = S(ado["alertDescriptionFormat"]), AlertTacticsColumnName = S(ado["alertTacticsColumnName"]), AlertSeverityColumnName = S(ado["alertSeverityColumnName"]) };
+            rule.AlertDetailsOverride = new() { AlertDisplayNameFormat = S(ado["alertDisplayNameFormat"]), AlertDescriptionFormat = S(ado["alertDescriptionFormat"]), AlertTacticsColumnName = S(ado["alertTacticsColumnName"]), AlertSeverityColumnName = S(ado["alertSeverityColumnName"]),
+                AlertDynamicProperties = ado["alertDynamicProperties"] is JsonArray dyn
+                    ? [.. dyn.OfType<JsonObject>().Select(x => new AlertDynamicPropertyDefinition { AlertProperty = S(x["alertProperty"]) ?? "", Value = S(x["value"]) ?? "" })] : null };
         if (props["incidentConfiguration"] is JsonObject inc)
         {
             rule.IncidentConfiguration.CreateIncident = B(inc["createIncident"], true);
