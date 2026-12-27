@@ -2851,6 +2851,103 @@ public sealed class ServiceHardeningTests
         Assert.Contains("| project NewCol", kqlOut);
     }
 
+    [Fact]
+    public void Pass66_LoaderErrorWrappingSidecarWarningsExchangeUrlsAndParserGuards()
+    {
+        var tmpDir = Directory.CreateTempSubdirectory("drover-pass66-").FullName;
+        try
+        {
+            // 1. Malformed YAML/JSON in all content loaders throws InvalidDataException (CLI exit code 2) with file path
+            var badRuleYaml = Path.Combine(tmpDir, "bad-rule.yaml");
+            File.WriteAllText(badRuleYaml, "displayName: Bad\n\tbroken: [1");
+            var exRuleYaml = Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadAnalyticRules(badRuleYaml));
+            Assert.Contains("bad-rule.yaml", exRuleYaml.Message);
+
+            var badRuleJson = Path.Combine(tmpDir, "bad-rule.json");
+            File.WriteAllText(badRuleJson, "{broken");
+            var exRuleJson = Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadAnalyticRules(badRuleJson));
+            Assert.Contains("bad-rule.json", exRuleJson.Message);
+
+            var badHuntYaml = Path.Combine(tmpDir, "bad-hunt.yaml");
+            File.WriteAllText(badHuntYaml, "displayName: [unclosed");
+            var exHuntYaml = Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadHuntingQueries(badHuntYaml));
+            Assert.Contains("bad-hunt.yaml", exHuntYaml.Message);
+
+            var badHuntJson = Path.Combine(tmpDir, "bad-hunt.json");
+            File.WriteAllText(badHuntJson, "{broken");
+            var exHuntJson = Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadHuntingQueries(badHuntJson));
+            Assert.Contains("bad-hunt.json", exHuntJson.Message);
+
+            var badAutoJson = Path.Combine(tmpDir, "bad-auto.json");
+            File.WriteAllText(badAutoJson, "{broken");
+            var exAutoJson = Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadAutomationRule(badAutoJson));
+            Assert.Contains("bad-auto.json", exAutoJson.Message);
+
+            var badAutoYaml = Path.Combine(tmpDir, "bad-auto.yaml");
+            File.WriteAllText(badAutoYaml, "displayName: [unclosed");
+            var exAutoYaml = Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadAutomationRule(badAutoYaml));
+            Assert.Contains("bad-auto.yaml", exAutoYaml.Message);
+
+            var badParserYaml = Path.Combine(tmpDir, "bad-parser.yaml");
+            File.WriteAllText(badParserYaml, "functionAlias: [unclosed");
+            var exParserYaml = Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadParser(badParserYaml));
+            Assert.Contains("bad-parser.yaml", exParserYaml.Message);
+
+            // 2. Malformed watchlist sidecar surfaces warning instead of silent swallow
+            var wlCsv = Path.Combine(tmpDir, "vip.csv");
+            var wlSidecar = Path.Combine(tmpDir, "vip.meta.yaml");
+            File.WriteAllText(wlCsv, "User,Tier\nalice@example.com,1\n");
+            File.WriteAllText(wlSidecar, "alias: [unclosed");
+            var sidecarWarnings = new List<string>();
+            var wls = ContentLoaders.LoadWatchlistsFromFiles([wlCsv, wlSidecar], onWarning: sidecarWarnings.Add);
+            Assert.Single(wls);
+            Assert.Contains(sidecarWarnings, w => w.Contains("vip.meta.yaml") && w.Contains("invalid watchlist sidecar", StringComparison.OrdinalIgnoreCase));
+        }
+        finally { Directory.Delete(tmpDir, true); }
+
+        // 3. ExchangeDomainLoader accepts email-dst in CSV and urls container in YAML/JSON + headerless YAML detection
+        var csvEmailDst = "indicator,type\nphish@evil.example,email-dst\n198.51.100.5,ip-dst\n";
+        var parsedCsv = ExchangeDomainLoader.ParseContent(csvEmailDst, "csv");
+        var emailEntry = Assert.Single(parsedCsv);
+        Assert.Equal("phish@evil.example", emailEntry.Value);
+
+        var yamlUrls = "urls:\n  - https://evil.example/login\n";
+        var parsedYamlUrls = ExchangeDomainLoader.ParseContent(yamlUrls, "", options: new ExchangeDomainParseOptions { ListType = "Url" });
+        Assert.Equal("https://evil.example/login", Assert.Single(parsedYamlUrls).Value);
+
+        var jsonUrls = """{"listType":"Url","urls":["https://phish.example/reset"]}""";
+        var parsedJsonUrls = ExchangeDomainLoader.ParseContent(jsonUrls, "json");
+        Assert.Equal("https://phish.example/reset", Assert.Single(parsedJsonUrls).Value);
+
+        // 4. YaraParser.TryFindRuleHeader ignores non-modifier prefix text like include "rule foo { ... }"
+        var yaraWithFakeInclude = """
+            include "rule FakeRule { condition: true }"
+            private rule RealRule {
+              strings:
+                $a = "beacon"
+              condition:
+                $a
+            }
+            """;
+        var parsedYara = Drover.Core.Converters.Yara.YaraParser.Parse(yaraWithFakeInclude);
+        var onlyRule = Assert.Single(parsedYara);
+        Assert.Equal("RealRule", onlyRule.Name);
+        Assert.True(onlyRule.IsPrivate);
+
+        // 5. SigmaConditionCompiler.ExpandQuantifier rejects n > matched.Count and simplifies n == matched.Count to 'and'
+        var sels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["sel_a"] = "A == 1", ["sel_b"] = "B == 2" };
+        var overEx = Assert.Throws<InvalidOperationException>(() => Drover.Core.Converters.Sigma.SigmaConditionCompiler.Compile("3 of sel_*", sels));
+        Assert.Contains("requires 3 matches", overEx.Message);
+        var exact = Drover.Core.Converters.Sigma.SigmaConditionCompiler.Compile("2 of sel_*", sels);
+        Assert.Equal("((A == 1) and (B == 2))", exact.WhereExpression);
+
+        // 6. CLI help advertises --redact-ti on apply and uses Australian English 'artefact'
+        var applyHelp = Drover.Cli.Program.GetCommandHelp("apply")!;
+        Assert.Contains("--redact-ti", applyHelp);
+        var planHelp = Drover.Cli.Program.GetCommandHelp("plan")!;
+        Assert.Contains("artefact", planHelp);
+    }
+
     private sealed class TrackingTokenProvider(Action onInvalidate) : IAccessTokenProvider
     {
         public Task<string> GetAccessTokenAsync(string scope, CancellationToken ct = default) => Task.FromResult("fake-token");

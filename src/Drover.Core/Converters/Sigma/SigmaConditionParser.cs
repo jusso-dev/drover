@@ -170,7 +170,14 @@ public static partial class SigmaConditionCompiler
         if (quant == "all") return matched.Count == 1 ? matched[0] : "(" + string.Join(" and ", matched.Select(m => $"({m})")) + ")";
         if (quant is "1" or "any") return matched.Count == 1 ? matched[0] : "(" + string.Join(" or ", matched.Select(m => $"({m})")) + ")";
         if (quant == "0") return matched.Count == 1 ? $"not({matched[0]})" : $"not(({string.Join(" or ", matched.Select(m => $"({m})"))}))";
-        if (int.TryParse(quant, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 1) return $"(({string.Join(" + ", matched.Select(m => $"toint({m})"))}) >= {n})";
+        if (int.TryParse(quant, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 1)
+        {
+            if (n > matched.Count)
+                throw new InvalidOperationException($"Sigma quantifier '{quant} of {pattern}' requires {n} matches, but only {matched.Count} selection(s) matched '{pattern}'.");
+            if (n == matched.Count)
+                return "(" + string.Join(" and ", matched.Select(m => $"({m})")) + ")";
+            return $"(({string.Join(" + ", matched.Select(m => $"toint({m})"))}) >= {n})";
+        }
         throw new InvalidOperationException($"Unsupported Sigma quantifier '{quant} of {pattern}'.");
     }
 

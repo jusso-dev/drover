@@ -154,7 +154,7 @@ public static partial class Program
                 }));
         }
         if (json) PrintJson(new { directory = dir, manifestPath = mp, dryRun, discovered = false });
-        else Console.WriteLine($"{(dryRun ? "Would initialize" : "Initialized")} Drover Sentinel bundle at {dir}");
+        else Console.WriteLine($"{(dryRun ? "Would initialise" : "Initialised")} Drover Sentinel bundle at {dir}");
         return 0;
     }
 
@@ -408,7 +408,7 @@ public static partial class Program
         }
 
         var htmlOpts = HtmlOpts(opts, adoMode);
-        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po); if (!json) Console.WriteLine($"Wrote signed plan artifact -> {Path.GetFullPath(po)}"); }
+        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, htmlOpts), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
@@ -450,7 +450,7 @@ public static partial class Program
 
     private static async Task<int> RunApplyAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0) return Err("Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-kql] [--force] [--prune] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4] [--json]");
+        if (args.Length == 0) return Err("Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4] [--json]");
         var manifestPath = args[0];
         var opts = ParseOptions(args[1..], ["dry-run", "yes", "auto-approve", "diff", "redact-ti", "redact-kql", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
@@ -558,7 +558,7 @@ public static partial class Program
         {
             var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null);
             deployOpts.ReviewedPlan = art.Plan;
-            if (!json) outWriter.WriteLine($"Verified signed plan artifact '{pi}' (SHA-256: {art.PayloadSha256[..Math.Min(12, art.PayloadSha256.Length)]}...).");
+            if (!json) outWriter.WriteLine($"Verified signed plan artefact '{pi}' (SHA-256: {art.PayloadSha256[..Math.Min(12, art.PayloadSha256.Length)]}...).");
         }
         if (!deployOpts.DryRun && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
         if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
@@ -1078,7 +1078,7 @@ public static partial class Program
           drover schema export <out.json> [--json] --subscription <id> --rg <rg> --workspace <ws>
           drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado] [--json]
           drover plan     <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--skip-existing-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
-          drover apply    <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-kql] [--force] [--prune] [--skip-existing-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
+          drover apply    <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--skip-existing-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
           drover import   <analytic-rules|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [--dry-run] [--yes] [--force] [--check-rbac] [--ado] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--json]
           drover export   <out-dir>     [--enabled-only] [--analytic-rules-only] [--json] --subscription <id> --rg <rg> --workspace <ws>
           drover hub list [--filter <q>] [--installed] [--json] --subscription <id> --rg <rg> --workspace <ws>

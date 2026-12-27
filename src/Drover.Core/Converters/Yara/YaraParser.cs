@@ -129,15 +129,17 @@ public static class YaraParser
             var lineStart = pos;
             while (lineStart > 0 && s[lineStart - 1] != '\n') lineStart--;
             var prefix = s[lineStart..pos].Trim();
-            var priv = false; var glob = false;
+            var priv = false; var glob = false; var validPrefix = true;
             while (!prefix.IsEmpty)
             {
                 var sp = prefix.IndexOfAny(" \t\r");
                 var word = sp < 0 ? prefix : prefix[..sp];
                 if (word.Equals("private", StringComparison.Ordinal)) priv = true;
                 else if (word.Equals("global", StringComparison.Ordinal)) glob = true;
+                else { validPrefix = false; break; }
                 prefix = sp < 0 ? default : prefix[(sp + 1)..].TrimStart();
             }
+            if (!validPrefix) { idx = pos + 4; continue; }
             var p = pos + 4;
             while (p < s.Length && char.IsWhiteSpace(s[p])) p++;
             if (p >= s.Length || !(char.IsAsciiLetter(s[p]) || s[p] == '_')) { idx = p; continue; }

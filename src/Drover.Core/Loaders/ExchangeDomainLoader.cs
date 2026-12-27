@@ -152,7 +152,7 @@ public static partial class ExchangeDomainLoader
         var nl = trimmed.IndexOf('\n');
         var first = (nl >= 0 ? trimmed[..nl] : trimmed).Trim();
         if (first.Contains(',')) return "csv";
-        if (first.StartsWith("domains:") || first.StartsWith("entries:") || first.StartsWith("senders:") || first.StartsWith("- ")) return "yaml";
+        if (first.StartsWith("domains:") || first.StartsWith("entries:") || first.StartsWith("senders:") || first.StartsWith("urls:") || first.StartsWith("- ")) return "yaml";
         return "txt";
     }
 
@@ -268,14 +268,14 @@ public static partial class ExchangeDomainLoader
             if (!string.IsNullOrWhiteSpace(typeVal) && effList.Equals("Sender", StringComparison.OrdinalIgnoreCase))
             {
                 var t = typeVal.ToLowerInvariant();
-                if (t is not ("domain" or "domain-name" or "hostname" or "email" or "email-addr" or "email-src" or "sender"))
+                if (t is not ("domain" or "domain-name" or "hostname" or "email" or "email-addr" or "email-src" or "email-dst" or "sender"))
                     continue;
             }
 
             var notes = Cell(row, notesCol);
             DateTimeOffset? exp = null;
             var rawExp = Cell(row, expCol);
-            if (!string.IsNullOrWhiteSpace(rawExp) && DateTimeOffset.TryParse(rawExp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedExp)) exp = parsedExp.ToUniversalTime();
+            if (!string.IsNullOrWhiteSpace(rawExp) && DateTimeOffset.TryParse(rawExp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsedExp)) exp = parsedExp;
             else if (int.TryParse(Cell(row, daysCol), NumberStyles.Integer, CultureInfo.InvariantCulture, out var d) && d > 0) exp = DateTimeOffset.UtcNow.AddDays(d);
 
             var action = Cell(row, actionCol);
@@ -311,7 +311,7 @@ public static partial class ExchangeDomainLoader
                 DefaultExpirationDays = GetInt(map, "expirationDays") ?? GetInt(map, "days") ?? options.DefaultExpirationDays,
                 NoExpiration = options.NoExpiration
             };
-            foreach (var key in new[] { "domains", "entries", "senders", "blockedDomains", "items" })
+            foreach (var key in new[] { "domains", "entries", "senders", "blockedDomains", "urls", "items" })
                 if (map.TryGetValue(key, out var raw) && raw is List<object?> items)
                     return ParseObjectList(items, sourcePath, fileOpts);
         }
@@ -334,7 +334,7 @@ public static partial class ExchangeDomainLoader
                 if (string.IsNullOrWhiteSpace(rawVal)) continue;
                 var notes = GetStr(d, "notes") ?? GetStr(d, "reason") ?? GetStr(d, "description");
                 DateTimeOffset? exp = null;
-                if (GetStr(d, "expirationDate") is { } es && DateTimeOffset.TryParse(es, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var ep)) exp = ep.ToUniversalTime();
+                if (GetStr(d, "expirationDate") is { } es && DateTimeOffset.TryParse(es, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var ep)) exp = ep;
                 else if ((GetInt(d, "expirationDays") ?? GetInt(d, "days")) is { } days and > 0) exp = DateTimeOffset.UtcNow.AddDays(days);
                 var action = GetStr(d, "action") ?? GetStr(d, "status");
                 var remove = (action is not null && RemoveActions.Contains(action)) ||
@@ -370,7 +370,7 @@ public static partial class ExchangeDomainLoader
                 if (string.IsNullOrWhiteSpace(pattern)) continue;
                 var revoked = el.TryGetProperty("revoked", out var rv) && rv.ValueKind == JsonValueKind.True;
                 var desc = el.TryGetProperty("description", out var dp) ? dp.GetString() : null;
-                DateTimeOffset? validUntil = el.TryGetProperty("valid_until", out var vu) && vu.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(vu.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt) ? dt.ToUniversalTime() : null;
+                DateTimeOffset? validUntil = el.TryGetProperty("valid_until", out var vu) && vu.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(vu.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt) ? dt : null;
 
                 var m = StixPatternRegex().Match(pattern);
                 if (!m.Success) continue;
@@ -402,7 +402,7 @@ public static partial class ExchangeDomainLoader
                 DefaultExpirationDays = TryJsonInt(root, "expirationDays") ?? TryJsonInt(root, "days") ?? options.DefaultExpirationDays,
                 NoExpiration = options.NoExpiration
             };
-            foreach (var key in new[] { "domains", "entries", "senders", "blockedDomains", "items" })
+            foreach (var key in new[] { "domains", "entries", "senders", "blockedDomains", "urls", "items" })
                 if (root.TryGetProperty(key, out var arr) && arr.ValueKind == JsonValueKind.Array)
                     return ParseJsonArray(arr, sourcePath, fileOpts);
         }
@@ -425,7 +425,7 @@ public static partial class ExchangeDomainLoader
                 if (string.IsNullOrWhiteSpace(rawVal)) continue;
                 var notes = TryJsonStr(el, "notes") ?? TryJsonStr(el, "reason") ?? TryJsonStr(el, "description");
                 DateTimeOffset? exp = null;
-                if (TryJsonStr(el, "expirationDate") is { } es && DateTimeOffset.TryParse(es, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var ep)) exp = ep.ToUniversalTime();
+                if (TryJsonStr(el, "expirationDate") is { } es && DateTimeOffset.TryParse(es, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var ep)) exp = ep;
                 else if ((TryJsonInt(el, "expirationDays") ?? TryJsonInt(el, "days")) is { } days and > 0) exp = DateTimeOffset.UtcNow.AddDays(days);
                 var action = TryJsonStr(el, "action") ?? TryJsonStr(el, "status");
                 var remove = (action is not null && RemoveActions.Contains(action)) ||

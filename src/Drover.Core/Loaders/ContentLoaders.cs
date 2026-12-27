@@ -50,8 +50,13 @@ public static partial class ContentLoaders
     public static AnalyticRuleDefinition ParseAnalyticRuleYaml(string yaml, string? sourcePath = null)
     {
         if (TryParseAnalyticRuleDirect(yaml, sourcePath, out var direct)) return direct;
-        var dict = DroverInternal.ParseYamlMap(yaml);
-        if (dict.Count == 0) throw new InvalidOperationException($"Empty analytic rule YAML '{sourcePath}'.");
+        Dictionary<string, object?> dict;
+        try { dict = DroverInternal.ParseYamlMap(yaml); }
+        catch (YamlDotNet.Core.YamlException ex)
+        {
+            throw new InvalidDataException($"Invalid analytic rule YAML{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
+        }
+        if (dict.Count == 0) throw new InvalidDataException($"Empty analytic rule YAML{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}.");
 
         var relTechs = GetStrList(dict, "relevantTechniques");
         var techs = GetStrList(dict, "techniques");
@@ -244,7 +249,12 @@ public static partial class ContentLoaders
     public static List<AnalyticRuleDefinition> ParseAnalyticRuleJson(string json, string? sourcePath = null)
     {
         var results = new List<AnalyticRuleDefinition>();
-        var node = JsonNode.Parse(json);
+        JsonNode? node;
+        try { node = JsonNode.Parse(json); }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid analytic rule JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
+        }
         if (node is JsonArray arr) foreach (var item in arr.OfType<JsonObject>()) results.Add(ParseAnalyticRuleJsonObject(item, sourcePath));
         else if (node is JsonObject obj)
         {
@@ -337,8 +347,13 @@ public static partial class ContentLoaders
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
         if (ext == ".kql") return ParseKqlHuntingQueries(content, filePath);
         if (ext == ".json") return ParseHuntingQueryJson(content, filePath);
-        var dict = DroverInternal.ParseYamlMap(content);
-        if (dict.Count == 0) throw new InvalidOperationException($"Invalid hunting query YAML '{filePath}'.");
+        Dictionary<string, object?> dict;
+        try { dict = DroverInternal.ParseYamlMap(content); }
+        catch (YamlDotNet.Core.YamlException ex)
+        {
+            throw new InvalidDataException($"Invalid hunting query YAML '{filePath}': {ex.Message}", ex);
+        }
+        if (dict.Count == 0) throw new InvalidDataException($"Invalid hunting query YAML '{filePath}'.");
         return
         [
             new HuntingQueryDefinition
@@ -353,7 +368,12 @@ public static partial class ContentLoaders
 
     public static List<HuntingQueryDefinition> ParseHuntingQueryJson(string json, string? sourcePath = null)
     {
-        var node = JsonNode.Parse(json);
+        JsonNode? node;
+        try { node = JsonNode.Parse(json); }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid hunting query JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
+        }
         if (node is JsonObject obj && obj["resources"] is JsonArray resources)
         {
             var (p, v) = ExtractArmTemplateContext(obj);
@@ -369,7 +389,15 @@ public static partial class ContentLoaders
             }
             return results;
         }
-        var single = JsonSerializer.Deserialize<HuntingQueryDefinition>(json, DroverInternal.JsonCaseInsensitive) ?? throw new InvalidOperationException($"Invalid hunting query JSON '{sourcePath}'.");
+        HuntingQueryDefinition single;
+        try
+        {
+            single = JsonSerializer.Deserialize<HuntingQueryDefinition>(json, DroverInternal.JsonCaseInsensitive) ?? throw new InvalidDataException($"Invalid hunting query JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid hunting query JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
+        }
         single.SourcePath = sourcePath;
         return [single];
     }
@@ -528,7 +556,7 @@ public static partial class ContentLoaders
         return cleaned.Length <= 64 ? cleaned : cleaned[..64];
     }
 
-    public static WatchlistSourceConfig? TryLoadWatchlistSidecar(string dataFilePath)
+    public static WatchlistSourceConfig? TryLoadWatchlistSidecar(string dataFilePath, Action<string>? onWarning = null)
     {
         var dir = Path.GetDirectoryName(dataFilePath) ?? ".";
         var stem = Path.GetFileNameWithoutExtension(dataFilePath);
@@ -543,7 +571,10 @@ public static partial class ContentLoaders
         {
             if (!File.Exists(candidate)) continue;
             try { return DroverInternal.YamlCamel.Deserialize<WatchlistSourceConfig>(File.ReadAllText(candidate)); }
-            catch { /* invalid sidecar ignored here; surfaced if loaded directly */ }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                onWarning?.Invoke($"Ignored invalid watchlist sidecar '{candidate}': {ex.Message}");
+            }
         }
         return null;
     }
@@ -596,7 +627,7 @@ public static partial class ContentLoaders
         foreach (var df in dataFiles)
         {
             if (consumedDataFiles.Contains(df)) continue;
-            var sidecar = TryLoadWatchlistSidecar(df);
+            var sidecar = TryLoadWatchlistSidecar(df, onWarning);
             var cfg = MergeWatchlistConfig(sidecar, defaults, singleFile: singleData);
             results.Add(LoadWatchlist(cfg, df));
         }
@@ -675,9 +706,22 @@ public static partial class ContentLoaders
     public static AutomationRuleDefinition LoadAutomationRule(string filePath)
     {
         var content = File.ReadAllText(filePath);
-        var rule = (Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase)
-            ? JsonSerializer.Deserialize<AutomationRuleDefinition>(content, DroverInternal.JsonCaseInsensitive)
-            : DroverInternal.YamlCamel.Deserialize<AutomationRuleDefinition>(content)) ?? throw new InvalidOperationException($"Invalid automation rule '{filePath}'.");
+        AutomationRuleDefinition? rule;
+        try
+        {
+            rule = Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase)
+                ? JsonSerializer.Deserialize<AutomationRuleDefinition>(content, DroverInternal.JsonCaseInsensitive)
+                : DroverInternal.YamlCamel.Deserialize<AutomationRuleDefinition>(content);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid automation rule JSON '{filePath}': {ex.Message}", ex);
+        }
+        catch (YamlDotNet.Core.YamlException ex)
+        {
+            throw new InvalidDataException($"Invalid automation rule YAML '{filePath}': {ex.Message}", ex);
+        }
+        if (rule is null) throw new InvalidDataException($"Invalid automation rule '{filePath}'.");
         rule.SourcePath = filePath; return rule;
     }
 
@@ -737,7 +781,13 @@ public static partial class ContentLoaders
             var h = ParseKqlHuntingFile(content, filePath);
             return new() { Id = h.Id, DisplayName = h.DisplayName, FunctionAlias = h.Tags.GetValueOrDefault("alias") ?? h.Tags.GetValueOrDefault("functionalias") ?? Path.GetFileNameWithoutExtension(filePath), FunctionParameters = h.Tags.GetValueOrDefault("parameters") ?? h.Tags.GetValueOrDefault("functionparameters"), Description = h.Description, Query = h.Query, SourcePath = filePath };
         }
-        var p = DroverInternal.YamlCamel.Deserialize<KqlParserDefinition>(content) ?? throw new InvalidOperationException($"Invalid KQL parser YAML '{filePath}'.");
+        KqlParserDefinition? p;
+        try { p = DroverInternal.YamlCamel.Deserialize<KqlParserDefinition>(content); }
+        catch (YamlDotNet.Core.YamlException ex)
+        {
+            throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}': {ex.Message}", ex);
+        }
+        if (p is null) throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}'.");
         p.SourcePath = filePath; return p;
     }
 
