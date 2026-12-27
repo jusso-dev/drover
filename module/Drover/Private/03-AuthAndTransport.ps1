@@ -1211,7 +1211,8 @@ function Invoke-DroverClient {
         }
         'UploadThreatIntel' {
             $items = @($Payload.Indicators)
-            $src = if ($Payload.SourceSystem) { $Payload.SourceSystem } else { 'Drover' }
+            $src = [string](Get-DroverDictValue $Payload @('SourceSystem') '')
+            if (-not $src.Trim()) { $src = 'Drover' }
             if ($isMock) {
                 $Client.WriteCalls.Add("ThreatIntel:$($items.Count)")
                 foreach ($i in $items) { $Client.ThreatIntelIndicators.Add($i) }

@@ -83,11 +83,16 @@ public sealed class BundleOrchestrator
             var opts = new ThreatIntelParseOptions { Warn = bundle.LoadWarnings.Add, Format = src.Format, Source = src.Source ?? manifest.Defaults.ThreatIntelSource, TlpLevel = src.TlpLevel ?? manifest.Defaults.ThreatIntelTlp, DefaultConfidence = src.Confidence ?? manifest.Defaults.ThreatIntelConfidence, DefaultValidDays = src.ValidDays ?? manifest.Defaults.ThreatIntelValidDays, DefaultLabels = [.. src.Labels], FeedName = src.FeedName ?? src.Source ?? src.CollectionUrl ?? src.Path };
             if (src.Type.Equals("Taxii", StringComparison.OrdinalIgnoreCase))
             {
-                if (string.IsNullOrWhiteSpace(src.CollectionUrl)) { bundle.LoadWarnings.Add("TAXII 2.1 threatIntel source is missing collectionUrl."); continue; }
+                if (string.IsNullOrWhiteSpace(src.CollectionUrl)) { bundle.LoadWarnings.Add("TAXII 2.1 threatIntel source is missing collectionUrl."); bundle.UnavailableThreatFeeds.Add(opts.FeedName); continue; }
                 try { using var taxii = new TaxiiClient(); bundle.ThreatIntelIndicators.AddRange(taxii.PullCollectionAsync(src, opts).GetAwaiter().GetResult()); }
-                catch (Exception ex) { bundle.LoadWarnings.Add($"TAXII 2.1 pull from '{src.CollectionUrl}' failed: {ex.Message}"); }
+                catch (Exception ex) { bundle.LoadWarnings.Add($"TAXII 2.1 pull from '{src.CollectionUrl}' failed: {ex.Message}"); bundle.UnavailableThreatFeeds.Add(opts.FeedName); }
             }
-            else foreach (var f in ResolveFiles(baseDir, src.Path, ".json", ".csv", ".txt", ".stix", ".ioc")) bundle.ThreatIntelIndicators.AddRange(_ti.ParseFile(f, opts));
+            else
+            {
+                var files = ResolveFiles(baseDir, src.Path, ".json", ".csv", ".txt", ".stix", ".ioc");
+                if (files.Count == 0) { bundle.LoadWarnings.Add($"No threat intelligence files matched '{src.Path}'."); bundle.UnavailableThreatFeeds.Add(opts.FeedName); }
+                foreach (var f in files) bundle.ThreatIntelIndicators.AddRange(_ti.ParseFile(f, opts));
+            }
         }
         foreach (var wl in manifest.Watchlists)
         {
@@ -170,6 +175,7 @@ public sealed class BundleOrchestrator
 
     private async Task<(DeploymentPlan Plan, List<AnalyticRuleDefinition>? LiveRules)> BuildPlanInternalAsync(DroverBundle bundle, ISentinelClient? client, DroverStateManifest? state, bool includeOrphans, bool skipExistingEnabled, CancellationToken ct)
     {
+        if (client is not null) ReconciliationEngine.EnsureStateMatches(state, client.Target);
         var plan = new DeploymentPlan { OfflineMode = client is null, WorkspaceName = client?.Target.WorkspaceName, Validation = _validator.ValidateBundle(bundle) };
         Dictionary<string, AnalyticRuleDefinition> exRules = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, HuntingQueryDefinition> exHunts = new(StringComparer.OrdinalIgnoreCase);
@@ -280,6 +286,7 @@ public sealed class BundleOrchestrator
             throw new ArgumentOutOfRangeException(nameof(options), $"MaxChanges must be a non-negative integer (got {options.MaxChanges.Value}).");
         var summary = new DeploymentSummary { DryRun = options.DryRun, StartedAt = DateTimeOffset.UtcNow };
         var state = !string.IsNullOrWhiteSpace(options.StatePath) ? ReconciliationEngine.LoadState(options.StatePath) : null;
+        ReconciliationEngine.EnsureStateMatches(state, client.Target);
         DeploymentPlan? plan = options.ReviewedPlan; List<AnalyticRuleDefinition>? liveRules = null;
         if (plan is null && (!options.Force || options.Prune || options.MaxChanges.HasValue || options.SkipExistingEnabledAnalyticRules))
             (plan, liveRules) = await BuildPlanInternalAsync(bundle, client, state, options.Prune, options.SkipExistingEnabledAnalyticRules, ct);
@@ -343,7 +350,7 @@ public sealed class BundleOrchestrator
         await DeployBatchAsync(bundle.Workbooks, "Workbook", wb => wb.ResolveWorkbookId(), wb => wb.DisplayName, (wb, _, t) => client.UpsertWorkbookAsync(wb, t));
 
         var allTi = new List<ThreatIntelIndicator>(bundle.ThreatIntelIndicators);
-        if (options.SyncThreatIntelRevocations && state is not null) allTi.AddRange(BuildFeedRevocations(bundle.ThreatIntelIndicators, state));
+        if (options.SyncThreatIntelRevocations && state is not null) allTi.AddRange(BuildFeedRevocations(bundle.ThreatIntelIndicators, state, bundle.UnavailableThreatFeeds));
         var tiSucceeded = true;
         if (allTi.Count > 0)
         {
@@ -365,10 +372,17 @@ public sealed class BundleOrchestrator
             catch (Exception ex) when (ex is not OperationCanceledException) { tiSucceeded = false; AddResult(new("ThreatIntel", "stix-upload", $"{allTi.Count} indicator(s)", false, "Failed", ex.Message, sw.Elapsed)); }
         }
 
+        var failedTypes = summary.Results.Where(r => !r.Succeeded).Select(r => r.ResourceType).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (options.Prune && plan is not null)
             foreach (var item in plan.Items.Where(i => i.Operation == PlanOperation.Delete))
             {
                 ct.ThrowIfCancellationRequested(); var sw = Stopwatch.StartNew();
+                // What failed may be the renamed copy of this one, so deleting it could leave neither in place
+                if (failedTypes.Contains(item.ResourceType))
+                {
+                    AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", $"Kept, because another {item.ResourceType} in this deployment failed. Fix that and deploy again to remove it.", sw.Elapsed));
+                    continue;
+                }
                 try { if (!options.DryRun) await DeleteResourceAsync(client, item.ResourceType, item.ResourceId, ct); AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, true, options.DryRun ? "WouldDelete" : "Deleted", item.Reason, sw.Elapsed)); }
                 catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", ex.Message, sw.Elapsed)); }
             }
@@ -379,17 +393,18 @@ public sealed class BundleOrchestrator
         return summary;
     }
 
-    public static List<ThreatIntelIndicator> BuildFeedRevocations(List<ThreatIntelIndicator> currentIndicators, DroverStateManifest state)
+    public static List<ThreatIntelIndicator> BuildFeedRevocations(List<ThreatIntelIndicator> currentIndicators, DroverStateManifest state, IReadOnlySet<string>? unavailableFeeds = null)
     {
         var revocations = new List<ThreatIntelIndicator>();
         var currentByFeed = currentIndicators.Where(i => !string.IsNullOrWhiteSpace(i.FeedName) && !i.Revoked).GroupBy(i => i.FeedName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Select(i => i.Pattern).ToHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
         var now = DateTimeOffset.UtcNow; var until = now.AddDays(1);
         foreach (var (feedName, prevPatterns) in state.ThreatIntelFeeds)
         {
+            if (unavailableFeeds?.Contains(feedName) == true) continue;
             currentByFeed.TryGetValue(feedName, out var curPatterns);
             foreach (var pat in prevPatterns)
                 if (curPatterns is null || !curPatterns.Contains(pat))
-                    revocations.Add(new(now, until) { Pattern = pat, RawValue = pat, Name = $"[Revoked] {pat}", Description = $"Automatically revoked by Drover after removal from managed feed '{feedName}'.", Revoked = true, Confidence = 0, Source = feedName, FeedName = feedName, IndicatorKind = "revocation" });
+                    revocations.Add(new(now, until) { Id = state.ThreatIntelIds.GetValueOrDefault(pat, ""), Pattern = pat, RawValue = pat, Name = $"[Revoked] {pat}", Description = $"Automatically revoked by Drover after removal from managed feed '{feedName}'.", Revoked = true, Confidence = 0, Source = feedName, FeedName = feedName, IndicatorKind = "revocation" });
         }
         return revocations;
     }
@@ -425,8 +440,12 @@ public sealed class BundleOrchestrator
         if (tiSucceeded)
         {
             var curFeeds = bundle.ThreatIntelIndicators.Where(i => !string.IsNullOrWhiteSpace(i.FeedName) && !i.Revoked).GroupBy(i => i.FeedName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Select(i => i.Pattern).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), StringComparer.OrdinalIgnoreCase);
-            foreach (var k in state.ThreatIntelFeeds.Keys.ToList()) if (!curFeeds.ContainsKey(k)) state.ThreatIntelFeeds[k] = [];
-            foreach (var (k, v) in curFeeds) state.ThreatIntelFeeds[k] = v;
+            foreach (var k in state.ThreatIntelFeeds.Keys.ToList()) if (!curFeeds.ContainsKey(k) && !bundle.UnavailableThreatFeeds.Contains(k)) state.ThreatIntelFeeds[k] = [];
+            foreach (var (k, v) in curFeeds) if (!bundle.UnavailableThreatFeeds.Contains(k)) state.ThreatIntelFeeds[k] = v;
+            foreach (var i in bundle.ThreatIntelIndicators)
+                if (i.ResolveStixId() is { } stixId && stixId != new ThreatIntelIndicator { Pattern = i.Pattern }.ResolveStixId()) state.ThreatIntelIds[i.Pattern] = stixId;
+            var tracked = state.ThreatIntelFeeds.Values.SelectMany(x => x).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var k in state.ThreatIntelIds.Keys.Where(k => !tracked.Contains(k)).ToList()) state.ThreatIntelIds.Remove(k);
         }
         return state;
     }

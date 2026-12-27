@@ -455,6 +455,19 @@ public static class ReconciliationEngine
         catch (JsonException ex) { throw new InvalidOperationException($"Drover state file '{statePath}' contains invalid JSON: {ex.Message}", ex); }
     }
 
+    /// <summary>
+    /// Content IDs repeat across workspaces, so another workspace's state file could prune the wrong copy. Refuses one that tracks
+    /// content somewhere other than <paramref name="target"/>.
+    /// </summary>
+    public static void EnsureStateMatches(DroverStateManifest? state, SentinelWorkspaceTarget target)
+    {
+        if (state is null || string.IsNullOrWhiteSpace(state.WorkspaceKey) || !target.IsConfigured) return;
+        if (state.WorkspaceKey.StartsWith("exchange/", StringComparison.OrdinalIgnoreCase) || (state.Resources.Count == 0 && state.ThreatIntelFeeds.Count == 0)) return;
+        var current = BuildWorkspaceKey(target);
+        if (!state.WorkspaceKey.Equals(current, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"The state file tracks workspace '{state.WorkspaceKey}', but the target is '{current}'. Use a separate state file for each workspace: deploying with this one could delete the wrong content.");
+    }
+
     public static void SaveState(string statePath, DroverStateManifest state)
     {
         state.UpdatedAt = DateTimeOffset.UtcNow;

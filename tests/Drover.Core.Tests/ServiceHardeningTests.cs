@@ -679,6 +679,87 @@ public sealed class ServiceHardeningTests
     }
 
     [Fact]
+    public async Task SyncRevocations_LeavesAFeedAloneWhenItCannotBeRead()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-feeds-").FullName;
+        try
+        {
+            string Manifest(string threatIntel) { var f = Path.Combine(dir, "drover.yaml"); File.WriteAllText(f, $"version: 1\nname: b\n{threatIntel}"); return f; }
+            const string FileFeed = "threatIntel:\n  - path: feed.txt\n    feedName: Partner feed\n";
+            var orchestrator = new BundleOrchestrator();
+            var client = new InMemorySentinelClient("sub", "rg", "ws");
+            var options = new DeployOptions { StatePath = Path.Combine(dir, "state.json"), SyncThreatIntelRevocations = true };
+            int Tracked() => ReconciliationEngine.LoadState(options.StatePath!).ThreatIntelFeeds["Partner feed"].Count;
+
+            File.WriteAllText(Path.Combine(dir, "feed.txt"), "evil.example\nbad.example\n");
+            await orchestrator.DeployBundleAsync(orchestrator.LoadBundleFromManifest(Manifest(FileFeed)), client, options);
+            Assert.Equal(2, Tracked());
+
+            // The file is missing, then the TAXII server is unreachable: neither says the indicators are gone
+            File.Delete(Path.Combine(dir, "feed.txt"));
+            foreach (var source in new[] { FileFeed, "threatIntel:\n  - type: Taxii\n    collectionUrl: https://127.0.0.1:1/collections/x\n    feedName: Partner feed\n" })
+            {
+                var bundle = orchestrator.LoadBundleFromManifest(Manifest(source));
+                Assert.Contains("Partner feed", bundle.UnavailableThreatFeeds);
+                Assert.NotEmpty(bundle.LoadWarnings);
+                await orchestrator.DeployBundleAsync(bundle, client, options);
+                Assert.Equal(["ThreatIntel:2"], client.WriteCalls); // only the first upload
+                Assert.Equal(2, Tracked());
+            }
+
+            // A feed's own STIX ID is remembered, because a revocation has to reuse it
+            var state = ReconciliationEngine.LoadState(options.StatePath!);
+            Assert.Empty(state.ThreatIntelIds);
+            state.ThreatIntelIds[state.ThreatIntelFeeds["Partner feed"][0]] = "indicator--aaaaaaaa-1111-4111-8111-111111111111";
+            Assert.Contains(BundleOrchestrator.BuildFeedRevocations([], state), i => i.ResolveStixId() == "indicator--aaaaaaaa-1111-4111-8111-111111111111");
+            var stix = new DroverBundle { Name = "b", ThreatIntelIndicators = [new() { Id = "indicator--bbbbbbbb-1111-4111-8111-111111111111", Pattern = "[ipv4-addr:value = '203.0.113.9']", FeedName = "Stix feed" }] };
+            var other = new DeployOptions { StatePath = Path.Combine(dir, "other.json") };
+            var client2 = new InMemorySentinelClient("sub", "rg", "ws");
+            await orchestrator.DeployBundleAsync(stix, client2, other);
+            Assert.Equal("indicator--bbbbbbbb-1111-4111-8111-111111111111", Assert.Single(ReconciliationEngine.LoadState(other.StatePath!).ThreatIntelIds).Value);
+
+            await orchestrator.DeployBundleAsync(orchestrator.LoadBundleFromManifest(Manifest("")), client, options);
+            Assert.Equal(["ThreatIntel:2", "ThreatIntel:2"], client.WriteCalls); // two revocations
+            Assert.Equal(0, Tracked());
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task Prune_RefusesAnotherWorkspacesStateAndKeepsOldCopiesWhenReplacementsFail()
+    {
+        static AnalyticRuleDefinition NewRule(string id, string name) => new() { Id = id, DisplayName = name, Severity = "High", Query = "SecurityEvent | take 1" };
+        var orchestrator = new BundleOrchestrator();
+        var client = new InMemorySentinelClient("sub", "rg", "ws");
+        var (oldId, newId) = (Guid.NewGuid().ToString(), Guid.NewGuid().ToString());
+        client.AnalyticRules.Add(NewRule(oldId, "Old name"));
+        var bundle = new DroverBundle { Name = "b", AnalyticRules = [NewRule(newId, "New name")] };
+        var statePath = Path.Combine(Directory.CreateTempSubdirectory("drover-prune-").FullName, "state.json");
+        try
+        {
+            DroverStateManifest State(string key) => new() { WorkspaceKey = key, Resources = [new() { ResourceType = "AnalyticRule", ResourceId = oldId, DisplayName = "Old name" }] };
+            var options = new DeployOptions { StatePath = statePath, Prune = true };
+
+            ReconciliationEngine.SaveState(statePath, State("other/rg/ws"));
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => orchestrator.DeployBundleAsync(bundle, client, options));
+            Assert.Contains("other/rg/ws", ex.Message);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => orchestrator.BuildPlanAsync(bundle, client, State("other/rg/ws"), includeOrphans: true));
+            Assert.Equal("Old name", Assert.Single(client.AnalyticRules).DisplayName);
+
+            ReconciliationEngine.SaveState(statePath, State(ReconciliationEngine.BuildWorkspaceKey(client.Target)));
+            client.FailOnDisplayNames.Add("New name");
+            var failed = await orchestrator.DeployBundleAsync(bundle, client, options);
+            Assert.StartsWith("Kept, because another AnalyticRule", failed.Results.Single(r => r.ResourceId == oldId).Message);
+            Assert.Equal("Old name", Assert.Single(client.AnalyticRules).DisplayName);
+
+            client.FailOnDisplayNames.Clear();
+            Assert.Equal(0, (await orchestrator.DeployBundleAsync(bundle, client, options)).FailedCount);
+            Assert.Equal("New name", Assert.Single(client.AnalyticRules).DisplayName);
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(statePath)!, true); }
+    }
+
+    [Fact]
     public async Task SentinelRestClient_HandlesObjectWorkbooksCaseCollidingWatchlistItemsAndCyclicNextLinks()
     {
         var seenUrls = new List<string>();

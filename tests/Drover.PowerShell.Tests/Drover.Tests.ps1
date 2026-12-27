@@ -2601,7 +2601,7 @@ rule YaraCommentSafety {
             $client = & $script:NewUpgradeWorkspace 'Old'
             $state = Join-Path ([System.IO.Path]::GetTempPath()) "drover-upgrade-$([Guid]::NewGuid().ToString('N')).json"
             $tracked = @($script:UpgradeIds.Values | ForEach-Object { @{ ResourceType = $_.Type; ResourceId = $_.Old; DisplayName = 'x' } }) + @{ ResourceType = 'AnalyticRule'; ResourceId = 'gone-rule'; DisplayName = 'Gone' }
-            [System.IO.File]::WriteAllText($state, (@{ WorkspaceKey = 'w'; Resources = $tracked } | ConvertTo-Json -Depth 5))
+            [System.IO.File]::WriteAllText($state, (@{ WorkspaceKey = "$($client.Target.SubscriptionId)/$($client.Target.ResourceGroupName)/$($client.Target.WorkspaceName)"; Resources = $tracked } | ConvertTo-Json -Depth 5))
             try {
                 InModuleScope Drover -Parameters @{ B = (& $script:NewUpgradeBundle); C = $client; S = $state } {
                     param($B, $C, $S)
@@ -3266,6 +3266,118 @@ rule YaraCommentSafety {
                 Mock Get-DroverRequiredClient { $mock }
                 @(Import-DroverAutomationRule -Path "$Dir/export.json" | Where-Object Succeeded).Count | Should -Be 2
                 $mock.AutomationRules.Count | Should -Be 2
+            }
+        }
+    }
+
+    Context 'Pruning with a state file' {
+        BeforeEach {
+            $script:StateMock = New-DroverMockClient -WorkspaceName 'ws-state'
+            $script:StateFile = Join-Path $TestDrive "$([Guid]::NewGuid().ToString('N')).json"
+        }
+
+        It 'Refuses a state file that tracks another workspace' {
+            InModuleScope Drover -Parameters @{ C = $script:StateMock; S = $script:StateFile } {
+                param($C, $S)
+                $C.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id 'shared-id' -DisplayName 'Same ID in both workspaces' -Query 'T'))
+                $bundle = Load-DroverBundle -Manifest @{ name = 'b' } -BaseDir ([System.IO.Path]::GetTempPath())
+                Save-DroverState $S @{ WorkspaceKey = 'other/rg/ws'; Resources = @(@{ ResourceType = 'AnalyticRule'; ResourceId = 'shared-id'; DisplayName = 'x' }) }
+                { Invoke-DroverDeployBundle -Bundle $bundle -Client $C -Prune $true -StatePath $S } | Should -Throw "*tracks workspace 'other/rg/ws'*"
+                { Build-DroverDeploymentPlan -Bundle $bundle -Client $C -State (Load-DroverState $S) } | Should -Throw '*separate state file*'
+                $C.AnalyticRules.Count | Should -Be 1
+                # A file that tracks nothing yet, or only Exchange lists, is fine
+                Save-DroverState $S @{ WorkspaceKey = 'other/rg/ws'; Resources = @() }
+                { Invoke-DroverDeployBundle -Bundle $bundle -Client $C -StatePath $S } | Should -Not -Throw
+                Save-DroverState $S @{ WorkspaceKey = 'exchange/contoso'; Resources = @(); ExchangeBlockedEntries = @{ Sender = @('bad.example') } }
+                { Invoke-DroverDeployBundle -Bundle $bundle -Client $C -StatePath $S } | Should -Not -Throw
+                @((Load-DroverState $S).ExchangeBlockedEntries.Sender) | Should -Be 'bad.example'
+            }
+        }
+
+        It 'Keeps the old copy when its renamed replacement fails, and removes it next time' {
+            InModuleScope Drover -Parameters @{ C = $script:StateMock; S = $script:StateFile } {
+                param($C, $S)
+                $new = { param($Id, $Name) New-DroverAnalyticRuleObject -Id $Id -DisplayName $Name -Query 'SecurityEvent' -Enabled $true }
+                $C.AnalyticRules.Add((& $new 'old-id' 'Old name'))
+                Save-DroverState $S @{ WorkspaceKey = Build-DroverWorkspaceKey $C.Target; Resources = @(@{ ResourceType = 'AnalyticRule'; ResourceId = 'old-id'; DisplayName = 'Old name' }) }
+                $bundle = Load-DroverBundle -Manifest @{ name = 'b' } -BaseDir ([System.IO.Path]::GetTempPath())
+                $bundle.AnalyticRules = @(& $new 'new-id' 'New name')
+                [void]$C.FailOnDisplayNames.Add('New name')
+                $sum = Invoke-DroverDeployBundle -Bundle $bundle -Client $C -Prune $true -StatePath $S
+                $C.AnalyticRules.DisplayName | Should -Be 'Old name'
+                ($sum.Results | Where-Object ResourceId -eq 'old-id').Message | Should -BeLike 'Kept, because another AnalyticRule*'
+                [void]$C.FailOnDisplayNames.Remove('New name')
+                (Invoke-DroverDeployBundle -Bundle $bundle -Client $C -Prune $true -StatePath $S).FailedCount | Should -Be 0
+                $C.AnalyticRules.DisplayName | Should -Be 'New name'
+            }
+        }
+
+        It 'Revokes indicators a feed no longer lists, only when asked' {
+            InModuleScope Drover -Parameters @{ C = $script:StateMock; S = $script:StateFile } {
+                param($C, $S)
+                $bundle = Load-DroverBundle -Manifest @{ name = 'b' } -BaseDir ([System.IO.Path]::GetTempPath())
+                $feed = { param([string[]]$Values) Parse-DroverThreatIntel -Content ($Values -join "`n") -Format 'Txt' -Source 'feed-a' | ForEach-Object { $_ } }
+                $bundle.ThreatIntelIndicators = @(& $feed @('evil.example', 'bad.example'))
+                [void](Invoke-DroverDeployBundle -Bundle $bundle -Client $C -StatePath $S)
+                @((Load-DroverState $S).ThreatIntelFeeds.'feed-a').Count | Should -Be 2
+                $gone = $bundle.ThreatIntelIndicators | Where-Object RawValue -eq 'bad.example'
+
+                $C.ThreatIntelIndicators.Clear()
+                $bundle.ThreatIntelIndicators = @(& $feed @('evil.example'))
+                [void](Invoke-DroverDeployBundle -Bundle $bundle -Client $C -StatePath $S -SyncRevocations $true)
+                $revoked = @($C.ThreatIntelIndicators | Where-Object Revoked)
+                $revoked.Count | Should -Be 1
+                $revoked[0].Pattern | Should -Be $gone.Pattern
+                # Same ID as the upload, or Sentinel would add a second indicator instead
+                $revoked[0].StixId | Should -Be $gone.StixId
+                (Build-DroverThreatIntelUploadPayload $revoked).stixobjects[0].revoked | Should -BeTrue
+                @((Load-DroverState $S).ThreatIntelFeeds.'feed-a') | Should -Be @($bundle.ThreatIntelIndicators[0].Pattern)
+
+                $C.ThreatIntelIndicators.Clear()
+                $bundle.ThreatIntelIndicators = @()
+                [void](Invoke-DroverDeployBundle -Bundle $bundle -Client $C -StatePath $S)
+                $C.ThreatIntelIndicators.Count | Should -Be 0
+            }
+        }
+
+        It 'Revokes an indicator under the ID its feed gave it' {
+            InModuleScope Drover -Parameters @{ C = $script:StateMock; S = $script:StateFile } {
+                param($C, $S)
+                $id = 'indicator--aaaaaaaa-1111-4111-8111-111111111111'
+                $stix = '{"type":"bundle","objects":[{"type":"indicator","id":"' + $id + '","pattern":"[ipv4-addr:value = \u0027203.0.113.9\u0027]","pattern_type":"stix","valid_from":"2026-12-01T00:00:00Z"}]}'
+                $bundle = Load-DroverBundle -Manifest @{ name = 'b' } -BaseDir ([System.IO.Path]::GetTempPath())
+                $bundle.ThreatIntelIndicators = @(Parse-DroverThreatIntel -Content $stix -Format 'Stix' -Source 'feed-b' | ForEach-Object { $_ })
+                [void](Invoke-DroverDeployBundle -Bundle $bundle -Client $C -StatePath $S)
+                $C.ThreatIntelIndicators.Clear(); $bundle.ThreatIntelIndicators = @()
+                [void](Invoke-DroverDeployBundle -Bundle $bundle -Client $C -StatePath $S -SyncRevocations $true)
+                $C.ThreatIntelIndicators.Count | Should -Be 1
+                $C.ThreatIntelIndicators[0].StixId | Should -Be $id
+                @(Get-DroverStateMap (Load-DroverState $S).ThreatIntelIds).Count | Should -Be 0
+            }
+        }
+
+        It 'Never revokes a feed it could not read' {
+            InModuleScope Drover -Parameters @{ C = $script:StateMock; S = $script:StateFile; Dir = "$TestDrive" } {
+                param($C, $S, $Dir)
+                Set-Content -LiteralPath "$Dir/feed.txt" -Value "evil.example`nbad.example"
+                $manifest = @{ name = 'b'; threatIntel = @(@{ path = 'feed.txt'; feedName = 'Partner feed'; source = 'Partner' }) }
+                [void](Invoke-DroverDeployBundle -Bundle (Load-DroverBundle -Manifest $manifest -BaseDir $Dir) -Client $C -StatePath $S)
+                @((Load-DroverState $S).ThreatIntelFeeds.'Partner feed').Count | Should -Be 2
+
+                Remove-Item -LiteralPath "$Dir/feed.txt"
+                $C.ThreatIntelIndicators.Clear()
+                $missing = Load-DroverBundle -Manifest $manifest -BaseDir $Dir
+                $missing.LoadWarnings -join ' ' | Should -Match "No threat intelligence files matched 'feed.txt'"
+                [void](Invoke-DroverDeployBundle -Bundle $missing -Client $C -StatePath $S -SyncRevocations $true)
+                $C.ThreatIntelIndicators.Count | Should -Be 0
+                @((Load-DroverState $S).ThreatIntelFeeds.'Partner feed').Count | Should -Be 2
+
+                $taxii = Load-DroverBundle -Manifest @{ name = 'b'; threatIntel = @(@{ type = 'Taxii'; collectionUrl = 'https://taxii.example/c'; feedName = 'Partner feed' }) } -BaseDir $Dir
+                $taxii.UnavailableThreatFeeds | Should -Be 'Partner feed'
+
+                # Taking the feed out of the manifest does mean its indicators should go
+                [void](Invoke-DroverDeployBundle -Bundle (Load-DroverBundle -Manifest @{ name = 'b' } -BaseDir $Dir) -Client $C -StatePath $S -SyncRevocations $true)
+                @($C.ThreatIntelIndicators | Where-Object Revoked).Count | Should -Be 2
             }
         }
     }

@@ -469,6 +469,66 @@ function Load-DroverState {
     catch { throw "Drover state file '$StatePath' contains invalid JSON: $($_.Exception.Message)" }
 }
 
+function Assert-DroverStateWorkspace {
+    <# Content IDs repeat across workspaces, so another workspace's state file could prune the wrong copy #>
+    param([object]$State, [object]$Target)
+    $owner = [string](Get-DroverDictValue $State @('WorkspaceKey') '')
+    if (-not $owner.Trim() -or $owner -like 'exchange/*' -or $null -eq $Target) { return }
+    $feeds = Get-DroverDictValue $State @('ThreatIntelFeeds')
+    if ((Get-DroverDictList $State @('Resources')).Count -eq 0 -and @(Get-DroverStateMap $feeds).Count -eq 0) { return }
+    $current = Build-DroverWorkspaceKey $Target
+    if ($owner -ine $current) { throw "The state file tracks workspace '$owner', but the target is '$current'. Use a separate state file for each workspace: deploying with this one could delete the wrong content." }
+}
+
+function Get-DroverStateMap {
+    <# Name and value pairs from a section of the state file, whichever way it was loaded #>
+    param([object]$Map)
+    if ($null -eq $Map) { return }
+    if ($Map -is [System.Collections.IDictionary]) { foreach ($k in @($Map.Keys)) { [PSCustomObject]@{ Name = [string]$k; Value = $Map[$k] } } }
+    else { foreach ($p in $Map.PSObject.Properties) { [PSCustomObject]@{ Name = $p.Name; Value = $p.Value } } }
+}
+
+function Get-DroverFeedPatterns {
+    <# The active patterns each threat feed holds #>
+    param([object[]]$Indicators)
+    $feeds = @{}
+    foreach ($i in $Indicators) {
+        $feed = [string](Get-DroverDictValue $i @('FeedName') ''); $pattern = [string](Get-DroverDictValue $i @('Pattern') '')
+        if (-not $feed.Trim() -or -not $pattern -or (ConvertTo-DroverBool (Get-DroverDictValue $i @('Revoked')) $false)) { continue }
+        if (-not $feeds.ContainsKey($feed)) { $feeds[$feed] = [System.Collections.Generic.List[string]]::new() }
+        if ($feeds[$feed] -notcontains $pattern) { $feeds[$feed].Add($pattern) }
+    }
+    return $feeds
+}
+
+function Get-DroverPatternStixId {
+    param([string]$Pattern)
+    return "indicator--$((Get-DroverDeterministicGuid "stix:$($Pattern.Trim())").ToString('D'))"
+}
+
+function Get-DroverFeedRevocations {
+    <# Revokes indicators the state file says were uploaded from a feed that no longer lists them #>
+    param([object[]]$Indicators, [object]$State, [string[]]$Unavailable = @())
+    $current = Get-DroverFeedPatterns $Indicators
+    $now = [DateTimeOffset]::UtcNow
+    $ids = @{}
+    foreach ($known in (Get-DroverStateMap (Get-DroverDictValue $State @('ThreatIntelIds')))) { $ids[$known.Name] = [string]$known.Value }
+    foreach ($feed in (Get-DroverStateMap (Get-DroverDictValue $State @('ThreatIntelFeeds')))) {
+        if ($Unavailable -contains $feed.Name) { continue }
+        $kept = @(if ($current.ContainsKey($feed.Name)) { $current[$feed.Name] })
+        foreach ($pattern in @($feed.Value | Where-Object { $_ -and $kept -notcontains $_ })) {
+            [PSCustomObject]@{
+                PSTypeName = 'Drover.ThreatIntelIndicator'
+                # The ID it was uploaded with: the feed's own, or the one Drover derives from the pattern
+                StixId = if ($ids[$pattern]) { $ids[$pattern] } else { Get-DroverPatternStixId $pattern }
+                IndicatorKind = 'revocation'; RawValue = $pattern; Pattern = $pattern; Name = "[Revoked] $pattern"
+                Description = "Automatically revoked by Drover after removal from managed feed '$($feed.Name)'."
+                Source = $feed.Name; FeedName = $feed.Name; TlpLevel = ''; Confidence = 0; ValidFrom = $now; ValidUntil = $now.AddDays(1); Revoked = $true; Labels = @()
+            }
+        }
+    }
+}
+
 function Save-DroverState {
     param([string]$StatePath, [object]$State)
     Write-DroverAtomicFile -Path $StatePath -Content ($State | ConvertTo-Json -Depth 20) | Out-Null
@@ -572,6 +632,7 @@ function Load-DroverBundle {
         }
     }
 
+    $unavailableFeeds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($src in (Get-DroverDictList $Manifest @('threatIntel'))) {
         if (-not ($src -is [System.Collections.IDictionary])) { continue }
         $tp = [string](Get-DroverDictValue $src @('path') '')
@@ -581,8 +642,17 @@ function Load-DroverBundle {
         $conf = [int](Get-DroverDictValue $src @('confidence') $defTiConf)
         $days = [int](Get-DroverDictValue $src @('validDays') $defTiDays)
         $lbls = ConvertTo-DroverStringList (Get-DroverDictValue $src @('labels'))
-        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($tp) -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc'))) {
-            foreach ($ind in (Parse-DroverThreatIntel -Warnings $warnings -Content ([System.IO.File]::ReadAllText($f)) -Format $fmt -Source $sName -TlpLevel $tlp -Confidence $conf -ValidDays $days -Labels $lbls -SourcePath $f)) {
+        $url = [string](Get-DroverDictValue $src @('collectionUrl') '')
+        $feed = @(@('feedName', 'source', 'collectionUrl', 'path' | ForEach-Object { [string](Get-DroverDictValue $src @($_) '') }) | Where-Object { $_.Trim() })[0]
+        $tiFiles = if ([string](Get-DroverDictValue $src @('type') 'File') -ieq 'Taxii') { $warnings.Add("TAXII feeds need the Drover CLI, so '$url' was not read."); @() }
+                   else { Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($tp) -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc') }
+        if (@($tiFiles).Count -eq 0) {
+            if ($tp) { $warnings.Add("No threat intelligence files matched '$tp'.") }
+            # Its indicators are unknown, not gone, so nothing may be revoked
+            if ($feed) { [void]$unavailableFeeds.Add($feed) }
+        }
+        foreach ($f in $tiFiles) {
+            foreach ($ind in (Parse-DroverThreatIntel -FeedName $feed -Warnings $warnings -Content ([System.IO.File]::ReadAllText($f)) -Format $fmt -Source $sName -TlpLevel $tlp -Confidence $conf -ValidDays $days -Labels $lbls -SourcePath $f)) {
                 $tis.Add($ind)
             }
         }
@@ -654,6 +724,7 @@ function Load-DroverBundle {
         Workbooks             = $wbs.ToArray()
         Parsers               = $parsers.ToArray()
         LoadWarnings          = $warnings.ToArray()
+        UnavailableThreatFeeds = @($unavailableFeeds)
         Overlays              = $overlays
         OverlayResults        = $overlayResults
     }
@@ -705,6 +776,7 @@ function Build-DroverDeploymentPlan {
         [bool]$SkipExistingEnabled = $false
     )
 
+    if ($Client) { Assert-DroverStateWorkspace $State $Client.Target }
     $validation = Invoke-DroverValidateBundle -Bundle $Bundle
     $items = [System.Collections.Generic.List[object]]::new()
 
@@ -878,6 +950,7 @@ function Invoke-DroverDeployBundle {
 
     $startedAt = [DateTimeOffset]::UtcNow
     $state = if ($StatePath) { Load-DroverState $StatePath } else { $null }
+    if ($Client) { Assert-DroverStateWorkspace $state $Client.Target }
     if ($ReviewedPlan) { [void](Sync-DroverDeployedIds -Bundle $Bundle -Client $Client) }
     $plan = if ($ReviewedPlan) { $ReviewedPlan } else { Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client -State $state -IncludeOrphans $Prune -SkipExistingEnabled $SkipExistingEnabled }
 
@@ -946,19 +1019,30 @@ function Invoke-DroverDeployBundle {
             param($op) Invoke-DroverClient -Client $Client -Action 'UpsertWorkbook' -Payload @{ Workbook = $wb }
         }
     }
-    if ($Bundle.ThreatIntelIndicators.Count -gt 0) {
+    $indicators = @($Bundle.ThreatIntelIndicators | Where-Object { $_ })
+    $unavailable = Get-DroverDictList $Bundle @('UnavailableThreatFeeds')
+    if ($SyncRevocations -and $state) { $indicators += @(Get-DroverFeedRevocations $Bundle.ThreatIntelIndicators $state $unavailable) }
+    $tiSucceeded = $true
+    if ($indicators.Count -gt 0) {
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
-            if (-not $DryRun) { [void](Invoke-DroverClient -Client $Client -Action 'UploadThreatIntel' -Payload @{ Indicators = $Bundle.ThreatIntelIndicators }) }
-            $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($Bundle.ThreatIntelIndicators.Count) indicator(s)" $true $(if ($DryRun) { 'WouldUpload' } else { 'Uploaded' }) $null $sw.Elapsed))
+            if (-not $DryRun) { [void](Invoke-DroverClient -Client $Client -Action 'UploadThreatIntel' -Payload @{ Indicators = $indicators }) }
+            $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($indicators.Count) indicator(s)" $true $(if ($DryRun) { 'WouldUpload' } else { 'Uploaded' }) $null $sw.Elapsed))
         }
         catch {
-            $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($Bundle.ThreatIntelIndicators.Count) indicator(s)" $false 'Failed' $_.Exception.Message $sw.Elapsed))
+            $tiSucceeded = $false
+            $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($indicators.Count) indicator(s)" $false 'Failed' $_.Exception.Message $sw.Elapsed))
         }
     }
     if ($Prune) {
+        $failedTypes = @($results | Where-Object { -not $_.Succeeded } | ForEach-Object { $_.ResourceType } | Select-Object -Unique)
         foreach ($del in ($plan.Items | Where-Object Operation -eq 'Delete')) {
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            # What failed may be the renamed copy of this one, so deleting it could leave neither in place
+            if ($failedTypes -contains $del.ResourceType) {
+                $results.Add((New-DroverItemDeploymentResult $del.ResourceType $del.ResourceId $del.DisplayName $false 'DeleteFailed' "Kept, because another $($del.ResourceType) in this deployment failed. Fix that and deploy again to remove it."))
+                continue
+            }
             try {
                 if (-not $DryRun) {
                     switch ($del.ResourceType) {
@@ -1002,7 +1086,31 @@ function Invoke-DroverDeployBundle {
                 $tracked.Add($prevMap[$pk])
             }
         }
-        Save-DroverState -StatePath $StatePath -State @{ WorkspaceKey = Build-DroverWorkspaceKey $Client.Target; UpdatedAt = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture); Resources = $tracked.ToArray() }
+        # Keep the sections only the CLI writes, such as Exchange block lists, when both tools share a file
+        $next = [ordered]@{ ApiVersion = 'drover-state/v1' }
+        foreach ($section in (Get-DroverStateMap $state)) { $next[$section.Name] = $section.Value }
+        $feeds = [ordered]@{}
+        foreach ($f in (Get-DroverStateMap (Get-DroverDictValue $state @('ThreatIntelFeeds')))) { $feeds[$f.Name] = @($f.Value | Where-Object { $_ }) }
+        if ($tiSucceeded) {
+            $current = Get-DroverFeedPatterns $Bundle.ThreatIntelIndicators
+            foreach ($k in @($feeds.Keys)) { if (-not $current.ContainsKey($k) -and $unavailable -notcontains $k) { $feeds[$k] = @() } }
+            foreach ($k in $current.Keys) { if ($unavailable -notcontains $k) { $feeds[$k] = $current[$k].ToArray() } }
+        }
+        $ids = [ordered]@{}
+        $trackedPatterns = @($feeds.Values | ForEach-Object { $_ })
+        foreach ($known in (Get-DroverStateMap (Get-DroverDictValue $state @('ThreatIntelIds')))) { if ($trackedPatterns -contains $known.Name) { $ids[$known.Name] = $known.Value } }
+        if ($tiSucceeded) {
+            foreach ($i in @($Bundle.ThreatIntelIndicators | Where-Object { $_ })) {
+                $id = [string](Get-DroverDictValue $i @('StixId', 'Id') ''); $pattern = [string](Get-DroverDictValue $i @('Pattern') '')
+                if ($id -match '^indicator--[0-9a-fA-F]{8}-' -and $id -ine (Get-DroverPatternStixId $pattern) -and $trackedPatterns -contains $pattern) { $ids[$pattern] = $id }
+            }
+        }
+        $next['ThreatIntelIds'] = $ids
+        $next['WorkspaceKey'] = Build-DroverWorkspaceKey $Client.Target
+        $next['UpdatedAt'] = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
+        $next['Resources'] = $tracked.ToArray()
+        $next['ThreatIntelFeeds'] = $feeds
+        Save-DroverState -StatePath $StatePath -State $next
     }
 
     return New-DroverDeploymentSummary -DryRun $DryRun -Results $results.ToArray() -StartedAt $startedAt

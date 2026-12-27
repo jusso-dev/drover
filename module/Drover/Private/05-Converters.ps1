@@ -1174,6 +1174,7 @@ function Parse-DroverThreatIntel {
         [System.Collections.Generic.List[string]]$Warnings = $null
     )
 
+    if ([string]::IsNullOrWhiteSpace($FeedName)) { $FeedName = $Source }
     $effFmt = $Format
     if ($effFmt -ieq 'Auto') {
         if ($SourcePath -and $SourcePath.EndsWith('.csv', [StringComparison]::OrdinalIgnoreCase)) { $effFmt = 'Csv' }
