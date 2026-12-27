@@ -121,7 +121,7 @@ public sealed class ContentHubLifecycleTests
     }
 
     [Fact]
-    public async Task TemplateRules_AreNeverSwitchedOffOrDuplicated()
+    public async Task TemplateRules_AreNeverSwitchedOffOverwrittenOrDuplicated()
     {
         static ContentTemplateInfo Template(string id, string name) => new()
         {
@@ -141,11 +141,52 @@ public sealed class ContentHubLifecycleTests
         var created = client.AnalyticRules.Single(r => r.AlertRuleTemplateName == "t1");
         Assert.False(created.Enabled);
 
-        // Someone switches it on, then the solution is updated with the default setting
-        created.Enabled = true;
-        await hub.DeployTemplateRulesAsync(spec);
+        // Someone switches it on and tunes it, then the solution is updated with the default setting
+        created.Enabled = true; created.Severity = "High"; created.Query = "T | where Account != 'svc'";
+        client.Templates[0].Version = "2.0.0";
+        var second = await hub.DeployTemplateRulesAsync(spec);
         Assert.Equal(2, client.AnalyticRules.Count);
         Assert.All(client.AnalyticRules, r => Assert.True(r.Enabled));
+        Assert.Contains("Already deployed as v1.0.0. A template upgrade brings it to v2.0.0", second[0].Message);
+        var kept = client.AnalyticRules.Single(r => r.AlertRuleTemplateName == "t1");
+        Assert.Equal(("High", "T | where Account != 'svc'", "1.0.0"), (kept.Severity, kept.Query, kept.TemplateVersion));
+
+        // Asked to enable it, Drover changes nothing else
+        kept.Enabled = false; spec.EnableDeployedRules = true;
+        Assert.Equal("WouldEnable", (await hub.DeployTemplateRulesAsync(spec, dryRun: true))[0].Action);
+        Assert.False(kept.Enabled);
+        Assert.Equal("Enabled", (await hub.DeployTemplateRulesAsync(spec))[0].Action);
+        kept = client.AnalyticRules.Single(r => r.AlertRuleTemplateName == "t1");
+        Assert.Equal((true, "High", "1.0.0"), (kept.Enabled, kept.Severity, kept.TemplateVersion));
+    }
+
+    [Fact]
+    public async Task TemplateRules_ThatFail_DoNotStopTheOthersAndAreReported()
+    {
+        static ContentTemplateInfo Template(string id, string query) => new()
+        {
+            Name = id, ContentId = id, DisplayName = id, ContentKind = "AnalyticsRule", Version = "1.0.0", PackageId = "pack.a",
+            RawMainTemplateJson = new JsonObject { ["resources"] = new JsonArray(new JsonObject { ["type"] = "Microsoft.SecurityInsights/alertRules", ["kind"] = "Scheduled", ["properties"] = new JsonObject { ["displayName"] = id, ["severity"] = "Low", ["query"] = query } }) }.ToJsonString()
+        };
+        var client = new InMemorySentinelClient("sub", "rg", "ws");
+        client.Templates.AddRange([Template("unreadable", "[variables('missing')]"), Template("rejected", "T"), Template("fine", "T")]);
+        client.FailOnDisplayNames.Add("rejected");
+        var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["deploy-rules"] = "true", ["json"] = "true" };
+        Assert.Equal(1, await Drover.Cli.Program.HubCoreAsync(client, "install", "pack.a", options, default));
+        Assert.Equal("fine", Assert.Single(client.AnalyticRules).DisplayName);
+
+        // A deployment says how to try again, because the solution is in sync from now on
+        client.AnalyticRules.Clear();
+        var summary = await new BundleOrchestrator().DeployBundleAsync(new() { ContentHubSolutions = [new() { ContentId = "pack.a", Version = "9.0.0", DeployAnalyticRuleTemplates = true }] }, client, new DeployOptions { Force = true });
+        Assert.Equal(["rejected", "unreadable"], summary.Results.Where(r => !r.Succeeded).Select(r => r.DisplayName).Order());
+        Assert.All(summary.Results.Where(r => !r.Succeeded), r => Assert.Contains("install the solution 'pack.a' with its rules", r.Message));
+
+        // Enabling from the solution carries on as well, and does not touch a second copy when one is already on
+        client.FailOnDisplayNames.Clear(); client.AnalyticRules.Clear();
+        client.AnalyticRules.Add(new() { Id = "cccccccc-1111-4111-8111-111111111111", DisplayName = "old copy", Enabled = false, Query = "T", AlertRuleTemplateName = "fine" });
+        client.AnalyticRules.Add(new() { Id = "dddddddd-1111-4111-8111-111111111111", DisplayName = "copy in use", Enabled = true, Query = "T", AlertRuleTemplateName = "fine" });
+        Assert.Equal(1, await Drover.Cli.Program.RunEnableFromSolutionAsync(client, "pack.a", new(StringComparer.OrdinalIgnoreCase) { ["profile"] = "all", ["json"] = "true" }, default));
+        Assert.Equal(["copy in use", "rejected"], client.AnalyticRules.Where(r => r.Enabled).Select(r => r.DisplayName).Order());
     }
 
     [Fact]

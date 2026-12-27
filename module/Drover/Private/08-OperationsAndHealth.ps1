@@ -773,8 +773,9 @@ function Assert-DroverArmResolved {
 
 function Invoke-DroverTemplateRuleDeployment {
     <#
-    Creates the analytic rules that come with a Content Hub solution, one result per rule. A rule that is live and enabled stays
-    enabled, and a template that is already in use under another ID is left alone, so nothing is switched off or duplicated.
+    Creates the analytic rules that come with a Content Hub solution, one result per rule. A template that already has a rule is left
+    alone, so tuning is never overwritten and nothing is switched off or duplicated. Update-DroverRuleTemplate brings such a rule up
+    to date and keeps its settings.
     #>
     param([object]$Client, [object]$Solution)
     $list = { param([string]$Key) (ConvertTo-DroverStringList (Get-DroverDictValue $Solution @($Key))) }
@@ -798,10 +799,21 @@ function Invoke-DroverTemplateRuleDeployment {
                 New-DroverItemDeploymentResult 'ContentHubAnalyticRule' (Resolve-DroverRuleId $other) $other.DisplayName $true 'Skipped' "Already deployed from template '$($t.ContentId)'"
                 continue
             }
+            if ($mine) {
+                if ($mine.Enabled -or -not $enable) {
+                    $note = if ((ConvertTo-DroverNormalizedVersion $t.Version) -gt (ConvertTo-DroverNormalizedVersion $mine.TemplateVersion)) { "Already deployed as v$($mine.TemplateVersion). Update-DroverRuleTemplate brings it to v$($t.Version) and keeps your settings." } else { 'Already deployed' }
+                    New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $id $mine.DisplayName $true 'Skipped' $note
+                    continue
+                }
+                $on = $mine.PSObject.Copy(); $on.Enabled = $true
+                Invoke-DroverClient -Client $Client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $on }
+                New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $id $mine.DisplayName $true 'Enabled' $null $sw.Elapsed
+                continue
+            }
             $rule.Id = $id
             $rule.AlertRuleTemplateName = $t.ContentId
             $rule.TemplateVersion = $t.Version
-            $rule.Enabled = $enable -or ($null -ne $mine -and $mine.Enabled)
+            $rule.Enabled = $enable
             if ($severity.Trim()) { $rule.Severity = Normalize-DroverSeverity $severity }
             Assert-DroverArmResolved (Build-DroverAnalyticRulePayload $rule).properties $t.ContentId
             Invoke-DroverClient -Client $Client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $rule }

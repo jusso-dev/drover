@@ -9,7 +9,7 @@ namespace Drover.Core.Services;
 
 public sealed partial class ContentHubService(ISentinelClient client)
 {
-    public async Task<List<AnalyticRuleDefinition>> ExtractAnalyticRulesFromTemplatesAsync(ContentHubSolutionSpec spec, CancellationToken ct = default)
+    public async Task<List<AnalyticRuleDefinition>> ExtractAnalyticRulesFromTemplatesAsync(ContentHubSolutionSpec spec, CancellationToken ct = default, Action<ContentTemplateInfo, string>? onUnreadable = null)
     {
         var rules = new List<AnalyticRuleDefinition>();
         foreach (var tpl in await client.ListContentTemplatesAsync(spec.ContentId, ct))
@@ -17,19 +17,21 @@ public sealed partial class ContentHubService(ISentinelClient client)
             if (!tpl.ContentKind.Equals("AnalyticsRule", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(tpl.RawMainTemplateJson)) continue;
             if (spec.IncludeTemplates.Count > 0 && !spec.IncludeTemplates.Any(inc => tpl.DisplayName.Contains(inc, StringComparison.OrdinalIgnoreCase) || tpl.ContentId.Equals(inc, StringComparison.OrdinalIgnoreCase))) continue;
             if (spec.ExcludeTemplates.Any(exc => tpl.DisplayName.Contains(exc, StringComparison.OrdinalIgnoreCase) || tpl.ContentId.Equals(exc, StringComparison.OrdinalIgnoreCase))) continue;
-            if (ExtractRuleFromMainTemplate(tpl, spec, client.Target) is { } r) rules.Add(r);
+            try { if (ExtractRuleFromMainTemplate(tpl, spec, client.Target) is { } r) rules.Add(r); }
+            catch (InvalidOperationException ex) when (onUnreadable is not null) { onUnreadable(tpl, ex.Message); }
         }
         return rules;
     }
 
     /// <summary>
-    /// Creates the analytic rules that come with a solution. A rule that is live and enabled stays enabled, and a template already in
-    /// use under another ID is left alone, so a deployment never switches off or duplicates a detection.
+    /// Creates the analytic rules that come with a solution, one result per rule. A template that already has a rule is left alone,
+    /// so a deployment never overwrites tuning, switches off a detection or duplicates one. <see cref="TemplateUpgradeService"/>
+    /// brings such a rule up to date and keeps its settings.
     /// </summary>
-    public async Task<List<ItemDeploymentResult>> DeployTemplateRulesAsync(ContentHubSolutionSpec spec, string resourceType = "ContentHubAnalyticRule", CancellationToken ct = default)
+    public async Task<List<ItemDeploymentResult>> DeployTemplateRulesAsync(ContentHubSolutionSpec spec, string resourceType = "ContentHubAnalyticRule", CancellationToken ct = default, bool dryRun = false)
     {
         var results = new List<ItemDeploymentResult>();
-        var rules = await ExtractAnalyticRulesFromTemplatesAsync(spec, ct);
+        var rules = await ExtractAnalyticRulesFromTemplatesAsync(spec, ct, (tpl, why) => results.Add(new(resourceType, tpl.ContentId, tpl.DisplayName, false, "Failed", why)));
         if (rules.Count == 0) return results;
         var live = await client.ListAnalyticRulesAsync(ct);
         foreach (var rule in rules)
@@ -41,9 +43,19 @@ public sealed partial class ContentHubService(ISentinelClient client)
                 results.Add(new(resourceType, other.ResolveRuleId(), other.DisplayName, true, "Skipped", $"Already deployed from template '{rule.AlertRuleTemplateName}'"));
                 continue;
             }
-            rule.Enabled |= mine?.Enabled == true;
-            await client.UpsertAnalyticRuleAsync(rule, ct);
-            results.Add(new(resourceType, id, rule.DisplayName, true, "Upserted"));
+            if (mine is not null && (mine.Enabled || !spec.EnableDeployedRules))
+            {
+                var outdated = TemplateUpgradeService.ParseVersion(rule.TemplateVersion) > TemplateUpgradeService.ParseVersion(mine.TemplateVersion);
+                results.Add(new(resourceType, id, mine.DisplayName, true, "Skipped", outdated ? $"Already deployed as v{mine.TemplateVersion ?? "(unknown)"}. A template upgrade brings it to v{rule.TemplateVersion} and keeps your settings." : "Already deployed"));
+                continue;
+            }
+            if (dryRun) { results.Add(new(resourceType, id, rule.DisplayName, true, mine is null ? "WouldUpsert" : "WouldEnable", mine is null ? (rule.Enabled ? "enabled" : "disabled") : null)); continue; }
+            try
+            {
+                if (mine is null) await client.UpsertAnalyticRuleAsync(rule, ct); else await client.SetAnalyticRuleEnabledAsync(mine, true, ct);
+                results.Add(new(resourceType, id, rule.DisplayName, true, mine is null ? "Upserted" : "Enabled"));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new(resourceType, id, rule.DisplayName, false, "Failed", ex.Message)); }
         }
         return results;
     }

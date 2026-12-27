@@ -33,7 +33,10 @@ public sealed class InstallDroverContentHubSolutionCmdlet : DroverCmdletBase
                 var c = DroverSession.RequireClient(); await c.InstallContentHubSolutionAsync(id, Version, CancellationToken);
                 if (DeployAnalyticRules.IsPresent)
                     foreach (var r in await new ContentHubService(c).DeployTemplateRulesAsync(new() { ContentId = id, Version = Version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = EnableRules.IsPresent, IncludeTemplates = [.. IncludeTemplate], ExcludeTemplates = [.. ExcludeTemplate], SeverityOverride = SeverityOverride }, ct: CancellationToken))
+                    {
+                        if (!r.Succeeded) WriteError(new ErrorRecord(new InvalidOperationException($"Could not deploy analytic rule '{r.DisplayName}': {r.Message}"), "TemplateRuleFailed", ErrorCategory.WriteError, r.ResourceId));
                         WriteObject(r);
+                    }
                 return "Installed";
             });
     }

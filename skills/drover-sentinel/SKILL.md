@@ -167,6 +167,7 @@ drover apply drover.yaml --targets-file targets.yaml [--canary <name>] [--max-ch
 ```bash
 drover hub list --filter "Microsoft Entra" [--json]
 drover hub install <content-id> --deploy-rules [--enable-rules] [--dry-run] [--json]
+                                                       # creates missing rules only; update existing ones with drover templates upgrade
 drover convert sigma ./sigma --profile DefenderXDR --out ./converted [--strict] [--json]  # Sigma -> Sentinel YAML
 drover convert yara  ./yara --out ./converted [--strict] [--json]
 ```

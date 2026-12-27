@@ -3939,16 +3939,26 @@ rule YaraCommentSafety {
             ($script:HubMock.AnalyticRules | ForEach-Object { "$($_.DisplayName):$($_.Enabled)" } | Sort-Object) -join ',' | Should -Be 'Odd logon:False,Odd process:False'
         }
 
-        It 'Never switches off a rule or creates a second copy of one' {
+        It 'Never switches off, overwrites or duplicates a rule' {
             [void](Install-DroverContentHubSolution -ContentId 'pack.a' -DeployAnalyticRules -IncludeTemplate 't1')
-            $script:HubMock.AnalyticRules[0].Enabled = $true
+            $tuned = $script:HubMock.AnalyticRules[0]; $tuned.Enabled = $true; $tuned.Severity = 'High'; $tuned.Query = "T`n| where Account != 'svc'"; $tuned.TemplateVersion = '1.0.0'
             $portal = New-DroverAnalyticRule -Id 'bbbbbbbb-1111-4111-8111-111111111111' -DisplayName 'Made in the portal' -Kind 'Scheduled' -Severity 'High' -Enabled $true -Query 'T' -QueryFrequency 'PT1H'
             $portal.AlertRuleTemplateName = 't2'
             $script:HubMock.AnalyticRules.Add($portal)
             $res = @(Install-DroverContentHubSolution -ContentId 'pack.a' -DeployAnalyticRules -ExcludeTemplate 't3')
             $script:HubMock.AnalyticRules.Count | Should -Be 2
             @($script:HubMock.AnalyticRules | Where-Object { -not $_.Enabled }).Count | Should -Be 0
-            ($res | Where-Object Action -eq 'Skipped').DisplayName | Should -Be 'Made in the portal'
+            ($res | Where-Object Action -eq 'Skipped').DisplayName | Should -Be @('Odd logon', 'Made in the portal')
+            ($res | Where-Object DisplayName -eq 'Odd logon').Message | Should -Match 'Already deployed as v1.0.0. Update-DroverRuleTemplate brings it to v1.2.0'
+            $kept = $script:HubMock.AnalyticRules | Where-Object AlertRuleTemplateName -eq 't1'
+            "$($kept.Severity)|$($kept.TemplateVersion)" | Should -Be 'High|1.0.0'
+            $kept.Query | Should -Match "Account != 'svc'"
+
+            # Asked to enable it, Drover changes nothing else
+            $kept.Enabled = $false
+            (Install-DroverContentHubSolution -ContentId 'pack.a' -DeployAnalyticRules -EnableRules -IncludeTemplate 't1' | Where-Object ResourceType -eq 'ContentHubAnalyticRule').Action | Should -Be 'Enabled'
+            $kept = $script:HubMock.AnalyticRules | Where-Object AlertRuleTemplateName -eq 't1'
+            "$($kept.Enabled)|$($kept.Severity)|$($kept.TemplateVersion)" | Should -Be 'True|High|1.0.0'
         }
 
         It 'Creates them from a manifest too' {

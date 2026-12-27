@@ -275,16 +275,17 @@ public static partial class Program
     // ---------------- rules enable --from-solution ----------------
     internal static async Task<int> RunEnableFromSolutionAsync(ISentinelClient client, string solution, Dictionary<string, string> opts, CancellationToken ct)
     {
-        var templates = await new ContentHubService(client).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = solution, DeployAnalyticRuleTemplates = true, EnableDeployedRules = true }, ct);
-        if (templates.Count == 0) return Err($"No analytic rule templates found for solution '{solution}'. Is it installed? ('drover hub list --installed')", 4);
+        var results = new List<ItemDeploymentResult>();
+        var templates = await new ContentHubService(client).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = solution, DeployAnalyticRuleTemplates = true, EnableDeployedRules = true }, ct, (tpl, why) => results.Add(new("AnalyticRule", tpl.ContentId, tpl.DisplayName, false, "Failed", why)));
+        if (templates.Count == 0 && results.Count == 0) return Err($"No analytic rule templates found for solution '{solution}'. Is it installed? ('drover hub list --installed')", 4);
         var live = await client.ListAnalyticRulesAsync(ct);
-        var byTemplate = live.Where(r => !string.IsNullOrWhiteSpace(r.AlertRuleTemplateName)).GroupBy(r => r.AlertRuleTemplateName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var byTemplate = live.Where(r => !string.IsNullOrWhiteSpace(r.AlertRuleTemplateName)).GroupBy(r => r.AlertRuleTemplateName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.Enabled).First(), StringComparer.OrdinalIgnoreCase); // one enabled copy is enough
         var candidates = templates.Where(t => !byTemplate.TryGetValue(t.AlertRuleTemplateName!, out var l) || !l.Enabled).ToList();
         var profile = (opts.GetValueOrDefault("profile") ?? "baseline").Trim().ToLowerInvariant();
         var days = 7;
         if (opts.TryGetValue("days", out var dRaw) && (!int.TryParse(dRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out days) || days is < 1 or > 30)) return Err("--days must be 1-30.");
         if (profile is not ("baseline" or "all")) return Err("--profile must be 'baseline' (High/Medium, only tables with data, backtest-clean) or 'all'.");
-        var results = new List<ItemDeploymentResult>(); var held = new List<BacktestResult>();
+        var held = new List<BacktestResult>();
         if (profile == "baseline")
         {
             candidates = candidates.Where(r => r.Severity.Equals("High", StringComparison.OrdinalIgnoreCase) || r.Severity.Equals("Medium", StringComparison.OrdinalIgnoreCase)).ToList();

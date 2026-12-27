@@ -1157,7 +1157,13 @@ function Invoke-DroverDeployBundle {
         }
         $installed = $results[$results.Count - 1]
         if (-not $DryRun -and $installed.Succeeded -and $installed.Action -ne 'Skipped' -and (ConvertTo-DroverBool (Get-DroverDictValue $sol @('DeployAnalyticRuleTemplates')) $false)) {
-            try { foreach ($r in @(Invoke-DroverTemplateRuleDeployment -Client $Client -Solution $sol)) { $results.Add($r) } }
+            try {
+                foreach ($r in @(Invoke-DroverTemplateRuleDeployment -Client $Client -Solution $sol)) {
+                    # The solution counts as installed from now on, so another deployment does not come back to its rules
+                    if (-not $r.Succeeded) { $r.Message = "$($r.Message) To try again, run Install-DroverContentHubSolution -ContentId '$($sol.ContentId)' -DeployAnalyticRules; deploying this bundle again does not." }
+                    $results.Add($r)
+                }
+            }
             catch { $results.Add((New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $sol.ContentId $sol.ContentId $false 'Failed' "The solution's rule templates could not be read: $($_.Exception.Message)")) }
         }
     }

@@ -384,7 +384,9 @@ public sealed class BundleOrchestrator
                     {
                         await client.InstallContentHubSolutionAsync(sol.ContentId, sol.Version, ct);
                         if (sol.DeployAnalyticRuleTemplates)
-                            foreach (var r in await hub.DeployTemplateRulesAsync(sol, ct: ct)) AddResult(r);
+                            foreach (var r in await hub.DeployTemplateRulesAsync(sol, ct: ct))
+                                // The solution counts as installed from now on, so another deployment does not come back to its rules
+                                AddResult(r.Succeeded ? r : r with { Message = $"{r.Message} To try again, install the solution '{sol.ContentId}' with its rules; deploying this bundle again does not." });
                     }
                     AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, options.DryRun ? "WouldInstall" : "Installed", null, sw.Elapsed));
                 }

@@ -1066,12 +1066,10 @@ public static partial class Program
             results.Add(new("ContentHubSolution", contentId!, contentId!, true, "WouldInstall", version is null ? "latest" : $"v{version}"));
             if (deployRules)
             {
-                var existingTemplates = await new ContentHubService(client).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = contentId!, Version = version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = enableRules }, ct);
-                foreach (var r in existingTemplates)
-                    results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "WouldUpsert", enableRules ? "enabled" : "disabled"));
+                results.AddRange(await new ContentHubService(client).DeployTemplateRulesAsync(new() { ContentId = contentId!, Version = version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = enableRules }, "AnalyticRule", ct, dryRun: true));
             }
             PrintResults(results, json, true);
-            return 0;
+            return results.All(r => r.Succeeded) ? 0 : 1;
         }
         await client.InstallContentHubSolutionAsync(contentId!, version, ct);
         results.Add(new("ContentHubSolution", contentId!, contentId!, true, "Installed", version is null ? null : $"v{version}"));
@@ -1085,7 +1083,7 @@ public static partial class Program
             }
         }
         if (json) PrintResults(results, true, false);
-        return 0;
+        return results.All(r => r.Succeeded) ? 0 : 1;
     }
 
     private static async Task<bool> CheckRbacAsync(ISentinelClient client, bool verbose, CancellationToken ct)
