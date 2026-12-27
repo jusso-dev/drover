@@ -354,14 +354,14 @@ function Parse-DroverYamlScalar {
 
     if ($s -match '^-?(?:0|[1-9][0-9]*)$') {
         $intVal = 0L
-        if ([long]::TryParse($s, [ref]$intVal)) {
+        if ([long]::TryParse($s, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$intVal)) {
             if ($intVal -ge [int]::MinValue -and $intVal -le [int]::MaxValue) { return [int]$intVal }
             return $intVal
         }
     }
     if ($s -match '^-?(?:0|[1-9][0-9]*)\.[0-9]+$') {
         $dblVal = 0.0
-        if ([double]::TryParse($s, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dblVal)) {
+        if ([double]::TryParse($s, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dblVal) -and -not [double]::IsNaN($dblVal) -and -not [double]::IsInfinity($dblVal)) {
             return $dblVal
         }
     }

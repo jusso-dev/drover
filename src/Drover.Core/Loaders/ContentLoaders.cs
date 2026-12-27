@@ -260,7 +260,7 @@ public static partial class ContentLoaders
         foreach (var res in resources.OfType<JsonObject>())
         {
             var type = GetJsonStr(res["type"], armParams, armVars) ?? "";
-            if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase))
+            if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase) && !type.EndsWith("/actions", StringComparison.OrdinalIgnoreCase))
                 results.Add(ParseAnalyticRuleJsonObject(res, sourcePath, true, armParams, armVars));
             else if (type.Contains("contentTemplates", StringComparison.OrdinalIgnoreCase) &&
                      res["properties"] is JsonObject ctProps && ctProps["mainTemplate"] is JsonObject mt && mt["resources"] is JsonArray inner)
@@ -284,6 +284,10 @@ public static partial class ContentLoaders
         int I(JsonNode? n, int def) => GetJsonInt(n, def, armParams, armVars);
         List<string> Arr(JsonNode? n) => n is JsonArray a ? a.Select(S).OfType<string>().Where(x => !string.IsNullOrWhiteSpace(x)).ToList() : [];
 
+        var relTechs = Arr(props["relevantTechniques"]);
+        var techs = Arr(props["techniques"]);
+        List<string> mergedTechs = relTechs.Count == 0 ? techs : techs.Count == 0 ? relTechs : relTechs.Concat(techs).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
         var rule = new AnalyticRuleDefinition
         {
             Id = S(props["id"]) ?? ExtractArmResourceLeafName(S(obj["name"])) ?? "",
@@ -295,7 +299,7 @@ public static partial class ContentLoaders
             TriggerOperator = NormalizeTriggerOp(S(props["triggerOperator"])), TriggerThreshold = I(props["triggerThreshold"], 0),
             SuppressionDuration = NormalizeDuration(S(props["suppressionDuration"]), "PT5H"), SuppressionEnabled = B(props["suppressionEnabled"], false),
             AlertRuleTemplateName = S(props["alertRuleTemplateName"]), TemplateVersion = S(props["templateVersion"]) ?? S(props["version"]),
-            ProductFilter = S(props["productFilter"]), Tactics = Arr(props["tactics"]), Techniques = Arr(props["techniques"]), SubTechniques = Arr(props["subTechniques"]),
+            ProductFilter = S(props["productFilter"]), Tactics = Arr(props["tactics"]), Techniques = mergedTechs, SubTechniques = Arr(props["subTechniques"]),
             SeveritiesFilter = Arr(props["severitiesFilter"]), DisplayNamesFilter = Arr(props["displayNamesFilter"]), DisplayNamesExcludeFilter = Arr(props["displayNamesExcludeFilter"]),
             SourceFormat = "Json", SourcePath = sourcePath
         };
@@ -474,7 +478,9 @@ public static partial class ContentLoaders
         };
         if (Path.GetExtension(resolvedPath).Equals(".json", StringComparison.OrdinalIgnoreCase))
         {
-            var node = JsonNode.Parse(content);
+            JsonNode? node;
+            try { node = JsonNode.Parse(content); }
+            catch (JsonException ex) { throw new InvalidDataException($"Invalid JSON in watchlist file '{resolvedPath}': {ex.Message}", ex); }
             JsonArray? arr = node as JsonArray ?? (node as JsonObject)?["items"] as JsonArray;
             if (arr is not null)
             {
@@ -678,7 +684,41 @@ public static partial class ContentLoaders
     public static WorkbookDefinition LoadWorkbook(string filePath)
     {
         var content = File.ReadAllText(filePath);
-        var node = JsonNode.Parse(content) as JsonObject ?? throw new InvalidOperationException($"Invalid workbook JSON '{filePath}'.");
+        JsonObject node;
+        try
+        {
+            node = JsonNode.Parse(content) as JsonObject ?? throw new InvalidOperationException($"Invalid workbook JSON '{filePath}': expected a JSON object at document root.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid workbook JSON '{filePath}': {ex.Message}", ex);
+        }
+        if (node["resources"] is JsonArray resources)
+        {
+            var (armParams, armVars) = ExtractArmTemplateContext(node);
+            foreach (var res in resources.OfType<JsonObject>())
+            {
+                var rType = GetJsonStr(res["type"], armParams, armVars) ?? "";
+                if (!rType.EndsWith("Microsoft.Insights/workbooks", StringComparison.OrdinalIgnoreCase)) continue;
+                if (res["properties"] is JsonObject rProps && rProps["serializedData"] is { } rSdNode)
+                {
+                    var resolvedSd = ResolveArmNode(rSdNode, armParams, armVars);
+                    var serializedData = resolvedSd is JsonValue sv && sv.TryGetValue<string>(out var sdStr) ? sdStr : resolvedSd?.ToJsonString() ?? "{}";
+                    var wb = new WorkbookDefinition
+                    {
+                        Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], armParams, armVars)) ?? "",
+                        DisplayName = GetJsonStr(rProps["displayName"], armParams, armVars) ?? Path.GetFileNameWithoutExtension(filePath),
+                        Category = GetJsonStr(rProps["category"], armParams, armVars) ?? "sentinel",
+                        Location = GetJsonStr(res["location"], armParams, armVars) ?? "",
+                        Version = GetJsonStr(rProps["version"], armParams, armVars) ?? "Notebook/1.0",
+                        SerializedData = serializedData,
+                        SourcePath = filePath
+                    };
+                    if (res["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (GetJsonStr(v, armParams, armVars) is { } s) wb.Tags[k] = s;
+                    return wb;
+                }
+            }
+        }
         if (node["properties"] is JsonObject props && props["serializedData"] is { } sdNode)
         {
             var serializedData = sdNode is JsonValue sv && sv.TryGetValue<string>(out var sdStr) ? sdStr : sdNode.ToJsonString();
@@ -795,7 +835,7 @@ public static partial class ContentLoaders
     private static bool GetJsonBool(JsonNode? node, bool def, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
         ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<bool>(out var b) ? b : val.TryGetValue<string>(out var s) && bool.TryParse(s.Trim(), out b) ? b : def) : def;
     private static int GetJsonInt(JsonNode? node, int def, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
-        ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<int>(out var i) ? i : val.TryGetValue<long>(out var l) ? (int)l : val.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pi) ? pi : def) : def;
+        ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<int>(out var i) ? i : val.TryGetValue<long>(out var l) && l is >= int.MinValue and <= int.MaxValue ? (int)l : val.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pi) ? pi : def) : def;
 
     internal static string? ExtractArmResourceLeafName(string? rawName)
     {

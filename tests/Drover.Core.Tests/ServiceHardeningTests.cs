@@ -1924,6 +1924,127 @@ public sealed class ServiceHardeningTests
         Assert.True(stixRes.IsSyntaxError);
     }
 
+    [Fact]
+    public async Task Pass48_ContentLoaderAndRestClientHardening()
+    {
+        // 1. ExtractArmRules skips alertRules/actions child resources, merges relevantTechniques + techniques, and guards GetJsonInt against long overflow
+        var armRuleJson = """
+        {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+              "name": "rule-1",
+              "kind": "Scheduled",
+              "properties": {
+                "displayName": "Real Rule",
+                "severity": "High",
+                "query": "SecurityEvent | take 5",
+                "triggerThreshold": 999999999999,
+                "relevantTechniques": ["T1059"],
+                "techniques": ["T1059", "T1078"]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules/actions",
+              "name": "rule-1/action-1",
+              "properties": {
+                "logicAppResourceId": "/subscriptions/s/resourceGroups/r/providers/Microsoft.Logic/workflows/pb"
+              }
+            }
+          ]
+        }
+        """;
+        var rules = ContentLoaders.ParseAnalyticRuleJson(armRuleJson, "template.json");
+        var rule = Assert.Single(rules);
+        Assert.Equal("Real Rule", rule.DisplayName);
+        Assert.Equal(0, rule.TriggerThreshold); // overflowed long falls back cleanly instead of wrapping
+        Assert.Equal(2, rule.Techniques.Count);
+        Assert.Contains("T1059", rule.Techniques);
+        Assert.Contains("T1078", rule.Techniques);
+
+        // 2. LoadWorkbook unwraps ARM deployment templates (resolving parameters/variables) and wraps invalid JSON in InvalidDataException
+        var dir = Directory.CreateTempSubdirectory("drover-pass48-").FullName;
+        try
+        {
+            var armWbPath = Path.Combine(dir, "arm-workbook.json");
+            await File.WriteAllTextAsync(armWbPath, """
+            {
+              "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+              "parameters": {
+                "wbTitle": { "type": "string", "defaultValue": "SOC Executive Dashboard" }
+              },
+              "variables": {
+                "wbCat": "sentinel"
+              },
+              "resources": [
+                {
+                  "type": "Microsoft.Insights/workbooks",
+                  "name": "11111111-2222-3333-4444-555555555555",
+                  "location": "australiaeast",
+                  "properties": {
+                    "displayName": "[parameters('wbTitle')]",
+                    "category": "[variables('wbCat')]",
+                    "version": "Notebook/1.0",
+                    "serializedData": "{\"version\":\"Notebook/1.0\",\"items\":[]}"
+                  }
+                }
+              ]
+            }
+            """);
+            var wb = ContentLoaders.LoadWorkbook(armWbPath);
+            Assert.Equal("11111111-2222-3333-4444-555555555555", wb.Id);
+            Assert.Equal("SOC Executive Dashboard", wb.DisplayName);
+            Assert.Equal("sentinel", wb.Category);
+            Assert.Equal("australiaeast", wb.Location);
+            Assert.Contains("\"items\":[]", wb.SerializedData);
+
+            var badWbPath = Path.Combine(dir, "bad-wb.json");
+            await File.WriteAllTextAsync(badWbPath, "{not-valid-json");
+            var wbEx = Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadWorkbook(badWbPath));
+            Assert.Contains("bad-wb.json", wbEx.Message);
+
+            var badWlPath = Path.Combine(dir, "bad-wl.json");
+            await File.WriteAllTextAsync(badWlPath, "{not-valid-json");
+            var wlEx = Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadWatchlist(new WatchlistSourceConfig { Alias = "BadWl" }, badWlPath));
+            Assert.Contains("bad-wl.json", wlEx.Message);
+        }
+        finally { Directory.Delete(dir, true); }
+
+        // 3. SentinelRestClient wraps invalid HTTP 200 JSON responses with method, URL, and snippet; composes preview api-version fallback + technique stripping
+        var target = new SentinelWorkspaceTarget { SubscriptionId = "sub-1", ResourceGroupName = "rg-1", WorkspaceName = "ws-1" };
+        using var badHtmlHttp = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html><body>Proxy login required</body></html>", Encoding.UTF8, "text/html")
+        }));
+        using var badRest = new SentinelRestClient(target, new StaticAccessTokenProvider("tok"), badHtmlHttp, new SentinelClientOptions { MaxRetries = 0 });
+        var htmlEx = await Assert.ThrowsAsync<InvalidOperationException>(() => badRest.ListAnalyticRulesAsync());
+        Assert.Contains("returned invalid JSON", htmlEx.Message);
+        Assert.Contains("Proxy login required", htmlEx.Message);
+
+        var putCalls = 0;
+        using var composedHttp = new HttpClient(new StubHttpHandler(req =>
+        {
+            if (req.Method == HttpMethod.Get) return new HttpResponseMessage(HttpStatusCode.NotFound);
+            putCalls++;
+            if (putCalls == 1)
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":{"code":"InvalidApiVersion","message":"Unsupported api-version"}}""", Encoding.UTF8, "application/json") };
+            if (putCalls == 2)
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":{"code":"BadRequest","message":"No valid tactic corresponding to the technique T9999"}}""", Encoding.UTF8, "application/json") };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+        }));
+        using var composedRest = new SentinelRestClient(target, new StaticAccessTokenProvider("tok"), composedHttp, new SentinelClientOptions { MaxRetries = 0 });
+        await composedRest.UpsertAnalyticRuleAsync(new AnalyticRuleDefinition
+        {
+            Id = "22222222-3333-4444-5555-666666666666",
+            DisplayName = "Composed Fallback Rule",
+            Severity = "Medium",
+            Query = "SecurityEvent | take 1",
+            Techniques = ["T1059", "T9999"]
+        });
+        Assert.Equal(3, putCalls);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

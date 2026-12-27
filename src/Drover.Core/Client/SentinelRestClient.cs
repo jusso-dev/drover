@@ -180,18 +180,23 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         {
             await DeleteAnalyticRuleAsync(ruleId, ct); existing = null;
         }
+        var effectiveUrl = url;
         var payload = SentinelPayloadBuilder.MergeExistingArmResource(existing, SentinelPayloadBuilder.BuildAnalyticRulePayload(rule), "sentinelEntitiesMappings", "alertDynamicProperties");
-        try { await SendJsonAsync(HttpMethod.Put, url, payload, ct); }
-        catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.BadRequest && ex.ResponseBody.Contains("Unsupported api-version", StringComparison.OrdinalIgnoreCase) && !isNrt)
+        try
         {
-            await SendJsonAsync(HttpMethod.Put, previewUrl, payload, ct);
+            try { await SendJsonAsync(HttpMethod.Put, effectiveUrl, payload, ct); }
+            catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.BadRequest && ex.ResponseBody.Contains("Unsupported api-version", StringComparison.OrdinalIgnoreCase) && !isNrt)
+            {
+                effectiveUrl = previewUrl;
+                await SendJsonAsync(HttpMethod.Put, effectiveUrl, payload, ct);
+            }
         }
         catch (SentinelApiException ex) when (ex.StatusCode == HttpStatusCode.BadRequest && ex.ResponseBody.Contains("No valid tactic corresponding to the technique", StringComparison.OrdinalIgnoreCase))
         {
             var rejected = RejectedTechRegex().Matches(ex.ResponseBody).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (rejected.Count == 0) throw;
             if (payload["properties"] is JsonObject props) { StripRejectedTechniques(props, "techniques", rejected); StripRejectedTechniques(props, "subTechniques", rejected); }
-            await SendJsonAsync(HttpMethod.Put, url, payload, ct);
+            await SendJsonAsync(HttpMethod.Put, effectiveUrl, payload, ct);
         }
     }
 
@@ -737,7 +742,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             if (!resp.IsSuccessStatusCode) throw new SentinelApiException(resp.StatusCode, method.Method, url, content);
             var asyncOpUrl = (resp.Headers.TryGetValues("Azure-AsyncOperation", out var v) ? v.FirstOrDefault() : null) ?? resp.Headers.Location?.ToString();
             if (resp.StatusCode == HttpStatusCode.Accepted && !string.IsNullOrWhiteSpace(asyncOpUrl)) return await PollLroAsync(asyncOpUrl, scope, resp.Headers, ct);
-            var parsed = string.IsNullOrWhiteSpace(content) ? null : JsonNode.Parse(content);
+            var parsed = ParseJsonResponse(content, method.Method, url);
             return !string.IsNullOrWhiteSpace(asyncOpUrl) && IsInProgressState(parsed) ? await PollLroAsync(asyncOpUrl, scope, resp.Headers, ct) : parsed;
         }
     }
@@ -763,13 +768,24 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             var content = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode) throw new SentinelApiException(resp.StatusCode, "GET (LRO)", pollUrl, content);
             if (resp.StatusCode == HttpStatusCode.Accepted) { nextDelay = ResolveRetryDelay(resp.Headers, _options.MaxRetryDelay) ?? _options.LroPollInterval; continue; }
-            var node = string.IsNullOrWhiteSpace(content) ? null : JsonNode.Parse(content);
+            var node = ParseJsonResponse(content, "GET (LRO)", pollUrl);
             var status = ExtractLroStatus(node);
             if (string.IsNullOrWhiteSpace(status) || status.Equals("Succeeded", StringComparison.OrdinalIgnoreCase) || status.Equals("Completed", StringComparison.OrdinalIgnoreCase) || status.Equals("Deleted", StringComparison.OrdinalIgnoreCase)) return node;
             if (status.Equals("Failed", StringComparison.OrdinalIgnoreCase) || status.Equals("Canceled", StringComparison.OrdinalIgnoreCase) || status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase)) throw new SentinelApiException(HttpStatusCode.InternalServerError, "LRO", pollUrl, content);
             nextDelay = ResolveRetryDelay(resp.Headers, _options.MaxRetryDelay) ?? _options.LroPollInterval;
         }
         throw new TimeoutException($"Timed out waiting for Azure LRO at '{pollUrl}' after {_options.LroTimeout}.");
+    }
+
+    private static JsonNode? ParseJsonResponse(string content, string method, string url)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return null;
+        try { return JsonNode.Parse(content); }
+        catch (JsonException ex)
+        {
+            var preview = content.Length <= 240 ? content : content[..240] + "...";
+            throw new InvalidOperationException($"Sentinel API {method} {url} returned invalid JSON ({ex.Message}): {preview}", ex);
+        }
     }
 
     private static HttpRequestMessage CreateRequest(HttpMethod m, string url, string token, string? body)

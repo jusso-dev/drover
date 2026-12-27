@@ -1664,4 +1664,92 @@ rule/*c*/BlockCommentAndFlags {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+
+    It 'Handles PS 5.1-safe YAML float parsing, nested ARM contentTemplates params, alertRules/actions exclusion, and ARM workbook unwrapping' {
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-ps48-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            InModuleScope Drover -Parameters @{ tmp = $tmp } {
+                # 1. YAML float and negative int parsing uses .NET Framework 4.8-compatible 4-arg TryParse
+                $doc = ConvertFrom-DroverYaml "score: 0.75`nneg: -42`n"
+                $doc['score'] | Should -Be 0.75
+                $doc['neg'] | Should -Be -42
+
+                # 2. ARM contentTemplates resolves inner mainTemplate parameters/variables and skips alertRules/actions
+                $ctPath = Join-Path $tmp 'content-template.json'
+                @'
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "properties": {
+        "mainTemplate": {
+          "parameters": {
+            "ruleTitle": { "type": "string", "defaultValue": "Nested Template Rule" }
+          },
+          "variables": {
+            "ruleSev": "High"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+              "name": "33333333-4444-5555-6666-777777777777",
+              "kind": "Scheduled",
+              "properties": {
+                "displayName": "[parameters('ruleTitle')]",
+                "severity": "[variables('ruleSev')]",
+                "query": "SecurityEvent | take 5"
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules/actions",
+              "name": "33333333-4444-5555-6666-777777777777/act1",
+              "properties": { "logicAppResourceId": "/subscriptions/s/resourceGroups/r/providers/Microsoft.Logic/workflows/pb" }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
+'@ | Set-Content -LiteralPath $ctPath
+                $rules = @(Load-DroverAnalyticRulesFromFile -FilePath $ctPath)
+                $rules.Count | Should -Be 1
+                $rules[0].DisplayName | Should -Be 'Nested Template Rule'
+                $rules[0].Severity | Should -Be 'High'
+
+                # 3. ARM deployment template workbook unwrapping and malformed workbook JSON error context
+                $wbPath = Join-Path $tmp 'arm-wb.json'
+                @'
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "parameters": { "wbName": { "type": "string", "defaultValue": "SOC ARM Workbook" } },
+  "resources": [
+    {
+      "type": "Microsoft.Insights/workbooks",
+      "name": "44444444-5555-6666-7777-888888888888",
+      "properties": {
+        "displayName": "[parameters('wbName')]",
+        "category": "sentinel",
+        "serializedData": "{\"version\":\"Notebook/1.0\",\"items\":[]}"
+      }
+    }
+  ]
+}
+'@ | Set-Content -LiteralPath $wbPath
+                $wb = Load-DroverWorkbookFromFile -FilePath $wbPath
+                $wb.Id | Should -Be '44444444-5555-6666-7777-888888888888'
+                $wb.DisplayName | Should -Be 'SOC ARM Workbook'
+                $wb.SerializedData | Should -Match '"items":\[\]'
+
+                $badWbPath = Join-Path $tmp 'bad-wb.json'
+                '{broken' | Set-Content -LiteralPath $badWbPath
+                { Load-DroverWorkbookFromFile -FilePath $badWbPath } | Should -Throw '*Invalid workbook JSON*bad-wb.json*'
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }

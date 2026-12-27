@@ -509,7 +509,7 @@ function Load-DroverAnalyticRulesFromFile {
             foreach ($res in $doc['resources']) {
                 if (-not ($res -is [System.Collections.IDictionary])) { continue }
                 $type = [string](Get-DroverDictValue $res @('type') '')
-                if ($type -ilike '*SecurityInsights/alertRules' -or $type -ilike '*alertRules') {
+                if (($type -ilike '*SecurityInsights/alertRules' -or $type -ilike '*alertRules') -and -not ($type -ilike '*/actions')) {
                     $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $res -SourcePath $full -DefaultEnabled $true -Parameters $params -Variables $vars
                     if ($r) { $out.Add($r) }
                 }
@@ -517,10 +517,26 @@ function Load-DroverAnalyticRulesFromFile {
                     $resProps = Get-DroverDictValue $res @('properties')
                     $mt = Get-DroverDictValue $resProps @('mainTemplate')
                     if ($mt -is [System.Collections.IDictionary] -and $mt['resources']) {
+                        $mergedParams = @{}
+                        foreach ($pk in $params.Keys) { $mergedParams[$pk] = $params[$pk] }
+                        if ($mt['parameters'] -is [System.Collections.IDictionary]) {
+                            foreach ($pk in $mt['parameters'].Keys) {
+                                $pv = $mt['parameters'][$pk]
+                                if ($pv -is [System.Collections.IDictionary] -and $pv.Contains('defaultValue')) { $mergedParams[$pk] = $pv['defaultValue'] }
+                            }
+                        }
+                        $mergedVars = @{}
+                        foreach ($vk in $vars.Keys) { $mergedVars[$vk] = $vars[$vk] }
+                        if ($mt['variables'] -is [System.Collections.IDictionary]) {
+                            foreach ($vk in $mt['variables'].Keys) { $mergedVars[$vk] = $mt['variables'][$vk] }
+                        }
                         foreach ($inner in $mt['resources']) {
-                            if (($inner -is [System.Collections.IDictionary]) -and (([string](Get-DroverDictValue $inner @('type') '')) -ilike '*alertRules')) {
-                                $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $inner -SourcePath $full -DefaultEnabled $true -Parameters $params -Variables $vars
-                                if ($r) { $out.Add($r) }
+                            if ($inner -is [System.Collections.IDictionary]) {
+                                $innerType = [string](Get-DroverDictValue $inner @('type') '')
+                                if (($innerType -ilike '*alertRules') -and -not ($innerType -ilike '*/actions')) {
+                                    $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $inner -SourcePath $full -DefaultEnabled $true -Parameters $mergedParams -Variables $mergedVars
+                                    if ($r) { $out.Add($r) }
+                                }
                             }
                         }
                     }
@@ -852,7 +868,51 @@ function Load-DroverWorkbookFromFile {
     param([string]$FilePath)
     $full = [System.IO.Path]::GetFullPath($FilePath)
     $text = [System.IO.File]::ReadAllText($full)
-    $doc = ConvertFrom-DroverJson $text
+    try {
+        $doc = ConvertFrom-DroverJson $text
+    }
+    catch {
+        throw "Invalid workbook JSON '$full': $($_.Exception.Message)"
+    }
+    if (-not ($doc -is [System.Collections.IDictionary])) {
+        throw "Invalid workbook JSON '$full': expected a JSON object at document root."
+    }
+
+    # Unwrap ARM deployment templates containing a Microsoft.Insights/workbooks resource
+    if ($doc['resources'] -is [System.Collections.IEnumerable] -and -not ($doc['resources'] -is [string])) {
+        $params = @{}
+        if ($doc['parameters'] -is [System.Collections.IDictionary]) {
+            foreach ($pk in $doc['parameters'].Keys) {
+                $pv = $doc['parameters'][$pk]
+                if ($pv -is [System.Collections.IDictionary] -and $pv.Contains('defaultValue')) { $params[$pk] = $pv['defaultValue'] }
+            }
+        }
+        $vars = if ($doc['variables'] -is [System.Collections.IDictionary]) { $doc['variables'] } else { @{} }
+        foreach ($res in $doc['resources']) {
+            if (-not ($res -is [System.Collections.IDictionary])) { continue }
+            $rType = [string](Get-DroverDictValue $res @('type') '')
+            if ($rType -ilike '*Microsoft.Insights/workbooks') {
+                $resolved = Resolve-DroverArmValue -Value $res -Parameters $params -Variables $vars
+                $rProps = Get-DroverDictValue $resolved @('properties')
+                if ($rProps -is [System.Collections.IDictionary] -and $rProps.Contains('serializedData')) {
+                    $sd = if ($rProps['serializedData'] -is [string]) { $rProps['serializedData'] } else { $rProps['serializedData'] | ConvertTo-Json -Depth 40 -Compress }
+                    $rawId = [string](Get-DroverDictValue $resolved @('name', 'id') '')
+                    if ($rawId.Contains('/')) { $rawId = $rawId.Split('/')[-1] }
+                    return [PSCustomObject]@{
+                        PSTypeName     = 'Drover.Workbook'
+                        Id             = $rawId
+                        DisplayName    = [string](Get-DroverDictValue $rProps @('displayName') [System.IO.Path]::GetFileNameWithoutExtension($full))
+                        Category       = [string](Get-DroverDictValue $rProps @('category') 'sentinel')
+                        Version        = [string](Get-DroverDictValue $rProps @('version') 'Notebook/1.0')
+                        SerializedData = $sd
+                        Tags           = if ($resolved['tags'] -is [System.Collections.IDictionary]) { $resolved['tags'] } else { @{} }
+                        SourcePath     = $full
+                    }
+                }
+            }
+        }
+    }
+
     $props = Get-DroverDictValue $doc @('properties')
     if ($props -is [System.Collections.IDictionary] -and $props.Contains('serializedData')) {
         $sd = if ($props['serializedData'] -is [string]) { $props['serializedData'] } else { $props['serializedData'] | ConvertTo-Json -Depth 40 -Compress }
@@ -870,7 +930,7 @@ function Load-DroverWorkbookFromFile {
     [PSCustomObject]@{
         PSTypeName     = 'Drover.Workbook'
         Id             = ''
-        DisplayName    = [System.IO.Path]::GetFileNameWithoutExtension($full)
+        DisplayName    = [string](Get-DroverDictValue $doc @('displayName') [System.IO.Path]::GetFileNameWithoutExtension($full))
         Category       = 'sentinel'
         Version        = 'Notebook/1.0'
         SerializedData = $text

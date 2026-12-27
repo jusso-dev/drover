@@ -351,7 +351,16 @@ function Invoke-DroverHttp {
             $locHdr  = if ($code -eq 202 -and $resp.Headers.Location) { $resp.Headers.Location.ToString() } else { $null }
             $resp.Dispose(); $req.Dispose()
 
-            $parsedBody = if ([string]::IsNullOrWhiteSpace($respText)) { $null } else { ConvertFrom-DroverJson $respText }
+            $parsedBody = $null
+            if (-not [string]::IsNullOrWhiteSpace($respText)) {
+                try {
+                    $parsedBody = ConvertFrom-DroverJson $respText
+                }
+                catch {
+                    $preview = if ($respText.Length -le 240) { $respText } else { $respText.Substring(0, 240) + '...' }
+                    throw [System.InvalidOperationException]::new("Sentinel API $Method $Url returned invalid JSON ($($_.Exception.Message)): $preview", $_.Exception)
+                }
+            }
             $bodyStatus = ''
             if ($parsedBody -is [System.Collections.IDictionary]) {
                 $bodyStatus = [string](Get-DroverDictValue $parsedBody @('status') '')
