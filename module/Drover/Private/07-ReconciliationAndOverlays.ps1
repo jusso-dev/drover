@@ -609,6 +609,59 @@ function Save-DroverState {
     Write-DroverAtomicFile -Path $StatePath -Content ($State | ConvertTo-Json -Depth 20) | Out-Null
 }
 
+# The settings each part of a manifest may have, by the path to it. tests/shared/manifest-keys.json keeps this in step with the CLI.
+$script:DroverManifestKeys = @{
+    '' = @('analyticRules', 'apiVersion', 'automationRules', 'contentHub', 'defaults', 'description', 'exchange', 'exchangeBlockedDomains', 'huntingQueries', 'name', 'overlays', 'parsers', 'sigma', 'skipLists', 'targets', 'threatIntel', 'watchlists', 'workbooks', 'workspace', 'yara')
+    'contentHub' = @('contentId', 'deployAnalyticRuleTemplates', 'displayName', 'enableDeployedRules', 'excludeTemplates', 'includeTemplates', 'severityOverride', 'version')
+    'defaults' = @('enableImportedRules', 'maxConcurrency', 'queryFrequency', 'queryPeriod', 'sigmaProfile', 'threatIntelConfidence', 'threatIntelSource', 'threatIntelTlp', 'threatIntelValidDays', 'yaraTargetMode')
+    'exchange' = @('cloud', 'organization', 'tenantId')
+    'exchangeBlockedDomains' = @('expirationDays', 'listType', 'noExpiration', 'notes', 'path')
+    'sigma' = @('enabled', 'mappingFile', 'namePrefix', 'path', 'profile', 'queryFrequency', 'queryPeriod')
+    'targets' = @('canary', 'cloud', 'location', 'name', 'overlays', 'resourceGroupName', 'subscriptionId', 'tags', 'tenantId', 'workspaceName')
+    'targets.overlays' = @('enableRules', 'excludeRules', 'overlays', 'ruleEnableOverrides', 'ruleSeverityOverrides', 'severityOverride', 'sigmaProfile', 'watchlistPathOverrides')
+    'threatIntel' = @('addedAfter', 'apiKeyEnv', 'apiKeyHeader', 'collectionUrl', 'confidence', 'feedName', 'format', 'labels', 'maxObjects', 'passwordEnv', 'path', 'source', 'syncRevocations', 'tlpLevel', 'type', 'usernameEnv', 'validDays')
+    'watchlists' = @('alias', 'defaultDuration', 'description', 'displayName', 'itemsSearchKey', 'labels', 'path', 'provider')
+    'workspace' = @('cloud', 'location', 'resourceGroupName', 'subscriptionId', 'workspaceName')
+    'yara' = @('enabled', 'extractThreatIntel', 'namePrefix', 'outputKind', 'path', 'queryFrequency', 'queryPeriod', 'targetMode')
+}
+
+function Test-DroverManifestKeys {
+    <#
+    Adds a warning for each manifest setting Drover does not know, because a misspelt section looks like one with no content.
+    Returns $true when one of them is a list, as every content section is, so content may be missing from the bundle.
+    #>
+    param([object]$Node, [System.Collections.Generic.List[string]]$Warnings, [string]$Path = '')
+    if ($Node -isnot [System.Collections.IDictionary]) {
+        if ($Node -is [System.Collections.IEnumerable] -and $Node -isnot [string]) { foreach ($item in $Node) { [void](Test-DroverManifestKeys -Node $item -Warnings $Warnings -Path $Path) } }
+        return $false
+    }
+    $unknownList = $false
+    foreach ($key in @($Node.Keys)) {
+        if ("$key" -like 'x-*' -or $key -eq '<<') { continue }
+        $child = if ($Path) { "$Path.$key" } else { "$key" }
+        if ($script:DroverManifestKeys[$Path] -notcontains $key) {
+            $Warnings.Add("Unknown manifest setting '$child' was ignored. Known settings here: $($script:DroverManifestKeys[$Path] -join ', '). Start the name with 'x-' if it is a note.")
+            if (-not $Path -and $Node[$key] -is [System.Collections.IList]) { $unknownList = $true }
+        }
+        elseif ($script:DroverManifestKeys.ContainsKey($child)) { [void](Test-DroverManifestKeys -Node $Node[$key] -Warnings $Warnings -Path $child) }
+    }
+    return $unknownList
+}
+
+function Find-DroverManifestFiles {
+    <#
+    The files one manifest path leads to. A folder that is there but empty is a choice. A path that leads nowhere is more likely a
+    mistake, so it is reported and its resource types are added to -Unresolved, which keeps them from being pruned.
+    #>
+    param([string]$BaseDir, [string]$Section, [string]$Spec, [string[]]$Types, [string[]]$Extensions, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
+    $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($Spec) -Extensions $Extensions
+    if (@($files).Count -eq 0 -and ([string]::IsNullOrWhiteSpace($Spec) -or -not (Test-Path -LiteralPath (Resolve-DroverPath $Spec $BaseDir) -PathType Container))) {
+        $Warnings.Add("No files matched '$Spec' in '$Section'. Deployed content of this type is not pruned until the path is corrected or the entry is removed.")
+        foreach ($t in $Types) { [void]$Unresolved.Add($t) }
+    }
+    $files
+}
+
 function Load-DroverBundleFromManifest {
     param([string]$ManifestPath)
     $full = [System.IO.Path]::GetFullPath($ManifestPath)
@@ -623,7 +676,7 @@ function Load-DroverBundle {
     $defaults = Get-DroverDictValue $Manifest @('defaults') @{}
     $defSigmaProf = [string](Get-DroverDictValue $defaults @('sigmaProfile') 'SentinelNative')
     $defYaraMode  = [string](Get-DroverDictValue $defaults @('yaraTargetMode') 'DefenderXDR')
-    $defEnabled   = ConvertTo-DroverBool (Get-DroverDictValue $defaults @('enableImportedRules') $true) $true
+    $defEnabled   = Read-DroverFlag (Get-DroverDictValue $defaults @('enableImportedRules')) 'defaults.enableImportedRules' $true
     $defFreq      = [string](Get-DroverDictValue $defaults @('queryFrequency') 'PT1H')
     $defPeriod    = [string](Get-DroverDictValue $defaults @('queryPeriod') 'PT1H')
     $defTiSrc     = [string](Get-DroverDictValue $defaults @('threatIntelSource') 'Drover')
@@ -640,6 +693,9 @@ function Load-DroverBundle {
     $wbs      = [System.Collections.Generic.List[object]]::new()
     $parsers  = [System.Collections.Generic.List[object]]::new()
     $hubSols  = [System.Collections.Generic.List[object]]::new()
+    $unresolved = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if (Test-DroverManifestKeys -Node $Manifest -Warnings $warnings) { [void]$unresolved.Add('*') }
+    $find = @{ BaseDir = $BaseDir; Warnings = $warnings; Unresolved = $unresolved }
 
     foreach ($ch in (Get-DroverDictList $Manifest @('contentHub'))) {
         if ($ch -is [System.Collections.IDictionary]) {
@@ -647,8 +703,8 @@ function Load-DroverBundle {
                 ContentId                   = [string](Get-DroverDictValue $ch @('contentId') '')
                 DisplayName                 = [string](Get-DroverDictValue $ch @('displayName') '')
                 Version                     = [string](Get-DroverDictValue $ch @('version') $null)
-                DeployAnalyticRuleTemplates = ConvertTo-DroverBool (Get-DroverDictValue $ch @('deployAnalyticRuleTemplates') $false) $false
-                EnableDeployedRules         = ConvertTo-DroverBool (Get-DroverDictValue $ch @('enableDeployedRules') $false) $false
+                DeployAnalyticRuleTemplates = Read-DroverFlag (Get-DroverDictValue $ch @('deployAnalyticRuleTemplates')) 'contentHub.deployAnalyticRuleTemplates' $false
+                EnableDeployedRules         = Read-DroverFlag (Get-DroverDictValue $ch @('enableDeployedRules')) 'contentHub.enableDeployedRules' $false
                 IncludeTemplates            = ConvertTo-DroverStringList (Get-DroverDictValue $ch @('includeTemplates'))
                 ExcludeTemplates            = ConvertTo-DroverStringList (Get-DroverDictValue $ch @('excludeTemplates'))
                 SeverityOverride            = [string](Get-DroverDictValue $ch @('severityOverride') '')
@@ -658,7 +714,7 @@ function Load-DroverBundle {
 
     $seenRuleFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('analyticRules')))) {
-        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.yaml', '.yml', '.json'))) {
+        foreach ($f in (Find-DroverManifestFiles @find -Section 'analyticRules' -Spec $p -Types 'AnalyticRule' -Extensions '.yaml', '.yml', '.json')) {
             if ($seenRuleFiles.Add($f)) {
                 foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) })) { $rules.Add($r) }
             }
@@ -672,11 +728,11 @@ function Load-DroverBundle {
         $mf = [string](Get-DroverDictValue $src @('mappingFile') '')
         $cmYaml = if ($mf) { [System.IO.File]::ReadAllText((Resolve-DroverPath $mf $BaseDir)) } else { $null }
         $enRaw = Get-DroverDictValue $src @('enabled')
-        $en = if ($null -ne $enRaw) { ConvertTo-DroverBool $enRaw $defEnabled } else { $defEnabled }
+        $en = Read-DroverFlag $enRaw 'enabled' $defEnabled
         $qf = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $src @('queryFrequency') $defFreq)) $defFreq
         $qp = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)) $defPeriod
         $np = [string](Get-DroverDictValue $src @('namePrefix') $null)
-        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($sp) -Extensions @('.yaml', '.yml'))) {
+        foreach ($f in (Find-DroverManifestFiles @find -Section 'sigma' -Spec $sp -Types 'AnalyticRule' -Extensions '.yaml', '.yml')) {
             foreach ($r in (Convert-DroverSigmaYaml -YamlText ([System.IO.File]::ReadAllText($f)) -Profile $prof -CustomMappingYaml $cmYaml -Enabled $en -QueryFrequency $qf -QueryPeriod $qp -NamePrefix $np -SourcePath $f)) {
                 $rules.Add($r)
             }
@@ -688,13 +744,13 @@ function Load-DroverBundle {
         $yp = [string](Get-DroverDictValue $src @('path') '')
         $tm = [string](Get-DroverDictValue $src @('targetMode') $defYaraMode)
         $ok = [string](Get-DroverDictValue $src @('outputKind') 'AnalyticRule')
-        $extTi = ConvertTo-DroverBool (Get-DroverDictValue $src @('extractThreatIntel') $false) $false
+        $extTi = Read-DroverFlag (Get-DroverDictValue $src @('extractThreatIntel')) 'yara.extractThreatIntel' $false
         $enRaw = Get-DroverDictValue $src @('enabled')
-        $en = if ($null -ne $enRaw) { ConvertTo-DroverBool $enRaw $defEnabled } else { $defEnabled }
+        $en = Read-DroverFlag $enRaw 'enabled' $defEnabled
         $qf = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $src @('queryFrequency') $defFreq)) $defFreq
         $qp = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)) $defPeriod
         $np = [string](Get-DroverDictValue $src @('namePrefix') $null)
-        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($yp) -Extensions @('.yar', '.yara'))) {
+        foreach ($f in (Find-DroverManifestFiles @find -Section 'yara' -Spec $yp -Types 'AnalyticRule', 'HuntingQuery' -Extensions '.yar', '.yara')) {
             $res = Convert-DroverYaraSource -Source ([System.IO.File]::ReadAllText($f)) -TargetMode $tm -OutputKind $ok -ExtractThreatIntel $extTi -Enabled $en -QueryFrequency $qf -QueryPeriod $qp -NamePrefix $np -SourcePath $f
             foreach ($r in $res.AnalyticRules) { $rules.Add($r) }
             foreach ($h in $res.HuntingQueries) { $hunts.Add($h) }
@@ -703,7 +759,7 @@ function Load-DroverBundle {
     }
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('huntingQueries')))) {
-        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.yaml', '.yml', '.json', '.kql'))) {
+        foreach ($f in (Find-DroverManifestFiles @find -Section 'huntingQueries' -Spec $p -Types 'HuntingQuery' -Extensions '.yaml', '.yml', '.json', '.kql')) {
             foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) })) { $hunts.Add($h) }
         }
     }
@@ -737,24 +793,24 @@ function Load-DroverBundle {
     foreach ($wl in (Get-DroverDictList $Manifest @('watchlists'))) {
         if (-not ($wl -is [System.Collections.IDictionary])) { continue }
         $wp = Resolve-DroverPath ([string](Get-DroverDictValue $wl @('path') '')) $BaseDir
-        if (-not (Test-Path -LiteralPath $wp)) { $warnings.Add("Watchlist file not found: $wp"); continue }
+        if (-not (Test-Path -LiteralPath $wp)) { $warnings.Add("Watchlist file not found: $wp"); [void]$unresolved.Add('Watchlist'); continue }
         $wls.Add((Load-DroverWatchlistFromFile -Config $wl -ResolvedPath $wp))
     }
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('automationRules')))) {
-        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.yaml', '.yml', '.json'))) {
+        foreach ($f in (Find-DroverManifestFiles @find -Section 'automationRules' -Spec $p -Types 'AutomationRule' -Extensions '.yaml', '.yml', '.json')) {
             foreach ($auto in (Load-DroverAutomationRuleFromFile -FilePath $f)) { $autos.Add($auto) }
         }
     }
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('workbooks')))) {
-        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.json'))) {
+        foreach ($f in (Find-DroverManifestFiles @find -Section 'workbooks' -Spec $p -Types 'Workbook' -Extensions '.json')) {
             $wbs.Add((Load-DroverWorkbookFromFile -FilePath $f))
         }
     }
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('parsers')))) {
-        foreach ($f in (Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($p) -Extensions @('.yaml', '.yml', '.kql'))) {
+        foreach ($f in (Find-DroverManifestFiles @find -Section 'parsers' -Spec $p -Types 'KqlParser' -Extensions '.yaml', '.yml', '.kql')) {
             $parsers.Add((Load-DroverParserFromFile -FilePath $f))
         }
     }
@@ -801,6 +857,7 @@ function Load-DroverBundle {
         Parsers               = $parsers.ToArray()
         LoadWarnings          = $warnings.ToArray()
         UnavailableThreatFeeds = @($unavailableFeeds)
+        UnresolvedContent      = @($unresolved)
         Overlays              = $overlays
         OverlayResults        = $overlayResults
     }
@@ -993,9 +1050,14 @@ function Build-DroverDeploymentPlan {
                 foreach ($known in $ids.Current, $ids.Legacy) { if ($known) { [void]$desiredKeys.Add("$($group.Kind):$known") } }
             }
         }
+        $unresolved = Get-DroverDictList $Bundle @('UnresolvedContent')
         foreach ($prev in $State.Resources) {
             $pk = "$($prev.ResourceType):$($prev.ResourceId)"
             if (-not $desiredKeys.Contains($pk) -and $seenOrphans.Add($pk)) {
+                if ($unresolved -contains '*' -or $unresolved -contains $prev.ResourceType) {
+                    Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Skip' 'Kept: not in the bundle, but the manifest names content that was not found (see the warnings)' (Get-DroverDictValue $prev @('SourcePath'))
+                    continue
+                }
                 Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Delete' 'Removed from manifest (--prune)' (Get-DroverDictValue $prev @('SourcePath'))
             }
         }

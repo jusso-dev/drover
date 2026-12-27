@@ -579,9 +579,10 @@ function Invoke-DroverBackupRestore {
     }
     $entriesFor = { param([string]$Dir) @($entries.Keys | Where-Object { $_.StartsWith("raw/$Dir/", [StringComparison]::Ordinal) } | Sort-Object) }
 
+    $backupWarnings = Get-DroverDictList $manifest @('warnings')
     foreach ($kind in $restoreOrder) {
         $paths = @(& $entriesFor $kind)
-        $gap = Get-DroverBackupGaps -Warnings @(Get-DroverDictValue $manifest @('warnings') @()) -Kind $kind | Select-Object -First 1
+        $gap = Get-DroverBackupGaps -Warnings $backupWarnings -Kind $kind | Select-Object -First 1
         if ($gap) { $results.Add((New-DroverItemDeploymentResult $kind '*' $kind $false 'Failed' "The backup could not read this content when it was taken, so there is nothing to restore. $gap")) }
         if ($paths.Count -eq 0) { continue }
         $existingNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

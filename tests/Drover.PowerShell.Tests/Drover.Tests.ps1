@@ -2221,6 +2221,43 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Keeps deployed content when the manifest names something that cannot be found' {
+        # ConvertFrom-Json does not read an empty property name, which the file uses for the top level
+        $shared = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/manifest-keys.json') -Raw).Replace('"":', '"top":') | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) "drover-manifest-$([Guid]::NewGuid().ToString('N'))")).FullName } {
+            param($Shared, $Dir)
+            try {
+                # The CLI checks the same list, so a new setting has to be added in both
+                @($Shared.PSObject.Properties).Count | Should -Be $script:DroverManifestKeys.Count
+                foreach ($p in $Shared.PSObject.Properties) { $script:DroverManifestKeys[$(if ($p.Name -eq 'top') { '' } else { $p.Name })] -join ',' | Should -BeExactly ($p.Value -join ',') }
+
+                foreach ($n in 'rules', 'empty') { [void](New-Item -ItemType Directory -Path (Join-Path $Dir $n)) }
+                foreach ($i in 1, 2) { [System.IO.File]::WriteAllText((Join-Path $Dir "rules/r$i.yaml"), "id: ${i}1111111-1111-4111-8111-111111111111`nname: R$i`nkind: Scheduled`nseverity: High`nquery: SigninLogs | take 1`nqueryFrequency: 1h`nqueryPeriod: 1h`ntriggerOperator: gt`ntriggerThreshold: 0`n") }
+                $path = Join-Path $Dir 'drover.yaml'
+                $cases = @(
+                    @{ Yaml = 'analyticRule: [./rules]'; Left = 2; Warning = "Unknown manifest setting 'analyticRule'" }
+                    @{ Yaml = 'analyticRules: [./rulez]'; Left = 2; Warning = "No files matched './rulez' in 'analyticRules'" }
+                    @{ Yaml = 'analyticRules: [./rules/r1.yaml, ./rules/gone.yaml]'; Left = 2; Warning = "No files matched './rules/gone.yaml'" }
+                    @{ Yaml = "analyticRules: [./rules/r1.yaml]`nhuntingQueries: [./gone]"; Left = 1; Warning = "in 'huntingQueries'" }
+                    @{ Yaml = "analyticRules: [./empty]`nx-note: [a]"; Left = 0; Warning = $null }
+                    @{ Yaml = 'owner: SOC'; Left = 0; Warning = "Unknown manifest setting 'owner'" }
+                )
+                foreach ($case in $cases) {
+                    $client = New-DroverMockClient -WorkspaceName 'ws-manifest'; $state = Join-Path $Dir "$([Guid]::NewGuid().ToString('N')).json"
+                    $deploy = { param([string]$Yaml, [bool]$Prune) [System.IO.File]::WriteAllText($path, "name: t`n$Yaml`n"); $b = Load-DroverBundleFromManifest $path; [void](Invoke-DroverDeployBundle -Bundle $b -Client $client -StatePath $state -Prune $Prune); $b }
+                    [void](& $deploy 'analyticRules: [./rules]' $false)
+                    $bundle = & $deploy $case.Yaml $true
+                    $client.AnalyticRules.Count | Should -Be $case.Left -Because $case.Yaml
+                    if ($case.Warning) { "$($bundle.LoadWarnings)" | Should -Match ([regex]::Escape($case.Warning)) } else { @($bundle.LoadWarnings).Count | Should -Be 0 }
+                    # What was kept is still tracked, so it can be pruned once the manifest is right
+                    [void](& $deploy 'analyticRules: [./empty]' $true)
+                    $client.AnalyticRules.Count | Should -Be 0 -Because $case.Yaml
+                }
+            }
+            finally { Remove-Item -LiteralPath $Dir -Recurse -Force }
+        }
+    }
+
     It 'Reports overlay settings and rule values that would otherwise be ignored' {
         InModuleScope Drover -Parameters @{ File = (Join-Path ([System.IO.Path]::GetTempPath()) "drover-ov-$([Guid]::NewGuid().ToString('N')).yaml") } {
             param($File)
@@ -2886,12 +2923,14 @@ rule YaraCommentSafety {
                 { Invoke-DroverBackupRestore -ZipBytes $zip -Client $Dst -Kinds @('alertRulez') } | Should -Throw '*Unknown resource kind*'
 
                 # Rules could not be read at backup time either: restoring that backup says so, and a short watchlist is noticed
+                Mock Invoke-DroverClient { throw 'Denied' } -ParameterFilter { $Action -eq 'ListRawResources' -and $Payload.Kind -eq 'contentPackages' }
                 $gapZip = (Invoke-DroverBackupCreate -Client $Src).ZipBytes
                 $other = New-DroverMockClient -WorkspaceName 'ws-other'
                 $other.Watchlists.Add([PSCustomObject]@{ Alias = 'Vip'; DisplayName = 'VIP list'; ItemsSearchKey = 'User' })
                 $other.WatchlistItems['Vip'] = @([ordered]@{ User = 'a@example.com' })
                 $gapped = Invoke-DroverBackupRestore -ZipBytes $gapZip -Client $other
                 ($gapped | Where-Object ResourceType -eq 'alertRules').Message | Should -Match 'nothing to restore.*Forbidden'
+                ($gapped | Where-Object ResourceType -eq 'contentPackages').Message | Should -Match 'nothing to restore.*Denied'
                 ($gapped | Where-Object ResourceType -eq 'watchlists').Message | Should -Match 'exists with 1 row\(s\), and the backup has 2'
             }
         }

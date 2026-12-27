@@ -138,6 +138,10 @@ drover export ./snapshot [--json]                      # dump the live workspace
 drover schema export ./schema.json [--json]            # export workspace table/column schema cache
 ```
 
+`validate` and `plan` warn (`DR-LD-001`) about manifest settings Drover does not know and paths that match no files. Read
+these before using `--prune`: Drover keeps deployed content of the affected type instead of treating it as removed, and plans
+show it as "Kept". An empty folder that exists does count as removed. Start a setting with `x-` if it is your own note.
+
 ### Several workspaces at once
 
 `--targets-file <file.yaml>` (or a `targets` list in `drover.yaml`) plans or applies to **every** workspace listed:

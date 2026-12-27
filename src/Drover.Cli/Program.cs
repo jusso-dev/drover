@@ -406,7 +406,7 @@ public static partial class Program
         {
             var exTarget = opts.ContainsKey("offline") ? new ExchangeTenantTarget() : BuildExchangeTarget(manifest.Exchange, opts);
             using var exClient = exTarget.IsConfigured ? CreateExchangeClient(exTarget, opts) : null;
-            var exPlan = await ExchangeBlockService.BuildPlanAsync(bundle.ExchangeBlockedDomains, exClient, state, new() { Prune = opts.ContainsKey("prune") }, ct);
+            var exPlan = await ExchangeBlockService.BuildPlanAsync(bundle.ExchangeBlockedDomains, exClient, state, new() { Prune = opts.ContainsKey("prune") && !KeepsExchangeEntries(bundle) }, ct);
             plan.Items.AddRange(exPlan.Items);
         }
 
@@ -534,6 +534,9 @@ public static partial class Program
         finally { ownedExClient?.Dispose(); }
     }
 
+    /// <summary>A block list the manifest names was not found, so entries missing from the bundle may still be wanted.</summary>
+    private static bool KeepsExchangeEntries(DroverBundle bundle) => bundle.UnresolvedContent.Contains("*") || bundle.UnresolvedContent.Contains("ExchangeBlockDomain");
+
     internal static async Task<int> ExecuteDeployWithClientAsync(DroverBundle bundle, ISentinelClient client, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, IExchangeOnlineClient? exchangeClient = null, TextWriter? stdout = null, TextWriter? stderr = null)
     {
         var outWriter = stdout ?? Console.Out;
@@ -582,7 +585,7 @@ public static partial class Program
             preview = await orch.BuildPlanAsync(bundle, client, state, deployOpts.Prune, deployOpts.SkipExistingEnabledAnalyticRules, ct);
             if (bundle.ExchangeBlockedDomains.Count > 0 && exchangeClient is not null)
             {
-                var exPreview = await ExchangeBlockService.BuildPlanAsync(bundle.ExchangeBlockedDomains, exchangeClient, state, new() { Prune = deployOpts.Prune }, ct);
+                var exPreview = await ExchangeBlockService.BuildPlanAsync(bundle.ExchangeBlockedDomains, exchangeClient, state, new() { Prune = deployOpts.Prune && !KeepsExchangeEntries(bundle) }, ct);
                 preview.Items.AddRange(exPreview.Items);
             }
             if (needDestructiveCheck && preview.HasDestructiveChanges)
@@ -637,7 +640,7 @@ public static partial class Program
                 summary.Results.Add(new("ExchangeBlockDomain", "exchange-sync", $"{bundle.ExchangeBlockedDomains.Count} domain(s)", false, "Failed", "Exchange tenant is not configured. Provide --tenant / EXCHANGE_TENANT_ID / AZURE_TENANT_ID or exchange.tenantId in drover.yaml."));
             else
             {
-                var exSummary = await ExchangeBlockService.ApplyAsync(bundle.ExchangeBlockedDomains, exchangeClient, new() { DryRun = deployOpts.DryRun, Force = deployOpts.Force, Prune = deployOpts.Prune, StatePath = deployOpts.StatePath, SkipValidation = deployOpts.SkipValidation, MaxChanges = deployOpts.MaxChanges }, ct);
+                var exSummary = await ExchangeBlockService.ApplyAsync(bundle.ExchangeBlockedDomains, exchangeClient, new() { DryRun = deployOpts.DryRun, Force = deployOpts.Force, Prune = deployOpts.Prune && !KeepsExchangeEntries(bundle), StatePath = deployOpts.StatePath, SkipValidation = deployOpts.SkipValidation, MaxChanges = deployOpts.MaxChanges }, ct);
                 summary.Results.AddRange(exSummary.Results);
                 summary.CompletedAt = DateTimeOffset.UtcNow;
             }

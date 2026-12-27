@@ -1,0 +1,14 @@
+{
+  "": ["analyticRules", "apiVersion", "automationRules", "contentHub", "defaults", "description", "exchange", "exchangeBlockedDomains", "huntingQueries", "name", "overlays", "parsers", "sigma", "skipLists", "targets", "threatIntel", "watchlists", "workbooks", "workspace", "yara"],
+  "contentHub": ["contentId", "deployAnalyticRuleTemplates", "displayName", "enableDeployedRules", "excludeTemplates", "includeTemplates", "severityOverride", "version"],
+  "defaults": ["enableImportedRules", "maxConcurrency", "queryFrequency", "queryPeriod", "sigmaProfile", "threatIntelConfidence", "threatIntelSource", "threatIntelTlp", "threatIntelValidDays", "yaraTargetMode"],
+  "exchange": ["cloud", "organization", "tenantId"],
+  "exchangeBlockedDomains": ["expirationDays", "listType", "noExpiration", "notes", "path"],
+  "sigma": ["enabled", "mappingFile", "namePrefix", "path", "profile", "queryFrequency", "queryPeriod"],
+  "targets": ["canary", "cloud", "location", "name", "overlays", "resourceGroupName", "subscriptionId", "tags", "tenantId", "workspaceName"],
+  "targets.overlays": ["enableRules", "excludeRules", "overlays", "ruleEnableOverrides", "ruleSeverityOverrides", "severityOverride", "sigmaProfile", "watchlistPathOverrides"],
+  "threatIntel": ["addedAfter", "apiKeyEnv", "apiKeyHeader", "collectionUrl", "confidence", "feedName", "format", "labels", "maxObjects", "passwordEnv", "path", "source", "syncRevocations", "tlpLevel", "type", "usernameEnv", "validDays"],
+  "watchlists": ["alias", "defaultDuration", "description", "displayName", "itemsSearchKey", "labels", "path", "provider"],
+  "workspace": ["cloud", "location", "resourceGroupName", "subscriptionId", "workspaceName"],
+  "yara": ["enabled", "extractThreatIntel", "namePrefix", "outputKind", "path", "queryFrequency", "queryPeriod", "targetMode"]
+}

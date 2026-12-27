@@ -41,8 +41,10 @@ public sealed class BundleOrchestrator
     {
         try
         {
-            return DroverInternal.YamlCamel.Deserialize<DroverManifest>(File.ReadAllText(manifestPath))
-                ?? throw new InvalidDataException($"Failed to parse Drover manifest '{manifestPath}': file is empty.");
+            var yaml = File.ReadAllText(manifestPath);
+            var manifest = DroverInternal.YamlCamel.Deserialize<DroverManifest>(yaml) ?? throw new InvalidDataException($"Failed to parse Drover manifest '{manifestPath}': file is empty.");
+            ManifestKeys.Check(yaml, manifest);
+            return manifest;
         }
         catch (Exception ex) when (ex is not InvalidDataException and not IOException and not UnauthorizedAccessException)
         {
@@ -59,24 +61,37 @@ public sealed class BundleOrchestrator
     public DroverBundle LoadBundle(DroverManifest manifest, string baseDir, WorkspaceOverlayConfig? overlay = null)
     {
         var bundle = new DroverBundle { Name = manifest.Name, ContentHubSolutions = [.. manifest.ContentHub] };
+        bundle.LoadWarnings.AddRange(manifest.Warnings);
+        if (manifest.HasUnknownSection) bundle.UnresolvedContent.Add("*");
+        // A folder that is there but empty is a choice. A path that leads nowhere is more likely a mistake, and must not look like removed content.
+        List<string> Find(string section, string spec, string[] types, params string[] extensions)
+        {
+            var files = ResolveFiles(baseDir, spec, extensions);
+            if (files.Count == 0 && (string.IsNullOrWhiteSpace(spec) || !Directory.Exists(Path.GetFullPath(Path.IsPathRooted(spec) ? spec : Path.Combine(baseDir, spec)))))
+            {
+                bundle.LoadWarnings.Add($"No files matched '{spec}' in '{section}'. Deployed content of this type is not pruned until the path is corrected or the entry is removed.");
+                bundle.UnresolvedContent.UnionWith(types);
+            }
+            return files;
+        }
         var seenAnalyticRuleFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.AnalyticRules)
-            foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json"))
+            foreach (var f in Find("analyticRules", p, ["AnalyticRule"], ".yaml", ".yml", ".json"))
                 if (seenAnalyticRuleFiles.Add(Path.GetFullPath(f)))
                     bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add));
         foreach (var src in manifest.Sigma)
         {
             var opts = new SigmaConversionOptions { Profile = overlay?.SigmaProfile ?? src.Profile ?? manifest.Defaults.SigmaProfile, CustomMappingYaml = !string.IsNullOrWhiteSpace(src.MappingFile) ? File.ReadAllText(Path.IsPathRooted(src.MappingFile) ? src.MappingFile : Path.Combine(baseDir, src.MappingFile)) : null, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
-            foreach (var f in ResolveFiles(baseDir, src.Path, ".yaml", ".yml")) bundle.AnalyticRules.AddRange(_sigma.ConvertFile(f, opts));
+            foreach (var f in Find("sigma", src.Path, ["AnalyticRule"], ".yaml", ".yml")) bundle.AnalyticRules.AddRange(_sigma.ConvertFile(f, opts));
         }
         foreach (var src in manifest.Yara)
         {
             var opts = new YaraConversionOptions { TargetMode = src.TargetMode ?? manifest.Defaults.YaraTargetMode, OutputKind = src.OutputKind, ExtractThreatIntel = src.ExtractThreatIntel, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
-            foreach (var f in ResolveFiles(baseDir, src.Path, ".yar", ".yara")) { var res = _yara.ConvertFile(f, opts); bundle.AnalyticRules.AddRange(res.AnalyticRules); bundle.HuntingQueries.AddRange(res.HuntingQueries); if (src.ExtractThreatIntel) bundle.ThreatIntelIndicators.AddRange(res.ExtractedIndicators); }
+            foreach (var f in Find("yara", src.Path, ["AnalyticRule", "HuntingQuery"], ".yar", ".yara")) { var res = _yara.ConvertFile(f, opts); bundle.AnalyticRules.AddRange(res.AnalyticRules); bundle.HuntingQueries.AddRange(res.HuntingQueries); if (src.ExtractThreatIntel) bundle.ThreatIntelIndicators.AddRange(res.ExtractedIndicators); }
         }
         var seenHuntingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.HuntingQueries)
-            foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json", ".kql"))
+            foreach (var f in Find("huntingQueries", p, ["HuntingQuery"], ".yaml", ".yml", ".json", ".kql"))
                 if (seenHuntingFiles.Add(Path.GetFullPath(f)))
                     bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add));
         foreach (var src in manifest.ThreatIntel)
@@ -104,34 +119,34 @@ public sealed class BundleOrchestrator
             if (hasGlob || Directory.Exists(resolved))
             {
                 var files = ResolveFiles(baseDir, eff, ".csv", ".json", ".yaml", ".yml");
-                if (files.Count == 0) { bundle.LoadWarnings.Add($"No watchlist files matched '{eff}'."); continue; }
+                if (files.Count == 0) { bundle.LoadWarnings.Add($"No watchlist files matched '{eff}'."); bundle.UnresolvedContent.Add("Watchlist"); continue; }
                 bundle.Watchlists.AddRange(ContentLoaders.LoadWatchlistsFromFiles(files, wl, bundle.LoadWarnings.Add));
             }
-            else if (!File.Exists(resolved)) { bundle.LoadWarnings.Add($"Watchlist file not found: {resolved}"); continue; }
+            else if (!File.Exists(resolved)) { bundle.LoadWarnings.Add($"Watchlist file not found: {resolved}"); bundle.UnresolvedContent.Add("Watchlist"); continue; }
             else bundle.Watchlists.Add(ContentLoaders.LoadWatchlist(wl, resolved));
         }
         foreach (var ex in manifest.ExchangeBlockedDomains)
         {
             var exOpts = new ExchangeDomainParseOptions { ListType = ex.ListType, DefaultNotes = ex.Notes, DefaultExpirationDays = ex.NoExpiration ? null : ex.ExpirationDays, NoExpiration = ex.NoExpiration };
             var files = ResolveFiles(baseDir, ex.Path, ".txt", ".list", ".domains", ".csv", ".yaml", ".yml", ".json", ".stix");
-            if (files.Count == 0) { bundle.LoadWarnings.Add($"No Exchange block-domain files matched '{ex.Path}'."); continue; }
+            if (files.Count == 0) { bundle.LoadWarnings.Add($"No Exchange block-domain files matched '{ex.Path}'."); bundle.UnresolvedContent.Add("ExchangeBlockDomain"); continue; }
             foreach (var f in files) bundle.ExchangeBlockedDomains.AddRange(ExchangeDomainLoader.LoadFile(f, exOpts));
         }
         if (bundle.ExchangeBlockedDomains.Count > 1)
             bundle.ExchangeBlockedDomains = ExchangeDomainLoader.Deduplicate(bundle.ExchangeBlockedDomains);
         var seenAutoFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.AutomationRules)
-            foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".json"))
+            foreach (var f in Find("automationRules", p, ["AutomationRule"], ".yaml", ".yml", ".json"))
                 if (seenAutoFiles.Add(Path.GetFullPath(f)))
                     bundle.AutomationRules.AddRange(ContentLoaders.LoadAutomationRules(f));
         var seenWorkbookFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.Workbooks)
-            foreach (var f in ResolveFiles(baseDir, p, ".json"))
+            foreach (var f in Find("workbooks", p, ["Workbook"], ".json"))
                 if (seenWorkbookFiles.Add(Path.GetFullPath(f)))
                     bundle.Workbooks.Add(ContentLoaders.LoadWorkbook(f));
         var seenParserFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.Parsers)
-            foreach (var f in ResolveFiles(baseDir, p, ".yaml", ".yml", ".kql"))
+            foreach (var f in Find("parsers", p, ["KqlParser"], ".yaml", ".yml", ".kql"))
                 if (seenParserFiles.Add(Path.GetFullPath(f)))
                     bundle.Parsers.Add(ContentLoaders.LoadParser(f));
         string Rooted(string f) => Path.IsPathRooted(f) ? f : Path.Combine(baseDir, f);
@@ -261,7 +276,8 @@ public sealed class BundleOrchestrator
                 var key = $"{t.ResourceType}:{t.ResourceId}";
                 if (desiredKeys.Contains(key) || !seenOrphans.Add(key)) continue;
                 var reason = !string.IsNullOrWhiteSpace(t.SourcePath) && desiredPaths.Contains($"{t.ResourceType}:{t.SourcePath}") ? "Renamed resource (old ID replaced by new ID in bundle)" : "Orphaned resource (removed from bundle)";
-                plan.Items.Add(new(t.ResourceType, t.ResourceId, t.DisplayName, includeOrphans ? PlanOperation.Delete : PlanOperation.Skip, includeOrphans ? $"{reason} [will prune]" : $"{reason} [pass --prune to remove]", t.SourcePath));
+                if (includeOrphans && bundle.KeepsUntracked(t.ResourceType)) plan.Items.Add(new(t.ResourceType, t.ResourceId, t.DisplayName, PlanOperation.Skip, "Kept: not in the bundle, but the manifest names content that was not found (see the warnings)", t.SourcePath));
+                else plan.Items.Add(new(t.ResourceType, t.ResourceId, t.DisplayName, includeOrphans ? PlanOperation.Delete : PlanOperation.Skip, includeOrphans ? $"{reason} [will prune]" : $"{reason} [pass --prune to remove]", t.SourcePath));
             }
         }
         return (plan, liveRules);
@@ -468,7 +484,7 @@ public sealed class BundleOrchestrator
         foreach (var r in state.Resources) prevMap[$"{r.ResourceType}:{r.ResourceId}"] = r;
         var next = new List<TrackedResourceEntry>(); var nextKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in EnumerateTracked(bundle)) { var k = $"{e.ResourceType}:{e.ResourceId}"; if (failedUpserts.Contains(k) && !prevMap.ContainsKey(k)) continue; if (nextKeys.Add(k)) next.Add(e); }
-        foreach (var (k, old) in prevMap) if ((!pruned || failedDeletes.Contains(k)) && nextKeys.Add(k)) next.Add(old);
+        foreach (var (k, old) in prevMap) if ((!pruned || failedDeletes.Contains(k) || bundle.KeepsUntracked(old.ResourceType)) && nextKeys.Add(k)) next.Add(old);
         state.Resources = next;
         if (tiSucceeded)
         {

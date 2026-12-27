@@ -13,6 +13,10 @@ public sealed class DroverManifest
     private List<ExchangeBlockSourceConfig> _exchangeBlockedDomains = [];
 
     public string ApiVersion { get; set; } = "drover/v1"; public string Name { get; set; } = "sentinel-content-bundle"; public string? Description { get; set; }
+    /// <summary>Settings in the file that Drover does not know, so they had no effect.</summary>
+    [YamlDotNet.Serialization.YamlIgnore] public List<string> Warnings { get; } = [];
+    /// <summary>One of them is a list, as every content section is, so content may be missing from the bundle.</summary>
+    [YamlDotNet.Serialization.YamlIgnore] public bool HasUnknownSection { get; set; }
     public ManifestWorkspaceConfig? Workspace { get; set; }
     public List<WorkspaceTargetConfig> Targets { get => _targets; set => _targets = value ?? []; }
     public ManifestDefaults Defaults { get => _defaults; set => _defaults = value ?? new(); }
@@ -107,6 +111,9 @@ public sealed class DroverBundle
     public bool HasLiveThreatFeeds { get; set; }
     /// <summary>Threat feeds the manifest names that could not be read this time. Their indicators are unknown, not gone, so nothing is revoked.</summary>
     public HashSet<string> UnavailableThreatFeeds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Resource types the manifest names content for that was not found ("*" for all of them). What was deployed before is not known to be unwanted, so it is not pruned.</summary>
+    public HashSet<string> UnresolvedContent { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    internal bool KeepsUntracked(string resourceType) => UnresolvedContent.Contains("*") || UnresolvedContent.Contains(resourceType);
     /// <summary>What overlays did to which rules (shown in plans).</summary>
     public List<Drover.Core.Services.OverlayApplication> OverlayResults { get; set; } = [];
     /// <summary>The merged overlay files the bundle was loaded with (absorb and adopt strip them from live queries).</summary>
