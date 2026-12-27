@@ -2221,6 +2221,46 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Changes only what was edited in the portal when absorbing drift' {
+        InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) "drover-absorb-$([Guid]::NewGuid().ToString('N'))")).FullName } {
+            param($Dir)
+            try {
+                $original = @(
+                    '# Owner: SOC team', 'id: 11111111-1111-4111-8111-111111111111', 'name: Vendor rule', 'version: 1.2.3', 'kind: Scheduled', 'severity: High   # agreed with the vendor',
+                    'requiredDataConnectors:', '- connectorId: AzureAD', '  dataTypes: [SigninLogs]', 'queryFrequency: 1h', 'queryPeriod: 1h', 'triggerOperator: gt', 'triggerThreshold: 0',
+                    'tactics:', '- InitialAccess', 'relevantTechniques: [T1078]', 'tags: [Solorigate]', '', '# The query is reviewed every quarter',
+                    'query: |', '  SigninLogs', '  # not a comment, part of the query', '  | take 1', 'metadata:', '  author:', '    name: Contoso', '') -join "`r`n"
+                $path = Join-Path $Dir 'r.yaml'; $manifest = Join-Path $Dir 'drover.yaml'
+                [System.IO.File]::WriteAllText($path, $original)
+                [System.IO.File]::WriteAllText((Join-Path $Dir 'tuning.yaml'), "rules:`n  Vendor rule:`n    severity: Low`n    triggerThreshold: 5`n    queryAppend: '| where A == 1'`n")
+                [System.IO.File]::WriteAllText($manifest, "name: t`nanalyticRules: [./r.yaml]`noverlays: [./tuning.yaml]`n")
+                $client = New-DroverMockClient -WorkspaceName 'ws-absorb'
+                [void](Invoke-DroverDeployBundle -Bundle (Load-DroverBundleFromManifest $manifest) -Client $client)
+
+                $live = $client.AnalyticRules[0]
+                $live.DisplayName = 'Vendor rule (tuned)'; $live.QueryFrequency = 'PT30M'; $live.Tactics = @('Persistence', 'InitialAccess')
+                $report = Invoke-DroverDriftDetect -Bundle (Load-DroverBundleFromManifest $manifest) -Client $client -Absorb $true
+                $report.Items[0].AbsorbedTo | Should -Be $path
+                "$($report.Warnings)" | Should -Match "overlay key 'Vendor rule' no longer matches"
+                $expected = $original.Replace('name: Vendor rule', 'name: Vendor rule (tuned)').Replace('queryFrequency: 1h', 'queryFrequency: PT30M').Replace("tactics:`r`n- InitialAccess", "tactics:`r`n  - Persistence`r`n  - InitialAccess")
+                [System.IO.File]::ReadAllText($path) | Should -BeExactly $expected
+
+                # The overlay sets the severity, so a portal change to it is reported and the file is left alone
+                [System.IO.File]::WriteAllText((Join-Path $Dir 'tuning.yaml'), "rules:`n  11111111-1111-4111-8111-111111111111:`n    severity: Low`n    triggerThreshold: 5`n    queryAppend: '| where A == 1'`n")
+                $live.Severity = 'Informational'
+                $report = Invoke-DroverDriftDetect -Bundle (Load-DroverBundleFromManifest $manifest) -Client $client -Absorb $true
+                $report.Items[0].AbsorbedTo | Should -BeNullOrEmpty
+                "$($report.Warnings)" | Should -Match 'not absorbed: severity, because an overlay sets it'
+                [System.IO.File]::ReadAllText($path) | Should -BeExactly $expected
+
+                # A layout that cannot be edited by line is written again, and that is said
+                Edit-DroverYamlFields -Text '{ id: a, severity: High }' -Edits @(@{ Keys = @('severity'); Value = 'Low' }) | Should -BeNullOrEmpty
+                Edit-DroverYamlFields -Text "techniques: [T1]`nrelevantTechniques: [T2]`nz: 1`n" -Edits @(@{ Keys = @('techniques', 'relevantTechniques'); Value = @('T3') }) | Should -BeExactly "techniques:`n  - T3`nz: 1`n"
+            }
+            finally { Remove-Item -LiteralPath $Dir -Recurse -Force }
+        }
+    }
+
     It 'Never overwrites Sigma, YARA, JSON, multi-rule or unreadable sources during drift absorb' {
         $dir = Join-Path ([System.IO.Path]::GetTempPath()) "drover-absorb-$([Guid]::NewGuid().ToString('N'))"
         New-Item -ItemType Directory -Path $dir | Out-Null

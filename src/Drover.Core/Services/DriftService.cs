@@ -108,8 +108,8 @@ public static class DriftService
     }
 
     /// <summary>
-    /// Overwrites the source file of each Modified analytic rule / hunting query with its live definition (native YAML).
-    /// Only single-resource YAML files are rewritten; ARM JSON, multi-rule files, Sigma/YARA output and other types are reported, not touched.
+    /// Writes the portal changes of each Modified analytic rule / hunting query into its source file, field by field, so comments, keys
+    /// Drover does not use and settings an overlay owns stay as they are. Only single-resource YAML files are written; ARM JSON, multi-rule files, Sigma/YARA output and other types are reported, not touched.
     /// </summary>
     private static void Absorb(DriftReport report, List<AnalyticRuleDefinition> liveRules, List<HuntingQueryDefinition> liveHunts, RuleOverlayFile? overlays, List<AnalyticRuleDefinition> managed)
     {
@@ -130,21 +130,102 @@ public static class DriftService
                 if (IsSigmaSource(path)) note = "not absorbed: generated from a Sigma rule (edit the Sigma source instead)";
                 else
                 {
-                    var git = Loaders.ContentLoaders.LoadAnalyticRules(path).FirstOrDefault()?.Query;
+                    var git = Loaders.ContentLoaders.LoadAnalyticRules(path).First();
                     // Match the overlay against the rule as Git has it (by id), so a portal rename does not lose it.
                     var repoRule = managed.FirstOrDefault(m => string.Equals(m.ResolveRuleId(), item.ResourceId, StringComparison.OrdinalIgnoreCase));
-                    yaml = WithoutOverlay(live, overlays, git, out var kept, repoRule) is { } absorbed ? SerializeRuleForRepo(absorbed) : null;
-                    if (kept is not null) note = kept;
+                    if (WithoutOverlay(live, overlays, git.Query, out var kept, repoRule) is { } absorbed)
+                    {
+                        var overlay = overlays is null ? null : OverlayService.Find(overlays, repoRule ?? git, out _) ?? OverlayService.Find(overlays, live, out _);
+                        yaml = AbsorbRule(File.ReadAllText(path), git, absorbed, item, overlay, out var owned);
+                        kept = string.Join("; ", new[] { kept, owned }.OfType<string>());
+                    }
+                    if (!string.IsNullOrEmpty(kept)) note = kept;
                     if (overlays is not null && repoRule is not null && OverlayService.Find(overlays, repoRule, out var key) is not null && OverlayService.Find(overlays, live, out _) is null)
                         note = (note is null ? "" : note + "; ") + $"renamed in the portal: overlay key '{key}' no longer matches this rule, so the next deploy would not tune it; key the overlay by rule id or the new name";
                 }
             }
-            else if (item.ResourceType == "HuntingQuery" && huntsById.TryGetValue(item.ResourceId, out var hunt)) { var h = Clone(hunt); h.SourcePath = null; yaml = DroverInternal.YamlCamelSerializer.Serialize(h); }
+            else if (item.ResourceType == "HuntingQuery" && huntsById.TryGetValue(item.ResourceId, out var hunt)) yaml = AbsorbHunt(File.ReadAllText(path), Loaders.ContentLoaders.LoadHuntingQueries(path).First(), hunt, ref note);
             else note = $"not absorbed: {item.ResourceType} absorb is not supported";
 
             if (yaml is not null) { DroverInternal.AtomicWriteAllText(path, yaml); report.Items[idx] = item with { AbsorbedTo = path, Detail = note is null ? item.Detail : $"{item.Detail} ({note})" }; }
             else if (note is not null) report.Items[idx] = item with { Detail = $"{item.Detail} ({note})" };
         }
+    }
+
+    private const string RewrittenNote = "the file could not be edited in place, so it was written again without its comments and extra keys";
+
+    private static string? AbsorbRule(string text, AnalyticRuleDefinition git, AnalyticRuleDefinition live, DriftItem item, RuleOverlay? o, out string? note)
+    {
+        var changed = (item.Changes ?? []).Select(c => c.Field).ToHashSet(StringComparer.Ordinal);
+        // The next deployment applies these again, so a value from the portal would do nothing in the rule's own file
+        var owned = new (string Field, bool Set)[]
+        {
+            ("enabled", o?.Enabled is not null), ("severity", o?.Severity is not null), ("queryFrequency", o?.QueryFrequency is not null), ("queryPeriod", o?.QueryPeriod is not null),
+            ("suppressionDuration", o?.SuppressionDuration is not null), ("suppressionEnabled", o?.SuppressionEnabled is not null), ("triggerThreshold", o?.TriggerThreshold is not null)
+        }.Where(f => f.Set && changed.Remove(f.Field)).Select(f => f.Field).ToList();
+        if (o?.CreateIncident is { } create && changed.Contains("incidentConfiguration") && live.IncidentConfiguration.CreateIncident != create) owned.Add("createIncident");
+        note = owned.Count == 0 ? null : $"not absorbed: {string.Join(", ", owned)}, because an overlay sets {(owned.Count == 1 ? "it" : "them")}; change the overlay instead";
+
+        var target = DroverInternal.YamlCamel.Deserialize<AnalyticRuleDefinition>(DroverInternal.YamlCamelSerializer.Serialize(git))!;
+        var edits = new List<YamlFieldEditor.Edit>();
+        void Take(string field, Action copy, Func<object?> value, params string[] keys) { if (!changed.Contains(field)) return; copy(); edits.Add(new(keys.Length > 0 ? keys : [field], value())); }
+        Take("displayName", () => target.DisplayName = live.DisplayName, () => target.DisplayName, "displayName", "name");
+        Take("description", () => target.Description = live.Description, () => target.Description);
+        Take("enabled", () => target.Enabled = live.Enabled, () => target.Enabled);
+        Take("severity", () => target.Severity = live.Severity, () => target.Severity);
+        Take("query", () => target.Query = live.Query, () => target.Query);
+        Take("queryFrequency", () => target.QueryFrequency = live.QueryFrequency, () => target.QueryFrequency);
+        Take("queryPeriod", () => target.QueryPeriod = live.QueryPeriod, () => target.QueryPeriod);
+        Take("triggerOperator", () => target.TriggerOperator = live.TriggerOperator, () => target.TriggerOperator);
+        Take("triggerThreshold", () => target.TriggerThreshold = live.TriggerThreshold, () => target.TriggerThreshold);
+        Take("suppressionDuration", () => target.SuppressionDuration = live.SuppressionDuration, () => target.SuppressionDuration);
+        Take("suppressionEnabled", () => target.SuppressionEnabled = live.SuppressionEnabled, () => target.SuppressionEnabled);
+        Take("eventGroupingSettings", () => target.EventGroupingAggregationKind = live.EventGroupingAggregationKind, () => target.EventGroupingAggregationKind, "eventGroupingSettings", "eventGroupingAggregationKind");
+        Take("incidentConfiguration", () => target.IncidentConfiguration = new() { CreateIncident = o?.CreateIncident is null ? live.IncidentConfiguration.CreateIncident : git.IncidentConfiguration.CreateIncident, GroupingConfiguration = live.IncidentConfiguration.GroupingConfiguration }, () => target.IncidentConfiguration);
+        Take("productFilter", () => target.ProductFilter = live.ProductFilter, () => target.ProductFilter);
+        Take("severitiesFilter", () => target.SeveritiesFilter = live.SeveritiesFilter, () => target.SeveritiesFilter);
+        Take("displayNamesFilter", () => target.DisplayNamesFilter = live.DisplayNamesFilter, () => target.DisplayNamesFilter);
+        Take("displayNamesExcludeFilter", () => target.DisplayNamesExcludeFilter = live.DisplayNamesExcludeFilter, () => target.DisplayNamesExcludeFilter);
+        Take("tactics", () => target.Tactics = live.Tactics, () => target.Tactics);
+        // Git may write a sub-technique as T1078.004. Sentinel may report only T1078, which does not mean it was removed
+        Take("techniques", () => target.Techniques = [.. live.Techniques, .. live.HasSubTechniques ? [] : git.Techniques.Where(t => t.Contains('.') && live.Techniques.Contains(t[..t.IndexOf('.')], StringComparer.OrdinalIgnoreCase))], () => target.Techniques, "techniques", "relevantTechniques");
+        if (live.HasSubTechniques && changed.Contains("techniques")) changed.Add("subTechniques");
+        Take("subTechniques", () => target.SubTechniques = live.SubTechniques, () => target.SubTechniques);
+        Take("entityMappings", () => target.EntityMappings = live.EntityMappings, () => target.EntityMappings);
+        Take("customDetails", () => target.CustomDetails = live.CustomDetails, () => target.CustomDetails);
+        Take("alertDetailsOverride", () => target.AlertDetailsOverride = live.AlertDetailsOverride, () => target.AlertDetailsOverride);
+        if (edits.Count == 0 || ReconciliationEngine.DiffAnalyticRule(target, git).Operation == PlanOperation.Unchanged) return null;
+
+        // A rule without an id is found by its name, so a new name needs the id written down
+        if (!target.KnownIds().Contains(item.ResourceId, StringComparer.OrdinalIgnoreCase)) { target.Id = item.ResourceId; edits.Insert(0, new(["id"], target.Id)); }
+        if (YamlFieldEditor.Apply(text, edits) is { } edited)
+            try
+            {
+                var check = Loaders.ContentLoaders.ParseAnalyticRuleYaml(edited, git.SourcePath);
+                if (check.KnownIds().Contains(item.ResourceId, StringComparer.OrdinalIgnoreCase) && ReconciliationEngine.DiffAnalyticRule(target, check).Operation == PlanOperation.Unchanged) return edited;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or YamlDotNet.Core.YamlException or FormatException) { } // Fall back to a full rewrite
+        note = note is null ? RewrittenNote : $"{note}; {RewrittenNote}";
+        target.Id = item.ResourceId;
+        return SerializeRuleForRepo(target);
+    }
+
+    private static string AbsorbHunt(string text, HuntingQueryDefinition git, HuntingQueryDefinition live, ref string? note)
+    {
+        static bool Same(string? a, string? b) => string.Equals((a ?? "").Replace("\r\n", "\n").Trim(), (b ?? "").Replace("\r\n", "\n").Trim(), StringComparison.Ordinal);
+        static bool SameSet(List<string> a, List<string> b) => a.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(b);
+        var edits = new List<YamlFieldEditor.Edit>();
+        if (!Same(git.DisplayName, live.DisplayName)) edits.Add(new(["displayName", "name"], live.DisplayName));
+        if (!Same(git.Description, live.Description)) edits.Add(new(["description"], live.Description));
+        if (!Same(git.Query, live.Query)) edits.Add(new(["query"], live.Query));
+        if (!Same(git.Category, live.Category)) edits.Add(new(["category"], live.Category));
+        if (!SameSet(git.Tactics, live.Tactics)) edits.Add(new(["tactics"], live.Tactics));
+        if (!SameSet(git.Techniques, live.Techniques)) edits.Add(new(["techniques", "relevantTechniques"], live.Techniques));
+        if (string.IsNullOrWhiteSpace(git.Id)) edits.Insert(0, new(["id"], live.ResolveSearchId()));
+        if (YamlFieldEditor.Apply(text, edits) is { } edited) return edited;
+        note = RewrittenNote;
+        var h = Clone(live); h.SourcePath = null;
+        return DroverInternal.YamlCamelSerializer.Serialize(h);
     }
 
     /// <summary>
@@ -175,7 +256,7 @@ public static class DriftService
     public static string SerializeRuleForRepo(AnalyticRuleDefinition live)
     {
         var r = DroverInternal.YamlCamel.Deserialize<AnalyticRuleDefinition>(DroverInternal.YamlCamelSerializer.Serialize(live))!;
-        r.Id = live.ResolveRuleId(); r.Etag = null; r.SourcePath = null; r.SourceFormat = null; r.Warnings = [];
+        r.Id = live.ResolveRuleId(); r.Etag = null; r.SourcePath = null; r.SourceFormat = null; r.Warnings = []; r.Metadata.Remove(OverlayService.MetadataKey);
         return DroverInternal.YamlCamelSerializer.Serialize(r);
     }
 

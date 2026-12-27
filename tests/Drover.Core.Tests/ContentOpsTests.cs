@@ -283,6 +283,112 @@ public sealed class ContentOpsTests
         finally { Directory.Delete(dir, true); }
     }
 
+    private const string VendorRule = """
+        # Owner: SOC team
+        id: 11111111-1111-4111-8111-111111111111
+        name: Vendor rule
+        version: 1.2.3
+        kind: Scheduled
+        severity: High   # agreed with the vendor
+        status: Available
+        requiredDataConnectors:
+        - connectorId: AzureAD
+          dataTypes: [SigninLogs]
+        queryFrequency: 1h
+        queryPeriod: 1h
+        triggerOperator: gt
+        triggerThreshold: 0
+        tactics:
+        - InitialAccess
+        relevantTechniques: [T1078.004]
+        tags: [Solorigate]
+
+        # The query is reviewed every quarter
+        query: |
+          SigninLogs
+          # not a comment, part of the query
+          | take 1
+        metadata:
+          author: { name: Contoso }
+        """;
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public async Task Drift_AbsorbChangesOnlyWhatWasEditedInThePortal(string newline)
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-absorb").FullName;
+        try
+        {
+            string path = Path.Combine(dir, "r.yaml"), manifest = Path.Combine(dir, "drover.yaml");
+            var original = VendorRule.Replace("\r\n", "\n").Replace("\n", newline) + newline;
+            File.WriteAllText(path, original);
+            File.WriteAllText(Path.Combine(dir, "tuning.yaml"), "rules:\n  11111111-1111-4111-8111-111111111111:\n    severity: Low\n    triggerThreshold: 5\n    queryAppend: '| where A == 1'\n");
+            File.WriteAllText(manifest, "name: t\nanalyticRules: [./r.yaml]\noverlays: [./tuning.yaml]\n");
+            var orch = new BundleOrchestrator(); var c = new InMemorySentinelClient();
+            await orch.DeployBundleAsync(orch.LoadBundleFromManifest(manifest), c, new DeployOptions());
+
+            var live = c.AnalyticRules[0];
+            live.DisplayName = "Vendor rule (tuned)"; live.QueryFrequency = "PT30M"; live.Tactics = ["Persistence", "InitialAccess"]; live.CustomDetails = new() { ["User"] = "UserPrincipalName" };
+            var report = await DriftService.DetectAsync(orch.LoadBundleFromManifest(manifest), c, new() { Absorb = true });
+            Assert.Equal(path, Assert.Single(report.Items).AbsorbedTo);
+            var expected = original.Replace("name: Vendor rule", "name: Vendor rule (tuned)").Replace("queryFrequency: 1h", "queryFrequency: PT30M")
+                .Replace($"tactics:{newline}- InitialAccess", $"tactics:{newline}- Persistence{newline}- InitialAccess") + $"customDetails:{newline}  User: UserPrincipalName{newline}";
+            Assert.Equal(expected, File.ReadAllText(path));
+            Assert.Empty((await DriftService.DetectAsync(orch.LoadBundleFromManifest(manifest), c, new())).Items);
+
+            // The overlay sets the severity, so a portal change to it is reported and the file is left alone
+            live.Severity = "Informational";
+            var item = Assert.Single((await DriftService.DetectAsync(orch.LoadBundleFromManifest(manifest), c, new() { Absorb = true })).Items);
+            Assert.Null(item.AbsorbedTo);
+            Assert.Contains("not absorbed: severity, because an overlay sets it", item.Detail);
+            Assert.Equal(expected, File.ReadAllText(path));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task Drift_AbsorbRewritesAFileItCannotEditInPlaceAndSaysSo()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-absorb").FullName;
+        try
+        {
+            var path = Path.Combine(dir, "r.yaml");
+            File.WriteAllText(path, "{ id: 11111111-1111-4111-8111-111111111111, name: Flow, severity: High, query: SigninLogs, tags: [x] }");
+            var c = new InMemorySentinelClient();
+            c.AnalyticRules.Add(new() { Id = "11111111-1111-4111-8111-111111111111", DisplayName = "Flow", Severity = "Low", Query = "SigninLogs" });
+            var report = await DriftService.DetectAsync(new() { AnalyticRules = Drover.Core.Loaders.ContentLoaders.LoadAnalyticRules(path) }, c, new() { Absorb = true });
+            Assert.Contains("without its comments and extra keys", Assert.Single(report.Items).Detail);
+            Assert.Equal("Low", Drover.Core.Loaders.ContentLoaders.LoadAnalyticRules(path)[0].Severity);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void YamlFieldEditor_RefusesEditsThatWouldChangeAnythingElse()
+    {
+        Assert.Null(YamlFieldEditor.Apply("a: &x 1\nb: *x\n", [new(["a"], null)]));
+        Assert.Null(YamlFieldEditor.Apply("a: 1\n...\n", [new(["b"], "2")]));
+        Assert.Equal("techniques:\n- T3\nz: 1\n", YamlFieldEditor.Apply("techniques: [T1]\nrelevantTechniques: [T2]\nz: 1\n", [new(["techniques", "relevantTechniques"], new List<string> { "T3" })]));
+    }
+
+    [Fact]
+    public async Task Drift_AbsorbKeepsTheRestOfAHuntingQueryFile()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-absorb").FullName;
+        try
+        {
+            var path = Path.Combine(dir, "h.yaml");
+            File.WriteAllText(path, "# hunt\nid: hunt-1\nname: Hunt\ndescription: d\nrequiredDataConnectors: []\nquery: |\n  T\n  | take 1\ntactics: [Impact]\n");
+            var c = new InMemorySentinelClient();
+            c.HuntingQueries.Add(new() { Id = "hunt-1", DisplayName = "Hunt", Description = "d", Query = "T\n| take 2", Tactics = ["Impact"] });
+            var report = await DriftService.DetectAsync(new() { HuntingQueries = Drover.Core.Loaders.ContentLoaders.LoadHuntingQueries(path) }, c, new() { Absorb = true });
+            Assert.Equal(path, Assert.Single(report.Items).AbsorbedTo);
+            Assert.Equal("# hunt\nid: hunt-1\nname: Hunt\ndescription: d\nrequiredDataConnectors: []\nquery: |-\n  T\n  | take 2\ntactics: [Impact]\n", File.ReadAllText(path));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     // ---------- rule health ----------
     [Fact]
     public async Task RuleHealth_CombinesTelemetryAndDependencies()

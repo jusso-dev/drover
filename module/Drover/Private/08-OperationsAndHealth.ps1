@@ -31,6 +31,121 @@ function Get-DroverAbsorbBlocker {
     return $null
 }
 
+function Edit-DroverYamlFields {
+    <#
+    Replaces single top-level fields in YAML text and leaves everything else, including comments and keys Drover does not use, as it
+    is. Each edit has Keys (the names a file may use for the field, the preferred one first) and Value; an empty value removes the
+    field. The result is read back, and $null is returned unless it is the original with only those fields changed.
+    #>
+    param([string]$Text, [object[]]$Edits)
+    $newline = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.AddRange([string[]]($Text.Replace("`r`n", "`n").TrimEnd("`n").Split("`n")))
+    $pattern = '^(?:(?<bare>[A-Za-z_][\w-]*)|"(?<double>[^"]+)"|''(?<single>[^'']+)'')\s*:(?:\s|$)'
+    $keyOf = {
+        param([string]$Line)
+        $m = [regex]::Match($Line, $pattern)
+        if ($m.Success) { "$($m.Groups['bare'].Value)$($m.Groups['double'].Value)$($m.Groups['single'].Value)" }
+    }
+    # A block runs to the next top-level key, less the blank lines and comments before it. List items may start in the first column too.
+    $findBlock = {
+        param([string]$Key)
+        for ($s = 0; $s -lt $lines.Count; $s++) { if ((& $keyOf $lines[$s]) -ieq $Key) { break } }
+        if ($s -ge $lines.Count) { return }
+        $e = $s + 1
+        while ($e -lt $lines.Count -and -not (& $keyOf $lines[$e]) -and $lines[$e] -notin '---', '...') { $e++ }
+        while ($e -gt $s + 1 -and ([string]::IsNullOrWhiteSpace($lines[$e - 1]) -or $lines[$e - 1].StartsWith('#'))) { $e-- }
+        @{ Start = $s; Count = $e - $s }
+    }
+    $render = {
+        param([string]$Key, $Value)
+        $isList = $Value -is [System.Collections.ICollection]
+        if ($null -eq $Value -or ($Value -is [string] -and $Value -eq '') -or ($isList -and $Value.Count -eq 0)) { return '' }
+        if ($Key -ieq 'eventGroupingSettings') { $Value = @{ aggregationKind = $Value } }
+        (ConvertTo-DroverYaml ([ordered]@{ $Key = $Value })).TrimEnd("`n")
+    }
+
+    if (@($lines | Where-Object { & $keyOf $_ }).Count -eq 0) { return $null }
+    $written = [System.Collections.Generic.List[object]]::new()
+    foreach ($edit in $Edits) {
+        $found = @($edit.Keys | Where-Object { & $findBlock $_ })
+        $key = if ($found.Count -gt 0) { $found[0] } else { @($edit.Keys)[0] }
+        # Two names for one field: the loader merges them, so only one may stay
+        foreach ($extra in @($found | Select-Object -Skip 1)) { $b = & $findBlock $extra; $lines.RemoveRange($b.Start, $b.Count) }
+        $yaml = & $render $key $edit.Value
+        $block = [string[]]@(if ($yaml) { $yaml.Split("`n") })
+        $at = & $findBlock $key
+        if ($at) { $lines.RemoveRange($at.Start, $at.Count); $lines.InsertRange($at.Start, $block) } else { $lines.AddRange($block) }
+        $written.Add(@{ Keys = $edit.Keys; Key = $key; Yaml = $yaml })
+    }
+    $edited = ($lines -join "`n") + "`n"
+
+    $before = ConvertFrom-DroverYamlDocuments -Yaml $Text -CaptureError
+    $after = ConvertFrom-DroverYamlDocuments -Yaml $edited -CaptureError
+    if (-not $before.Succeeded -or -not $after.Succeeded -or @($before.Documents).Count -ne 1 -or @($after.Documents).Count -ne 1) { return $null }
+    $expected = [ordered]@{}
+    foreach ($k in $before.Documents[0].Keys) { $expected[$k] = $before.Documents[0][$k] }
+    foreach ($w in $written) {
+        foreach ($k in @($expected.Keys | Where-Object { $w.Keys -contains $_ })) { $expected.Remove($k) }
+        if ($w.Yaml) { $expected[$w.Key] = (ConvertFrom-DroverYaml $w.Yaml)[$w.Key] }
+    }
+    if ((ConvertTo-DroverCanonicalText $expected -Ordered) -cne (ConvertTo-DroverCanonicalText $after.Documents[0] -Ordered)) { return $null }
+    return $edited.Replace("`n", $newline)
+}
+
+function Get-DroverAbsorbedRule {
+    <#
+    Works out what a rule file should hold after a portal edit: the file's own text with only the changed fields replaced.
+    -Live is the live rule with its overlay's query changes already taken out. Returns Text ($null when there is nothing to write)
+    and Notes. Fields the overlay sets are left alone, because the next deployment applies them again.
+    #>
+    param([string]$Text, [object]$Git, [object]$Live, [string]$LiveId, [string[]]$Changed, [System.Collections.IDictionary]$Overlay)
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $fields = [System.Collections.Generic.List[string]]::new(); $fields.AddRange([string[]]@($Changed))
+    $owned = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in 'enabled', 'severity', 'queryFrequency', 'queryPeriod', 'suppressionDuration', 'suppressionEnabled', 'triggerThreshold', 'triggerOperator') {
+        if ($Overlay -and $null -ne (Get-DroverDictValue $Overlay @($f)) -and $fields.Remove($f)) { $owned.Add($f) }
+    }
+    $target = $Git.PSObject.Copy()
+    $ownsIncident = $Overlay -and $null -ne (Get-DroverDictValue $Overlay @('createIncident'))
+    if ($fields.Contains('incidentConfiguration') -and $ownsIncident) {
+        $liveCreate = [bool](Get-DroverDictValue $Live.IncidentConfiguration @('createIncident') $true)
+        if ($liveCreate -ne (ConvertTo-DroverBool (Get-DroverDictValue $Overlay @('createIncident')) $true)) { $owned.Add('createIncident') }
+    }
+    if ($owned.Count -gt 0) { $notes.Add("not absorbed: $($owned -join ', '), because an overlay sets $(if ($owned.Count -eq 1) { 'it' } else { 'them' }); change the overlay instead") }
+    # Sentinel may report only T1078 for a rule whose file says T1078.004, which does not mean the sub-technique was removed
+    if (@($Live.SubTechniques).Count -gt 0 -and $fields.Contains('techniques') -and -not $fields.Contains('subTechniques')) { $fields.Add('subTechniques') }
+
+    $names = @{
+        displayName = @('displayName', 'name'); eventGroupingSettings = @('eventGroupingSettings', 'eventGroupingAggregationKind'); techniques = @('techniques', 'relevantTechniques')
+    }
+    $edits = @(foreach ($f in $fields) {
+        $property = if ($f -eq 'eventGroupingSettings') { 'EventGroupingAggregationKind' } else { $f }
+        $value = $Live.$property
+        if ($f -eq 'techniques' -and @($Live.SubTechniques).Count -eq 0) {
+            $value = @(@($value) + @($Git.Techniques | Where-Object { $_ -match '^(T\d+)\.' -and @($Live.Techniques) -contains $Matches[1] }))
+        }
+        if ($f -eq 'incidentConfiguration' -and $ownsIncident) {
+            $value = [PSCustomObject]@{ CreateIncident = [bool](Get-DroverDictValue $Git.IncidentConfiguration @('createIncident') $true); GroupingConfiguration = Get-DroverDictValue $Live.IncidentConfiguration @('groupingConfiguration') }
+        }
+        $target.$property = $value
+        @{ Keys = $(if ($names.ContainsKey($f)) { $names[$f] } else { @($f) }); Value = $value }
+    })
+    if ($edits.Count -eq 0 -or (Compare-DroverAnalyticRule -Current $target -Desired $Git).Operation -eq 'Unchanged') { return @{ Text = $null; Notes = $notes.ToArray() } }
+
+    # A rule without an id is found by its name, so a new name needs the id written down
+    if ((Get-DroverRuleKeys $target) -notcontains $LiveId) { $target.Id = $LiveId; $edits = @(@{ Keys = @('id'); Value = $LiveId }) + $edits }
+    $result = Edit-DroverYamlFields -Text $Text -Edits $edits
+    if ($null -eq $result) {
+        $notes.Add('the file could not be edited in place, so it was written again without its comments and extra keys')
+        $target.Id = $LiveId
+        $plain = Convert-DroverObjectToOrderedDict $target
+        foreach ($k in 'sourcePath', 'sourceFormat', 'warnings', 'etag') { if ($plain.Contains($k)) { $plain.Remove($k) } }
+        $result = ConvertTo-DroverYaml $plain
+    }
+    return @{ Text = $result; Notes = $notes.ToArray() }
+}
+
 function Get-DroverWatchlistRowDrift {
     <# Describes how live watchlist rows differ from the bundle, or returns $null when they match. #>
     param([object]$Client, [object]$Watchlist)
@@ -102,9 +217,9 @@ function Invoke-DroverDriftDetect {
         }
         switch ($i.Operation) {
             'Unchanged' { $inSync++ }
-            'Update'    { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Modified'; Detail = $i.Reason; SourcePath = $i.SourcePath; ChangedBy = $null }) }
-            'Replace'   { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Replaced'; Detail = $i.Reason; SourcePath = $i.SourcePath; ChangedBy = $null }) }
-            'Create'    { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Missing'; Detail = 'In bundle but missing in workspace'; SourcePath = $i.SourcePath; ChangedBy = $null }) }
+            'Update'    { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Modified'; Detail = $i.Reason; SourcePath = $i.SourcePath; ChangedBy = $null; AbsorbedTo = $null }) }
+            'Replace'   { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Replaced'; Detail = $i.Reason; SourcePath = $i.SourcePath; ChangedBy = $null; AbsorbedTo = $null }) }
+            'Create'    { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Missing'; Detail = 'In bundle but missing in workspace'; SourcePath = $i.SourcePath; ChangedBy = $null; AbsorbedTo = $null }) }
         }
     }
 
@@ -117,7 +232,7 @@ function Invoke-DroverDriftDetect {
         foreach ($r in $liveRules) {
             $rid = Resolve-DroverRuleId $r
             if (-not $managed.Contains("AnalyticRule:$rid")) {
-                $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = 'AnalyticRule'; ResourceId = $rid; DisplayName = $r.DisplayName; Kind = 'Unmanaged'; Detail = "Live $($r.Kind) rule not in bundle"; SourcePath = $null; ChangedBy = $null })
+                $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = 'AnalyticRule'; ResourceId = $rid; DisplayName = $r.DisplayName; Kind = 'Unmanaged'; Detail = "Live $($r.Kind) rule not in bundle"; SourcePath = $null; ChangedBy = $null; AbsorbedTo = $null })
             }
         }
     }
@@ -139,38 +254,41 @@ function Invoke-DroverDriftDetect {
                 $warnings.Add("Rule '$($lr.DisplayName)': skipped absorb because '$($it.SourcePath)' $blocker.")
                 continue
             }
+            $repoRule = $bundleById[$ridKey]
+            $gitRules = Load-DroverAnalyticRulesFromFile -FilePath $it.SourcePath
+            $gitRule = $gitRules | Where-Object { (Get-DroverRuleKeys $_) -contains $it.ResourceId } | Select-Object -First 1
+            if (-not $gitRule) { $gitRule = $gitRules | Select-Object -First 1 }
+            if (-not $gitRule) { $warnings.Add("Rule '$($lr.DisplayName)': skipped absorb because '$($it.SourcePath)' holds no rule."); continue }
             $toWrite = $lr.PSObject.Copy()
-            if ($Bundle.Overlays -and $lr.Query) {
-                $ovKey = $null
-                foreach ($cand in (Get-DroverRuleKeys $lr) + @($lr.DisplayName)) {
-                    if ($cand -and $Bundle.Overlays.Contains($cand)) { $ovKey = $cand; break }
-                }
+            $overlay = $null
+            if ($Bundle.Overlays) {
+                # Look the overlay up by the rule as Git has it first, so a portal rename does not lose it
+                $keysOf = { param($Rule) if ($Rule) { (Get-DroverRuleKeys $Rule) + @($Rule.DisplayName) | Where-Object { $_ -and $Bundle.Overlays.Contains($_) } | Select-Object -First 1 } }
+                $liveKey = & $keysOf $lr
+                $ovKey = @((& $keysOf $(if ($repoRule) { $repoRule } else { $gitRule })), $liveKey) | Where-Object { $_ } | Select-Object -First 1
                 if ($ovKey) {
-                    $vendorQuery = $null
-                    if (Test-Path -LiteralPath $it.SourcePath) {
-                        try {
-                            $gitRules = @(Load-DroverAnalyticRulesFromFile -FilePath $it.SourcePath)
-                            $gitMatch = $gitRules | Where-Object { (Get-DroverRuleKeys $_) -contains $it.ResourceId } | Select-Object -First 1
-                            if (-not $gitMatch -and $gitRules.Count -eq 1) { $gitMatch = $gitRules[0] }
-                            if ($gitMatch -and -not [string]::IsNullOrWhiteSpace($gitMatch.Query)) { $vendorQuery = $gitMatch.Query }
-                        } catch { }
-                    }
-                    if ([string]::IsNullOrWhiteSpace($vendorQuery) -and $bundleById.ContainsKey($ridKey)) {
-                        $vendorQuery = $bundleById[$ridKey].Query
-                    }
-                    $stripped = Remove-DroverOverlayFromQuery -LiveQuery $lr.Query -Overlay $Bundle.Overlays[$ovKey] -VendorQuery $vendorQuery
-                    if ($null -ne $stripped) {
-                        $toWrite.Query = $stripped
-                    }
-                    else {
-                        if (-not [string]::IsNullOrWhiteSpace($vendorQuery)) {
-                            $toWrite.Query = $vendorQuery
+                    $overlay = $Bundle.Overlays[$ovKey]
+                    if (-not $liveKey) { $warnings.Add("Rule '$($lr.DisplayName)': renamed in the portal, and overlay key '$ovKey' no longer matches it, so the next deployment would not tune it. Key the overlay by rule ID or the new name.") }
+                    $changesQuery = (Get-DroverDictValue $overlay @('queryAppend')) -or (Get-DroverDictValue $overlay @('replaceQuery')) -or ((Get-DroverDictList $overlay @('excludeWatchlists')).Count -gt 0)
+                    if ($changesQuery -and $lr.Query) {
+                        $stripped = Remove-DroverOverlayFromQuery -LiveQuery $lr.Query -Overlay $overlay -VendorQuery $gitRule.Query
+                        if ($null -ne $stripped) { $toWrite.Query = $stripped }
+                        else {
+                            $toWrite.Query = $gitRule.Query
+                            $warnings.Add("Rule '$($lr.DisplayName)': could not cleanly strip query overlay '$ovKey' from live query; kept Git vendor query unchanged.")
                         }
-                        $warnings.Add("Rule '$($lr.DisplayName)': could not cleanly strip query overlay '$ovKey' from live query; kept Git vendor query unchanged.")
                     }
                 }
             }
-            Write-DroverAtomicFile -Path $it.SourcePath -Content (ConvertTo-DroverYaml $toWrite) | Out-Null
+            $changed = @((Compare-DroverAnalyticRule -Current $lr -Desired $(if ($repoRule) { $repoRule } else { $gitRule })).Changes | ForEach-Object { $_.Field })
+            $absorbed = Get-DroverAbsorbedRule -Text ([System.IO.File]::ReadAllText($it.SourcePath)) -Git $gitRule -Live $toWrite -LiveId $it.ResourceId -Changed $changed -Overlay $overlay
+            foreach ($n in $absorbed.Notes) { $warnings.Add("Rule '$($lr.DisplayName)': $n.") }
+            if ($null -eq $absorbed.Text) { continue }
+            Write-DroverAtomicFile -Path $it.SourcePath -Content $absorbed.Text | Out-Null
+            $it.AbsorbedTo = $it.SourcePath
+        }
+        foreach ($it in ($items | Where-Object { $_.ResourceType -ne 'AnalyticRule' -and $_.Kind -eq 'Modified' })) {
+            $warnings.Add("$($it.ResourceType) '$($it.DisplayName)': not absorbed, because only analytic rules can be.")
         }
     }
 
