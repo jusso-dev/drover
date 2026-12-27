@@ -1855,6 +1855,44 @@ rule/*c*/BlockCommentAndFlags {
             New-DroverBundleScaffold -Path $scaffoldDir -WhatIf | Out-Null
             Test-Path -LiteralPath $scaffoldDir | Should -BeFalse
             { Set-DroverAnalyticRule -Name 'Anything' -AppendQuery '| where (' } | Should -Throw '*Invalid -AppendQuery*'
+
+            # 10. Multi-file ConvertFrom-YaraRule aggregates extracted TI from all files and isolates corrupt files in Converters
+            $yaraDir = Join-Path $tmp 'yara-multi'; New-Item -ItemType Directory -Path $yaraDir -Force | Out-Null
+            $yaraOut = Join-Path $tmp 'yara-out'
+            @'
+rule YaraMultiOne {
+  meta:
+    sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  strings:
+    $a = "first_beacon"
+  condition:
+    $a
+}
+'@ | Set-Content -LiteralPath (Join-Path $yaraDir '01-one.yar')
+            @'
+rule YaraMultiTwo {
+  meta:
+    sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  strings:
+    $b = "second_beacon"
+  condition:
+    $b
+}
+'@ | Set-Content -LiteralPath (Join-Path $yaraDir '02-two.yar')
+            $yaraMultiRes = @(ConvertFrom-YaraRule -Path $yaraDir -IncludeExtractedThreatIntel -OutputDirectory $yaraOut)
+            $yaraMultiRes.Count | Should -Be 2
+            $tiOutJson = Get-Content -LiteralPath (Join-Path $yaraOut 'yara-extracted-ti.json') -Raw
+            $tiOutJson | Should -Match 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            $tiOutJson | Should -Match 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+            $sigDir = Join-Path $tmp 'sig-iso'; New-Item -ItemType Directory -Path $sigDir -Force | Out-Null
+            "title: GoodSigma`nlogsource:`n  product: windows`n  category: process_creation`ndetection:`n  sel:`n    CommandLine|contains: whoami`n  condition: sel`n" | Set-Content -LiteralPath (Join-Path $sigDir '01-good.yaml')
+            "title: Bad`n`tbroken: 1`n" | Set-Content -LiteralPath (Join-Path $sigDir '02-bad.yaml')
+            $sigErrs = $null
+            $sigOut = @(ConvertFrom-SigmaRule -Path $sigDir -ErrorVariable sigErrs -ErrorAction SilentlyContinue)
+            $sigOut.Count | Should -Be 1
+            $sigOut[0].DisplayName | Should -Be 'GoodSigma'
+            (@($sigErrs | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'SigmaConvertFailed*' })).Count | Should -Be 1
         }
         finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

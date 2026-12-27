@@ -407,15 +407,16 @@ public static partial class Program
             plan.Items.AddRange(exPlan.Items);
         }
 
+        var htmlOpts = HtmlOpts(opts, adoMode);
         if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po); if (!json) Console.WriteLine($"Wrote signed plan artifact -> {Path.GetFullPath(po)}"); }
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation), json ? null : "JUnit validation report");
-        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, HtmlOpts(opts, adoMode)), json ? null : "HTML plan report");
+        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, htmlOpts), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
-        if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
-        else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan));
+        if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath, htmlOpts.RedactKql);
+        else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql));
         if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
         {
-            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan), ct: ct);
+            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql), ct: ct);
             if (!json) Console.WriteLine($"Azure DevOps PR: {prRes}");
         }
         if (json)
@@ -434,7 +435,7 @@ public static partial class Program
             return plan.Validation.IsValid ? 0 : 2;
         }
         Console.WriteLine($"Drover Plan ({(plan.OfflineMode ? "OFFLINE" : plan.WorkspaceName)})");
-        var redactKql = HtmlOpts(opts, adoMode).RedactKql;
+        var redactKql = htmlOpts.RedactKql;
         foreach (var item in plan.Items)
         {
             Console.WriteLine($"  {(item.Operation switch { PlanOperation.Create => "+", PlanOperation.Update => "~", PlanOperation.Replace => "!", PlanOperation.Delete => "-", PlanOperation.Upload => "^", PlanOperation.Unchanged => "=", _ => "." })} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");

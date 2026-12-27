@@ -64,6 +64,7 @@ function Publish-DroverAdoSummary {
         $valObj = if ($tn -eq 'Drover.DeploymentPlan') { $InputObject.Validation } elseif ($tn -eq 'Drover.ValidationReport') { $InputObject } else { $null }
         if ($valObj) {
             foreach ($iss in @($valObj.Issues)) {
+                if ($iss.Severity -ne 'Error' -and $iss.Severity -ne 'Warning') { continue }
                 $t = if ($iss.Severity -eq 'Error') { 'error' } else { 'warning' }
                 $src = if ($iss.SourcePath) { "sourcepath=$(ConvertTo-DroverVsoValue $iss.SourcePath);" } else { '' }
                 Write-Host "##vso[task.logissue type=$t;${src}code=$(ConvertTo-DroverVsoValue $iss.Code)]$(ConvertTo-DroverVsoData "$($iss.ResourceType)/$($iss.ResourceName): $($iss.Message)")"

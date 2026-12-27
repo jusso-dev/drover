@@ -154,7 +154,8 @@ public static class BackupService
         BackupManifest manifest;
         try { manifest = JsonSerializer.Deserialize<BackupManifest>(mBytes, DroverInternal.JsonCamel) ?? throw new InvalidDataException("Backup manifest is empty."); }
         catch (JsonException ex) { throw new InvalidDataException($"Backup manifest '{ManifestName}' is not valid JSON: {ex.Message}", ex); }
-        if (!manifest.ApiVersion.StartsWith("drover-backup/", StringComparison.Ordinal)) throw new InvalidDataException($"Unsupported backup format '{manifest.ApiVersion}'.");
+        if (string.IsNullOrEmpty(manifest.ApiVersion) || !manifest.ApiVersion.StartsWith("drover-backup/", StringComparison.Ordinal)) throw new InvalidDataException($"Unsupported backup format '{manifest.ApiVersion ?? "(null)"}'.");
+        if (manifest.Files is null) throw new InvalidDataException("Backup manifest 'files' map is missing.");
         foreach (var (path, hash) in manifest.Files)
         {
             if (!files.TryGetValue(path, out var data)) throw new InvalidDataException($"Backup is incomplete: '{path}' is listed in the manifest but missing from the archive.");
@@ -361,11 +362,14 @@ public static class BackupService
                 results.Add(new("Playbook", pb, pb.Split('/')[^1], true, "Warning", $"Could not verify playbook reachability ({FirstLine(ex.Message)}); confirm Logic App access or pass --rewrite old=new."));
             }
         }
-        foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/alertRules/", StringComparison.Ordinal) || f.Key.StartsWith("raw/savedSearches/", StringComparison.Ordinal)))
+        if (!string.IsNullOrWhiteSpace(manifest.WorkspaceName))
         {
-            var q = TryStr(TryParseNode(data)?["properties"]?["query"]);
-            if (q is not null && (q.Contains($"workspace(\"{manifest.WorkspaceName}\")", StringComparison.OrdinalIgnoreCase) || q.Contains($"workspace('{manifest.WorkspaceName}')", StringComparison.OrdinalIgnoreCase)))
-                results.Add(new("Query", path, path, true, "Warning", $"KQL still references source workspace('{manifest.WorkspaceName}'); review cross-workspace queries."));
+            foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/alertRules/", StringComparison.Ordinal) || f.Key.StartsWith("raw/savedSearches/", StringComparison.Ordinal)))
+            {
+                var q = TryStr(TryParseNode(data)?["properties"]?["query"]);
+                if (q is not null && (q.Contains($"workspace(\"{manifest.WorkspaceName}\")", StringComparison.OrdinalIgnoreCase) || q.Contains($"workspace('{manifest.WorkspaceName}')", StringComparison.OrdinalIgnoreCase)))
+                    results.Add(new("Query", path, path, true, "Warning", $"KQL still references source workspace('{manifest.WorkspaceName}'); review cross-workspace queries."));
+            }
         }
     }
 

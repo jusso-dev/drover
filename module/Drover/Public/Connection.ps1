@@ -76,7 +76,11 @@ function Connect-DroverFromAzContext {
         throw 'No active Az PowerShell context found. Run Connect-AzAccount first.'
     }
 
-    $subId = if ($SubscriptionId) { $SubscriptionId } else { $azCtx.Subscription.Id }
+    $subProp = $azCtx.PSObject.Properties['Subscription']
+    $subId = if (-not [string]::IsNullOrWhiteSpace($SubscriptionId)) { $SubscriptionId } elseif ($subProp -and $subProp.Value -and $subProp.Value.PSObject.Properties['Id']) { [string]$subProp.Value.Id } else { '' }
+    if ([string]::IsNullOrWhiteSpace($subId)) {
+        throw 'No subscription selected in the active Az context. Pass -SubscriptionId or run Set-AzContext.'
+    }
     $envProp = $azCtx.PSObject.Properties['Environment']
     $envName = if ($envProp -and $envProp.Value -and $envProp.Value.PSObject.Properties['Name']) { [string]$envProp.Value.Name } else { 'AzureCloud' }
     $cloud = switch ($envName) {

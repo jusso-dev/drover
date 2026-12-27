@@ -59,9 +59,36 @@ public static class DependencyIndex
     {
         var tableInfo = new Dictionary<string, TableInfo>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in tables) tableInfo[t.Name] = t;
-        var parserTables = parsers.Where(p => !string.IsNullOrWhiteSpace(p.FunctionAlias))
+        var parserRawDeps = parsers.Where(p => !string.IsNullOrWhiteSpace(p.FunctionAlias))
             .GroupBy(p => p.FunctionAlias, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)KqlDependencyExtractor.Extract(g.First().Query).Tables, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Key, g => KqlDependencyExtractor.Extract(g.First().Query), StringComparer.OrdinalIgnoreCase);
+
+        // Transitive, cycle-safe resolution so nested ASIM/custom parsers (Rule -> Wrapper -> LeafParser -> Table) resolve to real tables.
+        var parserTables = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var alias in parserRawDeps.Keys)
+        {
+            var resolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { alias };
+            var queue = new Queue<string>();
+            queue.Enqueue(alias);
+            while (queue.Count > 0)
+            {
+                var cur = queue.Dequeue();
+                if (!parserRawDeps.TryGetValue(cur, out var pDeps)) continue;
+                foreach (var fn in pDeps.Functions)
+                    if (parserRawDeps.ContainsKey(fn) && visited.Add(fn)) queue.Enqueue(fn);
+                foreach (var tbl in pDeps.Tables)
+                {
+                    if (parserRawDeps.ContainsKey(tbl))
+                    {
+                        if (visited.Add(tbl)) queue.Enqueue(tbl);
+                    }
+                    else resolved.Add(tbl);
+                }
+            }
+            parserTables[alias] = resolved.ToList();
+        }
+
         var index = new Dictionary<string, TableUsage>(StringComparer.OrdinalIgnoreCase);
         TableUsage Get(string t) => index.TryGetValue(t, out var u) ? u : index[t] = new() { Table = t };
 

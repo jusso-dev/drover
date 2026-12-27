@@ -2412,6 +2412,87 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public void Pass59_TransitiveDependencyIndexRedactPlanMarkdownAndBackupNullManifest()
+    {
+        // 1. DependencyIndex resolves multi-level nested parsers and handles cycles safely
+        var rules = new List<AnalyticRuleDefinition>
+        {
+            new() { Id = "r1", DisplayName = "ASIM Auth Rule", Enabled = true, Query = "imAuthWrapper() | where EventResult == 'Failure'" },
+            new() { Id = "r2", DisplayName = "Cyclic Parser Rule", Enabled = true, Query = "CycleA() | take 5" }
+        };
+        var parsers = new List<KqlParserDefinition>
+        {
+            new() { Id = "p1", FunctionAlias = "imAuthWrapper", Query = "ASimAuthLeaf() | extend Src = 'ok'" },
+            new() { Id = "p2", FunctionAlias = "ASimAuthLeaf", Query = "SigninLogs | project TimeGenerated, EventResult = ResultType" },
+            new() { Id = "p3", FunctionAlias = "CycleA", Query = "CycleB() | union Syslog" },
+            new() { Id = "p4", FunctionAlias = "CycleB", Query = "CycleA() | take 1" }
+        };
+        var tables = new List<TableInfo>
+        {
+            new() { Name = "SigninLogs", Plan = "Analytics" },
+            new() { Name = "Syslog", Plan = "Analytics" }
+        };
+        var idx = DependencyIndex.Build(rules, [], parsers, [], tables, new(StringComparer.OrdinalIgnoreCase))
+            .ToDictionary(u => u.Table, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("SigninLogs", idx.Keys);
+        Assert.DoesNotContain("ASimAuthLeaf", idx.Keys);
+        Assert.Contains(idx["SigninLogs"].References, r => r.DisplayName == "ASIM Auth Rule");
+        Assert.Contains("Syslog", idx.Keys);
+        Assert.Contains(idx["Syslog"].References, r => r.DisplayName == "Cyclic Parser Rule");
+
+        // 2. RenderPlanMarkdown(plan, redactKql: true) redacts KQL diffs while keeping non-KQL diffs
+        var plan = new DeploymentPlan
+        {
+            WorkspaceName = "ws-1",
+            Items =
+            [
+                new PlanItem("AnalyticRule", "r-1", "Secret Rule", PlanOperation.Update, "Modified", null,
+                [
+                    new FieldDiff("severity", "Medium", "High"),
+                    new FieldDiff("query", "SecurityEvent | where Account == 'secret_a'", "SecurityEvent | where Account == 'secret_b'", "--- a\n+++ b\n-secret_a\n+secret_b")
+                ])
+            ]
+        };
+        var mdPlain = Drover.Core.AzureDevOps.AzureDevOpsReporter.RenderPlanMarkdown(plan, redactKql: false);
+        Assert.Contains("secret_b", mdPlain);
+        var mdRedact = Drover.Core.AzureDevOps.AzureDevOpsReporter.RenderPlanMarkdown(plan, redactKql: true);
+        Assert.DoesNotContain("secret_a", mdRedact);
+        Assert.DoesNotContain("secret_b", mdRedact);
+        Assert.Contains("[REDACTED KQL diff]", mdRedact);
+        Assert.Contains("Medium", mdRedact);
+        Assert.Contains("High", mdRedact);
+
+        // 3. BackupService.Open throws InvalidDataException (not NullReferenceException) when apiVersion or files is null
+        static byte[] MakeZip(string manifestJson)
+        {
+            using var ms = new MemoryStream();
+            using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var entry = zip.CreateEntry(BackupService.ManifestName);
+                using var sw = new StreamWriter(entry.Open());
+                sw.Write(manifestJson);
+            }
+            return ms.ToArray();
+        }
+        Assert.Throws<InvalidDataException>(() => BackupService.Open(MakeZip("""{"apiVersion":null,"files":{}}""")));
+        Assert.Throws<InvalidDataException>(() => BackupService.Open(MakeZip("""{"apiVersion":"drover-backup/1","files":null}""")));
+
+        // 4. TemplateUpgradeService.LoadLock preserves case-insensitive lookup on Solutions and Templates after YAML deserialization
+        var lockDir = Directory.CreateTempSubdirectory("drover-lock-ci-").FullName;
+        try
+        {
+            var lockPath = Path.Combine(lockDir, "solutions.lock");
+            File.WriteAllText(lockPath, "apiVersion: drover-lock/v1\nsolutions:\n  azuresentinel.sentinel-entraid: 3.1.0\ntemplates:\n  11111111-aaaa-bbbb-cccc-222222222222: 1.2.0\n");
+            var loaded = TemplateUpgradeService.LoadLock(lockPath);
+            Assert.True(loaded.Solutions.TryGetValue("AzureSentinel.Sentinel-EntraID", out var solVer));
+            Assert.Equal("3.1.0", solVer);
+            Assert.True(loaded.Templates.TryGetValue("11111111-AAAA-BBBB-CCCC-222222222222", out var tplVer));
+            Assert.Equal("1.2.0", tplVer);
+        }
+        finally { Directory.Delete(lockDir, true); }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -131,7 +131,14 @@ public static class TemplateUpgradeService
     public static SolutionsLock LoadLock(string path)
     {
         if (!File.Exists(path)) return new();
-        try { return DroverInternal.YamlCamel.Deserialize<SolutionsLock>(File.ReadAllText(path)) ?? new(); }
+        try
+        {
+            var raw = DroverInternal.YamlCamel.Deserialize<SolutionsLock>(File.ReadAllText(path)) ?? new();
+            var normalized = new SolutionsLock { ApiVersion = string.IsNullOrWhiteSpace(raw.ApiVersion) ? "drover-lock/v1" : raw.ApiVersion };
+            if (raw.Solutions is not null) foreach (var (k, v) in raw.Solutions) normalized.Solutions[k] = v;
+            if (raw.Templates is not null) foreach (var (k, v) in raw.Templates) normalized.Templates[k] = v;
+            return normalized;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException) { throw new InvalidDataException($"Failed to parse Drover solutions lock file '{path}': {ex.Message}", ex); }
     }
     public static void SaveLock(string path, SolutionsLock l) =>

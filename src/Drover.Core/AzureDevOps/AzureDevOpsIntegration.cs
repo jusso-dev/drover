@@ -155,7 +155,7 @@ public static class AzureDevOpsReporter
         output.WriteLine($"##vso[task.setvariable variable=DROVER_WARNING_COUNT;isOutput=true]{warns}");
     }
 
-    public static void WritePlanLoggingCommands(DeploymentPlan plan, TextWriter output, string? summaryMarkdownPath = null)
+    public static void WritePlanLoggingCommands(DeploymentPlan plan, TextWriter output, string? summaryMarkdownPath = null, bool redactKql = false)
     {
         WriteValidationLoggingCommands(plan.Validation, output);
         output.WriteLine($"##vso[task.setvariable variable=DROVER_CREATE_COUNT;isOutput=true]{plan.CreateCount}");
@@ -164,7 +164,7 @@ public static class AzureDevOpsReporter
         output.WriteLine($"##vso[task.setvariable variable=DROVER_DELETE_COUNT;isOutput=true]{plan.DeleteCount}");
         output.WriteLine($"##vso[task.setvariable variable=DROVER_UPLOAD_COUNT;isOutput=true]{plan.UploadCount}");
         output.WriteLine($"##vso[task.setvariable variable=DROVER_UNCHANGED_COUNT;isOutput=true]{plan.UnchangedCount}");
-        WriteSummary(summaryMarkdownPath, () => RenderPlanMarkdown(plan), output);
+        WriteSummary(summaryMarkdownPath, () => RenderPlanMarkdown(plan, redactKql), output);
     }
 
     public static void WriteDeploymentLoggingCommands(DeploymentSummary summary, TextWriter output, string? summaryMarkdownPath = null)
@@ -182,7 +182,7 @@ public static class AzureDevOpsReporter
         output.WriteLine($"##vso[task.uploadsummary]{EscapeVsoData(full)}");
     }
 
-    public static string RenderPlanMarkdown(DeploymentPlan plan)
+    public static string RenderPlanMarkdown(DeploymentPlan plan, bool redactKql = false)
     {
         var sb = new StringBuilder().AppendLine(PrCommentMarker)
             .AppendLine($"## Drover Sentinel Plan ({(plan.OfflineMode ? "Offline" : plan.WorkspaceName)})").AppendLine()
@@ -200,7 +200,9 @@ public static class AzureDevOpsReporter
                 sb.AppendLine($"#### {item.ResourceType}: {EscapeMd(item.DisplayName)}").AppendLine();
                 foreach (var ch in item.Changes!)
                 {
-                    if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
+                    if (redactKql && ch.Field.Equals("query", StringComparison.OrdinalIgnoreCase))
+                        sb.AppendLine($"- **{EscapeMd(ch.Field)}**: `[REDACTED KQL diff]`");
+                    else if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
                     {
                         var fence = MarkdownFenceFor(ch.UnifiedDiff);
                         sb.AppendLine($"- **{EscapeMd(ch.Field)}**:").Append(fence).AppendLine("diff").AppendLine(ch.UnifiedDiff).AppendLine(fence);
