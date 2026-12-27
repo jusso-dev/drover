@@ -98,7 +98,7 @@ public static partial class ExchangeDomainLoader
         if (lastDot <= 0 || value.Length - lastDot - 1 < 2) return false;
         var tld = value.AsSpan(lastDot + 1);
         // Allow ASCII letters or punycode xn-- TLDs
-        var isPunyTld = tld.StartsWith("xn--", StringComparison.OrdinalIgnoreCase) && tld.Length >= 6;
+        var isPunyTld = tld.StartsWith("xn--", StringComparison.OrdinalIgnoreCase) && tld.Length >= 6 && tld[^1] != '-';
         if (!isPunyTld)
         {
             foreach (var c in tld) if (!char.IsAsciiLetter(c)) return false;
@@ -292,7 +292,13 @@ public static partial class ExchangeDomainLoader
 
     private static List<ExchangeBlockEntry> ParseYaml(string content, string? sourcePath, ExchangeDomainParseOptions options)
     {
-        var parsed = DroverInternal.NormalizeYamlObject(DroverInternal.YamlRaw.Deserialize<object>(content));
+        object? rawDoc;
+        try { rawDoc = DroverInternal.YamlRaw.Deserialize<object>(content); }
+        catch (YamlDotNet.Core.YamlException ex)
+        {
+            throw new InvalidDataException($"Invalid Exchange blocklist YAML{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
+        }
+        var parsed = DroverInternal.NormalizeYamlObject(rawDoc);
         if (parsed is List<object?> list)
             return ParseObjectList(list, sourcePath, options);
 
@@ -343,7 +349,13 @@ public static partial class ExchangeDomainLoader
     private static List<ExchangeBlockEntry> ParseJson(string content, string? sourcePath, ExchangeDomainParseOptions options)
     {
         var results = new List<ExchangeBlockEntry>();
-        using var doc = JsonDocument.Parse(content);
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(content); }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid Exchange blocklist JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
+        }
+        using var docScope = doc;
         var root = doc.RootElement;
 
         // Support STIX 2.1 bundles directly (extract domain-name / email-addr / url patterns)
@@ -363,7 +375,7 @@ public static partial class ExchangeDomainLoader
                 var m = StixPatternRegex().Match(pattern);
                 if (!m.Success) continue;
                 var kind = m.Groups["k"].Value.ToLowerInvariant();
-                var val = m.Groups["v"].Value.Replace("\\'", "'").Replace("\\\\", "\\");
+                var val = UnescapeStixLiteral(m.Groups["v"].Value);
                 if (options.ListType.Equals("Url", StringComparison.OrdinalIgnoreCase))
                 {
                     if (kind != "url") continue;
@@ -440,6 +452,18 @@ public static partial class ExchangeDomainLoader
             if (p.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetInt32(out var i))
                 return i;
         return null;
+    }
+
+    private static string UnescapeStixLiteral(string raw)
+    {
+        if (!raw.Contains('\\')) return raw;
+        var sb = new System.Text.StringBuilder(raw.Length);
+        for (var i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '\\' && i + 1 < raw.Length && raw[i + 1] is '\'' or '\\') { sb.Append(raw[++i]); continue; }
+            sb.Append(raw[i]);
+        }
+        return sb.ToString();
     }
 
     [GeneratedRegex(@"^\[\s*(?<k>domain-name|email-addr|url):value\s*=\s*'(?<v>(?:\\.|[^'\\])+)'\s*\]$", RegexOptions.IgnoreCase)]

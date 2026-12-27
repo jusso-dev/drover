@@ -1746,6 +1746,19 @@ rule/*c*/BlockCommentAndFlags {
                 $badWbPath = Join-Path $tmp 'bad-wb.json'
                 '{broken' | Set-Content -LiteralPath $badWbPath
                 { Load-DroverWorkbookFromFile -FilePath $badWbPath } | Should -Throw '*Invalid workbook JSON*bad-wb.json*'
+
+                # 4. PowerShell Threat Intel refanging, IPv4-mapped IPv6, punycode trailing hyphen rejection, nested MISP objects, and JSON error context
+                (Convert-DroverRefangIndicator 'hxxps[:]//evil[dot]example/p') | Should -Be 'https://evil.example/p'
+                (Convert-DroverRefangIndicator 'user[@]evil{.}example') | Should -Be 'user@evil.example'
+                (Resolve-DroverIndicatorPattern -RawValue '::ffff:198.51.100.1').Kind | Should -Be 'ipv6'
+                (Resolve-DroverIndicatorPattern -RawValue 'evil.xn--p1ai-' -AllowFilenames $false) | Should -BeNullOrEmpty
+                (Resolve-DroverIndicatorPattern -RawValue 'evil.xn--p1ai' -AllowFilenames $false).Kind | Should -Be 'domain'
+                { Parse-DroverThreatIntel -Content '{broken' -Format 'Stix' -SourcePath 'feed.json' } | Should -Throw '*Invalid Stix JSON*feed.json*'
+                $nestedMisp = '{"Event":{"Attribute":[{"value":"top.example","to_ids":true}],"Object":[{"Attribute":[{"value":"nested.example","to_ids":true},{"value":"ignored.example","to_ids":0}]}]}}'
+                $mispInds = Parse-DroverThreatIntel -Content $nestedMisp -Format 'Misp'
+                $mispInds.Count | Should -Be 2
+                ($mispInds | ForEach-Object { $_.RawValue }) | Should -Contain 'top.example'
+                ($mispInds | ForEach-Object { $_.RawValue }) | Should -Contain 'nested.example'
             }
         }
         finally {

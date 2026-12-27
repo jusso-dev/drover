@@ -742,10 +742,14 @@ function Convert-DroverYaraSource {
 function Convert-DroverRefangIndicator {
     param([string]$Raw)
     $v = $Raw.Trim()
+    $v = $v -replace '(?i)^hxxps\[:\]//', 'https://'
+    $v = $v -replace '(?i)^hxxp\[:\]//', 'http://'
     $v = $v -replace '(?i)^hxxps://', 'https://'
     $v = $v -replace '(?i)^hxxp://', 'http://'
-    $v = $v.Replace('[.]', '.').Replace('(.)', '.').Replace('[:]', ':').Replace('[://]', '://')
-    return $v
+    $v = $v -replace '(?i)\[dot\]', '.'
+    $v = $v -replace '(?i)\[at\]', '@'
+    $v = $v.Replace('[.]', '.').Replace('(.)', '.').Replace('{.}', '.').Replace('[:]', ':').Replace('[://]', '://').Replace('[@]', '@')
+    return $v.Trim()
 }
 
 function Resolve-DroverIndicatorPattern {
@@ -760,7 +764,7 @@ function Resolve-DroverIndicatorPattern {
             return @{ Kind = 'ipv4'; Value = $val; Pattern = "[ipv4-addr:value = '$val']" }
         }
     }
-    if ($val -match '^([0-9a-fA-F:]+)$' -and $val.Contains(':') -and -not $val.Contains('%')) {
+    if ($val -match '^[0-9a-fA-F:.]+$' -and $val.Contains(':') -and -not $val.Contains('%')) {
         $ipObj = $null
         if ([System.Net.IPAddress]::TryParse($val, [ref]$ipObj) -and $ipObj.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
             return @{ Kind = 'ipv6'; Value = $val; Pattern = "[ipv6-addr:value = '$val']" }
@@ -785,7 +789,7 @@ function Resolve-DroverIndicatorPattern {
         $lv = $val.ToLowerInvariant()
         return @{ Kind = 'md5'; Value = $lv; Pattern = "[file:hashes.'MD5' = '$lv']" }
     }
-    if ($h -eq 'domain' -or ($val -match '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.([A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})$' -and -not ($val -match '\.(exe|dll|sys|bat|cmd|ps1|vbs|js|hta|scr|msi|jar|apk|bin|sh|py|doc|docx|xls|xlsx|ppt|pptx|pdf|zip|rar|7z|iso|lnk|txt|log|yaml|yml|json|xml)$'))) {
+    if ($h -eq 'domain' -or ($val -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9](?:[A-Za-z0-9-]{0,57}[A-Za-z0-9])?)$' -and -not ($val -match '\.(exe|dll|sys|bat|cmd|ps1|vbs|js|hta|scr|msi|jar|apk|bin|sh|py|doc|docx|xls|xlsx|ppt|pptx|pdf|zip|rar|7z|iso|lnk|txt|log|yaml|yml|json|xml)$'))) {
         $lv = $val.ToLowerInvariant()
         return @{ Kind = 'domain'; Value = $lv; Pattern = "[domain-name:value = '$lv']" }
     }
@@ -868,15 +872,31 @@ function Parse-DroverThreatIntel {
         }
     }
     elseif ($effFmt -ieq 'Stix' -or $effFmt -ieq 'Misp') {
-        $doc = ConvertFrom-DroverJson $Content
-        $objs = if ($doc -is [System.Collections.IDictionary]) {
-            if ($doc.Contains('objects') -and $null -ne $doc['objects']) { @($doc['objects']) }
-            elseif ($doc.Contains('indicators') -and $null -ne $doc['indicators']) { @($doc['indicators']) }
-            elseif ($doc.Contains('Event') -and $doc['Event'] -is [System.Collections.IDictionary] -and $doc['Event'].Contains('Attribute') -and $null -ne $doc['Event']['Attribute']) { @($doc['Event']['Attribute']) }
-            else { @($doc) }
+        try {
+            $doc = ConvertFrom-DroverJson $Content
         }
-        elseif ($doc -is [System.Collections.IEnumerable] -and -not ($doc -is [string])) { @($doc) }
-        else { @() }
+        catch {
+            $pathNote = if ($SourcePath) { " in '$SourcePath'" } else { '' }
+            throw "Invalid $effFmt JSON${pathNote}: $($_.Exception.Message)"
+        }
+        $objs = [System.Collections.Generic.List[object]]::new()
+        if ($doc -is [System.Collections.IDictionary]) {
+            if ($doc.Contains('objects') -and $null -ne $doc['objects']) { foreach ($x in @($doc['objects'])) { $objs.Add($x) } }
+            elseif ($doc.Contains('indicators') -and $null -ne $doc['indicators']) { foreach ($x in @($doc['indicators'])) { $objs.Add($x) } }
+            elseif ($doc.Contains('Event') -and $doc['Event'] -is [System.Collections.IDictionary]) {
+                $evObj = $doc['Event']
+                if ($evObj.Contains('Attribute') -and $null -ne $evObj['Attribute']) { foreach ($x in @($evObj['Attribute'])) { $objs.Add($x) } }
+                if ($evObj.Contains('Object') -and $null -ne $evObj['Object']) {
+                    foreach ($mo in @($evObj['Object'])) {
+                        if ($mo -is [System.Collections.IDictionary] -and $mo.Contains('Attribute') -and $null -ne $mo['Attribute']) {
+                            foreach ($x in @($mo['Attribute'])) { $objs.Add($x) }
+                        }
+                    }
+                }
+            }
+            else { $objs.Add($doc) }
+        }
+        elseif ($doc -is [System.Collections.IEnumerable] -and -not ($doc -is [string])) { foreach ($x in @($doc)) { $objs.Add($x) } }
         foreach ($o in $objs) {
             if (-not ($o -is [System.Collections.IDictionary])) { continue }
             if ($o.Contains('pattern') -and -not [string]::IsNullOrWhiteSpace([string]$o['pattern'])) {

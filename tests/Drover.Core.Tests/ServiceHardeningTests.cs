@@ -2045,6 +2045,66 @@ public sealed class ServiceHardeningTests
         Assert.Equal(3, putCalls);
     }
 
+    [Fact]
+    public void Pass49_ThreatIntelAndExchangeLoaderHardening()
+    {
+        // 1. ThreatIntelParser classifies IPv4-mapped IPv6 addresses and CIDRs as ipv6 / cidr (not filename)
+        var (v6Kind, v6Pat) = ThreatIntelParser.InferStixPattern("::ffff:198.51.100.1");
+        Assert.Equal("ipv6", v6Kind);
+        Assert.Equal("[ipv6-addr:value = '::ffff:198.51.100.1']", v6Pat);
+        Assert.True(StixPatternValidator.Validate(v6Pat).IsValid);
+
+        var (cidrKind, cidrPat) = ThreatIntelParser.InferStixPattern("::ffff:198.51.100.0/120");
+        Assert.Equal("cidr", cidrKind);
+        Assert.Equal("[ipv6-addr:value = '::ffff:198.51.100.0/120']", cidrPat);
+        Assert.True(StixPatternValidator.Validate(cidrPat).IsValid);
+
+        // 2. ThreatIntelParser wraps malformed STIX/MISP JSON into InvalidDataException and honours MISP to_ids: 0 / "false"
+        var parser = new ThreatIntelParser();
+        Assert.Throws<InvalidDataException>(() => parser.ParseContent("{broken", "stix"));
+        Assert.Throws<InvalidDataException>(() => parser.ParseContent("{broken", "misp"));
+
+        var mispJson = """
+        {
+          "Event": {
+            "info": "Test",
+            "Attribute": [
+              { "value": "keep.example", "type": "domain", "to_ids": true },
+              { "value": "skip-zero.example", "type": "domain", "to_ids": 0 },
+              { "value": "skip-str.example", "type": "domain", "to_ids": "false" }
+            ]
+          }
+        }
+        """;
+        var mispParsed = parser.ParseContent(mispJson, "misp");
+        var kept = Assert.Single(mispParsed);
+        Assert.Equal("keep.example", kept.RawValue);
+
+        // 3. CsvHelper / ReadCsvRow skips stray trailing characters after closing quote instead of splitting them into a bogus extra row
+        var csvRows = CsvHelper.ParseRows("a,b\n\"cell1\"stray,cell2\nx,y\n");
+        Assert.Equal(3, csvRows.Count);
+        Assert.Equal(["cell1", "cell2"], csvRows[1]);
+        Assert.Equal(["x", "y"], csvRows[2]);
+
+        // 4. ExchangeDomainLoader rejects trailing-hyphen punycode TLDs, wraps malformed JSON/YAML in InvalidDataException, and unescapes STIX literals in a single pass
+        Assert.False(ExchangeDomainLoader.IsValidDomain("evil.xn--p1ai-"));
+        Assert.True(ExchangeDomainLoader.IsValidDomain("evil.xn--p1ai"));
+        Assert.Throws<InvalidDataException>(() => ExchangeDomainLoader.ParseContent("{broken", ".json", "bad.json"));
+        Assert.Throws<InvalidDataException>(() => ExchangeDomainLoader.ParseContent("domains: [unterminated", ".yaml", "bad.yaml"));
+
+        var stixUrlJson = """
+        {
+          "type": "bundle",
+          "objects": [
+            { "type": "indicator", "pattern": "[url:value = 'https://evil.example/p\\\\\\'q']" }
+          ]
+        }
+        """;
+        var exUrls = ExchangeDomainLoader.ParseContent(stixUrlJson, ".json", "stix.json", new ExchangeDomainParseOptions { ListType = "Url" });
+        var exUrl = Assert.Single(exUrls);
+        Assert.Equal(@"https://evil.example/p\'q", exUrl.Value);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

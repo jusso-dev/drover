@@ -273,6 +273,11 @@ public sealed class ThreatIntelParser
     private static bool TryClassifyStrictIp(ReadOnlySpan<char> s, out bool isV6)
     {
         isV6 = false; if (s.Length is < 2 or > 45 || s.Contains('%')) return false;
+        if (s.Contains(':'))
+        {
+            if (IPAddress.TryParse(s, out var addr) && addr.AddressFamily == AddressFamily.InterNetworkV6) { isV6 = true; return true; }
+            return false;
+        }
         if (s.Contains('.'))
         {
             int octets = 0, val = 0, digits = 0;
@@ -283,7 +288,6 @@ public sealed class ThreatIntelParser
             }
             return octets == 4;
         }
-        if (s.Contains(':') && IPAddress.TryParse(s, out var addr)) { isV6 = addr.AddressFamily == AddressFamily.InterNetworkV6; return true; }
         return false;
     }
 
@@ -327,11 +331,19 @@ public sealed class ThreatIntelParser
         return results;
     }
 
-    private static List<ThreatIntelIndicator> ParseStixJson(string content, ThreatIntelParseOptions options) { using var doc = JsonDocument.Parse(content); return ParseStixRoot(doc.RootElement, options); }
+    private static List<ThreatIntelIndicator> ParseStixJson(string content, ThreatIntelParseOptions options)
+    {
+        try { using var doc = JsonDocument.Parse(content); return ParseStixRoot(doc.RootElement, options); }
+        catch (JsonException ex) { throw new InvalidDataException($"Invalid STIX JSON: {ex.Message}", ex); }
+    }
 
     private static List<ThreatIntelIndicator> ParseMispJson(string content, ThreatIntelParseOptions options)
     {
-        var results = new List<ThreatIntelIndicator>(); using var doc = JsonDocument.Parse(content);
+        var results = new List<ThreatIntelIndicator>();
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(content); }
+        catch (JsonException ex) { throw new InvalidDataException($"Invalid MISP JSON: {ex.Message}", ex); }
+        using var docScope = doc;
         if (doc.RootElement.ValueKind != JsonValueKind.Object) return results;
         var ev = doc.RootElement.TryGetProperty("Event", out var e) ? e : doc.RootElement;
         if (ev.ValueKind != JsonValueKind.Object) return results;
@@ -345,13 +357,25 @@ public sealed class ThreatIntelParser
         {
             if (attr.ValueKind != JsonValueKind.Object) continue;
             var value = GetJsonStr(attr, "value");
-            if (string.IsNullOrWhiteSpace(value) || (attr.TryGetProperty("to_ids", out var tiProp) && tiProp.ValueKind == JsonValueKind.False)) continue;
+            if (string.IsNullOrWhiteSpace(value) || IsMispToIdsDisabled(attr)) continue;
             var mispType = GetJsonStr(attr, "type");
             if (value.Contains('|') && mispType?.Contains('|') == true) { var p = value.Split('|', 2); var tp = mispType.Split('|', 2); (value, mispType) = tp[1].Equals("port", StringComparison.OrdinalIgnoreCase) ? (p[0], tp[0]) : (p[1], tp[1]); }
             var refanged = Refang(value); var (kind, pattern) = InferStixPatternRefanged(refanged, MapMispType(mispType), out _); var comment = GetJsonStr(attr, "comment");
             results.Add(new(now, until) { IndicatorKind = kind, RawValue = refanged, Pattern = pattern, Name = $"{info}: {refanged}", Description = string.IsNullOrWhiteSpace(comment) ? info : $"{info} - {comment}", Confidence = options.DefaultConfidence, Source = options.Source, FeedName = options.FeedName, TlpLevel = options.TlpLevel, Labels = [.. labels] });
         }
         return results;
+    }
+
+    private static bool IsMispToIdsDisabled(JsonElement attr)
+    {
+        if (!attr.TryGetProperty("to_ids", out var tiProp)) return false;
+        return tiProp.ValueKind switch
+        {
+            JsonValueKind.False => true,
+            JsonValueKind.Number => tiProp.TryGetInt32(out var n) && n == 0,
+            JsonValueKind.String => tiProp.GetString()?.Trim() is { } s && (s.Equals("false", StringComparison.OrdinalIgnoreCase) || s == "0"),
+            _ => false
+        };
     }
 
     private static ReadOnlySpan<char> MapMispType(string? t) => t?.ToLowerInvariant() switch { "domain" or "hostname" => "domain", "url" or "uri" => "url", "md5" => "md5", "sha1" => "sha1", "sha256" => "sha256", "email-src" or "email-dst" => "email", _ => default };
@@ -601,7 +625,7 @@ public sealed class ThreatIntelParser
                 pos++; var sb = new StringBuilder();
                 while (pos < span.Length) { if (span[pos] == '"') { if (pos + 1 < span.Length && span[pos + 1] == '"') { sb.Append('"'); pos += 2; continue; } pos++; break; } sb.Append(span[pos++]); }
                 row.Add(sb.ToString());
-                while (pos < span.Length && span[pos] is ' ' or '\t') pos++;
+                while (pos < span.Length && span[pos] is not (',' or '\r' or '\n')) pos++;
                 if (pos < span.Length && span[pos] == ',') { pos++; if (pos == span.Length) row.Add(""); continue; }
             }
             else
