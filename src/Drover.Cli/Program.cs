@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Drover.Core.AzureDevOps;
 using Drover.Core.Client;
@@ -143,7 +144,7 @@ public static partial class Program
         {
             foreach (var d in new[] { "analytic-rules", "sigma", "yara", "hunting-queries", "threat-intel", "watchlists", "automation-rules", "workbooks", "parsers" }) Directory.CreateDirectory(Path.Combine(dir, d));
             if (!File.Exists(mp))
-                File.WriteAllText(mp, YamlSer.Serialize(new DroverManifest
+                WriteFile(mp, YamlSer.Serialize(new DroverManifest
                 {
                     Name = opts.GetValueOrDefault("name") ?? Path.GetFileName(dir), Description = "Managed Microsoft Sentinel content bundle powered by Drover.",
                     AnalyticRules = ["./analytic-rules"], Sigma = [new() { Path = "./sigma", Profile = "DefenderXDR" }],
@@ -226,6 +227,10 @@ public static partial class Program
                 return Err($"Input path not found: {inputPath}");
             var freq = ContentLoaders.NormalizeDuration(opts.GetValueOrDefault("frequency"), "PT1H");
             var period = ContentLoaders.NormalizeDuration(opts.GetValueOrDefault("period"), "PT1H");
+            if (!ContentValidator.TryParseIsoDuration(freq, out _))
+                return Err($"Invalid --frequency value '{opts.GetValueOrDefault("frequency")}'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d).");
+            if (!ContentValidator.TryParseIsoDuration(period, out _))
+                return Err($"Invalid --period value '{opts.GetValueOrDefault("period")}'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d).");
             var convOpts = new SigmaConversionOptions { Profile = opts.GetValueOrDefault("profile") ?? "SentinelNative", CustomMappingYaml = opts.TryGetValue("mapping", out var mf) ? File.ReadAllText(mf) : null, Enabled = !opts.ContainsKey("disabled"), QueryFrequency = freq, QueryPeriod = period, NamePrefix = opts.GetValueOrDefault("prefix") };
             var rules = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".yaml", ".yml").SelectMany(f => new SigmaToSentinelConverter().ConvertFile(f, convOpts)).ToList();
             var json = opts.ContainsKey("json");
@@ -235,7 +240,8 @@ public static partial class Program
             if (opts.TryGetValue("out", out var outDir))
             {
                 Directory.CreateDirectory(outDir);
-                foreach (var r in rules) File.WriteAllText(Path.Combine(outDir, $"{SafeName(r.DisplayName)}.{(fileFormatIsJson ? "json" : "yaml")}"), fileFormatIsJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
+                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var r in rules) WriteFile(UniqueFilePath(outDir, SafeName(r.DisplayName), fileFormatIsJson ? "json" : "yaml", usedNames), fileFormatIsJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
                 if (json)
                     PrintJson(new { count = rules.Count, warningCount = warnCount, outputDirectory = Path.GetFullPath(outDir), rules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings, sourcePath = r.SourcePath }) });
                 else
@@ -273,9 +279,10 @@ public static partial class Program
             if (opts.TryGetValue("out", out var outDir))
             {
                 Directory.CreateDirectory(outDir);
-                foreach (var r in rules) File.WriteAllText(Path.Combine(outDir, $"{SafeName(r.DisplayName)}.yaml"), YamlSer.Serialize(r));
-                foreach (var h in hunts) File.WriteAllText(Path.Combine(outDir, $"{SafeName(h.DisplayName)}.yaml"), YamlSer.Serialize(h));
-                if (tis.Count > 0) File.WriteAllText(Path.Combine(outDir, "yara-extracted-ti.json"), SentinelPayloadBuilder.BuildThreatIntelUploadPayload(tis, "Drover-YARA").ToJsonString(IndentedJson));
+                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var r in rules) WriteFile(UniqueFilePath(outDir, SafeName(r.DisplayName), "yaml", usedNames), YamlSer.Serialize(r));
+                foreach (var h in hunts) WriteFile(UniqueFilePath(outDir, SafeName(h.DisplayName), "yaml", usedNames), YamlSer.Serialize(h));
+                if (tis.Count > 0) WriteFile(Path.Combine(outDir, "yara-extracted-ti.json"), SentinelPayloadBuilder.BuildThreatIntelUploadPayload(tis, "Drover-YARA").ToJsonString(IndentedJson));
                 if (json)
                     PrintJson(new { outputDirectory = Path.GetFullPath(outDir), analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query }), extractedIndicators = tis.Count, warningCount = warnCount });
                 else
@@ -440,7 +447,7 @@ public static partial class Program
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         if (!TryParseConcurrency(opts, manifest.Defaults.MaxConcurrency, out var conc)) return 1;
         int? maxChanges = null;
-        if (opts.TryGetValue("max-changes", out var rawMax)) { if (!int.TryParse(rawMax, out var mc) || mc < 0) return Err($"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."); maxChanges = mc; }
+        if (opts.TryGetValue("max-changes", out var rawMax)) { if (!int.TryParse(rawMax, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mc) || mc < 0) return Err($"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."); maxChanges = mc; }
         var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) };
         var fleet = ResolveFleetTargets(manifest, opts);
         return fleet.Count > 0 ? await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, false, deployOpts, ct) : await ExecuteDeployPipelineAsync(orch.LoadBundle(manifest, baseDir), manifest.Workspace, manifestPath, opts, deployOpts, ct, manifest.Exchange);
@@ -538,7 +545,7 @@ public static partial class Program
         {
             var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null);
             deployOpts.ReviewedPlan = art.Plan;
-            if (!json) Console.WriteLine($"Verified signed plan artifact '{pi}' (SHA-256: {art.PayloadSha256[..12]}...).");
+            if (!json) Console.WriteLine($"Verified signed plan artifact '{pi}' (SHA-256: {art.PayloadSha256[..Math.Min(12, art.PayloadSha256.Length)]}...).");
         }
         if (!deployOpts.DryRun && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
         if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
@@ -593,7 +600,7 @@ public static partial class Program
                 summary.Results.Add(new("ExchangeBlockDomain", "exchange-sync", $"{bundle.ExchangeBlockedDomains.Count} domain(s)", false, "Failed", "Exchange tenant is not configured. Provide --tenant / EXCHANGE_TENANT_ID / AZURE_TENANT_ID or exchange.tenantId in drover.yaml."));
             else
             {
-                var exSummary = await ExchangeBlockService.ApplyAsync(bundle.ExchangeBlockedDomains, exchangeClient, new() { DryRun = deployOpts.DryRun, Force = deployOpts.Force, Prune = deployOpts.Prune, StatePath = deployOpts.StatePath }, ct);
+                var exSummary = await ExchangeBlockService.ApplyAsync(bundle.ExchangeBlockedDomains, exchangeClient, new() { DryRun = deployOpts.DryRun, Force = deployOpts.Force, Prune = deployOpts.Prune, StatePath = deployOpts.StatePath, SkipValidation = deployOpts.SkipValidation, MaxChanges = deployOpts.MaxChanges }, ct);
                 summary.Results.AddRange(exSummary.Results);
                 summary.CompletedAt = DateTimeOffset.UtcNow;
             }
@@ -709,11 +716,11 @@ public static partial class Program
         if (sub == "show")
         {
             var r = sel.Rules[0];
-            Console.WriteLine(json ? JsonSerializer.Serialize(r, AgentJson) : DroverYaml(r));
+            if (json) PrintJson(r); else Console.WriteLine(DroverYaml(r));
             return 0;
         }
         var results = sub == "delete"
-            ? await AnalyticRuleOperations.DeleteAsync(client, sel.Rules, dryRun, opts.ContainsKey("no-backup") ? null : opts.GetValueOrDefault("backup-dir") ?? Path.Combine("drover-backups", $"{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}"), ct)
+            ? await AnalyticRuleOperations.DeleteAsync(client, sel.Rules, dryRun, opts.ContainsKey("no-backup") ? null : opts.GetValueOrDefault("backup-dir") ?? Path.Combine("drover-backups", DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)), ct)
             : await AnalyticRuleOperations.SetEnabledAsync(client, sel.Rules, sub == "enable", dryRun, ct);
         PrintResults(results, json, dryRun);
         return results.All(r => r.Succeeded) ? 0 : 1;
@@ -781,8 +788,8 @@ public static partial class Program
     internal static List<ThreatIntelIndicator> BuildIndicators(bool revoke, List<string> values, Dictionary<string, string> opts, out string? error)
     {
         error = null;
-        var conf = opts.TryGetValue("confidence", out var c) ? (int.TryParse(c, out var ci) && ci is >= 0 and <= 100 ? ci : -1) : 80;
-        var days = opts.TryGetValue("valid-days", out var d) ? (int.TryParse(d, out var di) && di is > 0 and <= 3650 ? di : -1) : 30;
+        var conf = opts.TryGetValue("confidence", out var c) ? (int.TryParse(c, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ci) && ci is >= 0 and <= 100 ? ci : -1) : 80;
+        var days = opts.TryGetValue("valid-days", out var d) ? (int.TryParse(d, NumberStyles.Integer, CultureInfo.InvariantCulture, out var di) && di is > 0 and <= 3650 ? di : -1) : 30;
         if (conf < 0) { error = "--confidence must be an integer 0-100."; return []; }
         if (days < 0) { error = "--valid-days must be an integer 1-3650."; return []; }
         var pOpts = new ThreatIntelParseOptions { Source = opts.GetValueOrDefault("source") ?? "Drover-IR", TlpLevel = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER", DefaultConfidence = conf, DefaultValidDays = days, DefaultLabels = opts.TryGetValue("label", out var l) ? [.. l.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)] : [] };
@@ -861,10 +868,22 @@ public static partial class Program
 
     private static async Task<int> RunPrCommentAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0) return Err("Usage: drover pr-comment <summary-markdown-file>");
+        if (args.Length == 0) return Err("Usage: drover pr-comment <summary-markdown-file> [--json]");
+        var opts = ParseOptions(args[1..], ["json"], []);
+        var json = opts.ContainsKey("json");
+        if (!File.Exists(args[0])) return Err($"Summary file not found: {args[0]}");
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables();
-        if (!adoEnv.CanCommentOnPullRequest) { Console.WriteLine("Skipping PR comment (not in an Azure Pipelines PR context or SYSTEM_ACCESSTOKEN is absent)."); return 0; }
-        Console.WriteLine($"Azure DevOps PR: {await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, await File.ReadAllTextAsync(args[0], ct), ct: ct)}"); return 0;
+        if (!adoEnv.CanCommentOnPullRequest)
+        {
+            const string reason = "Not in an Azure Pipelines PR context or SYSTEM_ACCESSTOKEN is absent.";
+            if (json) PrintJson(new { skipped = true, reason });
+            else Console.WriteLine($"Skipping PR comment ({reason})");
+            return 0;
+        }
+        var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, await File.ReadAllTextAsync(args[0], ct), ct: ct);
+        if (json) PrintJson(new { skipped = false, result = prRes });
+        else Console.WriteLine($"Azure DevOps PR: {prRes}");
+        return 0;
     }
 
     private static async Task<int> RunHubAsync(string[] args, CancellationToken ct)
@@ -938,7 +957,14 @@ public static partial class Program
     {
         var rbac = await client.CheckRbacPermissionsAsync(ct);
         if (verbose) foreach (var c in rbac.Checks) Console.WriteLine($"  [RBAC {(c.Allowed ? "OK" : "DENY")}] {c.RequiredAction} ({c.Description})");
-        if (!rbac.AllAllowed) Console.Error.WriteLine($"RBAC preflight failed: missing permissions: {string.Join(", ", rbac.Checks.Where(c => !c.Allowed).Select(c => c.RequiredAction))}");
+        if (!rbac.AllAllowed)
+        {
+            var missing = rbac.Checks.Where(c => !c.Allowed).Select(c => c.RequiredAction).ToList();
+            var msg = $"RBAC preflight failed: missing permissions: {string.Join(", ", missing)}";
+            if ((!verbose || JsonMode.Value) && !JsonWritten.Value)
+                PrintJson(new { error = msg, category = "rbac", exitCode = 3, missingPermissions = missing, checks = rbac.Checks.Select(c => new { requiredAction = c.RequiredAction, description = c.Description, allowed = c.Allowed }) });
+            Console.Error.WriteLine(msg);
+        }
         return rbac.AllAllowed;
     }
 
@@ -946,8 +972,8 @@ public static partial class Program
     {
         conc = defaultVal;
         if (!opts.TryGetValue("concurrency", out var raw)) return true;
-        if (int.TryParse(raw, out conc) && conc is >= 1 and <= 16) return true;
-        Console.Error.WriteLine($"Invalid --concurrency value '{raw}'. Expected an integer between 1 and 16."); return false;
+        if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out conc) && conc is >= 1 and <= 16) return true;
+        Err($"Invalid --concurrency value '{raw}'. Expected an integer between 1 and 16."); return false;
     }
 
     private static List<WorkspaceTargetConfig> ResolveFleetTargets(DroverManifest m, Dictionary<string, string> opts) => opts.TryGetValue("targets-file", out var p) ? MultiWorkspaceOrchestrator.LoadTargetsFile(p) : m.Targets ?? [];
@@ -1001,6 +1027,13 @@ public static partial class Program
     }
 
     private static string SafeName(string s) { var c = new string(s.Select(ch => char.IsLetterOrDigit(ch) ? char.ToLowerInvariant(ch) : '-').ToArray()).Trim('-'); return string.IsNullOrWhiteSpace(c) ? "rule" : c; }
+    private static string UniqueFilePath(string dir, string baseName, string ext, HashSet<string> used)
+    {
+        var name = $"{baseName}.{ext}";
+        var n = 2;
+        while (!used.Add(name)) name = $"{baseName}-{n++}.{ext}";
+        return Path.Combine(dir, name);
+    }
 
     private static void PrintUsage() => Console.WriteLine("""
         Drover - Bulk Microsoft Sentinel Content Manager (C# + PowerShell)

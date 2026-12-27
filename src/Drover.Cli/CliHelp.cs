@@ -70,7 +70,7 @@ public static partial class Program
               Export Log Analytics workspace table and column schemas for offline KQL validation (--schema).
             """,
         "pr-comment" => """
-            Usage: drover pr-comment <summary-markdown-file>
+            Usage: drover pr-comment <summary-markdown-file> [--json]
               Post or update a Drover plan/deployment summary comment on the current Azure DevOps pull request.
             """,
         "rules" => RulesUsage,

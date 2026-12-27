@@ -35,6 +35,10 @@ public sealed class InMemorySentinelClient : ISentinelClient
         return Task.CompletedTask;
     }
 
+    public RbacPreflightResult? RbacResult { get; set; }
+    public Task<RbacPreflightResult> CheckRbacPermissionsAsync(CancellationToken ct = default) =>
+        Task.FromResult(RbacResult ?? new RbacPreflightResult { WorkspaceName = Target.WorkspaceName });
+
     public Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) => Snap(AnalyticRules);
     public Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default) =>
         Write($"AnalyticRule:{rule.DisplayName}", AnalyticRules, r => r.ResolveRuleId().Equals(rule.ResolveRuleId(), StringComparison.OrdinalIgnoreCase), rule, rule.DisplayName);

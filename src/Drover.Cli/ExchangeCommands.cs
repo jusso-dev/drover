@@ -1,3 +1,4 @@
+using System.Globalization;
 using Drover.Core.AzureDevOps;
 using Drover.Core.Client;
 using Drover.Core.Loaders;
@@ -26,8 +27,8 @@ public static partial class Program
     {
         var opts = ParseOptions(optArgs, ["dry-run", "force", "skip-validation", "check-rbac", "ado", "revoke", "allow-filenames", "sync-revocations", "redact-ti", "json"],
             [.. WsOpts, "format", "source", "feed-name", "tlp", "confidence", "valid-days", "label", "description", "state", "junit", "html", "summary", "concurrency"]);
-        var conf = opts.TryGetValue("confidence", out var c) ? (int.TryParse(c, out var ci) && ci is >= 0 and <= 100 ? ci : -1) : 75;
-        var days = opts.TryGetValue("valid-days", out var d) ? (int.TryParse(d, out var di) && di is > 0 and <= 3650 ? di : -1) : 90;
+        var conf = opts.TryGetValue("confidence", out var c) ? (int.TryParse(c, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ci) && ci is >= 0 and <= 100 ? ci : -1) : 75;
+        var days = opts.TryGetValue("valid-days", out var d) ? (int.TryParse(d, NumberStyles.Integer, CultureInfo.InvariantCulture, out var di) && di is > 0 and <= 3650 ? di : -1) : 90;
         if (conf < 0) return Err("--confidence must be an integer 0-100.");
         if (days < 0) return Err("--valid-days must be an integer 1-3650.");
         if (!TryParseConcurrency(opts, 4, out var conc)) return 1;
@@ -105,7 +106,8 @@ public static partial class Program
         var deployOpts = new DeployOptions
         {
             DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = true,
-            StatePath = opts.GetValueOrDefault("state"), SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations")
+            StatePath = opts.GetValueOrDefault("state"), SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"),
+            SkipValidation = opts.ContainsKey("skip-validation")
         };
         if (!json) Console.WriteLine($"Loaded {bundle.ThreatIntelIndicators.Count} unique threat indicator(s) from {fileCount} file(s).");
         return await ExecuteImportWithClientAsync(bundle, client, label, opts, deployOpts, json, ct);
@@ -164,7 +166,7 @@ public static partial class Program
     internal static async Task<int> RunImportWatchlistsCoreAsync(DroverBundle bundle, ISentinelClient client, string label, Dictionary<string, string> opts, int conc, int fileCount, CancellationToken ct)
     {
         var json = opts.ContainsKey("json");
-        var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force") };
+        var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), SkipValidation = opts.ContainsKey("skip-validation") };
         if (!json) Console.WriteLine($"Loaded {bundle.Watchlists.Count} watchlist(s) from {fileCount} file(s).");
         return await ExecuteImportWithClientAsync(bundle, client, label, opts, deployOpts, json, ct);
     }
@@ -177,7 +179,7 @@ public static partial class Program
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
             if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
-            if (json) PrintJson(new { valid = false, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
+            if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
             else
             {
                 Console.Error.WriteLine($"Validation failed with {report.ErrorCount} error(s):");
@@ -211,6 +213,7 @@ public static partial class Program
                 }
                 return ExitConfirmationRequired;
             }
+            if (!deployOpts.Force) deployOpts.ReviewedPlan = preview;
         }
         if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
         var summary = await new BundleOrchestrator().DeployBundleAsync(bundle, client, deployOpts, ct);
@@ -282,13 +285,13 @@ public static partial class Program
         int? expiresDays = null;
         if (opts.TryGetValue("expires-days", out var rawDays))
         {
-            if (!int.TryParse(rawDays, out var d) || d is < 1 or > 3650) { error = "--expires-days must be an integer between 1 and 3650."; return false; }
+            if (!int.TryParse(rawDays, NumberStyles.Integer, CultureInfo.InvariantCulture, out var d) || d is < 1 or > 3650) { error = "--expires-days must be an integer between 1 and 3650."; return false; }
             expiresDays = d;
         }
         int? maxChanges = null;
         if (opts.TryGetValue("max-changes", out var rawMax))
         {
-            if (!int.TryParse(rawMax, out var mc) || mc < 0) { error = $"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."; return false; }
+            if (!int.TryParse(rawMax, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mc) || mc < 0) { error = $"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."; return false; }
             maxChanges = mc;
         }
 
@@ -459,7 +462,7 @@ public static partial class Program
         if (!validation.IsValid && !syncOpts.SkipValidation)
         {
             if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(validation, Console.Out);
-            if (json) PrintJson(new { valid = false, errors = validation.Issues.Where(i => i.Severity == ValidationSeverity.Error) });
+            if (json) PrintJson(new { valid = false, errorCount = validation.ErrorCount, errors = validation.Issues.Where(i => i.Severity == ValidationSeverity.Error) });
             else
             {
                 Console.Error.WriteLine($"Validation failed with {validation.ErrorCount} error(s):");

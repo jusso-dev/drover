@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Drover.Core.Client;
 using Drover.Core.Models;
+using Drover.Core.Services;
 using Xunit;
 
 namespace Drover.Core.Tests;
@@ -424,6 +425,101 @@ public sealed class CliHelpAndErrorTests
             var (rcTun, _, errTun) = RunCliProcess(["tuning", "catalog", "list", "--bogus"]);
             Assert.Equal(1, rcTun);
             Assert.Contains("Unknown option '--bogus'", errTun);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task CliConcurrencyDurationCollisionPrCommentRbacAndExchangeForwarding()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-cli-pass32-").FullName;
+        try
+        {
+            // 1. Invalid --concurrency with --json emits a valid JSON error envelope on stdout (not empty stdout)
+            var (rcConc, outConc, _) = RunCliProcess(["apply", ExamplesManifest, "--concurrency", "99", "--dry-run", "--json"]);
+            Assert.Equal(1, rcConc);
+            using (var doc = JsonDocument.Parse(outConc))
+            {
+                Assert.Contains("Invalid --concurrency", doc.RootElement.GetProperty("error").GetString());
+                Assert.Equal(1, doc.RootElement.GetProperty("exitCode").GetInt32());
+            }
+
+            // 2. convert sigma rejects invalid --frequency with JSON error, and avoids filename collisions on --out
+            var sigmaDir = Path.Combine(dir, "sigma");
+            Directory.CreateDirectory(sigmaDir);
+            var sigmaYaml = """
+                title: Duplicate Title Rule
+                logsource:
+                  category: process_creation
+                  product: windows
+                detection:
+                  sel:
+                    Image|endswith: '\cmd.exe'
+                  condition: sel
+                level: high
+                """;
+            File.WriteAllText(Path.Combine(sigmaDir, "a.yaml"), sigmaYaml);
+            File.WriteAllText(Path.Combine(sigmaDir, "b.yaml"), sigmaYaml);
+
+            var (rcFreq, outFreq, _) = RunCliProcess(["convert", "sigma", Path.Combine(sigmaDir, "a.yaml"), "--frequency", "bogus", "--json"]);
+            Assert.Equal(1, rcFreq);
+            using (var doc = JsonDocument.Parse(outFreq))
+                Assert.Contains("Invalid --frequency", doc.RootElement.GetProperty("error").GetString());
+
+            var outDir = Path.Combine(dir, "out");
+            var (rcDup, outDup, _) = RunCliProcess(["convert", "sigma", sigmaDir, "--out", outDir, "--json"]);
+            Assert.Equal(0, rcDup);
+            var written = Directory.GetFiles(outDir, "*.yaml").Select(p => Path.GetFileName(p)!).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+            Assert.Equal(["duplicate-title-rule-2.yaml", "duplicate-title-rule.yaml"], written);
+            using (var doc = JsonDocument.Parse(outDup))
+                Assert.Equal(2, doc.RootElement.GetProperty("count").GetInt32());
+
+            // 3. pr-comment fails fast on missing file and supports --json when skipped outside ADO
+            var (rcMissPr, outMissPr, _) = RunCliProcess(["pr-comment", Path.Combine(dir, "nope.md"), "--json"]);
+            Assert.Equal(1, rcMissPr);
+            using (var doc = JsonDocument.Parse(outMissPr))
+                Assert.Contains("Summary file not found", doc.RootElement.GetProperty("error").GetString());
+
+            var summaryMd = Path.Combine(dir, "plan.md");
+            File.WriteAllText(summaryMd, "# Plan\n");
+            var (rcSkipPr, outSkipPr, _) = RunCliProcess(["pr-comment", summaryMd, "--json"]);
+            Assert.Equal(0, rcSkipPr);
+            using (var doc = JsonDocument.Parse(outSkipPr))
+                Assert.True(doc.RootElement.GetProperty("skipped").GetBoolean());
+
+            // 4. ExecuteDeployWithClientAsync returns exit 3 on RBAC denial and forwards MaxChanges to Exchange sync
+            var deniedClient = new InMemorySentinelClient
+            {
+                RbacResult = new RbacPreflightResult
+                {
+                    WorkspaceName = "ws-test",
+                    Checks = [new RbacPreflightCheck("Workspace", "Microsoft.SecurityInsights/alertRules/write", false, "Deploy analytic rules")]
+                }
+            };
+            var simpleBundle = new DroverBundle
+            {
+                Name = "rbac-test",
+                AnalyticRules = [new AnalyticRuleDefinition { Id = "11111111-1111-1111-1111-111111111111", DisplayName = "R1", Query = "SecurityEvent | where EventID == 4625", Severity = "Medium", QueryFrequency = "PT1H", QueryPeriod = "PT1H" }]
+            };
+            var rbacRc = await Drover.Cli.Program.ExecuteDeployWithClientAsync(simpleBundle, deniedClient, "test", new(StringComparer.OrdinalIgnoreCase) { ["check-rbac"] = "true", ["json"] = "true" }, new DeployOptions { DryRun = false }, default);
+            Assert.Equal(3, rbacRc);
+            Assert.Empty(deniedClient.WriteCalls);
+
+            // Exchange MaxChanges guardrail forwarded during bundle deploy
+            var okClient = new InMemorySentinelClient();
+            var exClient = new InMemoryExchangeOnlineClient();
+            var exBundle = new DroverBundle
+            {
+                Name = "ex-max-changes",
+                ExchangeBlockedDomains =
+                [
+                    new ExchangeBlockEntry { Value = "bad1.example", ListType = "Sender" },
+                    new ExchangeBlockEntry { Value = "bad2.example", ListType = "Sender" }
+                ]
+            };
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Drover.Cli.Program.ExecuteDeployWithClientAsync(exBundle, okClient, "test", new(StringComparer.OrdinalIgnoreCase) { ["yes"] = "true" }, new DeployOptions { DryRun = false, MaxChanges = 1 }, default, exClient));
+            Assert.Empty(exClient.BlockedItems);
         }
         finally { Directory.Delete(dir, true); }
     }
