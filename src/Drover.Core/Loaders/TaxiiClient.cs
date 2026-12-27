@@ -37,7 +37,7 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
         var results = new List<ThreatIntelIndicator>();
         string? nextCursor = null;
         var seenCursors = new HashSet<string>(StringComparer.Ordinal);
-        var limit = Math.Max(1, config.MaxObjects);
+        var limit = config.MaxObjects > 0 ? config.MaxObjects : 10_000;
 
         for (var pages = 0; pages < 100 && results.Count < limit; pages++)
         {
@@ -51,11 +51,11 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
             using var resp = await SendWithRetryAsync(url, config, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
-                throw new InvalidOperationException($"TAXII 2.1 pull failed with HTTP {(int)resp.StatusCode} from '{url}': {(body.Length > 300 ? body[..300] : body)}");
+                throw new InvalidOperationException($"TAXII 2.1 pull failed with HTTP {(int)resp.StatusCode} from '{StripQuery(url)}': {(body.Length > 300 ? body[..300] : body)}");
 
             JsonDocument doc;
             try { doc = JsonDocument.Parse(body); }
-            catch (JsonException ex) { throw new InvalidOperationException($"TAXII 2.1 response from '{url}' was not valid JSON: {ex.Message}", ex); }
+            catch (JsonException ex) { throw new InvalidOperationException($"TAXII 2.1 response from '{StripQuery(url)}' was not valid JSON: {ex.Message}", ex); }
             using (doc)
             {
                 results.AddRange(ThreatIntelParser.ParseStixRoot(doc.RootElement, options));
@@ -68,8 +68,10 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
         }
 
         var deduped = ThreatIntelParser.Deduplicate(results);
-        return config.MaxObjects > 0 && deduped.Count > config.MaxObjects ? deduped.Take(config.MaxObjects).ToList() : deduped;
+        return deduped.Count > limit ? deduped.Take(limit).ToList() : deduped;
     }
+
+    private static string StripQuery(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.GetLeftPart(UriPartial.Path) : url.Split('?')[0];
 
     private async Task<HttpResponseMessage> SendWithRetryAsync(string url, ThreatIntelSourceConfig config, CancellationToken ct)
     {

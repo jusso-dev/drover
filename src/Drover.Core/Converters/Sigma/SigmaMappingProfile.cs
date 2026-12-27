@@ -4,16 +4,20 @@ namespace Drover.Core.Converters.Sigma;
 
 public sealed class SigmaLogSourceMapping
 {
+    private Dictionary<string, string> _fieldMappings = new(StringComparer.OrdinalIgnoreCase);
+    private List<EntityMappingDefinition> _defaultEntities = [];
     public string Table { get; set; } = string.Empty;
     public string? FilterPredicate { get; set; }
-    public Dictionary<string, string> FieldMappings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public List<EntityMappingDefinition> DefaultEntities { get; set; } = [];
+    public Dictionary<string, string> FieldMappings { get => _fieldMappings; set => _fieldMappings = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    public List<EntityMappingDefinition> DefaultEntities { get => _defaultEntities; set => _defaultEntities = value ?? []; }
 }
 
 public sealed class SigmaMappingOverrideFile
 {
-    public Dictionary<string, SigmaLogSourceMapping> LogSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    public Dictionary<string, string> GlobalFieldMappings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, SigmaLogSourceMapping> _logSources = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _globalFieldMappings = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, SigmaLogSourceMapping> LogSources { get => _logSources; set => _logSources = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    public Dictionary<string, string> GlobalFieldMappings { get => _globalFieldMappings; set => _globalFieldMappings = DroverInternal.EnsureOrdinalIgnoreCase(value); }
 }
 
 public sealed class SigmaMappingProfile
@@ -94,8 +98,10 @@ public sealed class SigmaMappingProfile
         foreach (var (k, v) in overrides.LogSources)
         {
             if (string.IsNullOrWhiteSpace(k) || v is null) continue;
-            if (string.IsNullOrWhiteSpace(v.Table) && _logSources.TryGetValue(k, out var existing))
+            if (string.IsNullOrWhiteSpace(v.Table))
             {
+                if (!_logSources.TryGetValue(k, out var existing))
+                    throw new InvalidDataException($"Sigma mapping override for new log source '{k}' must specify a non-empty 'table'.");
                 var merged = new SigmaLogSourceMapping
                 {
                     Table = existing.Table,
@@ -108,7 +114,7 @@ public sealed class SigmaMappingProfile
             }
             else
             {
-                v.FieldMappings = new Dictionary<string, string>(v.FieldMappings, StringComparer.OrdinalIgnoreCase);
+                v.FieldMappings = DroverInternal.EnsureOrdinalIgnoreCase(v.FieldMappings);
                 _logSources[k] = v;
             }
         }

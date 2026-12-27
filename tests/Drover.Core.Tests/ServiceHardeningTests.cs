@@ -2573,6 +2573,42 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public async Task Pass61_SigmaOverrideNullSafetyAndTaxiiErrorUrlRedaction()
+    {
+        // 1. SigmaMappingProfile.ApplyOverrides tolerates empty YAML sections and case-colliding keys, rejects new logSource missing table
+        var profile = Drover.Core.Converters.Sigma.SigmaMappingProfile.Create("DefenderXDR");
+        profile.ApplyOverrides("globalFieldMappings:\nlogSources:\n");
+        profile.ApplyOverrides("logSources:\n  custom/audit:\n    table: CustomAudit_CL\n    fieldMappings:\n      UserName: Account_s\n      username: AccountLower_s\n");
+        var customSrc = profile.Resolve(null, "custom", "audit");
+        Assert.Equal("CustomAudit_CL", customSrc.Table);
+        Assert.Equal("AccountLower_s", profile.MapField(customSrc, "USERNAME"));
+
+        Assert.Throws<InvalidDataException>(() => profile.ApplyOverrides("logSources:\n  brand_new/source:\n    filterPredicate: \"Action == 'x'\"\n"));
+
+        // 2. TaxiiClient redacts query string from HTTP/JSON error messages and treats MaxObjects=0 as default (not 1)
+        var secretUrl = "https://taxii.example/api/collections/1/?api_key=super_secret_token_999";
+        using var errHttp = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("unauthorized") }));
+        using var errTaxii = new TaxiiClient(errHttp, maxRetries: 0);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            errTaxii.PullCollectionAsync(new ThreatIntelSourceConfig { CollectionUrl = secretUrl }, new ThreatIntelParseOptions()));
+        Assert.DoesNotContain("super_secret_token_999", ex.Message);
+        Assert.Contains("https://taxii.example/api/collections/1/objects/", ex.Message);
+
+        var pageCall = 0;
+        using var multiHttp = new HttpClient(new StubHttpHandler(_ =>
+        {
+            pageCall++;
+            var json = pageCall == 1
+                ? """{"more":true,"next":"p2","objects":[{"type":"indicator","spec_version":"2.1","id":"indicator--11111111-1111-1111-1111-111111111111","pattern":"[ipv4-addr:value = '198.51.100.1']","pattern_type":"stix","valid_from":"2026-01-01T00:00:00Z"}]}"""
+                : """{"more":false,"objects":[{"type":"indicator","spec_version":"2.1","id":"indicator--22222222-2222-2222-2222-222222222222","pattern":"[ipv4-addr:value = '198.51.100.2']","pattern_type":"stix","valid_from":"2026-01-01T00:00:00Z"}]}""";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+        }));
+        using var multiTaxii = new TaxiiClient(multiHttp, maxRetries: 0);
+        var pulled = await multiTaxii.PullCollectionAsync(new ThreatIntelSourceConfig { CollectionUrl = "https://taxii.example/api/collections/1", MaxObjects = 0 }, new ThreatIntelParseOptions());
+        Assert.Equal(2, pulled.Count);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
