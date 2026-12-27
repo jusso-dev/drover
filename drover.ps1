@@ -28,7 +28,7 @@ $script:DroverBoolFlags = [System.Collections.Generic.HashSet[string]]::new([str
 
 $script:DroverValueFlags = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
     'subscription', 'rg', 'workspace', 'location', 'token', 'cloud',
-    'junit', 'html', 'state', 'plan-out', 'plan-in', 'max-changes',
+    'junit', 'html', 'schema', 'state', 'plan-out', 'plan-in', 'max-changes',
     'out', 'storage-account', 'container', 'prefix', 'kinds', 'navigator'
 ), [StringComparer]::OrdinalIgnoreCase)
 
@@ -82,16 +82,16 @@ function Show-DroverPsHelp {
     switch ($Topic.ToLowerInvariant()) {
         'init'     { Write-Output 'Usage: ./drover.ps1 init [dir] [--discover] [--dry-run] [--json]' }
         'discover' { Write-Output 'Usage: ./drover.ps1 discover [dir] [--add] [--dry-run] [--json]' }
-        'validate' { Write-Output 'Usage: ./drover.ps1 validate [drover.yaml] [--junit <file>] [--html <file>] [--redact-ti] [--json]' }
-        'plan'     { Write-Output 'Usage: ./drover.ps1 plan [drover.yaml] [--offline] [--diff] [--prune] [--state <file>] [--skip-existing-enabled] [--plan-out <file>] [--html <file>] [--redact-ti] [--cloud <cloud>] [--json]' }
+        'validate' { Write-Output 'Usage: ./drover.ps1 validate [drover.yaml] [--schema <file.json>] [--junit <file>] [--html <file>] [--redact-ti] [--redact-kql] [--json]' }
+        'plan'     { Write-Output 'Usage: ./drover.ps1 plan [drover.yaml] [--offline] [--diff] [--redact-kql] [--prune] [--state <file>] [--skip-existing-enabled] [--plan-out <file>] [--html <file>] [--redact-ti] [--cloud <cloud>] [--json]' }
         'apply'    { Write-Output 'Usage: ./drover.ps1 apply [drover.yaml] [--dry-run] [--yes] [--force] [--prune] [--state <file>] [--plan-in <file>] [--max-changes <n>] [--skip-existing-enabled] [--skip-validation] [--force-target] [--cloud <cloud>] [--json]' }
         'export'   { Write-Output 'Usage: ./drover.ps1 export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'drift'    { Write-Output 'Usage: ./drover.ps1 drift [drover.yaml] [--unmanaged] [--absorb] [--attribute] [--json]' }
-        'backup'   { Write-Output 'Usage: ./drover.ps1 backup create --out <file.zip> [--storage-account <acct> --container <name> --prefix <path>] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
+        'backup'   { Write-Output 'Usage: ./drover.ps1 backup create --out <file.zip> [--storage-account <acct> --container <name> --prefix <path>] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'restore'  { Write-Output 'Usage: ./drover.ps1 restore <backup.zip> [--kinds alertRules,...] [--overwrite] [--disable-rules] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'coverage' { Write-Output 'Usage: ./drover.ps1 coverage [drover.yaml] [--navigator <layer.json>] [--enabled-only] [--json]' }
         'lint'     { Write-Output 'Usage: ./drover.ps1 lint [drover.yaml] [--json]' }
-        'tuning'   { Write-Output 'Usage: ./drover.ps1 tuning [--out <overlays.yaml>] [--json]' }
+        'tuning'   { Write-Output 'Usage: ./drover.ps1 tuning [--out <overlays.yaml>] [--dry-run] [--json]' }
         default {
             Write-Output 'Drover (Pure Native PowerShell CLI - zero .NET build required)'
             Write-Output 'Commands: init, discover, validate, plan, apply, export, drift, backup, restore, coverage, lint, tuning, version'
@@ -115,6 +115,7 @@ function Connect-FromCliFlags {
             $p['Cloud'] = switch ($cloudRaw.Trim().ToLowerInvariant()) {
                 'azurepublic'       { 'AzurePublic' }
                 'public'            { 'AzurePublic' }
+                'commercial'        { 'AzurePublic' }
                 'azurecloud'        { 'AzurePublic' }
                 'azureusgovernment' { 'AzureUSGovernment' }
                 'usgov'             { 'AzureUSGovernment' }
@@ -158,7 +159,7 @@ try {
         }
         'init' {
             $dir = if ($pos.Count -gt 0) { $pos[0] } else { '.' }
-            $res = if ($f['discover']) { Find-DroverAnalyticRule -Path $dir -Add -WhatIf:([bool]$f['dry-run']) } else { New-DroverBundleScaffold -Path $dir }
+            $res = if ($f['discover']) { Find-DroverAnalyticRule -Path $dir -Add -WhatIf:([bool]$f['dry-run']) } else { New-DroverBundleScaffold -Path $dir -WhatIf:([bool]$f['dry-run']) }
             if ($f['json']) { $res | ConvertTo-Json -Depth 10 } else { $res | Format-List }
             exit 0
         }
@@ -170,7 +171,9 @@ try {
         }
         'validate' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { 'drover.yaml' }
-            $rep = Test-DroverContent -ManifestPath $mp
+            $valParams = @{ ManifestPath = $mp }
+            if ($f['schema']) { $valParams['SchemaPath'] = [string]$f['schema'] }
+            $rep = Test-DroverContent @valParams
             if ($f['junit']) { Export-DroverJUnitReport -ManifestPath $mp -OutputPath $f['junit'] | Out-Null }
             if ($f['html'])  { Export-DroverHtmlReport -ManifestPath $mp -ReportType Validation -OutputPath $f['html'] -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
             if ($f['json'])  { $rep | ConvertTo-Json -Depth 10 } else { Write-Host "Validation: $($rep.ErrorCount) error(s), $($rep.WarningCount) warning(s)" }
@@ -305,7 +308,7 @@ try {
             exit $(if ($rep.IsValid) { 0 } else { 2 })
         }
         'tuning' {
-            $entries = Get-DroverFalsePositiveFix -ExportPath:($f['out'])
+            $entries = Get-DroverFalsePositiveFix -ExportPath:($f['out']) -WhatIf:([bool]$f['dry-run'])
             if ($f['json']) { $entries | ConvertTo-Json -Depth 10 } else { $entries | Format-Table Id, Rule, CheckedVersion }
             exit 0
         }

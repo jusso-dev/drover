@@ -79,7 +79,7 @@ public static partial class Program
         "backup" => BackupUsage,
         "restore" or "migrate" => RestoreUsage,
         "drift" => """
-            Usage: drover drift <drover.yaml> [--diff] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--json] [--junit <file>] [--summary <file.md>] [--ado]
+            Usage: drover drift <drover.yaml> [--diff] [--redact-kql] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--json] [--junit <file>] [--summary <file.md>] [--ado]
               Compare a Drover bundle against the live workspace without making workspace writes.
               Pass --diff to show field and unified KQL diffs. Exit 0 = no drift, 5 = drift found, 1 = error.
             """,
@@ -87,7 +87,7 @@ public static partial class Program
             Usage:
               drover templates outdated [--json]
               drover templates upgrade  [<rule selector...>] [--overlays <overlays.yaml>] [--lock solutions.lock] [--no-gate] [--gcc] [--accept-template-query] [--dry-run] [--json]
-              drover templates lock     [--out solutions.lock]
+              drover templates lock     [--out solutions.lock] [--dry-run] [--json]
               drover templates fingerprint <rule selector>
             """,
         "coverage" => """
@@ -121,7 +121,7 @@ public static partial class Program
             Usage:
               drover tuning show <drover.yaml> [--full] [--json]
               drover tuning catalog list [--json]
-              drover tuning catalog export <id...|--all> [--out <overlays.yaml>]
+              drover tuning catalog export <id...|--all> [--out <overlays.yaml>] [--dry-run] [--json]
               drover tuning catalog match [--json]
             """,
         "adopt" => """

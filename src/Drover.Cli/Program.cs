@@ -1088,7 +1088,7 @@ public static partial class Program
           drover pr-comment <summary.md>
 
         Operations:
-          drover drift    <drover.yaml> [--diff] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--junit <f>] [--summary <f.md>] [--json]
+          drover drift    <drover.yaml> [--diff] [--redact-kql] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--junit <f>] [--summary <f.md>] [--json]
           drover backup   create|list|verify ...   (zip of every content type; local file or Azure Storage via Entra ID; 'drover backup --help')
           drover restore  <backup.zip|blob-url> [--kinds ...] [--overwrite] [--disable-rules] [--rewrite old=new] [--dry-run]
           drover migrate  --to-workspace <ws> [--to-subscription <id>] [--to-rg <rg>] [--kinds ...] [--disable-rules] [--dry-run]

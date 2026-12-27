@@ -19,7 +19,7 @@ public static partial class Program
     // ---------------- backup ----------------
     private const string BackupUsage = """
         Usage:
-          drover backup create  (--out <file.zip> | --storage-account <name> --container <name> [--prefix <path>]) [--keep <N>] [--json]
+          drover backup create  (--out <file.zip> | --storage-account <name> --container <name> [--prefix <path>]) [--keep <N>] [--dry-run] [--json]
           drover backup list    --storage-account <name> --container <name> [--prefix <path>] [--json]
           drover backup verify  <file.zip | https://<acct>.blob.core.windows.net/<container>/<blob>.zip>
           (workspace: --subscription --rg --workspace or SENTINEL_* env vars; storage auth: Entra ID via the same login, role Storage Blob Data Contributor)
@@ -148,9 +148,12 @@ public static partial class Program
         if (string.Equals(ReconciliationEngine.BuildWorkspaceKey(source), ReconciliationEngine.BuildWorkspaceKey(dest), StringComparison.Ordinal)) return Err("Source and target workspace are the same.");
         using var src = CreateClient(source, opts);
         var (zip, _) = await BackupService.CreateAsync(src, DroverVersion, null, ct);
-        var snapshot = opts.GetValueOrDefault("out") ?? Path.Combine("drover-backups", $"migrate-{source.WorkspaceName}-{DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.zip");
-        WriteBytes(snapshot, zip);
-        if (!opts.ContainsKey("json")) Console.WriteLine($"Source snapshot -> {Path.GetFullPath(snapshot)}");
+        if (!opts.ContainsKey("dry-run") || opts.ContainsKey("out"))
+        {
+            var snapshot = opts.GetValueOrDefault("out") ?? Path.Combine("drover-backups", $"migrate-{SafeName(source.WorkspaceName)}-{DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.zip");
+            WriteBytes(snapshot, zip);
+            if (!opts.ContainsKey("json")) Console.WriteLine($"Source snapshot -> {Path.GetFullPath(snapshot)}");
+        }
         using var dst = CreateClient(dest, opts);
         return await RestoreCoreAsync(dst, zip, opts, rewrites, ct);
     }
@@ -178,6 +181,8 @@ public static partial class Program
 
     private static async Task<(byte[]? Zip, string? Error)> ReadBackupAsync(string source, Dictionary<string, string> opts, CancellationToken ct)
     {
+        if (source.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            return (null, $"Refusing insecure backup URL '{source}' (HTTPS required).");
         if (source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
             var (container, blob) = AzureBlobStore.ParseBlobUrl(source);
@@ -204,8 +209,8 @@ public static partial class Program
     // ---------------- drift ----------------
     private static async Task<int> RunDriftAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0 || args[0].StartsWith("--")) return Err("Usage: drover drift <drover.yaml> [--diff] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--json] [--junit <file>] [--summary <file.md>] [--ado]\n  Exit 0 = no drift, 5 = drift found, 1 = error.");
-        var opts = ParseOptions(args[1..], ["json", "diff", "unmanaged", "absorb", "attribute", "fail-on-unmanaged", "ado"], [.. WsOpts, "junit", "summary"]);
+        if (args.Length == 0 || args[0].StartsWith("--")) return Err("Usage: drover drift <drover.yaml> [--diff] [--redact-kql] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--json] [--junit <file>] [--summary <file.md>] [--ado]\n  Exit 0 = no drift, 5 = drift found, 1 = error.");
+        var opts = ParseOptions(args[1..], ["json", "diff", "redact-kql", "unmanaged", "absorb", "attribute", "fail-on-unmanaged", "ado"], [.. WsOpts, "junit", "summary"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(args[0]);
         var bundle = orch.LoadBundle(manifest, Path.GetDirectoryName(Path.GetFullPath(args[0])) ?? Directory.GetCurrentDirectory());
         var target = BuildTarget(manifest.Workspace, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or workspace in drover.yaml).");
@@ -213,11 +218,14 @@ public static partial class Program
         return await DriftCoreAsync(client, bundle, opts, ct);
     }
 
-    internal static async Task<int> DriftCoreAsync(ISentinelClient client, DroverBundle bundle, Dictionary<string, string> opts, CancellationToken ct)
+    internal static async Task<int> DriftCoreAsync(ISentinelClient client, DroverBundle bundle, Dictionary<string, string> opts, CancellationToken ct, TextWriter? stdout = null)
     {
+        var outWriter = stdout ?? Console.Out;
+        var adoMode = opts.ContainsKey("ado") || Core.AzureDevOps.AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines;
         var report = await DriftService.DetectAsync(bundle, client, new() { IncludeUnmanaged = opts.ContainsKey("unmanaged") || opts.ContainsKey("fail-on-unmanaged"), Absorb = opts.ContainsKey("absorb"), Attribute = opts.ContainsKey("attribute") }, ct);
         var json = opts.ContainsKey("json");
         var showDiff = opts.ContainsKey("diff");
+        var redactKql = HtmlOpts(opts, adoMode).RedactKql;
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, DriftService.BuildJUnitXml(report), json ? null : "JUnit drift report");
         if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, DriftService.RenderMarkdown(report), json ? null : "drift summary");
         if (json) PrintJson(new { workspace = report.WorkspaceName, drift = report.DriftCount, unmanaged = report.UnmanagedCount, inSync = report.InSyncCount, items = report.Items, warnings = report.Warnings });
@@ -225,16 +233,16 @@ public static partial class Program
         {
             foreach (var i in report.Items.OrderBy(i => i.Kind))
             {
-                Console.WriteLine($"  {i.Kind switch { DriftKind.Modified => "~", DriftKind.Missing => "-", DriftKind.Replaced => "!", DriftKind.Unmanaged => "?", _ => "^" }} [{i.ResourceType,-18}] {i.DisplayName} -- {i.Detail}{(i.AbsorbedTo is null ? "" : $" [absorbed -> {i.AbsorbedTo}]")}");
+                outWriter.WriteLine($"  {i.Kind switch { DriftKind.Modified => "~", DriftKind.Missing => "-", DriftKind.Replaced => "!", DriftKind.Unmanaged => "?", _ => "^" }} [{i.ResourceType,-18}] {i.DisplayName} -- {i.Detail}{(i.AbsorbedTo is null ? "" : $" [absorbed -> {i.AbsorbedTo}]")}");
                 if ((showDiff || i.Kind == DriftKind.Replaced) && i.Changes is { Count: > 0 })
-                    foreach (var line in ReconciliationEngine.FormatFieldDiffLines(i.Changes)) Console.WriteLine(line);
+                    foreach (var line in ReconciliationEngine.FormatFieldDiffLines(i.Changes, redactKql: redactKql)) outWriter.WriteLine(line);
             }
             foreach (var w in report.Warnings) Console.Error.WriteLine($"  warning: {w}");
-            Console.WriteLine($"Drift: {report.DriftCount} drifted, {report.UnmanagedCount} unmanaged, {report.InSyncCount} in sync ({report.WorkspaceName}).");
+            outWriter.WriteLine($"Drift: {report.DriftCount} drifted, {report.UnmanagedCount} unmanaged, {report.InSyncCount} in sync ({report.WorkspaceName}).");
         }
-        if (!json && (opts.ContainsKey("ado") || Core.AzureDevOps.AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines))
+        if (!json && adoMode)
             foreach (var i in report.Items.Where(i => i.Kind is DriftKind.Modified or DriftKind.Missing or DriftKind.Replaced))
-                Console.WriteLine($"##vso[task.logissue type=warning]{Core.AzureDevOps.AzureDevOpsReporter.EscapeVsoData($"Drift ({i.Kind}) {i.ResourceType}/{i.DisplayName}: {i.Detail}")}");
+                outWriter.WriteLine($"##vso[task.logissue type=warning]{Core.AzureDevOps.AzureDevOpsReporter.EscapeVsoData($"Drift ({i.Kind}) {i.ResourceType}/{i.DisplayName}: {i.Detail}")}");
         var drifted = report.DriftCount > 0 || (opts.ContainsKey("fail-on-unmanaged") && report.UnmanagedCount > 0);
         return drifted ? ExitDrift : 0;
     }
@@ -324,7 +332,7 @@ public static partial class Program
             Usage:
               drover templates outdated [--json]
               drover templates upgrade  [<rule selector...>] [--overlays <overlays.yaml>] [--lock solutions.lock] [--no-gate] [--gcc] [--accept-template-query] [--dry-run] [--json]
-              drover templates lock     [--out solutions.lock]      (pin what is deployed now; upgrades past a pin are held until you re-lock)
+              drover templates lock     [--out solutions.lock] [--dry-run] [--json]  (pin what is deployed now; upgrades past a pin are held until you re-lock)
               drover templates fingerprint <rule selector>          (sha256 of the live query, for an overlay's whenQuerySha256)
               Before upgrading, each new version is compiled against this workspace with your overlays applied; a version that
               would break the rule (unknown column, missing table it used to have, GCC join) is held as GateFailed.
@@ -349,9 +357,9 @@ public static partial class Program
         {
             var path = opts.GetValueOrDefault("out") ?? opts.GetValueOrDefault("lock") ?? "solutions.lock";
             var l = await TemplateUpgradeService.BuildLockAsync(client, ct);
-            TemplateUpgradeService.SaveLock(path, l);
-            if (json) PrintJson(new { path = Path.GetFullPath(path), solutions = l.Solutions.Count, templates = l.Templates.Count });
-            else Console.WriteLine($"Pinned {l.Solutions.Count} solution(s) and {l.Templates.Count} rule template(s) -> {Path.GetFullPath(path)}");
+            if (!dryRun) TemplateUpgradeService.SaveLock(path, l);
+            if (json) PrintJson(new { dryRun, path = Path.GetFullPath(path), solutions = l.Solutions.Count, templates = l.Templates.Count });
+            else Console.WriteLine($"{(dryRun ? "Would pin" : "Pinned")} {l.Solutions.Count} solution(s) and {l.Templates.Count} rule template(s) -> {Path.GetFullPath(path)}");
             return 0;
         }
         if (sub == "fingerprint")

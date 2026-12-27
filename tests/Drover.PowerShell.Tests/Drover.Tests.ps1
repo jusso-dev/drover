@@ -1845,8 +1845,16 @@ rule/*c*/BlockCommentAndFlags {
             $oneFp.Count | Should -Be 1
             $oneFp[0].Id | Should -Be $firstFpId
             $fpExport = Join-Path $tmp 'fp-out.yaml'
+            Get-DroverFalsePositiveFix -Id $firstFpId -ExportPath $fpExport -WhatIf | Out-Null
+            Test-Path -LiteralPath $fpExport | Should -BeFalse
             Get-DroverFalsePositiveFix -Id $firstFpId -ExportPath $fpExport | Out-Null
             Test-Path -LiteralPath $fpExport | Should -BeTrue
+
+            # 9. New-DroverBundleScaffold -WhatIf makes zero writes, and Set-DroverAnalyticRule validates -AppendQuery KQL balance
+            $scaffoldDir = Join-Path $tmp 'scaffold-dry'
+            New-DroverBundleScaffold -Path $scaffoldDir -WhatIf | Out-Null
+            Test-Path -LiteralPath $scaffoldDir | Should -BeFalse
+            { Set-DroverAnalyticRule -Name 'Anything' -AppendQuery '| where (' } | Should -Throw '*Invalid -AppendQuery*'
         }
         finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

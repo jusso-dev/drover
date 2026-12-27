@@ -101,7 +101,7 @@ public static partial class Program
         {
             foreach (var s in shown)
             {
-                Console.WriteLine($"  {(s.IsNew ? "NEW " : "    ")}{s.Table,-40} {s.MbPerDay,9:0.###} MB/d  last {(s.LastSeen is { } l ? l.ToString("u") : "never"),-20} {string.Join(",", s.Flags)}");
+                Console.WriteLine(FormattableString.Invariant($"  {(s.IsNew ? "NEW " : "    ")}{s.Table,-40} {s.MbPerDay,9:0.###} MB/d  last {(s.LastSeen is { } l ? l.ToUniversalTime().ToString("u", System.Globalization.CultureInfo.InvariantCulture) : "never"),-20} {string.Join(",", s.Flags)}"));
                 if (s.DeepChecked) Console.WriteLine($"        rows24h={s.RowsLast24h} lag p50={s.LagP50Minutes}m p95={s.LagP95Minutes}m empty cols={s.EmptyColumns.Count}/{s.ColumnsSampled}{(s.EmptyColumns.Count > 0 ? $" ({string.Join(", ", s.EmptyColumns.Take(8))}{(s.EmptyColumns.Count > 8 ? ", ..." : "")})" : "")}");
                 if (s.IsNew || s.Flags.Contains(SourceHealthService.FlagNoDetections))
                     Console.WriteLine($"        detections: {s.EnabledRules.Count} enabled rule(s){(s.AvailableTemplates.Count > 0 ? $"; {s.AvailableTemplates.Count} Content Hub template(s) not enabled: {string.Join("; ", s.AvailableTemplates.Take(5))}" : "")}");
@@ -118,7 +118,7 @@ public static partial class Program
     {
         static string Md(string? s) => (s ?? "").Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
         var sb = new System.Text.StringBuilder($"## Log source health: `{r.WorkspaceName}`\n\n| Source | New | MB/day | Last data | Lag p95 (min) | Empty columns | Enabled rules | Flags |\n|---|---|---:|---|---:|---:|---:|---|\n");
-        foreach (var s in shown) sb.AppendLine(FormattableString.Invariant($"| {Md(s.Table)} | {(s.IsNew ? "yes" : "")} | {s.MbPerDay:0.###} | {s.LastSeen:u} | {s.LagP95Minutes} | {(s.ColumnsSampled is null ? "" : $"{s.EmptyColumns.Count}/{s.ColumnsSampled}")} | {s.EnabledRules.Count} | {Md(string.Join(", ", s.Flags))} |"));
+        foreach (var s in shown) sb.AppendLine(FormattableString.Invariant($"| {Md(s.Table)} | {(s.IsNew ? "yes" : "")} | {s.MbPerDay:0.###} | {(s.LastSeen is { } ls ? ls.ToUniversalTime().ToString("u", System.Globalization.CultureInfo.InvariantCulture) : "")} | {s.LagP95Minutes} | {(s.ColumnsSampled is null ? "" : $"{s.EmptyColumns.Count}/{s.ColumnsSampled}")} | {s.EnabledRules.Count} | {Md(string.Join(", ", s.Flags))} |"));
         if (r.Connectors.Any(c => c.Flags.Count > 0))
         {
             sb.AppendLine().AppendLine("| Connector | Status | Destination | Flags |").AppendLine("|---|---|---|---|");
@@ -157,7 +157,7 @@ public static partial class Program
         if (json) { PrintJson(index.Select(u => new { u.Table, u.Plan, u.SubType, u.Exists, u.MbPerDay, u.LastSeen, u.LegacyIngestion, u.EnabledRuleCount, u.Advice, u.References })); return 0; }
         foreach (var u in index)
         {
-            Console.WriteLine($"  {u.Table,-45} {u.Plan ?? "?",-10} {u.MbPerDay,10:0.##} MB/d  rules={u.EnabledRuleCount,-3} refs={u.References.Count,-3}{(u.LegacyIngestion ? " [Data Collector API]" : "")} {u.Advice}");
+            Console.WriteLine(FormattableString.Invariant($"  {u.Table,-45} {u.Plan ?? "?",-10} {u.MbPerDay,10:0.##} MB/d  rules={u.EnabledRuleCount,-3} refs={u.References.Count,-3}{(u.LegacyIngestion ? " [Data Collector API]" : "")} {u.Advice}"));
             if (opts.ContainsKey("table")) foreach (var r in u.References) Console.WriteLine($"      {r.ContentType,-13} {(r.Enabled ? "" : "(disabled) ")}{r.DisplayName}");
         }
         Console.WriteLine($"{index.Count} table(s).");
@@ -251,7 +251,7 @@ public static partial class Program
         else
         {
             foreach (var r in results.OrderByDescending(r => r.AlertsPerDay))
-                Console.WriteLine($"  [{r.Verdict,-8}] {r.AlertsPerDay,7:0.##}/day  {r.DisplayName}{(r.Note is null ? "" : $"  ({r.Note})")}{(r.Error is null ? "" : $"  error: {r.Error}")}");
+                Console.WriteLine(FormattableString.Invariant($"  [{r.Verdict,-8}] {r.AlertsPerDay,7:0.##}/day  {r.DisplayName}{(r.Note is null ? "" : $"  ({r.Note})")}{(r.Error is null ? "" : $"  error: {r.Error}")}"));
             Console.WriteLine($"Backtest over {o.Days}d: {results.Count} rule(s), {bad.Count} held (noisy > {o.MaxAlertsPerDay}/day, no data, or error). Estimates ignore suppression and grouping.");
         }
         return bad.Count > 0 ? 2 : 0;
@@ -308,15 +308,16 @@ public static partial class Program
     {
         const string usage = """
             Usage:
-              drover tuning show <drover.yaml> [--json]                   What each overlay does to each rule (merged query preview) and stale/unmatched overlays.
-              drover tuning catalog list [--json]                         Community false-positive fixes (with upstream issue links).
-              drover tuning catalog export <id...|--all> --out <overlays.yaml>   Write chosen fixes as an overlay file to add to drover.yaml 'overlays:'.
-              drover tuning catalog match [--json]                        Which catalogue fixes apply to rules in the live workspace.
+              drover tuning show <drover.yaml> [--full] [--json]           What each overlay does to each rule (merged query preview) and stale/unmatched overlays.
+              drover tuning catalog list [--json]                          Community false-positive fixes (with upstream issue links).
+              drover tuning catalog export <id...|--all> [--out <overlays.yaml>] [--dry-run] [--json]  Write chosen fixes as an overlay file to add to drover.yaml 'overlays:'.
+              drover tuning catalog match [--json]                         Which catalogue fixes apply to rules in the live workspace.
             """;
         if (args.Length == 0) return Err(usage);
         var sub0 = args[0].ToLowerInvariant();
-        if (sub0 == "show" && args.Length > 1)
+        if (sub0 == "show")
         {
+            if (args.Length < 2 || args[1].StartsWith("--")) return Err(usage);
             var opts = ParseOptions(args[2..], ["json", "full"], []);
             var bundle = new BundleOrchestrator().LoadBundleFromManifest(args[1]);
             var rows = bundle.OverlayResults;
@@ -344,13 +345,23 @@ public static partial class Program
             {
                 var ids = new List<string>(); var i = 2;
                 while (i < args.Length && !args[i].StartsWith("--")) ids.Add(args[i++]);
-                var opts = ParseOptions(args[i..], ["all"], ["out"]);
+                var opts = ParseOptions(args[i..], ["all", "dry-run", "json"], ["out"]);
                 var chosen = opts.ContainsKey("all") ? catalog.Entries : catalog.Entries.Where(e => ids.Contains(e.Id, StringComparer.OrdinalIgnoreCase)).ToList();
                 var unknown = ids.Where(id => !catalog.Entries.Any(e => e.Id.Equals(id, StringComparison.OrdinalIgnoreCase))).ToList();
                 if (unknown.Count > 0) return Err($"Unknown catalogue id(s): {string.Join(", ", unknown)}. See 'drover tuning catalog list'.");
                 if (chosen.Count == 0) return Err("Name catalogue ids to export, or pass --all.");
-                if (!opts.TryGetValue("out", out var outPath)) { Console.WriteLine(FpCatalogService.Export(chosen)); return 0; }
-                WriteFile(outPath, FpCatalogService.Export(chosen), $"{chosen.Count} overlay(s)");
+                var dryRun = opts.ContainsKey("dry-run");
+                var json = opts.ContainsKey("json");
+                var exportedYaml = FpCatalogService.Export(chosen);
+                if (!opts.TryGetValue("out", out var outPath))
+                {
+                    if (json) PrintJson(new { dryRun, count = chosen.Count, ids = chosen.Select(c => c.Id), yaml = exportedYaml });
+                    else Console.WriteLine(exportedYaml);
+                    return 0;
+                }
+                if (!dryRun) WriteFile(outPath, exportedYaml, json ? null : $"{chosen.Count} overlay(s)");
+                else if (!json) Console.WriteLine($"Would write {chosen.Count} overlay(s) -> {Path.GetFullPath(outPath)}");
+                if (json) PrintJson(new { dryRun, count = chosen.Count, ids = chosen.Select(c => c.Id), outputPath = Path.GetFullPath(outPath) });
                 return 0;
             }
             case "match":
@@ -417,14 +428,14 @@ public static partial class Program
         var covered = manifest.AnalyticRules.Any(p => { if (p.Contains('*')) return true; var full = Path.GetFullPath(Path.IsPathRooted(p) ? p : Path.Combine(baseDir, p)); return IsSameOrSubPath(intoFull, full); });
         if (!covered && adopt.Count > 0) Console.Error.WriteLine($"  note: add '{Path.GetRelativePath(baseDir, intoFull)}' to analyticRules in {Path.GetFileName(manifestPath)} so plan/apply manage the adopted rules.");
         PrintResults(results, opts.ContainsKey("json"), opts.ContainsKey("dry-run"));
-        return 0;
+        return results.All(r => r.Succeeded) ? 0 : 1;
     }
 
     private static async Task<int> RunPromoteAsync(string[] args, CancellationToken ct)
     {
         const string usage = """
             Usage:
-              drover promote <rule selector...> --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] [--overlays <file.yaml>] [--disabled] [--all-matches] [--dry-run] [--json]
+              drover promote <rule selector...> --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] [--to-cloud AzurePublic|AzureUSGovernment|AzureChina] [--overlays <file.yaml>] [--disabled] [--all-matches] [--dry-run] [--json]
                 Copies analytic rules from the source workspace (--subscription/--rg/--workspace) to another workspace, keeping the rule
                 id (so promotion is idempotent), applying the target's overlay file, and compiling against the target's schema first.
             """;
@@ -441,12 +452,17 @@ public static partial class Program
             ManagementEndpoint = opts.TryGetValue("to-cloud", out var tc) ? SentinelWorkspaceTarget.ResolveManagementEndpoint(tc) : source.ManagementEndpoint
         };
         if (!dest.IsConfigured) return Err(usage);
+        if (string.Equals(ReconciliationEngine.BuildWorkspaceKey(source), ReconciliationEngine.BuildWorkspaceKey(dest), StringComparison.Ordinal))
+            return Err("Source and target workspace are the same.");
         using var src = CreateClient(source, opts); using var dst = CreateClient(dest, opts);
         return await PromoteCoreAsync(src, dst, selectors, opts, ct);
     }
 
     internal static async Task<int> PromoteCoreAsync(ISentinelClient src, ISentinelClient dst, List<string> selectors, Dictionary<string, string> opts, CancellationToken ct)
     {
+        if (src.Target.IsConfigured && dst.Target.IsConfigured &&
+            string.Equals(ReconciliationEngine.BuildWorkspaceKey(src.Target), ReconciliationEngine.BuildWorkspaceKey(dst.Target), StringComparison.Ordinal))
+            return Err("Source and target workspace are the same.");
         var sel = AnalyticRuleOperations.Select(await src.ListAnalyticRulesAsync(ct), selectors, opts.ContainsKey("all-matches"));
         if (!sel.IsComplete)
         {

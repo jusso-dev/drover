@@ -2326,6 +2326,92 @@ public sealed class ServiceHardeningTests
         Assert.False(Drover.Core.Converters.Sigma.SigmaConditionCompiler.WildcardMatch("*a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"));
     }
 
+    [Fact]
+    public async Task Pass57_DryRunGuardsPromoteSelfCheckAdoptExitCodeAndDriftRedactKql()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-p57-").FullName;
+        try
+        {
+            // 1. templates lock --dry-run must NOT write solutions.lock to disk
+            var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+            client.InstalledPackages.Add(new ContentHubPackageInfo { ContentId = "pkg-1", DisplayName = "Pkg 1", Version = "1.0.0", IsInstalled = true, InstalledVersion = "1.0.0" });
+            var lockPath = Path.Combine(dir, "solutions.lock");
+            var rcLockDry = await Drover.Cli.Program.TemplatesCoreAsync(client, "lock", [], new(StringComparer.OrdinalIgnoreCase) { ["out"] = lockPath, ["dry-run"] = "true", ["json"] = "true" }, default);
+            Assert.Equal(0, rcLockDry);
+            Assert.False(File.Exists(lockPath));
+
+            var rcLockLive = await Drover.Cli.Program.TemplatesCoreAsync(client, "lock", [], new(StringComparer.OrdinalIgnoreCase) { ["out"] = lockPath, ["json"] = "true" }, default);
+            Assert.Equal(0, rcLockLive);
+            Assert.True(File.Exists(lockPath));
+
+            // 2. tuning catalog export --dry-run --json must NOT write file; tuning show --json returns usage error (exit 1)
+            var fpOut = Path.Combine(dir, "fp.yaml");
+            var rcFpDry = await Drover.Cli.Program.RunTuningForTestAsync(["catalog", "export", "--all", "--out", fpOut, "--dry-run", "--json"]);
+            Assert.Equal(0, rcFpDry);
+            Assert.False(File.Exists(fpOut));
+
+            var rcShowMissing = await Drover.Cli.Program.RunTuningForTestAsync(["show", "--json"]);
+            Assert.Equal(1, rcShowMissing);
+
+            // 3. DriftCoreAsync --diff --redact-kql redacts KQL in diff output
+            var ruleId = "77777777-8888-9999-aaaa-bbbbbbbbbbbb";
+            client.AnalyticRules.Add(new AnalyticRuleDefinition
+            {
+                Id = ruleId, DisplayName = "Drift Secret Rule", Severity = "High", Kind = "Scheduled",
+                Query = "SecurityEvent | where Account == 'live_secret_val'", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+            });
+            var bundle = new DroverBundle
+            {
+                Name = "drift-redact",
+                AnalyticRules =
+                [
+                    new AnalyticRuleDefinition
+                    {
+                        Id = ruleId, DisplayName = "Drift Secret Rule", Severity = "High", Kind = "Scheduled",
+                        Query = "SecurityEvent | where Account == 'repo_secret_val'", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+                    }
+                ]
+            };
+            using var driftOut = new StringWriter();
+            var rcDrift = await Drover.Cli.Program.DriftCoreAsync(
+                client, bundle,
+                new(StringComparer.OrdinalIgnoreCase) { ["diff"] = "true", ["redact-kql"] = "true" },
+                default, stdout: driftOut);
+            Assert.Equal(5, rcDrift);
+            Assert.DoesNotContain("live_secret_val", driftOut.ToString());
+            Assert.DoesNotContain("repo_secret_val", driftOut.ToString());
+            Assert.Contains("REDACTED", driftOut.ToString(), StringComparison.OrdinalIgnoreCase);
+
+            // 4. PromoteCoreAsync rejects promoting to the exact same workspace
+            var rcSelfPromote = await Drover.Cli.Program.PromoteCoreAsync(client, client, ["Drift Secret Rule"], new(StringComparer.OrdinalIgnoreCase), default);
+            Assert.Equal(1, rcSelfPromote);
+
+            // 5. AdoptCoreAsync returns exit code 1 when an item fails overlay inversion (Succeeded == false)
+            var adoptManifestPath = Path.Combine(dir, "drover.yaml");
+            File.WriteAllText(adoptManifestPath, "apiVersion: drover/v1\nname: adopt-test\nanalyticRules:\n  - ./rules\n");
+            var adoptBundle = new DroverBundle
+            {
+                Name = "adopt-test",
+                Overlays = new RuleOverlayFile
+                {
+                    Rules = { [ruleId] = new RuleOverlay { ReplaceQuery = "SecurityEvent | where Account == 'live_secret_val'" } }
+                }
+            };
+            var rcAdoptFail = await Drover.Cli.Program.AdoptCoreAsync(
+                client, adoptBundle,
+                new DroverManifest { Name = "adopt-test", AnalyticRules = ["./rules"] },
+                adoptManifestPath,
+                new(StringComparer.OrdinalIgnoreCase) { ["dry-run"] = "true", ["json"] = "true" },
+                default);
+            Assert.Equal(1, rcAdoptFail);
+
+            // 6. backup verify rejects plaintext http:// blob URLs with HTTPS error
+            var rcInsecureBackup = await Drover.Cli.Program.Main(["backup", "verify", "http://acct.blob.core.windows.net/c/b.zip", "--json"]);
+            Assert.Equal(1, rcInsecureBackup);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

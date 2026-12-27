@@ -147,7 +147,7 @@ drover convert yara  ./yara --out ./converted [--strict] [--json]
 ### Operations
 
 ```bash
-drover drift drover.yaml --unmanaged --json             # read-only; exit 5 = drift. items[].kind: Modified|Missing|Replaced|Unmanaged|TemplateUpdate
+drover drift drover.yaml [--diff] [--redact-kql] --unmanaged --json  # read-only; exit 5 = drift. items[].kind: Modified|Missing|Replaced|Unmanaged|TemplateUpdate
 drover drift drover.yaml --absorb                       # WRITES repo files (not Sentinel): live rule -> its YAML (overlay filters stripped, so Git keeps the vendor query). Show the git diff after. A query edit after the overlay's filter or inside a replaceQuery is NOT absorbed (other fields are): read each item's Detail and move that edit into the overlay.
 drover rules health --json                              # flagged rules; --flag no-data|failing|noisy|... to filter, --all for everything
 drover rules set --where-source contenthub --severity High --dry-run --json   # bulk patch; selectors and/or --where-* required
@@ -173,8 +173,8 @@ drover tables usage --table <T> --json                  # who reads T (rules, hu
 drover migrate-tables --json                            # retired tables / Data Collector API; --out <dir> writes rewrites (files only)
 drover backtest <rules|contenthub:<id>> --json          # alerts/day estimate; verdict ok|noisy|no-data|error
 drover tuning show drover.yaml --json                   # overlays applied per rule, stale/unmatched overlays
-drover tuning catalog list --json                       # community FP fixes; 'export <id> --out f.yaml' WRITES a repo file
-drover templates lock --out solutions.lock              # WRITES a repo file
+drover tuning catalog list --json                       # community FP fixes; 'export <id> --out f.yaml [--dry-run] [--json]' WRITES a repo file
+drover templates lock --out solutions.lock [--dry-run] [--json]  # WRITES a repo file
 drover rules enable --from-solution <id> --profile baseline --dry-run --json   # WRITES Sentinel without --dry-run
 drover adopt drover.yaml --dry-run --json               # WRITES repo files without --dry-run
 drover promote <rule> --to-workspace <ws> --dry-run --json   # WRITES the target workspace without --dry-run

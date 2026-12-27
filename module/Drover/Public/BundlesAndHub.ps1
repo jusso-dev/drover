@@ -237,17 +237,18 @@ function Find-DroverAnalyticRule {
 }
 
 function New-DroverBundleScaffold {
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory, Position = 0)][string]$Path,
         [string]$Name = 'sentinel-content-bundle'
     )
     $root = Resolve-DroverPath $Path
     $dirs = @('analytic-rules', 'sigma', 'yara', 'hunting-queries', 'threat-intel', 'watchlists', 'automation-rules', 'workbooks', 'parsers')
-    foreach ($d in $dirs) { New-Item -ItemType Directory -Path (Join-Path $root $d) -Force | Out-Null }
     $manifestPath = Join-Path $root 'drover.yaml'
-    if (-not (Test-Path -LiteralPath $manifestPath)) {
-        $manifest = @"
+    if ($PSCmdlet.ShouldProcess($root, 'Scaffold Drover Sentinel bundle')) {
+        foreach ($d in $dirs) { New-Item -ItemType Directory -Path (Join-Path $root $d) -Force | Out-Null }
+        if (-not (Test-Path -LiteralPath $manifestPath)) {
+            $manifest = @"
 apiVersion: drover/v1
 name: $Name
 description: Managed Microsoft Sentinel content bundle powered by Drover.
@@ -288,7 +289,8 @@ workbooks:
 parsers:
   - ./parsers
 "@
-        Write-DroverFileEnsuringDir -Path $manifestPath -Content $manifest | Out-Null
+            Write-DroverFileEnsuringDir -Path $manifestPath -Content $manifest | Out-Null
+        }
     }
     [PSCustomObject]@{ RootPath = $root; ManifestPath = $manifestPath; Directories = $dirs }
 }

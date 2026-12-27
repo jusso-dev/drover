@@ -109,8 +109,14 @@ function Set-DroverAnalyticRule {
     if ($normSupp -and -not (TryParse-DroverIsoDuration $normSupp ([ref]$dummyTs))) {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -SuppressionDuration '$SuppressionDuration'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $SuppressionDuration))
     }
-    if (-not [string]::IsNullOrWhiteSpace($AppendQuery) -and -not $AppendQuery.Trim().StartsWith('|')) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("AppendQuery must start with '|' (for example '| where ...'), got '$($AppendQuery.Trim())'."), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))
+    if (-not [string]::IsNullOrWhiteSpace($AppendQuery)) {
+        if (-not $AppendQuery.Trim().StartsWith('|')) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("AppendQuery must start with '|' (for example '| where ...'), got '$($AppendQuery.Trim())'."), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))
+        }
+        $checked = Build-DroverOverlaySuffix @{ queryAppend = $AppendQuery }
+        if ($checked.Problems.Count -gt 0) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -AppendQuery: $($checked.Problems -join ' ')"), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))
+        }
     }
     foreach ($t in $AddTactic) {
         if (-not $script:DroverValidTactics.Contains($t)) {
@@ -337,15 +343,18 @@ function Test-DroverWorkspaceDoctor {
 }
 
 function Get-DroverFalsePositiveFix {
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Position = 0)][string[]]$Id = @(), [string]$ExportPath)
     $allEntries = Load-DroverFpCatalog
     $entries = @($allEntries | Where-Object { $Id.Count -eq 0 -or ($Id -contains $_.Id) })
     if (-not [string]::IsNullOrWhiteSpace($ExportPath)) {
-        $rulesMap = [ordered]@{}
-        foreach ($e in $entries) { $rulesMap[$e.TemplateId] = $e.Overlay }
-        $yaml = "# Exported from Drover false-positive catalogue`n" + (ConvertTo-DroverYaml @{ rules = $rulesMap })
-        Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $ExportPath) -Content $yaml | Out-Null
+        $target = Resolve-DroverPath $ExportPath
+        if ($PSCmdlet.ShouldProcess($target, 'Export false-positive fix overlays')) {
+            $rulesMap = [ordered]@{}
+            foreach ($e in $entries) { $rulesMap[$e.TemplateId] = $e.Overlay }
+            $yaml = "# Exported from Drover false-positive catalogue`n" + (ConvertTo-DroverYaml @{ rules = $rulesMap })
+            Write-DroverFileEnsuringDir -Path $target -Content $yaml | Out-Null
+        }
     }
     foreach ($e in $entries) { Write-Output $e }
 }
