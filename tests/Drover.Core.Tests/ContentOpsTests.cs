@@ -364,6 +364,46 @@ public sealed class ContentOpsTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Theory]
+    [InlineData("rules:\n  R:\n    serverity: Low\n", "unknown setting 'serverity' for 'R' was ignored")]
+    [InlineData("rule:\n  R:\n    severity: Low\n", "unknown setting 'rule' was ignored")]
+    [InlineData("rules:\n  R:\n    severity: Lowish\n", "!severity' has invalid value 'Lowish'")]
+    [InlineData("rules:\n  R:\n    enabled: nope\n", "!invalid boolean value 'nope'")]
+    [InlineData("rules:\n  R:\n    triggerThreshold: many\n", "!invalid integer value 'many'")]
+    [InlineData("rules:\n  R:\n    triggerOperator: above\n", "!triggerOperator' has invalid value 'above'")]
+    [InlineData("rules:\n  R: Low\n", "!overlay 'R' must be a set of")]
+    public void OverlayFiles_ReportSettingsThatWouldDoNothing(string yaml, string expected)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, yaml);
+            if (expected[0] == '!') Assert.Contains(expected[1..], Assert.Throws<InvalidOperationException>(() => OverlayService.LoadFiles([path])).Message);
+            else Assert.Contains(expected, Assert.Single(OverlayService.LoadFiles([path]).Warnings));
+
+            File.WriteAllText(path, "apiVersion: x\nrules:\n  R:\n    Enabled: off\n    severity: info\n    triggerOperator: lt\n    triggerThreshold: 3\n    reason: t\n");
+            var file = OverlayService.LoadFiles([path]);
+            Assert.Empty(file.Warnings);
+            var rule = Rule("11111111-1111-1111-1111-111111111111", "R");
+            OverlayService.Apply([rule], file);
+            Assert.Equal((false, "Informational", "LessThan", 3), (rule.Enabled, rule.Severity, rule.TriggerOperator, rule.TriggerThreshold));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("tags: [x]\n")] // skips the fast path
+    public void Rules_NeverReplaceAValueTheyCannotRead(string extra)
+    {
+        static string Yaml(string line) => $"id: a\nname: R\nkind: Scheduled\nquery: T\nqueryFrequency: 1h\nqueryPeriod: 1h\n{line}\n";
+        var rule = Drover.Core.Loaders.ContentLoaders.ParseAnalyticRuleYaml(Yaml("severity: Lowish") + extra);
+        Assert.Contains(new Drover.Core.Validation.ContentValidator().ValidateBundle(new() { AnalyticRules = [rule] }).Issues, i => i.Code == "DR-AR-003" && i.Message.Contains("Lowish"));
+        Assert.Contains("'many'", Assert.Throws<InvalidDataException>(() => Drover.Core.Loaders.ContentLoaders.ParseAnalyticRuleYaml(Yaml("triggerThreshold: many") + extra)).Message);
+        Assert.Equal(7, Drover.Core.Loaders.ContentLoaders.ParseAnalyticRuleYaml(Yaml("triggerThreshold: 7") + extra).TriggerThreshold);
+        Assert.Throws<InvalidDataException>(() => Drover.Core.Loaders.ContentLoaders.ParseAnalyticRuleYaml(Yaml("entityMappings: Account") + extra));
+    }
+
     [Fact]
     public void YamlFieldEditor_RefusesEditsThatWouldChangeAnythingElse()
     {

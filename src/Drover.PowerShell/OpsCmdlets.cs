@@ -151,7 +151,9 @@ public sealed class UpdateDroverRuleTemplateCmdlet : DroverCmdletBase
     protected override void EndProcessing()
     {
         var client = DroverSession.RequireClient();
-        var items = TemplateUpgradeService.PlanAsync(client, null, new() { Overlays = string.IsNullOrWhiteSpace(OverlayPath) ? null : TemplateUpgradeService.LoadOverlays(ResolvePsPath(OverlayPath)), AcceptTemplateQuery = AcceptTemplateQuery.IsPresent }, CancellationToken).GetAwaiter().GetResult();
+        var overlays = string.IsNullOrWhiteSpace(OverlayPath) ? null : TemplateUpgradeService.LoadOverlays(ResolvePsPath(OverlayPath));
+        foreach (var w in overlays?.Warnings ?? []) WriteWarning(w);
+        var items = TemplateUpgradeService.PlanAsync(client, null, new() { Overlays = overlays, AcceptTemplateQuery = AcceptTemplateQuery.IsPresent }, CancellationToken).GetAwaiter().GetResult();
         foreach (var it in items)
         {
             if (it.Pinned) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} is held by solutions.lock; skipping upgrade."); WriteObject(it); continue; }

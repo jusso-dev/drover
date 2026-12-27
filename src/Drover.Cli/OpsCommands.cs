@@ -394,6 +394,7 @@ public static partial class Program
             only = sel.Rules;
         }
         var overlays = opts.TryGetValue("overlays", out var op) ? TemplateUpgradeService.LoadOverlays(op) : null;
+        foreach (var w in overlays?.Warnings ?? []) Console.Error.WriteLine($"  warning: {w}");
         var lockFile = opts.TryGetValue("lock", out var lp) ? TemplateUpgradeService.LoadLock(lp) : null;
         var items = await TemplateUpgradeService.PlanAsync(client, only, new() { Overlays = overlays, AcceptTemplateQuery = opts.ContainsKey("accept-template-query"), Gate = !opts.ContainsKey("no-gate"), Lock = lockFile, Gcc = opts.ContainsKey("gcc") }, ct);
         var results = new List<object>(); var failed = 0;

@@ -198,7 +198,9 @@ function Update-DroverRuleTemplate {
     [CmdletBinding(SupportsShouldProcess)]
     param([string]$OverlayPath, [switch]$AcceptTemplateQuery)
     $client = Get-DroverRequiredClient
-    $overlays = if (-not [string]::IsNullOrWhiteSpace($OverlayPath)) { Load-DroverOverlayFiles -Paths @((Resolve-DroverPath $OverlayPath)) } else { $null }
+    $overlayWarnings = [System.Collections.Generic.List[string]]::new()
+    $overlays = if (-not [string]::IsNullOrWhiteSpace($OverlayPath)) { Load-DroverOverlayFiles -Paths @((Resolve-DroverPath $OverlayPath)) -Warnings $overlayWarnings } else { $null }
+    foreach ($w in $overlayWarnings) { Write-Warning $w }
     $live = @(Invoke-DroverClient -Client $client -Action 'ListAnalyticRules')
     $templates = @(Invoke-DroverClient -Client $client -Action 'ListContentTemplates' | Where-Object ContentKind -ieq 'AnalyticsRule')
     $tplById = @{}

@@ -61,8 +61,8 @@ public sealed class YaraToSentinelConverter
             var displayName = string.IsNullOrWhiteSpace(options.NamePrefix) ? $"[YARA] {yara.Name}" : $"{options.NamePrefix}{yara.Name}";
             var desc = yara.Meta.TryGetValue("description", out var d) && !string.IsNullOrWhiteSpace(d) ? d : $"Telemetry detection mapped from YARA rule '{yara.Name}'.";
             if (yara.Meta.TryGetValue("author", out var author) && !string.IsNullOrWhiteSpace(author)) desc += $" | Author: {author}";
-            var severity = yara.Meta.TryGetValue("severity", out var sev) ? SentinelPayloadBuilder.NormalizeSeverity(sev)
-                : yara.Meta.TryGetValue("threat_level", out var tl) ? SentinelPayloadBuilder.NormalizeSeverity(tl) : "High";
+            var severity = yara.Meta.TryGetValue("severity", out var sev) ? SentinelPayloadBuilder.SeverityOrMedium(sev)
+                : yara.Meta.TryGetValue("threat_level", out var tl) ? SentinelPayloadBuilder.SeverityOrMedium(tl) : "High";
 
             if (options.OutputKind.Equals("HuntingQuery", StringComparison.OrdinalIgnoreCase))
                 result.HuntingQueries.Add(new() { DisplayName = displayName, Description = desc, Query = kql, Tactics = tactics, Techniques = techniques, Author = yara.Meta.GetValueOrDefault("author"), SourcePath = sourcePath, Warnings = warnings });

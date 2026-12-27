@@ -161,7 +161,8 @@ public static class DriftService
         var owned = new (string Field, bool Set)[]
         {
             ("enabled", o?.Enabled is not null), ("severity", o?.Severity is not null), ("queryFrequency", o?.QueryFrequency is not null), ("queryPeriod", o?.QueryPeriod is not null),
-            ("suppressionDuration", o?.SuppressionDuration is not null), ("suppressionEnabled", o?.SuppressionEnabled is not null), ("triggerThreshold", o?.TriggerThreshold is not null)
+            ("suppressionDuration", o?.SuppressionDuration is not null), ("suppressionEnabled", o?.SuppressionEnabled is not null), ("triggerThreshold", o?.TriggerThreshold is not null),
+            ("triggerOperator", o?.TriggerOperator is not null)
         }.Where(f => f.Set && changed.Remove(f.Field)).Select(f => f.Field).ToList();
         if (o?.CreateIncident is { } create && changed.Contains("incidentConfiguration") && live.IncidentConfiguration.CreateIncident != create) owned.Add("createIncident");
         note = owned.Count == 0 ? null : $"not absorbed: {string.Join(", ", owned)}, because an overlay sets {(owned.Count == 1 ? "it" : "them")}; change the overlay instead";

@@ -2221,6 +2221,30 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Reports overlay settings and rule values that would otherwise be ignored' {
+        InModuleScope Drover -Parameters @{ File = (Join-Path ([System.IO.Path]::GetTempPath()) "drover-ov-$([Guid]::NewGuid().ToString('N')).yaml") } {
+            param($File)
+            try {
+                $load = { param([string]$Yaml) [System.IO.File]::WriteAllText($File, $Yaml); $w = [System.Collections.Generic.List[string]]::new(); [void](Load-DroverOverlayFiles -Paths @($File) -Warnings $w); $w -join '|' }
+                & $load "rules:`n  R:`n    serverity: Low`n" | Should -Match "unknown setting 'serverity' for 'R' was ignored"
+                & $load "rule:`n  R:`n    severity: Low`n" | Should -Match "unknown setting 'rule' was ignored"
+                & $load "apiVersion: x`nrules:`n  R:`n    Enabled: off`n    severity: info`n    triggerOperator: lt`n    reason: t`n" | Should -BeNullOrEmpty
+                { & $load "rules:`n  R:`n    severity: Lowish`n" } | Should -Throw "*severity' has invalid value 'Lowish'*"
+                { & $load "rules:`n  R:`n    enabled: nope`n" } | Should -Throw "*invalid boolean value 'nope'*"
+                { & $load "rules:`n  R:`n    triggerThreshold: many`n" } | Should -Throw "*invalid integer value 'many'*"
+                { & $load "rules:`n  R: Low`n" } | Should -Throw "*overlay 'R' must be a set of*"
+
+                $rule = { param([string]$Line) [System.IO.File]::WriteAllText($File, "id: a`nname: R`nkind: Scheduled`nquery: T`nqueryFrequency: 1h`nqueryPeriod: 1h`n$Line`n"); $r = Load-DroverAnalyticRulesFromFile -FilePath $File; $r[0] }
+                (& $rule 'triggerThreshold: 7').TriggerThreshold | Should -Be 7
+                { & $rule 'triggerThreshold: many' } | Should -Throw "*invalid integer value 'many'*"
+                { & $rule 'entityMappings: Account' } | Should -Throw '*DR-AR-025*'
+                # Validation can see this one, so the bundle still loads and every problem is listed
+                (& $rule 'kind: Schedulled').Kind | Should -Be 'Schedulled'
+            }
+            finally { Remove-Item -LiteralPath $File -Force }
+        }
+    }
+
     It 'Changes only what was edited in the portal when absorbing drift' {
         InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) "drover-absorb-$([Guid]::NewGuid().ToString('N'))")).FullName } {
             param($Dir)

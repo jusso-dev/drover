@@ -444,6 +444,9 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
         & $OnError 'AnalyticRuleValidationFailed' $label ($joinedErrs + '.') $FilePath
         return $null
     }
+    # These values were replaced by a default, so validation cannot see them: a threshold of 0 alerts on every result
+    $lost = @($fieldErrors | Where-Object { $_ -match '^\[DR-AR-02[345]\]' } | ForEach-Object { $_.TrimEnd('.') })
+    if ($lost.Count -gt 0) { throw "$(if ($FilePath) { "'$FilePath': " })$($lost -join '; ')." }
 
     return $r
 }

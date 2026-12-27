@@ -337,7 +337,7 @@ public sealed class SigmaToSentinelConverter
         {
             Id = id, DisplayName = string.IsNullOrWhiteSpace(options.NamePrefix) ? title : $"{options.NamePrefix}{title}",
             Description = BuildDescription(description, author, status, firstRef), Kind = "Scheduled",
-            Severity = SentinelPayloadBuilder.NormalizeSeverity(level), Enabled = options.Enabled,
+            Severity = SentinelPayloadBuilder.SeverityOrMedium(level), Enabled = options.Enabled,
             Query = kql.ToString().TrimEnd(), QueryFrequency = queryFrequency, QueryPeriod = queryPeriod,
             Tactics = tactics, Techniques = techs, SubTechniques = subs, SourceFormat = "Sigma", SourcePath = sourcePath
         };

@@ -62,12 +62,14 @@ public sealed class RuleOverlayFile
 {
     private Dictionary<string, RuleOverlay> _rules = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, RuleOverlay> Rules { get => _rules; set => _rules = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    /// <summary>Settings in the files that Drover does not know, so they had no effect.</summary>
+    [YamlDotNet.Serialization.YamlIgnore] public List<string> Warnings { get; } = [];
 }
 
 public sealed class RuleOverlay
 {
     public bool? Enabled { get; set; } public string? Severity { get; set; } public string? QueryFrequency { get; set; } public string? QueryPeriod { get; set; }
-    public string? SuppressionDuration { get; set; } public bool? SuppressionEnabled { get; set; } public bool? CreateIncident { get; set; } public int? TriggerThreshold { get; set; }
+    public string? SuppressionDuration { get; set; } public bool? SuppressionEnabled { get; set; } public bool? CreateIncident { get; set; } public int? TriggerThreshold { get; set; } public string? TriggerOperator { get; set; }
     /// <summary>KQL appended to the template query (e.g. <c>| where Account !in (...)</c>). Keeps tuning separate from vendor logic so upgrades merge cleanly.</summary>
     public string? QueryAppend { get; set; }
     /// <summary>Allowlists: each drops result rows whose <c>column</c> value is in the watchlist's SearchKey (case-insensitive).</summary>

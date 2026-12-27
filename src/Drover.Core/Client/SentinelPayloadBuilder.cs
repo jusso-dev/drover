@@ -394,6 +394,7 @@ public static class SentinelPayloadBuilder
         DroverInternal.SetDictIf(payload, "tags", wb.Tags); return payload;
     }
 
+    /// <summary>The usual spelling of a severity. A value it does not know is returned as it is, so validation can report it.</summary>
     public static string NormalizeSeverity(string? s)
     {
         if (s is "High" or "Medium" or "Low" or "Informational") return s;
@@ -402,6 +403,9 @@ public static class SentinelPayloadBuilder
         return sp.Equals("High", StringComparison.OrdinalIgnoreCase) || sp.Equals("Critical", StringComparison.OrdinalIgnoreCase) ? "High"
             : sp.Equals("Medium", StringComparison.OrdinalIgnoreCase) || sp.Equals("Med", StringComparison.OrdinalIgnoreCase) ? "Medium"
             : sp.Equals("Low", StringComparison.OrdinalIgnoreCase) ? "Low"
-            : sp.Equals("Informational", StringComparison.OrdinalIgnoreCase) || sp.Equals("Info", StringComparison.OrdinalIgnoreCase) ? "Informational" : "Medium";
+            : sp.Equals("Informational", StringComparison.OrdinalIgnoreCase) || sp.Equals("Info", StringComparison.OrdinalIgnoreCase) ? "Informational" : sp.ToString();
     }
+
+    /// <summary>For severities from other tools' rules, which use words Sentinel does not have.</summary>
+    internal static string SeverityOrMedium(string? s) => NormalizeSeverity(s) is "High" or "Low" or "Informational" ? NormalizeSeverity(s) : "Medium";
 }

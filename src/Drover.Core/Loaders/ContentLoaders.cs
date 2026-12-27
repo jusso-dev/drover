@@ -91,6 +91,8 @@ public static partial class ContentLoaders
         if (GetStrList(dict, "displayNamesFilter") is { Count: > 0 } df) rule.DisplayNamesFilter = df;
         if (GetStrList(dict, "displayNamesExcludeFilter") is { Count: > 0 } dxf) rule.DisplayNamesExcludeFilter = dxf;
 
+        if (dict.GetValueOrDefault("entityMappings") is Dictionary<string, object?> or string { Length: > 0 }) throw new InvalidDataException("Field 'entityMappings' must be a list of entity mappings.");
+        if (dict.GetValueOrDefault("customDetails") is List<object?> { Count: > 0 } or string { Length: > 0 }) throw new InvalidDataException("Field 'customDetails' must be a set of 'name: column' lines.");
         if (dict.TryGetValue("entityMappings", out var emRaw) && emRaw is List<object?> emList)
             foreach (var item in emList.OfType<Dictionary<string, object?>>())
             {
@@ -234,7 +236,7 @@ public static partial class ContentLoaders
             else if (key.Equals("queryFrequency", StringComparison.OrdinalIgnoreCase)) r.QueryFrequency = NormalizeDuration(rest.ToString(), "PT1H");
             else if (key.Equals("queryPeriod", StringComparison.OrdinalIgnoreCase)) r.QueryPeriod = NormalizeDuration(rest.ToString(), "PT1H");
             else if (key.Equals("triggerOperator", StringComparison.OrdinalIgnoreCase)) r.TriggerOperator = NormalizeTriggerOp(rest.ToString());
-            else if (key.Equals("triggerThreshold", StringComparison.OrdinalIgnoreCase)) { if (int.TryParse(rest, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tt)) r.TriggerThreshold = tt; }
+            else if (key.Equals("triggerThreshold", StringComparison.OrdinalIgnoreCase)) r.TriggerThreshold = DroverInternal.ReadInteger(rest.ToString(), "triggerThreshold", 0);
             else if (key.Equals("suppressionDuration", StringComparison.OrdinalIgnoreCase)) r.SuppressionDuration = NormalizeDuration(rest.ToString(), "PT5H");
             else if (key.Equals("suppressionEnabled", StringComparison.OrdinalIgnoreCase)) r.SuppressionEnabled = DroverInternal.ReadFlag(rest.ToString(), "suppressionEnabled", false);
             else if (key.Equals("alertRuleTemplateName", StringComparison.OrdinalIgnoreCase)) r.AlertRuleTemplateName = rest.ToString();
@@ -903,7 +905,7 @@ public static partial class ContentLoaders
         return sp.Length == value.Length ? value : sp.ToString();
     }
 
-    private static string NormalizeTriggerOp(string? op)
+    internal static string NormalizeTriggerOp(string? op)
     {
         if (string.IsNullOrWhiteSpace(op)) return "GreaterThan";
         var s = op.AsSpan().Trim();
@@ -929,7 +931,7 @@ public static partial class ContentLoaders
 
     private static string? GetStr(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) ? v?.ToString() : null;
     private static bool GetBool(Dictionary<string, object?> d, string k, bool def) => d.TryGetValue(k, out var v) ? DroverInternal.ReadFlag(v?.ToString(), k, def) : def;
-    private static int GetInt(Dictionary<string, object?> d, string k, int def) => d.TryGetValue(k, out var v) && v is not null && int.TryParse(v.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : def;
+    private static int GetInt(Dictionary<string, object?> d, string k, int def) => d.TryGetValue(k, out var v) ? DroverInternal.ReadInteger(v?.ToString(), k, def) : def;
     private static List<string> GetStrList(Dictionary<string, object?> d, string k)
     {
         if (!d.TryGetValue(k, out var v) || v is null) return [];

@@ -62,18 +62,47 @@ public static class OverlayService
         var merged = new RuleOverlayFile();
         foreach (var p in paths)
         {
-            RuleOverlayFile? file;
-            try { file = DroverInternal.YamlCamel.Deserialize<RuleOverlayFile>(File.ReadAllText(p)); }
-            catch (YamlDotNet.Core.YamlException ex) { throw new InvalidOperationException($"Failed to parse overlay file '{p}': {ex.Message}", ex); }
-            if (file?.Rules is null) continue;
-            foreach (var (k, v) in file.Rules)
+            try
             {
-                var entry = v ?? new RuleOverlay();
-                entry.ExcludeWatchlists ??= [];
-                if (!merged.Rules.TryAdd(k, entry)) throw new InvalidOperationException($"Overlay key '{k}' is defined in more than one overlay file (second: {p}).");
+                var doc = DroverInternal.ParseYamlMap(File.ReadAllText(p));
+                foreach (var k in doc.Keys.Where(k => !k.Equals("rules", StringComparison.OrdinalIgnoreCase) && !k.Equals("apiVersion", StringComparison.OrdinalIgnoreCase)))
+                    merged.Warnings.Add($"Overlay file '{Path.GetFileName(p)}': unknown setting '{k}' was ignored. Overlays go under 'rules'.");
+                if (doc.GetValueOrDefault("rules") is not Dictionary<string, object?> rules) continue;
+                foreach (var (k, v) in rules)
+                    if (!merged.Rules.TryAdd(k, ReadOverlay(v, k, p, merged.Warnings))) throw new InvalidOperationException($"Overlay key '{k}' is defined in more than one overlay file (second: {p}).");
             }
+            catch (Exception ex) when (ex is YamlDotNet.Core.YamlException or InvalidDataException) { throw new InvalidOperationException($"Failed to parse overlay file '{p}': {ex.Message}", ex); }
         }
         return merged;
+    }
+
+    private static readonly string[] Settings = ["enabled", "severity", "queryFrequency", "queryPeriod", "suppressionDuration", "suppressionEnabled", "createIncident", "triggerThreshold",
+        "triggerOperator", "queryAppend", "excludeWatchlists", "replaceQuery", "whenQuerySha256", "reason"];
+
+    private static RuleOverlay ReadOverlay(object? node, string key, string path, List<string> warnings)
+    {
+        if (node is null or "") return new();
+        if (node is not Dictionary<string, object?> map) throw new InvalidDataException($"overlay '{key}' must be a set of 'setting: value' lines.");
+        foreach (var k in map.Keys.Where(k => !Settings.Contains(k, StringComparer.OrdinalIgnoreCase)))
+            warnings.Add($"Overlay file '{Path.GetFileName(path)}': unknown setting '{k}' for '{key}' was ignored. Known settings: {string.Join(", ", Settings)}.");
+        string? Text(string k) => map.GetValueOrDefault(k)?.ToString() is { } s && !string.IsNullOrWhiteSpace(s) && s.Trim() is not ("~" or "null") ? s : null;
+        bool? Flag(string k) => Text(k) is { } s ? DroverInternal.ReadFlag(s, $"{key}: {k}", false) : null;
+        var severity = Text("severity") is { } sev ? SentinelPayloadBuilder.NormalizeSeverity(sev) : null;
+        if (severity is not (null or "High" or "Medium" or "Low" or "Informational")) throw new InvalidDataException($"Field '{key}: severity' has invalid value '{severity}' (expected High, Medium, Low or Informational).");
+        var op = Text("triggerOperator") is { } o ? Loaders.ContentLoaders.NormalizeTriggerOp(o) : null;
+        if (op is not (null or "GreaterThan" or "LessThan" or "Equal" or "NotEqual")) throw new InvalidDataException($"Field '{key}: triggerOperator' has invalid value '{op}' (expected GreaterThan, LessThan, Equal or NotEqual).");
+        return new()
+        {
+            Enabled = Flag("enabled"), Severity = severity, QueryFrequency = Text("queryFrequency"), QueryPeriod = Text("queryPeriod"), SuppressionDuration = Text("suppressionDuration"),
+            SuppressionEnabled = Flag("suppressionEnabled"), CreateIncident = Flag("createIncident"), TriggerThreshold = Text("triggerThreshold") is { } n ? DroverInternal.ReadInteger(n, $"{key}: triggerThreshold", 0) : null,
+            TriggerOperator = op, QueryAppend = Text("queryAppend"), ReplaceQuery = Text("replaceQuery"), WhenQuerySha256 = Text("whenQuerySha256"), Reason = Text("reason"),
+            ExcludeWatchlists = map.GetValueOrDefault("excludeWatchlists") switch
+            {
+                null or "" => [],
+                List<object?> list => [.. list.Select(i => i is Dictionary<string, object?> w ? new WatchlistExclusion { Alias = w.GetValueOrDefault("alias")?.ToString() ?? "", Column = w.GetValueOrDefault("column")?.ToString() ?? "" } : null!)],
+                _ => throw new InvalidDataException($"Field '{key}: excludeWatchlists' must be a list of 'alias' and 'column' pairs.")
+            }
+        };
     }
 
     public static RuleOverlay? Find(RuleOverlayFile? file, AnalyticRuleDefinition rule, out string? key)
@@ -263,6 +292,7 @@ public static class OverlayService
             if (o.SuppressionDuration is { } sd) { r.SuppressionDuration = Loaders.ContentLoaders.NormalizeDuration(sd, sd); changes.Add($"suppressionDuration={r.SuppressionDuration}"); }
             if (o.SuppressionEnabled is { } se) { r.SuppressionEnabled = se; changes.Add($"suppressionEnabled={se}"); }
             if (o.TriggerThreshold is { } tt) { r.TriggerThreshold = tt; changes.Add($"triggerThreshold={tt}"); }
+            if (o.TriggerOperator is { } op) { r.TriggerOperator = Loaders.ContentLoaders.NormalizeTriggerOp(op); changes.Add($"triggerOperator={r.TriggerOperator}"); }
             if (o.CreateIncident is { } ci) { r.IncidentConfiguration ??= new(); r.IncidentConfiguration.CreateIncident = ci; changes.Add($"createIncident={ci}"); }
             if (o.ChangesQuery)
             {

@@ -139,6 +139,7 @@ public sealed class BundleOrchestrator
         if (tuningFiles.Count > 0)
         {
             bundle.Overlays = OverlayService.LoadFiles(tuningFiles);
+            bundle.LoadWarnings.AddRange(bundle.Overlays.Warnings);
             bundle.OverlayResults = OverlayService.Apply(bundle.AnalyticRules, bundle.Overlays);
             foreach (var r in bundle.OverlayResults.Where(r => r.Problem is not null)) bundle.LoadWarnings.Add($"Overlay '{r.OverlayKey}' ({r.DisplayName}): {r.Problem}");
         }

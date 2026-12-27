@@ -26,6 +26,12 @@ internal static class DroverInternal
         _ => throw new InvalidDataException($"Field '{field}' has invalid boolean value '{text.Trim()}' (expected true or false).")
     };
 
+    /// <summary>Reads a whole number. Like <see cref="ReadFlag"/> it throws on anything else: a threshold that fell back to 0 would alert on every result.</summary>
+    public static int ReadInteger(string? text, string field, int fallback) =>
+        text?.Trim() is null or "" or "~" or "null" ? fallback
+        : int.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n
+        : throw new InvalidDataException($"Field '{field}' has invalid integer value '{text.Trim()}' (expected a whole number).");
+
     public static readonly JsonSerializerOptions JsonIndented = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     public static readonly JsonSerializerOptions JsonCaseInsensitive = new() { PropertyNameCaseInsensitive = true };
     public static readonly JsonSerializerOptions JsonCamel = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };

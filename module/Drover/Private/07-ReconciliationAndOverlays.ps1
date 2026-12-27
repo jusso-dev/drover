@@ -12,17 +12,45 @@ function Get-DroverQueryFingerprint {
     return Get-DroverSha256Hex (Normalize-DroverQueryText $Query)
 }
 
+$script:DroverOverlaySettings = @('enabled', 'severity', 'queryFrequency', 'queryPeriod', 'suppressionDuration', 'suppressionEnabled', 'createIncident', 'triggerThreshold',
+    'triggerOperator', 'queryAppend', 'excludeWatchlists', 'replaceQuery', 'whenQuerySha256', 'reason')
+
+function Test-DroverOverlay {
+    <# Throws when a setting has a value that cannot be used, and adds a warning for each setting Drover does not know. #>
+    param([string]$Key, [object]$Overlay, [string]$Path, [System.Collections.Generic.List[string]]$Warnings)
+    if ($null -eq $Overlay -or ($Overlay -is [string] -and -not $Overlay.Trim())) { return }
+    if ($Overlay -isnot [System.Collections.IDictionary]) { throw "overlay '$Key' must be a set of 'setting: value' lines." }
+    foreach ($k in $Overlay.Keys) {
+        if ($script:DroverOverlaySettings -notcontains $k) { $Warnings.Add("Overlay file '$([System.IO.Path]::GetFileName($Path))': unknown setting '$k' for '$Key' was ignored. Known settings: $($script:DroverOverlaySettings -join ', ').") }
+    }
+    foreach ($f in 'enabled', 'suppressionEnabled', 'createIncident') { [void](Read-DroverFlag (Get-DroverDictValue $Overlay @($f)) "${Key}: $f" $false) }
+    $severity = [string](Get-DroverDictValue $Overlay @('severity') '')
+    if ($severity -and (Normalize-DroverSeverity $severity) -notin 'High', 'Medium', 'Low', 'Informational') { throw "Field '${Key}: severity' has invalid value '$severity' (expected High, Medium, Low or Informational)." }
+    $operator = [string](Get-DroverDictValue $Overlay @('triggerOperator') '')
+    if ($operator -and (Normalize-DroverTriggerOperator $operator) -notin 'GreaterThan', 'LessThan', 'Equal', 'NotEqual') { throw "Field '${Key}: triggerOperator' has invalid value '$operator' (expected GreaterThan, LessThan, Equal or NotEqual)." }
+    $threshold = [string](Get-DroverDictValue $Overlay @('triggerThreshold') ''); $number = 0
+    if ($threshold -and -not [int]::TryParse($threshold.Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { throw "Field '${Key}: triggerThreshold' has invalid integer value '$threshold' (expected a whole number)." }
+    $lists = Get-DroverDictValue $Overlay @('excludeWatchlists')
+    if ($lists -is [System.Collections.IDictionary] -or ($lists -is [string] -and $lists.Trim())) { throw "Field '${Key}: excludeWatchlists' must be a list of 'alias' and 'column' pairs." }
+}
+
 function Load-DroverOverlayFiles {
-    param([string[]]$Paths)
+    <# Reads overlay files into one map. Settings Drover does not know are added to -Warnings, because they have no effect. #>
+    param([string[]]$Paths, [System.Collections.Generic.List[string]]$Warnings = [System.Collections.Generic.List[string]]::new())
     $merged = [ordered]@{}
     foreach ($p in $Paths) {
         if (-not (Test-Path -LiteralPath $p)) { throw "Overlay file not found: '$p'." }
         try { $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p)) }
         catch { throw "Invalid overlay YAML '$p': $($_.Exception.Message)" }
+        foreach ($k in @(if ($doc -is [System.Collections.IDictionary]) { $doc.Keys })) {
+            if ($k -notin 'rules', 'apiVersion') { $Warnings.Add("Overlay file '$([System.IO.Path]::GetFileName($p))': unknown setting '$k' was ignored. Overlays go under 'rules'.") }
+        }
         $rules = Get-DroverDictValue $doc @('rules')
         if (-not ($rules -is [System.Collections.IDictionary])) { continue }
         foreach ($k in $rules.Keys) {
             if ($merged.Contains([string]$k)) { throw "Overlay key '$k' is defined in more than one overlay file (second: $p)." }
+            try { Test-DroverOverlay -Key ([string]$k) -Overlay $rules[$k] -Path $p -Warnings $Warnings }
+            catch { throw "Invalid overlay file '$p': $($_.Exception.Message)" }
             $merged[[string]$k] = $rules[$k]
         }
     }
@@ -736,7 +764,7 @@ function Load-DroverBundle {
     $overlays = $null
     $overlayResults = @()
     if ($overlayFiles.Count -gt 0) {
-        $overlays = Load-DroverOverlayFiles -Paths $overlayFiles
+        $overlays = Load-DroverOverlayFiles -Paths $overlayFiles -Warnings $warnings
         $overlayResults = Invoke-DroverApplyOverlays -Rules $rules.ToArray() -OverlayMap $overlays
         foreach ($ov in $overlayResults) { if ($ov.Problem) { $warnings.Add("Overlay '$($ov.OverlayKey)' ($($ov.DisplayName)): $($ov.Problem)") } }
     }

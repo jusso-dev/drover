@@ -489,11 +489,15 @@ public static partial class Program
         var rules = sel.Rules.Select(r => DroverInternalClone(r)).ToList();
         var overlayNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (opts.TryGetValue("overlays", out var ov))
-            foreach (var a in OverlayService.Apply(rules, OverlayService.LoadFiles([ov])).Where(a => a.Problem is not null && a.RuleId != ""))
+        {
+            var overlayFile = OverlayService.LoadFiles([ov]);
+            foreach (var w in overlayFile.Warnings) Console.Error.WriteLine($"  warning: {w}");
+            foreach (var a in OverlayService.Apply(rules, overlayFile).Where(a => a.Problem is not null && a.RuleId != ""))
             {
                 Console.Error.WriteLine($"  overlay '{a.OverlayKey}': {a.Problem}");
                 overlayNotes[a.RuleId] = $"overlay '{a.OverlayKey}' was not fully applied: {a.Problem}";
             }
+        }
         if (opts.ContainsKey("disabled")) foreach (var r in rules) r.Enabled = false;
         WorkspaceSchemaCache? schema = null;
         try { schema = await dst.ExportWorkspaceSchemaAsync(ct); if (schema.Tables.Count == 0) schema = null; } catch (Exception ex) when (ex is not OperationCanceledException) { }
