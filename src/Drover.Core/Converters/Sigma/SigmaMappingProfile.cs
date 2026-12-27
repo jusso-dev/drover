@@ -82,10 +82,36 @@ public sealed class SigmaMappingProfile
 
     public void ApplyOverrides(string yamlOrJsonContent)
     {
-        var overrides = DroverInternal.YamlCamel.Deserialize<SigmaMappingOverrideFile>(yamlOrJsonContent);
+        SigmaMappingOverrideFile? overrides;
+        try { overrides = DroverInternal.YamlCamel.Deserialize<SigmaMappingOverrideFile>(yamlOrJsonContent); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidDataException($"Failed to parse Sigma mapping override file: {ex.Message}", ex);
+        }
         if (overrides is null) return;
-        foreach (var (k, v) in overrides.GlobalFieldMappings) _globalFields[k] = v;
-        foreach (var (k, v) in overrides.LogSources) _logSources[k] = v;
+        foreach (var (k, v) in overrides.GlobalFieldMappings)
+            if (!string.IsNullOrWhiteSpace(k) && !string.IsNullOrWhiteSpace(v)) _globalFields[k] = v;
+        foreach (var (k, v) in overrides.LogSources)
+        {
+            if (string.IsNullOrWhiteSpace(k) || v is null) continue;
+            if (string.IsNullOrWhiteSpace(v.Table) && _logSources.TryGetValue(k, out var existing))
+            {
+                var merged = new SigmaLogSourceMapping
+                {
+                    Table = existing.Table,
+                    FilterPredicate = !string.IsNullOrWhiteSpace(v.FilterPredicate) ? v.FilterPredicate : existing.FilterPredicate,
+                    FieldMappings = new Dictionary<string, string>(existing.FieldMappings, StringComparer.OrdinalIgnoreCase),
+                    DefaultEntities = v.DefaultEntities.Count > 0 ? [.. v.DefaultEntities] : [.. existing.DefaultEntities]
+                };
+                foreach (var (fk, fv) in v.FieldMappings) merged.FieldMappings[fk] = fv;
+                _logSources[k] = merged;
+            }
+            else
+            {
+                v.FieldMappings = new Dictionary<string, string>(v.FieldMappings, StringComparer.OrdinalIgnoreCase);
+                _logSources[k] = v;
+            }
+        }
     }
 
     internal static SigmaMappingProfile GetShared(string? profileName) =>

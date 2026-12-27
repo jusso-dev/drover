@@ -297,6 +297,7 @@ public static class YaraParser
                 var flagStart = i; while (i < content.Length && char.IsLetter(content[i])) i++;
                 var flags = content[flagStart..i]; var mods = ReadModifiers(content, ref i);
                 if (flags.Contains('i')) mods.Add("nocase");
+                if (flags.Contains('s')) mods.Add("dotall");
                 strings.Add(new() { Identifier = ident, Kind = YaraStringKind.Regex, Value = pat, Modifiers = mods });
             }
         }
@@ -338,7 +339,7 @@ public static class YaraParser
         {
             var c = span[i]; var next = i + 1 < span.Length ? span[i + 1] : '\0';
             if (c == '/' && next == '/') { i += 2; var nl = span[i..].IndexOf('\n'); i = nl < 0 ? span.Length : i + nl; continue; }
-            if (c == '/' && next == '*') { i += 2; var ce = span[i..].IndexOf("*/", StringComparison.Ordinal); i = ce < 0 ? span.Length : i + ce + 2; continue; }
+            if (c == '/' && next == '*') { i += 2; var ce = span[i..].IndexOf("*/", StringComparison.Ordinal); i = ce < 0 ? span.Length : i + ce + 2; sb.Append(' '); continue; }
             if (c == '"' || (c == '/' && IsRegexStart(span, i))) { var end = SkipDelimited(span, i + 1, c, c == '/'); var stop = end < 0 ? span.Length : end + 1; sb.Append(span[i..stop]); i = stop; continue; }
             sb.Append(c); i++;
         }

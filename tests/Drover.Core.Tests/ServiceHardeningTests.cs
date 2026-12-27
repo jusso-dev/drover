@@ -1854,6 +1854,76 @@ public sealed class ServiceHardeningTests
         Assert.Empty(DependencyIndex.WorkbookQueries("   "));
     }
 
+    [Fact]
+    public void Pass45_SigmaYaraHtmlBulkEditorAndStixHardening()
+    {
+        // 1. SigmaMappingProfile wraps bad YAML and merges field-only overrides without clearing built-in Table
+        var prof = Drover.Core.Converters.Sigma.SigmaMappingProfile.Create("SentinelNative");
+        Assert.Throws<InvalidDataException>(() => prof.ApplyOverrides("logSources: [unclosed"));
+        prof.ApplyOverrides("""
+            logSources:
+              windows/process_creation:
+                fieldMappings:
+                  CustomField: CustomColumn_s
+            """);
+        var mapped = prof.Resolve("process_creation", "windows", null);
+        Assert.Equal("SecurityEvent", mapped.Table);
+        Assert.Equal("EventID == 4688", mapped.FilterPredicate);
+        Assert.Equal("CustomColumn_s", prof.MapField(mapped, "CustomField"));
+        Assert.Equal("NewProcessName", prof.MapField(mapped, "Image"));
+
+        // 2. YARA handles block comment between tokens, regex /is dotall+nocase flags, and warns on invalid explicit meta hash
+        var yara = """
+            rule/*inline*/BlockComment_DotAll {
+                meta:
+                    sha256 = "not-a-valid-sha256"
+                strings:
+                    $rx = /hello.*world/is
+                condition:
+                    $rx
+            }
+            """;
+        var yaraRes = new Drover.Core.Converters.Yara.YaraToSentinelConverter().ConvertSource(yara);
+        var yRule = Assert.Single(yaraRes.AnalyticRules);
+        Assert.Equal("[YARA] BlockComment_DotAll", yRule.DisplayName);
+        Assert.Contains("(?is)hello.*world", yRule.Query);
+        Assert.Contains(yRule.Warnings, w => w.Contains("invalid hash value", StringComparison.OrdinalIgnoreCase));
+
+        // 3. BulkRuleEditor rejects syntactically invalid KQL QueryAppend
+        var props = new JsonObject { ["query"] = "SecurityEvent | take 5" };
+        Assert.Throws<ArgumentException>(() => new RuleEdit { QueryAppend = "| where (" }.Apply(props, "Scheduled"));
+
+        // 4. HtmlReportRenderer emits Skip chip when skipped items exist, and aligns validation chip counts with table rows
+        var bundle = new DroverBundle
+        {
+            Name = "html-chip-test",
+            AnalyticRules =
+            [
+                new AnalyticRuleDefinition { Id = "11111111-1111-1111-1111-111111111111", DisplayName = "MultiWarn", Severity = "High", Query = "SecurityEvent | take 1", Tactics = ["BadTactic1", "BadTactic2"] },
+                new AnalyticRuleDefinition { Id = "22222222-2222-2222-2222-222222222222", DisplayName = "ErrAndWarn", Severity = "InvalidSev", Query = "SecurityEvent | take 1", Tactics = ["BadTactic3"] }
+            ]
+        };
+        var valReport = new ContentValidator().ValidateBundle(bundle);
+        var valHtml = Drover.Core.Reporting.HtmlReportRenderer.RenderValidationReport(bundle, valReport);
+        Assert.Contains("Warnings (1)</button>", valHtml);
+        Assert.Contains("Errors (1)</button>", valHtml);
+
+        var skipPlan = new DeploymentPlan
+        {
+            OfflineMode = true,
+            Items = [new PlanItem("AnalyticRule", "r1", "Skipped Rule", PlanOperation.Skip, "Already enabled")]
+        };
+        var planHtml = Drover.Core.Reporting.HtmlReportRenderer.RenderPlanReport(bundle, skipPlan);
+        Assert.Contains("data-filter-btn=\"skip\"", planHtml);
+        Assert.Contains("Skip (1)</button>", planHtml);
+
+        // 5. StixPatternValidator rejects overflowed WITHIN duration (+Infinity)
+        var hugeWithin = "[ipv4-addr:value = '198.51.100.1'] WITHIN " + new string('9', 350) + " SECONDS";
+        var stixRes = StixPatternValidator.Validate(hugeWithin);
+        Assert.False(stixRes.IsValid);
+        Assert.True(stixRes.IsSyntaxError);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

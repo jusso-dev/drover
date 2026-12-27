@@ -69,6 +69,9 @@ public sealed class RuleEdit
             var append = QueryAppend.Trim();
             if (!append.StartsWith('|'))
                 throw new ArgumentException($"QueryAppend must start with '|' (for example '| where ...'), got '{append}'.");
+            var (_, suffixProblems) = OverlayService.BuildSuffixChecked(new RuleOverlay { QueryAppend = append });
+            if (suffixProblems.Count > 0)
+                throw new ArgumentException($"Invalid QueryAppend: {string.Join(" ", suffixProblems)}");
             if (OverlayService.SuffixStart(q, append) < 0)
             {
                 props["query"] = $"{Validation.KqlText.TrimTail(q)}\n{append}"; changed.Add("query");

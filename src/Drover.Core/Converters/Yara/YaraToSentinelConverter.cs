@@ -53,7 +53,7 @@ public sealed class YaraToSentinelConverter
         foreach (var yara in rules)
         {
             var warnings = new List<string>();
-            var hashes = ExtractHashes(yara);
+            var hashes = ExtractHashes(yara, warnings);
             var (tactics, techniques) = ExtractMitre(yara);
             if (options.ExtractThreatIntel) result.ExtractedIndicators.AddRange(ExtractStixIndicators(yara, hashes));
 
@@ -113,7 +113,8 @@ public sealed class YaraToSentinelConverter
             }
             else if (s.Kind == YaraStringKind.Regex)
             {
-                var effPattern = s.Modifiers.Contains("nocase") ? $"(?i){s.Value}" : s.Value;
+                var reFlags = string.Concat(s.Modifiers.Contains("nocase") ? "i" : "", s.Modifiers.Contains("dotall") ? "s" : "");
+                var effPattern = reFlags.Length > 0 ? $"(?{reFlags}){s.Value}" : s.Value;
                 if (KustoSchemaValidator.CheckRe2Compatibility(effPattern) is { } re2Err)
                     warnings.Add($"YARA regex '{s.Identifier}' uses a PCRE construct unsupported by Sentinel's RE2 engine: {re2Err}");
                 preds[s.Identifier] = ($"TelemetryText matches regex {SigmaToSentinelConverter.QuoteKql(effPattern)}", false);
@@ -451,7 +452,7 @@ public sealed class YaraToSentinelConverter
     private sealed record ExtractedHashes(List<string> Sha256, List<string> Sha1, List<string> Md5);
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static ExtractedHashes ExtractHashes(YaraRule rule)
+    private static ExtractedHashes ExtractHashes(YaraRule rule, List<string> warnings)
     {
         var sha256 = new List<string>(); var sha1 = new List<string>(); var md5 = new List<string>();
         foreach (var (k, raw) in rule.Meta)
@@ -461,6 +462,7 @@ public sealed class YaraToSentinelConverter
             if (v.Length == 64 && IsAllHex(v)) { var h = v.ToString().ToLowerInvariant(); if (!sha256.Contains(h)) sha256.Add(h); }
             else if (v.Length == 40 && IsAllHex(v)) { var h = v.ToString().ToLowerInvariant(); if (!sha1.Contains(h)) sha1.Add(h); }
             else if (v.Length == 32 && IsAllHex(v)) { var h = v.ToString().ToLowerInvariant(); if (!md5.Contains(h)) md5.Add(h); }
+            else if (!v.IsEmpty) warnings.Add($"YARA meta '{k}' has invalid hash value '{raw.Trim()}' (expected 32, 40, or 64 hex characters); skipped.");
         }
         return new(sha256, sha1, md5);
     }

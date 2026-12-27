@@ -163,15 +163,18 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
     public static string RenderPlanReport(DroverBundle bundle, DeploymentPlan plan, string? manifestLabel = null, HtmlReportOptions? options = null)
     {
         options ??= new HtmlReportOptions();
-        int cCreate = 0, cUpdate = 0, cReplace = 0, cDelete = 0, cUpload = 0, cUnchanged = 0;
+        int cCreate = 0, cUpdate = 0, cReplace = 0, cDelete = 0, cUpload = 0, cUnchanged = 0, cSkip = 0;
         foreach (var it in plan.Items)
-            switch (it.Operation) { case PlanOperation.Create: cCreate++; break; case PlanOperation.Update: cUpdate++; break; case PlanOperation.Replace: cReplace++; break; case PlanOperation.Delete: cDelete++; break; case PlanOperation.Upload: cUpload++; break; case PlanOperation.Unchanged: cUnchanged++; break; }
+            switch (it.Operation) { case PlanOperation.Create: cCreate++; break; case PlanOperation.Update: cUpdate++; break; case PlanOperation.Replace: cReplace++; break; case PlanOperation.Delete: cDelete++; break; case PlanOperation.Upload: cUpload++; break; case PlanOperation.Unchanged: cUnchanged++; break; default: cSkip++; break; }
         var totalChanges = cCreate + cUpdate + cReplace + cDelete + cUpload;
         CountIssues(plan.Validation, out var errCount, out var warnCount);
         var isValid = errCount == 0;
         var modeLabel = plan.OfflineMode ? "Offline Plan" : $"Workspace · {plan.WorkspaceName}";
         var queryLookup = BuildQueryLookup(bundle, options);
         var manifestArg = string.IsNullOrWhiteSpace(manifestLabel) ? "drover.yaml" : manifestLabel;
+        (string Key, string Label)[] planFilters = cSkip > 0
+            ? [("all", $"All ({plan.Items.Count})"), ("create", $"Create ({cCreate})"), ("update", $"Update ({cUpdate})"), ("replace", $"Replace ({cReplace})"), ("delete", $"Delete ({cDelete})"), ("upload", $"Upload ({cUpload})"), ("unchanged", $"Unchanged ({cUnchanged})"), ("skip", $"Skip ({cSkip})")]
+            : [("all", $"All ({plan.Items.Count})"), ("create", $"Create ({cCreate})"), ("update", $"Update ({cUpdate})"), ("replace", $"Replace ({cReplace})"), ("delete", $"Delete ({cDelete})"), ("upload", $"Upload ({cUpload})"), ("unchanged", $"Unchanged ({cUnchanged})")];
 
         var buf = new HtmlBuf(ThemeCss.Length + ScriptJs.Length + plan.Items.Count * 280 + plan.Validation.Issues.Count * 180 + 4096);
         try
@@ -181,7 +184,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
                 totalChanges == 1 ? $"1 planned change for {bundle.Name}." : $"{totalChanges} planned changes for {bundle.Name}.",
                 isValid ? $"Pre-flight validation passed with {warnCount} warning(s). Ready to apply." : $"Pre-flight validation found {errCount} blocking error(s) and {warnCount} warning(s).",
                 [(cCreate.ToString(), "Create", "ok"), ((cUpdate + cReplace).ToString(), "Update / Replace", "warn"), (cDelete.ToString(), "Delete", cDelete > 0 ? "err" : "muted"), (cUpload.ToString(), "TI Upload", "upload"), (cUnchanged.ToString(), "Unchanged", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok")],
-                [("all", $"All ({plan.Items.Count})"), ("create", $"Create ({cCreate})"), ("update", $"Update ({cUpdate})"), ("replace", $"Replace ({cReplace})"), ("delete", $"Delete ({cDelete})"), ("upload", $"Upload ({cUpload})"), ("unchanged", $"Unchanged ({cUnchanged})")],
+                planFilters,
                 ["Action", "Resource", "Item", "Details"]);
 
             if (plan.Items.Count >= 256)
@@ -227,34 +230,34 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
 
         var issuesByKey = new Dictionary<(string, string), List<ValidationIssue>>(PairComparer.Instance);
         foreach (var iss in report.Issues) { var k = (iss.ResourceType, iss.ResourceName); if (!issuesByKey.TryGetValue(k, out var list)) issuesByKey[k] = list = []; list.Add(iss); }
-        var passCount = 0;
+        var passCount = 0; var rowWarnCount = 0; var rowErrCount = 0;
         var rowBuf = new HtmlBuf(Math.Max(1024, totalAssets * 260));
         string rowsHtml;
         try
         {
-            static void Emit(ref HtmlBuf rb, Dictionary<(string, string), List<ValidationIssue>> byKey, ref int pass, string type, string lookupName, string displayName, string meta, string? codeSnippet, bool redactIssueMsg = false)
+            static void Emit(ref HtmlBuf rb, Dictionary<(string, string), List<ValidationIssue>> byKey, ref int pass, ref int rowWarn, ref int rowErr, string type, string lookupName, string displayName, string meta, string? codeSnippet, bool redactIssueMsg = false)
             {
                 byKey.TryGetValue((type, lookupName), out var issues);
                 var hasErr = issues?.Any(i => i.Severity == ValidationSeverity.Error) == true;
                 var hasWarn = issues?.Any(i => i.Severity == ValidationSeverity.Warning) == true;
-                if (!hasErr && !hasWarn) pass++;
+                if (hasErr) rowErr++; else if (hasWarn) rowWarn++; else pass++;
                 var (sk, bc, bt) = hasErr ? ("error", "badge--err", "Error") : hasWarn ? ("warning", "badge--warn", "Warning") : ("pass", "badge--ok", "Pass");
                 rb.Row(sk, bc, bt, type, displayName, null, codeSnippet, "Inspect KQL / STIX", issues is { Count: > 0 } ? string.Join(" · ", issues.Select(i => $"[{i.Code}] {(redactIssueMsg ? "[REDACTED sensitive indicator detail]" : i.Message)}")) : meta);
             }
 
-            foreach (var r in bundle.AnalyticRules) Emit(ref rowBuf, issuesByKey, ref passCount, "AnalyticRule", r.DisplayName, r.DisplayName, $"{r.Severity} · {r.Kind} · {r.SourceFormat ?? "Native"}", options.RedactKql ? "// [REDACTED KQL payload]" : r.Query);
-            foreach (var h in bundle.HuntingQueries) Emit(ref rowBuf, issuesByKey, ref passCount, "HuntingQuery", h.DisplayName, h.DisplayName, $"Tactics: {(h.Tactics.Count > 0 ? string.Join(", ", h.Tactics) : "-")}", options.RedactKql ? "// [REDACTED KQL payload]" : h.Query);
-            foreach (var p in bundle.Parsers) Emit(ref rowBuf, issuesByKey, ref passCount, "KqlParser", p.FunctionAlias, p.FunctionAlias, p.DisplayName, options.RedactKql ? "// [REDACTED KQL payload]" : p.Query);
-            foreach (var wl in bundle.Watchlists) Emit(ref rowBuf, issuesByKey, ref passCount, "Watchlist", wl.Alias, wl.Alias, $"{wl.Items.Count} row(s) · key: {wl.ItemsSearchKey}", null);
-            foreach (var a in bundle.AutomationRules) Emit(ref rowBuf, issuesByKey, ref passCount, "AutomationRule", a.DisplayName, a.DisplayName, $"Order {a.Order} · {a.Actions.Count} action(s)", null);
-            foreach (var wb in bundle.Workbooks) Emit(ref rowBuf, issuesByKey, ref passCount, "Workbook", wb.DisplayName, wb.DisplayName, wb.Category, null);
-            foreach (var ch in bundle.ContentHubSolutions) Emit(ref rowBuf, issuesByKey, ref passCount, "ContentHub", ch.DisplayName ?? ch.ContentId, ch.DisplayName ?? ch.ContentId, ch.Version ?? "latest", null);
-            foreach (var ex in bundle.ExchangeBlockedDomains) Emit(ref rowBuf, issuesByKey, ref passCount, "ExchangeBlockDomain", string.IsNullOrWhiteSpace(ex.Value) ? "(empty)" : ex.Value, string.IsNullOrWhiteSpace(ex.Value) ? "(empty)" : ex.Value, $"{ex.ListType} · {(ex.Remove ? "Remove" : "Block")}", null);
+            foreach (var r in bundle.AnalyticRules) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "AnalyticRule", r.DisplayName, r.DisplayName, $"{r.Severity} · {r.Kind} · {r.SourceFormat ?? "Native"}", options.RedactKql ? "// [REDACTED KQL payload]" : r.Query);
+            foreach (var h in bundle.HuntingQueries) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "HuntingQuery", h.DisplayName, h.DisplayName, $"Tactics: {(h.Tactics.Count > 0 ? string.Join(", ", h.Tactics) : "-")}", options.RedactKql ? "// [REDACTED KQL payload]" : h.Query);
+            foreach (var p in bundle.Parsers) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "KqlParser", p.FunctionAlias, p.FunctionAlias, p.DisplayName, options.RedactKql ? "// [REDACTED KQL payload]" : p.Query);
+            foreach (var wl in bundle.Watchlists) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "Watchlist", wl.Alias, wl.Alias, $"{wl.Items.Count} row(s) · key: {wl.ItemsSearchKey}", null);
+            foreach (var a in bundle.AutomationRules) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "AutomationRule", a.DisplayName, a.DisplayName, $"Order {a.Order} · {a.Actions.Count} action(s)", null);
+            foreach (var wb in bundle.Workbooks) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "Workbook", wb.DisplayName, wb.DisplayName, wb.Category, null);
+            foreach (var ch in bundle.ContentHubSolutions) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "ContentHub", ch.DisplayName ?? ch.ContentId, ch.DisplayName ?? ch.ContentId, ch.Version ?? "latest", null);
+            foreach (var ex in bundle.ExchangeBlockedDomains) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "ExchangeBlockDomain", string.IsNullOrWhiteSpace(ex.Value) ? "(empty)" : ex.Value, string.IsNullOrWhiteSpace(ex.Value) ? "(empty)" : ex.Value, $"{ex.ListType} · {(ex.Remove ? "Remove" : "Block")}", null);
             foreach (var ti in bundle.ThreatIntelIndicators)
             {
                 var rawName = string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name;
                 var redact = options.RedactThreatIntel && DroverInternal.IsSensitiveTlp(ti.TlpLevel);
-                Emit(ref rowBuf, issuesByKey, ref passCount, "ThreatIntel", rawName, redact ? $"[REDACTED - {ti.TlpLevel}] ({ti.IndicatorKind})" : rawName, $"{ti.IndicatorKind} · confidence {ti.Confidence} · {ti.TlpLevel}", redact ? $"[REDACTED STIX pattern - {ti.TlpLevel}]" : ti.Pattern, redact);
+                Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "ThreatIntel", rawName, redact ? $"[REDACTED - {ti.TlpLevel}] ({ti.IndicatorKind})" : rawName, $"{ti.IndicatorKind} · confidence {ti.Confidence} · {ti.TlpLevel}", redact ? $"[REDACTED STIX pattern - {ti.TlpLevel}]" : ti.Pattern, redact);
             }
             rowsHtml = rowBuf.Finish();
         }
@@ -269,7 +272,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
                 isValid ? $"{totalAssets} assets validated in {bundle.Name}." : $"{errCount} blocking error(s) found in {bundle.Name}.",
                 isValid ? $"All Sentinel API constraints, ISO-8601 windows, entity mappings, and KQL syntax checks passed ({warnCount} warning(s))." : "Resolve each error below before deploying to Microsoft Sentinel.",
                 [(bundle.AnalyticRules.Count.ToString(), "Analytic Rules", "ok"), (bundle.HuntingQueries.Count.ToString(), "Hunting Queries", "ok"), (bundle.ThreatIntelIndicators.Count.ToString(), "TI Indicators", "upload"), ((bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count + bundle.ExchangeBlockedDomains.Count).ToString(), "Ops Assets", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok"), (warnCount.ToString(), "Warnings", warnCount > 0 ? "warn" : "muted")],
-                [("all", $"All ({totalAssets})"), ("pass", $"Pass ({passCount})"), ("warning", $"Warnings ({warnCount})"), ("error", $"Errors ({errCount})")],
+                [("all", $"All ({totalAssets})"), ("pass", $"Pass ({passCount})"), ("warning", $"Warnings ({rowWarnCount})"), ("error", $"Errors ({rowErrCount})")],
                 ["Status", "Resource", "Item", "Validation Notes"]);
             buf.Raw(rowsHtml);
             WriteIssues(ref buf, report, bundle, options);

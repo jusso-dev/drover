@@ -260,7 +260,7 @@ public sealed partial class ContentValidator
         if (ind.Confidence is < 0 or > 100) Add(r, ValidationSeverity.Error, "DR-TI-002", "ThreatIntel", name, $"Confidence {ind.Confidence} must be between 0 and 100.");
         if (ind.ValidUntil.HasValue && ind.ValidUntil.Value <= ind.ValidFrom) Add(r, ValidationSeverity.Warning, "DR-TI-003", "ThreatIntel", name, "Indicator valid_until is earlier than or equal to valid_from.");
         else if (!ind.Revoked && ind.ValidUntil.HasValue && ind.ValidUntil.Value < DateTimeOffset.UtcNow)
-            Add(r, ValidationSeverity.Warning, "DR-TI-007", "ThreatIntel", name, $"Indicator expired at {ind.ValidUntil.Value:O} and is not revoked.");
+            Add(r, ValidationSeverity.Warning, "DR-TI-007", "ThreatIntel", name, $"Indicator expired at {ind.ValidUntil.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)} and is not revoked.");
         if (!string.IsNullOrWhiteSpace(ind.Id))
         {
             var trimmedId = ind.Id.Trim();
@@ -369,7 +369,7 @@ public sealed partial class ContentValidator
             Add(r, ValidationSeverity.Warning, "DR-EX-002", "ExchangeBlockDomain", name, $"Notes length ({entry.Notes.Length}) exceeds Exchange TABL's {ExchangeOnlineRestClient.MaxNotesLength}-character limit and will be truncated.", entry.SourcePath);
 
         if (!entry.Remove && entry.ExpirationDate.HasValue && entry.ExpirationDate.Value <= DateTimeOffset.UtcNow)
-            Add(r, ValidationSeverity.Error, "DR-EX-003", "ExchangeBlockDomain", name, $"ExpirationDate '{entry.ExpirationDate.Value:O}' is in the past.", entry.SourcePath);
+            Add(r, ValidationSeverity.Error, "DR-EX-003", "ExchangeBlockDomain", name, $"ExpirationDate '{entry.ExpirationDate.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)}' is in the past.", entry.SourcePath);
 
         if (!entry.Remove && protectedDomains is { Count: > 0 })
         {

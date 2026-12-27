@@ -254,7 +254,7 @@ public static class StixPatternValidator
                     SkipWs();
                     var numStart = Pos;
                     if (!ParseNumber(allowNegative: false)) return Fail($"Expected positive number after WITHIN at position {Pos}.");
-                    if (!double.TryParse(_s[numStart..Pos], NumberStyles.Float, CultureInfo.InvariantCulture, out var secs) || secs <= 0)
+                    if (!double.TryParse(_s[numStart..Pos], NumberStyles.Float, CultureInfo.InvariantCulture, out var secs) || !double.IsFinite(secs) || secs <= 0)
                         return Fail($"WITHIN duration must be greater than 0 seconds at position {numStart}.");
                     SkipWs();
                     if (!TryConsumeKeyword("SECONDS")) return Fail($"Expected SECONDS after WITHIN duration at position {Pos}.");
