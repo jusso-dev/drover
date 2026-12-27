@@ -31,7 +31,8 @@ public static class BacktestService
 
     public static async Task<List<BacktestResult>> RunAsync(ISentinelClient client, IEnumerable<AnalyticRuleDefinition> rules, BacktestOptions o, DateTimeOffset? now = null, CancellationToken ct = default)
     {
-        if (o.Days < 1) throw new ArgumentOutOfRangeException(nameof(o), "Backtest needs at least 1 day.");
+        if (o.Days is < 1 or > 365) throw new ArgumentOutOfRangeException(nameof(o), $"Backtest days must be between 1 and 365 (got {o.Days}).");
+        if (!double.IsFinite(o.MaxAlertsPerDay) || o.MaxAlertsPerDay < 0) throw new ArgumentOutOfRangeException(nameof(o), $"MaxAlertsPerDay must be a finite non-negative number (got {o.MaxAlertsPerDay}).");
         var end = (now ?? DateTimeOffset.UtcNow).ToUniversalTime();
         var results = new List<BacktestResult>();
         HashSet<string>? tablesWithData = null;

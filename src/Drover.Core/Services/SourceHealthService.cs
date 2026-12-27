@@ -102,7 +102,9 @@ public static class SourceHealthService
     public static async Task<SourceHealthReport> BuildAsync(ISentinelClient client, SourceHealthOptions o, DateTimeOffset? now = null, CancellationToken ct = default)
     {
         var at = now ?? DateTimeOffset.UtcNow;
-        if (o.LookbackDays < 1 || o.NewSinceDays < 0 || o.LookbackDays <= o.NewSinceDays) throw new ArgumentException($"Lookback ({o.LookbackDays}d) must be longer than the new-source window ({o.NewSinceDays}d), or every table looks new.");
+        if (o.LookbackDays is < 1 or > 365 || o.NewSinceDays < 0 || o.LookbackDays <= o.NewSinceDays) throw new ArgumentException($"Lookback ({o.LookbackDays}d) must be 1..365 days and longer than the new-source window ({o.NewSinceDays}d), or every table looks new.");
+        if (o.SampleRows < 1) throw new ArgumentOutOfRangeException(nameof(o), $"SampleRows must be at least 1 (got {o.SampleRows}).");
+        if (!double.IsFinite(o.LagP95MinutesThreshold) || o.LagP95MinutesThreshold < 0) throw new ArgumentOutOfRangeException(nameof(o), $"LagP95MinutesThreshold must be finite and non-negative (got {o.LagP95MinutesThreshold}).");
         var report = new SourceHealthReport { WorkspaceName = client.Target.WorkspaceName };
         var span = TimeSpan.FromDays(o.LookbackDays + 1);
         async Task<KqlQueryResult?> Q(string label, string kql, TimeSpan window)
@@ -255,6 +257,6 @@ public static class SourceHealthService
     }
 
     private static async Task<T> Safe<T>(Func<Task<T>> f, T fallback) { try { return await f(); } catch (Exception ex) when (ex is not OperationCanceledException) { return fallback; } }
-    private static double Num(Dictionary<string, string?> r, string k) => double.TryParse(r.GetValueOrDefault(k), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
+    private static double Num(Dictionary<string, string?> r, string k) => double.TryParse(r.GetValueOrDefault(k), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) ? v : 0;
     private static DateTimeOffset? Date(Dictionary<string, string?> r, string k) => DateTimeOffset.TryParse(r.GetValueOrDefault(k), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var v) && v.Year > 1970 ? v : null;
 }

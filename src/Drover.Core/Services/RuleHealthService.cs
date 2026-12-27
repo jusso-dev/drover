@@ -60,6 +60,7 @@ public static class RuleHealthService
 
     public static async Task<RuleHealthReport> BuildAsync(ISentinelClient client, RuleHealthOptions options, CancellationToken ct = default)
     {
+        if (options.LookbackDays is < 1 or > 365) throw new ArgumentOutOfRangeException(nameof(options), $"Rule health lookback days must be between 1 and 365 (got {options.LookbackDays}).");
         var report = new RuleHealthReport { WorkspaceName = client.Target.WorkspaceName, LookbackDays = options.LookbackDays };
         var rules = await client.ListAnalyticRulesAsync(ct);
         var span = TimeSpan.FromDays(options.LookbackDays + 1);
@@ -184,6 +185,8 @@ public static class RuleHealthService
         return d;
     }
 
-    private static int Int(Dictionary<string, string?> row, string k) => int.TryParse(row.GetValueOrDefault(k), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : (double.TryParse(row.GetValueOrDefault(k), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) ? (int)dv : 0);
+    private static int Int(Dictionary<string, string?> row, string k) =>
+        int.TryParse(row.GetValueOrDefault(k), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v
+        : (double.TryParse(row.GetValueOrDefault(k), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) && double.IsFinite(dv) ? (int)Math.Clamp(dv, int.MinValue, int.MaxValue) : 0);
     private static DateTimeOffset? Date(Dictionary<string, string?> row, string k) => DateTimeOffset.TryParse(row.GetValueOrDefault(k), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var v) && v.Year > 1970 ? v : null;
 }

@@ -42,8 +42,13 @@ public static partial class TableMigrationService
         foreach (var m in LoadBuiltInCatalog().Migrations)
             if (!string.IsNullOrWhiteSpace(m.From)) map[m.From] = m;
         foreach (var f in extraFiles)
-            foreach (var m in (DroverInternal.YamlCamel.Deserialize<MigrationCatalog>(File.ReadAllText(f)) ?? new()).Migrations)
+        {
+            MigrationCatalog? parsed;
+            try { parsed = DroverInternal.YamlCamel.Deserialize<MigrationCatalog>(File.ReadAllText(f)); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { throw new InvalidDataException($"Failed to parse table migration catalogue '{f}': {ex.Message}", ex); }
+            foreach (var m in (parsed ?? new()).Migrations)
                 if (!string.IsNullOrWhiteSpace(m.From)) map[m.From] = m;
+        }
         return new() { Migrations = [.. map.Values.OrderBy(m => m.From, StringComparer.OrdinalIgnoreCase)] };
     }
 
@@ -151,7 +156,14 @@ public static partial class TableMigrationService
             if (n is JsonObject o)
             {
                 if (o["inputs"]?["host"]?.ToJsonString().Contains("azureloganalyticsdatacollector", StringComparison.OrdinalIgnoreCase) == true)
-                    result.Add(o["inputs"]?["headers"]?["Log-Type"]?.ToString() ?? "(unknown)");
+                {
+                    string? logType = null;
+                    if (o["inputs"]?["headers"] is JsonObject hdrs)
+                        foreach (var (hk, hv) in hdrs)
+                            if (hk.Equals("Log-Type", StringComparison.OrdinalIgnoreCase) && hv is JsonValue hjv && hjv.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s))
+                            { logType = s; break; }
+                    result.Add(logType ?? "(unknown)");
+                }
                 foreach (var (_, v) in o) stack.Push(v);
             }
             else if (n is JsonArray a) foreach (var v in a) stack.Push(v);

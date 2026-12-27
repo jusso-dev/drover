@@ -25,8 +25,14 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
              !(parsedUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && parsedUri.IsLoopback)))
             throw new ArgumentException($"TAXII 2.1 collectionUrl must use https (got '{config.CollectionUrl}').", nameof(config));
 
-        var baseUri = config.CollectionUrl.Trim().TrimEnd('/');
-        if (!baseUri.EndsWith("/objects", StringComparison.OrdinalIgnoreCase)) baseUri += "/objects/";
+        var rawTrimmed = config.CollectionUrl.Trim();
+        var hIdx = rawTrimmed.IndexOf('#');
+        if (hIdx >= 0) rawTrimmed = rawTrimmed[..hIdx];
+        var qIdx = rawTrimmed.IndexOf('?');
+        var pathPart = (qIdx >= 0 ? rawTrimmed[..qIdx] : rawTrimmed).TrimEnd('/');
+        var existingQuery = qIdx >= 0 ? rawTrimmed[(qIdx + 1)..].TrimStart('&') : "";
+        if (!pathPart.EndsWith("/objects", StringComparison.OrdinalIgnoreCase)) pathPart += "/objects/";
+        var baseUri = string.IsNullOrEmpty(existingQuery) ? pathPart : $"{pathPart}?{existingQuery}";
 
         var results = new List<ThreatIntelIndicator>();
         string? nextCursor = null;
@@ -39,20 +45,26 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
             if (config.AddedAfter.HasValue) qs.Add($"added_after={Uri.EscapeDataString(config.AddedAfter.Value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))}");
             if (!string.IsNullOrWhiteSpace(nextCursor)) qs.Add($"next={Uri.EscapeDataString(nextCursor)}");
             qs.Add("match[type]=indicator");
-            var url = $"{baseUri}?{string.Join("&", qs)}";
+            var sep = baseUri.Contains('?') ? "&" : "?";
+            var url = $"{baseUri}{sep}{string.Join("&", qs)}";
 
             using var resp = await SendWithRetryAsync(url, config, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
                 throw new InvalidOperationException($"TAXII 2.1 pull failed with HTTP {(int)resp.StatusCode} from '{url}': {(body.Length > 300 ? body[..300] : body)}");
 
-            using var doc = JsonDocument.Parse(body);
-            results.AddRange(ThreatIntelParser.ParseStixRoot(doc.RootElement, options));
-            var hasMore = doc.RootElement.TryGetProperty("more", out var mp) && mp.ValueKind == JsonValueKind.True;
-            nextCursor = doc.RootElement.TryGetProperty("next", out var np)
-                ? (np.ValueKind == JsonValueKind.String ? np.GetString() : np.ValueKind == JsonValueKind.Number ? np.GetRawText() : null)
-                : null;
-            if (!hasMore || string.IsNullOrWhiteSpace(nextCursor) || !seenCursors.Add(nextCursor)) break;
+            JsonDocument doc;
+            try { doc = JsonDocument.Parse(body); }
+            catch (JsonException ex) { throw new InvalidOperationException($"TAXII 2.1 response from '{url}' was not valid JSON: {ex.Message}", ex); }
+            using (doc)
+            {
+                results.AddRange(ThreatIntelParser.ParseStixRoot(doc.RootElement, options));
+                var hasMore = doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("more", out var mp) && mp.ValueKind == JsonValueKind.True;
+                nextCursor = doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("next", out var np)
+                    ? (np.ValueKind == JsonValueKind.String ? np.GetString() : np.ValueKind == JsonValueKind.Number ? np.GetRawText() : null)
+                    : null;
+                if (!hasMore || string.IsNullOrWhiteSpace(nextCursor) || !seenCursors.Add(nextCursor)) break;
+            }
         }
 
         var deduped = ThreatIntelParser.Deduplicate(results);
@@ -114,7 +126,11 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
         else if (!string.IsNullOrWhiteSpace(config.UsernameEnv) && !string.IsNullOrWhiteSpace(config.PasswordEnv) &&
                  Environment.GetEnvironmentVariable(config.UsernameEnv) is { Length: > 0 } user &&
                  Environment.GetEnvironmentVariable(config.PasswordEnv) is { } pass)
+        {
+            if (user.Contains(':'))
+                throw new InvalidOperationException($"TAXII username in environment variable '{config.UsernameEnv}' must not contain ':'.");
             req.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{pass}")));
+        }
     }
 
     public void Dispose() { if (_ownsHttp) _http.Dispose(); }

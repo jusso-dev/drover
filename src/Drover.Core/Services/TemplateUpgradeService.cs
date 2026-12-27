@@ -48,7 +48,7 @@ public static class TemplateUpgradeService
             if (ParseVersion(tpl.Version) <= ParseVersion(rule.TemplateVersion)) continue;
             AnalyticRuleDefinition? fresh;
             try { fresh = ContentHubService.ExtractRuleFromMainTemplate(tpl, new ContentHubSolutionSpec { ContentId = tpl.PackageId }, client.Target); }
-            catch (InvalidOperationException) { fresh = null; }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Text.Json.JsonException) { fresh = null; }
             if (fresh is null) continue;
             var item = Merge(rule, fresh, tpl.Version, FindOverlay(options.Overlays, rule));
             var pinned = options.Lock?.Templates.TryGetValue(rule.AlertRuleTemplateName, out var pin) == true && ParseVersion(tpl.Version) > ParseVersion(pin);
@@ -119,8 +119,11 @@ public static class TemplateUpgradeService
         var s = (v ?? "").Trim().TrimStart('v', 'V');
         var cut = s.IndexOfAny(['-', '+']);
         if (cut >= 0) s = s[..cut];
-        if (Version.TryParse(s, out var p)) return p;
-        return int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var major) && major >= 0 ? new Version(major, 0) : new Version(0, 0);
+        if (Version.TryParse(s, out var p))
+            return new Version(p.Major, Math.Max(0, p.Minor), Math.Max(0, p.Build), Math.Max(0, p.Revision));
+        return int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var major) && major >= 0
+            ? new Version(major, 0, 0, 0)
+            : new Version(0, 0, 0, 0);
     }
 
     public static RuleOverlayFile LoadOverlays(string path) => OverlayService.LoadFiles([path]);

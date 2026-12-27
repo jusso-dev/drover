@@ -64,8 +64,17 @@ public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = n
         }, ct);
         var oidcBody = await oidcResp.Content.ReadAsStringAsync(ct);
         if (!oidcResp.IsSuccessStatusCode) throw new InvalidOperationException($"Azure DevOps OIDC token request failed ({(int)oidcResp.StatusCode}): {TruncateError(oidcBody)}");
-        using var oidcDoc = JsonDocument.Parse(oidcBody);
-        var oidcToken = oidcDoc.RootElement.GetProperty("oidcToken").GetString() ?? throw new InvalidOperationException("Azure DevOps OIDC response did not contain 'oidcToken'.");
+        JsonDocument oidcDoc;
+        try { oidcDoc = JsonDocument.Parse(oidcBody); }
+        catch (JsonException ex) { throw new InvalidOperationException($"Azure DevOps OIDC response was not valid JSON: {ex.Message}", ex); }
+        string oidcToken;
+        using (oidcDoc)
+        {
+            oidcToken = oidcDoc.RootElement.ValueKind == JsonValueKind.Object && oidcDoc.RootElement.TryGetProperty("oidcToken", out var oidcEl) && oidcEl.ValueKind == JsonValueKind.String
+                ? oidcEl.GetString() ?? ""
+                : "";
+            if (string.IsNullOrWhiteSpace(oidcToken)) throw new InvalidOperationException("Azure DevOps OIDC response did not contain 'oidcToken'.");
+        }
 
         var tokenEndpoint = $"{_authorityHost.ToString().TrimEnd('/')}/{Uri.EscapeDataString(_env.TenantId!)}/oauth2/v2.0/token";
         using var tokenResp = await SendWithRetryAsync(_http, () => new HttpRequestMessage(HttpMethod.Post, tokenEndpoint)
@@ -74,10 +83,22 @@ public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = n
         }, ct);
         var tokenBody = await tokenResp.Content.ReadAsStringAsync(ct);
         if (!tokenResp.IsSuccessStatusCode) throw new InvalidOperationException($"Entra ID OIDC token exchange failed ({(int)tokenResp.StatusCode}): {TruncateError(tokenBody)}");
-        using var tokenDoc = JsonDocument.Parse(tokenBody);
-        var accessToken = tokenDoc.RootElement.GetProperty("access_token").GetString() ?? throw new InvalidOperationException("Entra ID response did not contain 'access_token'.");
-        var secs = tokenDoc.RootElement.TryGetProperty("expires_in", out var exp) && exp.TryGetInt32(out var s) ? s : 3600;
-        return (accessToken, DateTimeOffset.UtcNow.AddSeconds(secs));
+        JsonDocument tokenDoc;
+        try { tokenDoc = JsonDocument.Parse(tokenBody); }
+        catch (JsonException ex) { throw new InvalidOperationException($"Entra ID OIDC response was not valid JSON: {ex.Message}", ex); }
+        using (tokenDoc)
+        {
+            if (tokenDoc.RootElement.ValueKind != JsonValueKind.Object || !tokenDoc.RootElement.TryGetProperty("access_token", out var atEl) || atEl.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(atEl.GetString()))
+                throw new InvalidOperationException("Entra ID response did not contain 'access_token'.");
+            var accessToken = atEl.GetString()!;
+            var secs = 3600;
+            if (tokenDoc.RootElement.TryGetProperty("expires_in", out var exp))
+            {
+                if (exp.ValueKind == JsonValueKind.Number && exp.TryGetInt32(out var s) && s > 0) secs = s;
+                else if (exp.ValueKind == JsonValueKind.String && int.TryParse(exp.GetString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var ss) && ss > 0) secs = ss;
+            }
+            return (accessToken, DateTimeOffset.UtcNow.AddSeconds(secs));
+        }
     }
 
     internal static async Task<HttpResponseMessage> SendWithRetryAsync(HttpClient http, Func<HttpRequestMessage> buildRequest, CancellationToken ct, int maxRetries = 3)
@@ -181,7 +202,7 @@ public static class AzureDevOpsReporter
                 {
                     if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
                     {
-                        var fence = ch.UnifiedDiff.Contains("```", StringComparison.Ordinal) ? "````" : "```";
+                        var fence = MarkdownFenceFor(ch.UnifiedDiff);
                         sb.AppendLine($"- **{EscapeMd(ch.Field)}**:").Append(fence).AppendLine("diff").AppendLine(ch.UnifiedDiff).AppendLine(fence);
                     }
                     else
@@ -253,7 +274,13 @@ public static class AzureDevOpsReporter
         {
             var prBase = $"{env.CollectionUri!.TrimEnd('/')}/{Uri.EscapeDataString(env.TeamProject!)}/_apis/git/repositories/{Uri.EscapeDataString(env.RepositoryId!)}/pullRequests/{Uri.EscapeDataString(env.PullRequestId!)}/threads";
             using var getResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Get, $"{prBase}?api-version=7.1", env.AccessToken!), ct);
-            if (getResp.IsSuccessStatusCode && JsonNode.Parse(await getResp.Content.ReadAsStringAsync(ct))?["value"] is JsonArray threads)
+            JsonNode? threadsRoot = null;
+            if (getResp.IsSuccessStatusCode)
+            {
+                try { threadsRoot = JsonNode.Parse(await getResp.Content.ReadAsStringAsync(ct)); }
+                catch (JsonException) { threadsRoot = null; }
+            }
+            if (threadsRoot?["value"] is JsonArray threads)
                 foreach (var thread in threads.OfType<JsonObject>())
                 {
                     if (thread["id"] is not JsonValue tidVal || !tidVal.TryGetValue<int>(out var tid) || thread["comments"] is not JsonArray comments) continue;
@@ -271,6 +298,13 @@ public static class AzureDevOpsReporter
             return "Created PR comment thread";
         }
         finally { if (owns) http.Dispose(); }
+    }
+
+    private static string MarkdownFenceFor(string content)
+    {
+        var maxRun = 2; var cur = 0;
+        foreach (var ch in content) { if (ch == '`') { if (++cur > maxRun) maxRun = cur; } else cur = 0; }
+        return new string('`', maxRun + 1);
     }
 
     private static HttpRequestMessage AuthReq(HttpMethod m, string url, string token, string? json = null) { var r = new HttpRequestMessage(m, url); r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token); if (json is not null) r.Content = new StringContent(json, Encoding.UTF8, "application/json"); return r; }

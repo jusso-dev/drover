@@ -37,7 +37,7 @@ public sealed partial class ContentHubService(ISentinelClient client)
             var depVer = rule.TemplateVersion ?? "(unknown)";
             var tplParsed = TemplateUpgradeService.ParseVersion(tpl.Version);
             var depParsed = TemplateUpgradeService.ParseVersion(rule.TemplateVersion);
-            var hasUpgrade = tplParsed > depParsed || (tplParsed == new Version(0, 0) && !string.Equals(depVer, tpl.Version, StringComparison.OrdinalIgnoreCase));
+            var hasUpgrade = tplParsed > depParsed || (tplParsed == new Version(0, 0, 0, 0) && !string.Equals(depVer, tpl.Version, StringComparison.OrdinalIgnoreCase));
             if (hasUpgrade)
                 drift.Add(new("ContentHubTemplateDrift", rule.ResolveRuleId(), rule.DisplayName, PlanOperation.Update, $"Template '{tpl.ContentId}' upgrade available: deployed v{depVer} -> catalog v{tpl.Version}"));
         }
@@ -46,7 +46,11 @@ public sealed partial class ContentHubService(ISentinelClient client)
 
     public static AnalyticRuleDefinition? ExtractRuleFromMainTemplate(ContentTemplateInfo template, ContentHubSolutionSpec spec, SentinelWorkspaceTarget? target = null)
     {
-        if (string.IsNullOrWhiteSpace(template.RawMainTemplateJson) || JsonNode.Parse(template.RawMainTemplateJson) is not JsonObject root || root["resources"] is not JsonArray resources) return null;
+        if (string.IsNullOrWhiteSpace(template.RawMainTemplateJson)) return null;
+        JsonNode? parsed;
+        try { parsed = JsonNode.Parse(template.RawMainTemplateJson); }
+        catch (System.Text.Json.JsonException) { return null; }
+        if (parsed is not JsonObject root || root["resources"] is not JsonArray resources) return null;
         var parameters = BuildParameterValues(root["parameters"] as JsonObject, target);
         var variables = BuildVariableValues(root["variables"] as JsonObject, parameters);
         foreach (var res in resources.OfType<JsonObject>())

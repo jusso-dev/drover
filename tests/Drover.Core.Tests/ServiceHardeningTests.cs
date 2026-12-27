@@ -174,9 +174,10 @@ public sealed class ServiceHardeningTests
     [Fact]
     public void TemplateUpgrade_ParsesSemVerAndDetectsSubTechniqueChanges()
     {
-        Assert.Equal(new Version(1, 2, 3), TemplateUpgradeService.ParseVersion("1.2.3-preview.1"));
-        Assert.Equal(new Version(2, 0, 1), TemplateUpgradeService.ParseVersion("v2.0.1+build.42"));
-        Assert.Equal(new Version(3, 0), TemplateUpgradeService.ParseVersion("3"));
+        Assert.Equal(new Version(1, 2, 3, 0), TemplateUpgradeService.ParseVersion("1.2.3-preview.1"));
+        Assert.Equal(new Version(2, 0, 1, 0), TemplateUpgradeService.ParseVersion("v2.0.1+build.42"));
+        Assert.Equal(new Version(3, 0, 0, 0), TemplateUpgradeService.ParseVersion("3"));
+        Assert.Equal(TemplateUpgradeService.ParseVersion("1.0"), TemplateUpgradeService.ParseVersion("1.0.0"));
 
         var live = new AnalyticRuleDefinition { Id = "r1", DisplayName = "R", Severity = "High", Query = "SecurityEvent", Tactics = ["Execution"], Techniques = ["T1059"], SubTechniques = ["T1059.001"] };
         var tpl = new AnalyticRuleDefinition { Id = "r1", DisplayName = "R", Severity = "High", Query = "SecurityEvent", Tactics = ["Execution"], Techniques = ["T1059"], SubTechniques = ["T1059.001", "T1059.003"] };
@@ -1622,6 +1623,119 @@ public sealed class ServiceHardeningTests
         Assert.Contains(kqlRep.Issues, i => i.Code == "DR-KQL-001" && i.Severity == ValidationSeverity.Error);
         var (_, prob) = OverlayService.MergeQuery("SecurityEvent | take 1", new RuleOverlay { QueryAppend = "| " + crashKql });
         Assert.NotNull(prob);
+    }
+
+    [Fact]
+    public async Task Pass43_VersionNormalizationTaxiiAdoAndHealthGuardsWorkCleanly()
+    {
+        // 1. Two-part vs three-part template versions compare equal (no false upgrade drift)
+        var chClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        chClient.Templates.Add(new ContentTemplateInfo { ContentId = "tpl-eq", ContentKind = "AnalyticsRule", Version = "1.0.0", RawMainTemplateJson = "{not-json" });
+        chClient.Templates.Add(new ContentTemplateInfo { ContentId = "tpl-str", ContentKind = "AnalyticsRule", Version = "preview-b" });
+        var chRules = new List<AnalyticRuleDefinition>
+        {
+            new() { Id = "r-eq", DisplayName = "Equal Version", AlertRuleTemplateName = "tpl-eq", TemplateVersion = "1.0" },
+            new() { Id = "r-str", DisplayName = "NonNumeric Version", AlertRuleTemplateName = "tpl-str", TemplateVersion = "preview-a" }
+        };
+        var chDrift = await new ContentHubService(chClient).DetectTemplateDriftAsync(chRules);
+        var driftHit = Assert.Single(chDrift);
+        Assert.Equal("NonNumeric Version", driftHit.DisplayName);
+        Assert.Null(ContentHubService.ExtractRuleFromMainTemplate(chClient.Templates[0], new ContentHubSolutionSpec()));
+
+        // 2. AzureDevOpsOidcTokenProvider accepts string expires_in and wraps malformed JSON; RenderPlanMarkdown uses 5-backtick fence for 4-backtick diff
+        var adoEnv = new AzureDevOpsEnvironment
+        {
+            OidcRequestUri = "https://vstoken.dev.azure.com/org/_apis/distributedtask/hubs/build/plans/1/jobs/1/oidctoken",
+            AccessToken = "ado-sys-tok",
+            ServiceConnectionId = "sc-1",
+            TenantId = "tenant-1",
+            ClientId = "client-1"
+        };
+        using var oidcHttp = new HttpClient(new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("oidctoken", StringComparison.Ordinal))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"oidcToken":"jwt-oidc"}""", Encoding.UTF8, "application/json") };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"access_token":"entra-tok","expires_in":"1800"}""", Encoding.UTF8, "application/json") };
+        }));
+        using var oidcProvider = new AzureDevOpsOidcTokenProvider(adoEnv, oidcHttp);
+        var (tok, exp) = await oidcProvider.GetAccessTokenWithExpiryAsync("https://management.azure.com/.default");
+        Assert.Equal("entra-tok", tok);
+        Assert.True(exp > DateTimeOffset.UtcNow.AddMinutes(25));
+
+        using var badOidcHttp = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>bad</html>", Encoding.UTF8, "text/html") }));
+        using var badOidcProvider = new AzureDevOpsOidcTokenProvider(adoEnv, badOidcHttp);
+        var oidcEx = await Assert.ThrowsAsync<InvalidOperationException>(() => badOidcProvider.GetAccessTokenAsync("https://management.azure.com/.default"));
+        Assert.Contains("not valid JSON", oidcEx.Message);
+
+        var md = AzureDevOpsReporter.RenderPlanMarkdown(new DeploymentPlan
+        {
+            WorkspaceName = "ws",
+            Items = [new PlanItem("AnalyticRule", "r1", "Fence4", PlanOperation.Update, "Changed", null, [new FieldDiff("query", "a", "b", "+ ````kql")])]
+        });
+        Assert.Contains("`````diff", md);
+
+        // 3. TaxiiClient preserves existing query strings, strips fragments, wraps bad JSON, and rejects ':' in Basic auth username
+        string? seenTaxiiUrl = null;
+        using var taxiiHttp = new HttpClient(new StubHttpHandler(req =>
+        {
+            seenTaxiiUrl = req.RequestUri!.AbsoluteUri;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"objects":[]}""", Encoding.UTF8, "application/json") };
+        }));
+        using var taxii = new TaxiiClient(taxiiHttp, maxRetries: 0);
+        await taxii.PullCollectionAsync(new ThreatIntelSourceConfig { CollectionUrl = "https://taxii.example.org/collections/1?limit=50#section" }, new ThreatIntelParseOptions());
+        Assert.Equal("https://taxii.example.org/collections/1/objects/?limit=50&match[type]=indicator", seenTaxiiUrl);
+
+        using var badTaxiiHttp = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("not-json", Encoding.UTF8, "text/plain") }));
+        using var badTaxii = new TaxiiClient(badTaxiiHttp, maxRetries: 0);
+        var taxiiJsonEx = await Assert.ThrowsAsync<InvalidOperationException>(() => badTaxii.PullCollectionAsync(new ThreatIntelSourceConfig { CollectionUrl = "https://taxii.example.org/collections/1" }, new ThreatIntelParseOptions()));
+        Assert.Contains("not valid JSON", taxiiJsonEx.Message);
+
+        var userEnv = "DROVER_TEST_TAXII_USER_" + Guid.NewGuid().ToString("N")[..8];
+        var passEnv = "DROVER_TEST_TAXII_PASS_" + Guid.NewGuid().ToString("N")[..8];
+        Environment.SetEnvironmentVariable(userEnv, "bad:user");
+        Environment.SetEnvironmentVariable(passEnv, "pass");
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => taxii.PullCollectionAsync(new ThreatIntelSourceConfig { CollectionUrl = "https://taxii.example.org/collections/1", UsernameEnv = userEnv, PasswordEnv = passEnv }, new ThreatIntelParseOptions()));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(userEnv, null);
+            Environment.SetEnvironmentVariable(passEnv, null);
+        }
+
+        // 4. Backtest / RuleHealth / SourceHealth validate options and handle NaN/Infinity cells safely
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => BacktestService.RunAsync(chClient, [], new BacktestOptions { Days = 0 }));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => BacktestService.RunAsync(chClient, [], new BacktestOptions { Days = 7, MaxAlertsPerDay = double.NaN }));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => RuleHealthService.BuildAsync(chClient, new RuleHealthOptions { LookbackDays = 500 }));
+        await Assert.ThrowsAsync<ArgumentException>(() => SourceHealthService.BuildAsync(chClient, new SourceHealthOptions { LookbackDays = 400 }));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => SourceHealthService.BuildAsync(chClient, new SourceHealthOptions { SampleRows = 0 }));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => SourceHealthService.BuildAsync(chClient, new SourceHealthOptions { LagP95MinutesThreshold = double.PositiveInfinity }));
+
+        var nanClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        nanClient.AnalyticRules.Add(new AnalyticRuleDefinition { Id = "r-nan", DisplayName = "NaN Rule", Severity = "Medium", Query = "SigninLogs | take 1" });
+        nanClient.QueryResponder = kql => kql.Contains("SentinelHealth")
+            ? new KqlQueryResult { Rows = [new() { ["RuleId"] = "r-nan", ["Runs"] = "NaN", ["Failures"] = "Infinity" }] }
+            : new KqlQueryResult();
+        var nanHealth = await RuleHealthService.BuildAsync(nanClient, new RuleHealthOptions { CheckDataDependencies = false });
+        var nanEntry = Assert.Single(nanHealth.Rules);
+        Assert.Equal(0, nanEntry.Runs);
+        Assert.Equal(0, nanEntry.Failures);
+
+        // 5. TableMigrationService wraps bad YAML and matches case-insensitive Log-Type headers
+        var dir = Directory.CreateTempSubdirectory("drover-mig-hard-").FullName;
+        try
+        {
+            var badYaml = Path.Combine(dir, "bad.yaml");
+            await File.WriteAllTextAsync(badYaml, "migrations: [unterminated");
+            Assert.Throws<InvalidDataException>(() => TableMigrationService.LoadCatalog([badYaml]));
+        }
+        finally { Directory.Delete(dir, true); }
+
+        var pbDef = JsonNode.Parse("""
+            {"actions":{"Send":{"inputs":{"host":{"connection":{"name":"@parameters('$connections')['azureloganalyticsdatacollector']['connectionId']"}},"headers":{"log-type":"CustomAuditLog"}}}}}
+            """);
+        Assert.Equal(["CustomAuditLog"], TableMigrationService.DataCollectorLogTypes(pbDef));
     }
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
