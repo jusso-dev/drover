@@ -994,15 +994,20 @@ function Invoke-DroverClient {
                 return
             }
             $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules/$([Uri]::EscapeDataString($id))?api-version=$($t.SecurityInsightsPreviewApiVersion)"
-            $existing = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound
-            if (-not $existing) { throw "Analytic rule '$($rule.DisplayName)' ($id) was not found in workspace '$($t.WorkspaceName)'." }
-            $props = $existing['properties']
-            [void](Edit-DroverRuleProperties -Properties $props -Kind ([string]$existing['kind']) -Edit $Payload.Edit)
-            [void]$props.Remove('lastModifiedUtc')
-            $body = [ordered]@{ kind = $existing['kind']; properties = $props }
-            if ($existing['etag']) { $body['etag'] = $existing['etag'] }
-            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $body -IsWrite)
-            return
+            for ($attempt = 1; ; $attempt++) {
+                $existing = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound
+                if (-not $existing) { throw "Analytic rule '$($rule.DisplayName)' ($id) was not found in workspace '$($t.WorkspaceName)'." }
+                $props = $existing['properties']
+                [void](Edit-DroverRuleProperties -Properties $props -Kind ([string]$existing['kind']) -Edit $Payload.Edit)
+                [void]$props.Remove('lastModifiedUtc')
+                $body = [ordered]@{ kind = $existing['kind']; properties = $props }
+                if ($existing['etag']) { $body['etag'] = $existing['etag'] }
+                try { [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $body -IsWrite); return }
+                catch {
+                    # Someone saved the rule since it was read: make the same change to what they saved
+                    if ($_.Exception.Data['StatusCode'] -notin 409, 412 -or $attempt -ge 3) { throw }
+                }
+            }
         }
         'DeleteAnalyticRule' {
             $id = $Payload.RuleId

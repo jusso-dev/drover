@@ -2221,6 +2221,26 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Makes an edit again on what someone else just saved' {
+        InModuleScope Drover {
+            $rest = @{ Target = (New-DroverWorkspaceTarget -SubscriptionId 's' -ResourceGroupName 'r' -WorkspaceName 'w'); Kind = 'Rest' }
+            $rule = New-DroverAnalyticRuleObject -Id '11111111-1111-4111-8111-111111111111' -DisplayName 'R' -Query 'T' -Severity 'Low'
+            Mock Invoke-DroverHttp {
+                if ($Method -eq 'GET') { return @{ etag = "e$($script:Version)"; kind = 'Scheduled'; properties = @{ severity = 'Low'; description = "by someone else $($script:Version)" } } }
+                $script:Puts++; $Body.etag | Should -Be "e$($script:Version)"
+                if ($script:Rejections-- -gt 0) { $script:Version++; $e = [InvalidOperationException]::new('changed'); $e.Data['StatusCode'] = 412; throw $e }
+                $script:Saved = $Body
+            }
+            $edit = { Invoke-DroverClient -Client $rest -Action 'EditAnalyticRule' -Payload @{ Rule = $rule; Edit = @{ severity = 'High' } } }
+            $script:Version = 1; $script:Puts = 0; $script:Rejections = 2
+            & $edit
+            "$($script:Saved.properties.severity)|$($script:Saved.properties.description)|$($script:Puts)" | Should -Be 'High|by someone else 3|3'
+            $script:Puts = 0; $script:Rejections = 9
+            $edit | Should -Throw '*changed*'
+            $script:Puts | Should -Be 3
+        }
+    }
+
     It 'Puts a watchlist back when its replacement cannot be created' {
         InModuleScope Drover {
             $rest = @{ Target = (New-DroverWorkspaceTarget -SubscriptionId 's' -ResourceGroupName 'r' -WorkspaceName 'w'); Kind = 'Rest' }

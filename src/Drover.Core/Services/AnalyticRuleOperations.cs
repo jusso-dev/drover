@@ -78,7 +78,7 @@ public static class AnalyticRuleOperations
                     DroverInternal.AtomicWriteAllText(backup, DriftService.SerializeRuleForRepo(r));
                 }
                 await client.DeleteAnalyticRuleAsync(id, ct);
-                results.Add(new("AnalyticRule", id, r.DisplayName, true, "Deleted", backup is null ? null : $"backup: {backup}"));
+                results.Add(new("AnalyticRule", id, r.DisplayName, true, "Deleted", backup is null ? null : $"backup: {backup} (Sentinel may refuse this ID for days, so give the backup a new id to bring the rule back sooner)"));
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new("AnalyticRule", id, r.DisplayName, false, "Failed", ex.Message)); }
         }

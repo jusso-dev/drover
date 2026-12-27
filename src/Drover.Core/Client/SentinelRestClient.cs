@@ -228,13 +228,18 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     public async Task UpdateAnalyticRuleRawAsync(AnalyticRuleDefinition rule, Action<JsonObject> mutateProperties, CancellationToken ct = default)
     {
         var url = SiUrl($"alertRules/{Uri.EscapeDataString(rule.ResolveRuleId())}", preview: true);
-        var existing = await TryGetJsonObjectAsync(url, ct) ?? throw new InvalidOperationException($"Analytic rule '{rule.DisplayName}' ({rule.ResolveRuleId()}) was not found in workspace '{Target.WorkspaceName}'.");
-        if (existing["properties"] is not JsonObject props) throw new InvalidOperationException($"Analytic rule '{rule.ResolveRuleId()}' has no properties object.");
-        // Send back the live resource with only the requested change (etag keeps it optimistic-concurrency safe); drop read-only fields.
-        mutateProperties(props); props.Remove("lastModifiedUtc");
-        var payload = new JsonObject { ["kind"] = existing["kind"]?.DeepClone(), ["properties"] = props.DeepClone() };
-        if (existing["etag"] is { } etag) payload["etag"] = etag.DeepClone();
-        await SendJsonAsync(HttpMethod.Put, url, payload, ct);
+        for (var attempt = 1; ; attempt++)
+        {
+            var existing = await TryGetJsonObjectAsync(url, ct) ?? throw new InvalidOperationException($"Analytic rule '{rule.DisplayName}' ({rule.ResolveRuleId()}) was not found in workspace '{Target.WorkspaceName}'.");
+            if (existing["properties"] is not JsonObject props) throw new InvalidOperationException($"Analytic rule '{rule.ResolveRuleId()}' has no properties object.");
+            // Send back the live resource with only the requested change (etag keeps it optimistic-concurrency safe); drop read-only fields.
+            mutateProperties(props); props.Remove("lastModifiedUtc");
+            var payload = new JsonObject { ["kind"] = existing["kind"]?.DeepClone(), ["properties"] = props.DeepClone() };
+            if (existing["etag"] is { } etag) payload["etag"] = etag.DeepClone();
+            // Someone saved the rule since it was read: make the same change to what they saved
+            try { await SendJsonAsync(HttpMethod.Put, url, payload, ct); return; }
+            catch (SentinelApiException ex) when (ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed && attempt < 3) { }
+        }
     }
 
     public Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"alertRules/{Uri.EscapeDataString(ruleId)}", preview: true), ct);

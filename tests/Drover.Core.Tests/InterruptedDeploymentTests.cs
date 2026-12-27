@@ -142,6 +142,29 @@ public sealed class InterruptedDeploymentTests : IDisposable
         if (rejectNew) Assert.Equal("P30D", props["defaultDuration"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(9, false)]
+    public async Task AnEdit_IsMadeAgainOnWhatSomeoneElseJustSaved(int rejections, bool succeeds)
+    {
+        var version = 1; System.Text.Json.Nodes.JsonNode? saved = null; var puts = new List<string>();
+        using var client = Client(async (r, ct) =>
+        {
+            // Each rejected attempt means someone saved the rule in the meantime, with another description
+            if (r.Method == HttpMethod.Get) return new(HttpStatusCode.OK) { Content = new StringContent($$"""{ "etag": "e{{version}}", "kind": "Scheduled", "properties": { "enabled": true, "description": "by someone else {{version}}" } }""") };
+            var body = System.Text.Json.Nodes.JsonNode.Parse(await r.Content!.ReadAsStringAsync(ct))!;
+            Assert.Equal($"e{version}", body["etag"]!.GetValue<string>());
+            if (rejections-- > 0) { version++; return new(HttpStatusCode.PreconditionFailed) { Content = new StringContent("{}") }; }
+            saved = body; return null;
+        }, puts);
+        var result = Assert.Single(await AnalyticRuleOperations.SetEnabledAsync(client, [Rule(First)], false, false));
+        Assert.Equal(succeeds, result.Succeeded);
+        Assert.Equal(3, puts.Count);
+        if (!succeeds) return;
+        Assert.False(saved!["properties"]!["enabled"]!.GetValue<bool>());
+        Assert.Equal("by someone else 3", saved["properties"]!["description"]!.GetValue<string>());
+    }
+
     [Fact]
     public void ARecentlyDeletedId_IsExplained()
     {

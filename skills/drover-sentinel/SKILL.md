@@ -81,7 +81,8 @@ drover rules delete  "<selector>" --yes --json          # --yes is mandatory; ba
 `--enabled-only`, and refuse them. To act on a filtered set, get the ids from `rules list` and pass those.
 
 `delete` writes each rule to `./drover-backups/<UTC timestamp>/` (or `--backup-dir <dir>`) as re-importable YAML before
-deleting. Restore with `drover import analytic-rules <backup-dir> --enable`. Only use `--no-backup` if the user asks.
+deleting. Restore with `drover import analytic-rules <backup-dir> --enable`. Sentinel can refuse the id of a
+recently deleted rule for days (409 Conflict); if it does, give the YAML a new `id` and import it again. Only use `--no-backup` if the user asks.
 Prefer `disable` over `delete` during an incident - it is instantly reversible and keeps rule history.
 
 ### Import / update rules, threat intel, watchlists, and Exchange block lists from files
