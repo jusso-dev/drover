@@ -95,8 +95,37 @@ function Encode-DroverBase64Offsets {
 function Test-DroverRe2Incompatibility {
     param([string]$Pattern)
     if ([string]::IsNullOrEmpty($Pattern)) { return $null }
-    if ($Pattern -match '\(\?[=!<]') { return 'lookahead/lookbehind (?= / (?! / (?<= / (?<!) is unsupported in KQL RE2' }
-    if ($Pattern -match '(?<!\\)\\[1-9]') { return 'backreference (\1..\9) is unsupported in KQL RE2' }
+    $inClass = $false
+    $len = $Pattern.Length
+    for ($i = 0; $i -lt $len; $i++) {
+        $c = $Pattern[$i]
+        if ($c -eq '\') {
+            $i++
+            if ($i -lt $len -and -not $inClass -and $Pattern[$i] -ge '1' -and $Pattern[$i] -le '9') {
+                return 'backreference (\1..\9) is unsupported in KQL RE2'
+            }
+            continue
+        }
+        if ($inClass) {
+            if ($c -eq ']') { $inClass = $false }
+            continue
+        }
+        if ($c -eq '[') {
+            $inClass = $true
+            if ($i + 1 -lt $len -and $Pattern[$i + 1] -eq '^') { $i++ }
+            if ($i + 1 -lt $len -and $Pattern[$i + 1] -eq ']') { $i++ }
+            continue
+        }
+        if ($c -eq '(' -and $i + 2 -lt $len -and $Pattern[$i + 1] -eq '?') {
+            $n = $Pattern[$i + 2]
+            if ($n -eq '=' -or $n -eq '!' -or ($n -eq '<' -and $i + 3 -lt $len -and ($Pattern[$i + 3] -eq '=' -or $Pattern[$i + 3] -eq '!'))) {
+                return 'lookahead/lookbehind (?= / (?! / (?<= / (?<!) is unsupported in KQL RE2'
+            }
+            if ($n -eq '>' -or $n -eq '(') {
+                return 'atomic/conditional group (?> / (?(...) is unsupported in KQL RE2'
+            }
+        }
+    }
     return $null
 }
 

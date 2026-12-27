@@ -2105,6 +2105,37 @@ public sealed class ServiceHardeningTests
         Assert.Equal(@"https://evil.example/p\'q", exUrl.Value);
     }
 
+    [Fact]
+    public void Pass53_KustoSchemaValidatorAndDiscoveryHardening()
+    {
+        // 1. CheckRe2Compatibility respects escaped ']' inside character classes (no false positive on [\\](?=foo)])
+        Assert.Null(KustoSchemaValidator.CheckRe2Compatibility(@"[\](?=foo)]"));
+        Assert.Null(KustoSchemaValidator.CheckRe2Compatibility(@"[\1]"));
+        Assert.NotNull(KustoSchemaValidator.CheckRe2Compatibility(@"[\]a](?=foo)"));
+        Assert.NotNull(KustoSchemaValidator.CheckRe2Compatibility(@"(?>abc)"));
+
+        // 2. ValidateKql does not raise false-positive DR-KQL-004 for 'search *' inside comments or string literals,
+        //    while still flagging real 'search *' statements
+        var commentRep = new ValidationReport();
+        KustoSchemaValidator.ValidateKql("SecurityEvent\n// do not use search * here\n| where Message != 'search *'\n| take 5", "AnalyticRule", "NoFalseSearchStar", "r.yaml", commentRep);
+        Assert.DoesNotContain(commentRep.Issues, i => i.Code == "DR-KQL-004");
+
+        var realRep = new ValidationReport();
+        KustoSchemaValidator.ValidateKql("search * | take 5", "AnalyticRule", "RealSearchStar", "r.yaml", realRep);
+        Assert.Contains(realRep.Issues, i => i.Code == "DR-KQL-004");
+
+        // 3. LoadSchemaCache wraps malformed JSON into InvalidDataException with file path context
+        var dir = Directory.CreateTempSubdirectory("drover-pass53-").FullName;
+        try
+        {
+            var badSchema = Path.Combine(dir, "bad-schema.json");
+            File.WriteAllText(badSchema, "{broken");
+            var ex = Assert.Throws<InvalidDataException>(() => KustoSchemaValidator.LoadSchemaCache(badSchema));
+            Assert.Contains("bad-schema.json", ex.Message);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

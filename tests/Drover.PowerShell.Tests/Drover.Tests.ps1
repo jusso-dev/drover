@@ -1774,6 +1774,9 @@ rule/*c*/BlockCommentAndFlags {
                 $kqlRep = New-DroverValidationReport
                 Test-DroverKqlStatic -Query "SecurityEvent | where Url == 'https://a.example' // matches regex '(?=foo)'" -ResourceType 'AnalyticRule' -ResourceName 'CommentOk' -SourcePath 'r.yaml' -Report $kqlRep
                 @($kqlRep.Issues | Where-Object { $_.Code -eq 'DR-KQL-006' }).Count | Should -Be 0
+                (Test-DroverRe2Incompatibility '[\](?=foo)]') | Should -BeNullOrEmpty
+                (Test-DroverRe2Incompatibility '[\]a](?=foo)') | Should -Match 'lookahead'
+                (Test-DroverRe2Incompatibility '(?>abc)') | Should -Match 'atomic'
 
                 $tiZoneRep = New-DroverValidationReport
                 Invoke-DroverValidateThreatIntel -Indicator ([PSCustomObject]@{ Name = 'ZoneIp'; Pattern = "[ipv6-addr:value = 'fe80::1%eth0']"; PatternType = 'stix'; Confidence = 80 }) -Report $tiZoneRep

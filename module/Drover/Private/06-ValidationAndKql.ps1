@@ -237,8 +237,9 @@ function Test-DroverKqlStatic {
     $noComments = $ncSb.ToString()
     foreach ($rm in [Regex]::Matches($noComments, "matches\s+regex\s+@?['""]([^'""]+)['""]", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
         $rxPat = $rm.Groups[1].Value
-        if ($rxPat -match '\(\?[=!<]|\\[1-9]') {
-            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "Regex '$rxPat' uses lookaround or backreferences unsupported by KQL RE2." $SourcePath
+        $reErr = Test-DroverRe2Incompatibility $rxPat
+        if ($reErr) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "Regex '$rxPat' is incompatible with KQL RE2: $reErr." $SourcePath
         }
     }
 

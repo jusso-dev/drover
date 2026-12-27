@@ -40,7 +40,18 @@ public static partial class KustoSchemaValidator
     private static readonly FunctionSymbol WatchlistFn = new("_GetWatchlist", ScalarTypes.Dynamic, new Parameter("alias", ScalarTypes.String));
 
     public static void SaveSchemaCache(WorkspaceSchemaCache cache, string path) => DroverInternal.AtomicWriteAllText(path, JsonSerializer.Serialize(cache, DroverInternal.JsonIndented));
-    public static WorkspaceSchemaCache LoadSchemaCache(string path) => JsonSerializer.Deserialize<WorkspaceSchemaCache>(File.ReadAllText(path), DroverInternal.JsonIndented) ?? throw new InvalidOperationException($"Failed to parse workspace schema cache '{path}'.");
+    public static WorkspaceSchemaCache LoadSchemaCache(string path)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<WorkspaceSchemaCache>(File.ReadAllText(path), DroverInternal.JsonIndented)
+                ?? throw new InvalidDataException($"Failed to parse workspace schema cache '{path}': JSON root was null.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid workspace schema cache JSON '{path}': {ex.Message}", ex);
+        }
+    }
 
     public static GlobalState BuildGlobalState(WorkspaceSchemaCache schemaCache)
     {
@@ -122,7 +133,7 @@ public static partial class KustoSchemaValidator
                             report.Issues.Add(new(ValidationSeverity.Error, "DR-KQL-007", resourceType, resourceName, $"EntityMapping '{em.EntityType}.{fm.Identifier}' references column '{fm.ColumnName}', which is not present in the KQL query output schema.", sourcePath));
             }
         }
-        if (query.Contains("search", StringComparison.OrdinalIgnoreCase) && SearchStarRegex().IsMatch(query))
+        if (query.Contains("search", StringComparison.OrdinalIgnoreCase) && HasUnscopedSearchStar(code.Syntax))
             report.Issues.Add(new(ValidationSeverity.Warning, "DR-KQL-004", resourceType, resourceName, "Query uses broad 'search *' which can hurt Sentinel performance and billing. Prefer scoping to explicit tables.", sourcePath));
     }
 
@@ -280,6 +291,19 @@ public static partial class KustoSchemaValidator
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsReservedHead(ReadOnlySpan<char> t) => t.Equals("let", StringComparison.OrdinalIgnoreCase) || t.Equals("union", StringComparison.OrdinalIgnoreCase) || t.Equals("search", StringComparison.OrdinalIgnoreCase) || t.Equals("datatable", StringComparison.OrdinalIgnoreCase) || t.Equals("print", StringComparison.OrdinalIgnoreCase) || t.Equals("range", StringComparison.OrdinalIgnoreCase);
     private static bool ContainsCI(Dictionary<string, ColKind> cols, string key) { if (cols.ContainsKey(key)) return true; foreach (var k in cols.Keys) if (k.Equals(key, StringComparison.OrdinalIgnoreCase)) return true; return false; }
+    private static bool HasUnscopedSearchStar(SyntaxNode root)
+    {
+        for (var tok = root.GetFirstToken(); tok is not null; tok = tok.GetNextToken())
+        {
+            if (tok.Kind == SyntaxKind.SearchKeyword)
+            {
+                var next = tok.GetNextToken();
+                if (next is not null && next.Kind == SyntaxKind.AsteriskToken) return true;
+            }
+        }
+        return false;
+    }
+
     private static bool IsNumeric(TypeSymbol? t) => t == ScalarTypes.Int || t == ScalarTypes.Long || t == ScalarTypes.Real;
     private static string ClassifySyntaxCode(string m) => m.Contains("unterminated", StringComparison.OrdinalIgnoreCase) || m.Contains("string", StringComparison.OrdinalIgnoreCase) ? "DR-KQL-001" : m.Contains('(') || m.Contains(')') || m.Contains("parenthes", StringComparison.OrdinalIgnoreCase) ? "DR-KQL-002" : m.Contains('[') || m.Contains(']') || m.Contains("bracket", StringComparison.OrdinalIgnoreCase) ? "DR-KQL-003" : "DR-KQL-005";
 
@@ -289,7 +313,7 @@ public static partial class KustoSchemaValidator
         for (var i = 0; i < span.Length; i++)
         {
             var c = span[i];
-            if (c == '\\') { if (i + 1 < span.Length && !inClass && span[++i] is >= '1' and <= '9') return $"contains unsupported PCRE backreference (\\1-\\9) in '{trunc}'."; continue; }
+            if (c == '\\') { if (++i < span.Length && !inClass && span[i] is >= '1' and <= '9') return $"contains unsupported PCRE backreference (\\1-\\9) in '{trunc}'."; continue; }
             if (inClass) { if (c == ']') inClass = false; continue; }
             if (c == '[') { inClass = true; if (i + 1 < span.Length && span[i + 1] == '^') i++; if (i + 1 < span.Length && span[i + 1] == ']') i++; continue; }
             if (c == '(' && i + 2 < span.Length && span[i + 1] == '?')
@@ -305,5 +329,4 @@ public static partial class KustoSchemaValidator
     }
 
     private static ScalarSymbol MapKustoType(string t) => t.Trim().ToLowerInvariant() switch { "int" or "int32" => ScalarTypes.Int, "long" or "int64" => ScalarTypes.Long, "real" or "double" or "float" => ScalarTypes.Real, "bool" or "boolean" => ScalarTypes.Bool, "datetime" or "date" => ScalarTypes.DateTime, "timespan" => ScalarTypes.TimeSpan, "guid" or "uniqueidentifier" => ScalarTypes.Guid, "dynamic" or "object" => ScalarTypes.Dynamic, "decimal" => ScalarTypes.Decimal, _ => ScalarTypes.String };
-    [GeneratedRegex(@"\bsearch\s+\*", RegexOptions.IgnoreCase)] private static partial Regex SearchStarRegex();
 }

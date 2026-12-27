@@ -286,7 +286,7 @@ public static class RuleDiscoveryService
     {
         var p = Path.GetFullPath(parentDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var c = Path.GetFullPath(candidateDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return string.Equals(p, c, StringComparison.OrdinalIgnoreCase)
-            || c.StartsWith(p + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return string.Equals(p, c, cmp) || c.StartsWith(p + Path.DirectorySeparatorChar, cmp);
     }
 }
