@@ -1893,6 +1893,21 @@ rule YaraMultiTwo {
             $sigOut.Count | Should -Be 1
             $sigOut[0].DisplayName | Should -Be 'GoodSigma'
             (@($sigErrs | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'SigmaConvertFailed*' })).Count | Should -Be 1
+
+            # 11. YARA // line comments are stripped safely without clobbering URLs inside string literals
+            $yaraLineComment = @'
+rule YaraCommentSafety {
+  strings:
+    $url = "https://c2.example/beacon"
+    // $commented = "ignored"
+  condition:
+    // filesize < 500KB and
+    $url
+}
+'@
+            $ycRule = ConvertFrom-YaraRule -Source $yaraLineComment
+            $ycRule.Query | Should -Match 'https://c2\.example/beacon'
+            $ycRule.Query | Should -Not -Match 'ignored'
         }
         finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

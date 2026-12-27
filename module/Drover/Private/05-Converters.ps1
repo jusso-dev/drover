@@ -489,6 +489,55 @@ function Convert-DroverSigmaYaml {
     return ,@($rule)
 }
 
+function Strip-DroverYaraComments {
+    param([string]$Source)
+    if ([string]::IsNullOrEmpty($Source) -or $Source.IndexOf('/') -lt 0) { return $Source }
+    $sb = [System.Text.StringBuilder]::new($Source.Length)
+    $i = 0; $len = $Source.Length
+    while ($i -lt $len) {
+        $ch = $Source[$i]
+        $next = if ($i + 1 -lt $len) { $Source[$i + 1] } else { [char]0 }
+        if ($ch -eq '"') {
+            [void]$sb.Append($ch); $i++
+            while ($i -lt $len) {
+                $sc = $Source[$i]; [void]$sb.Append($sc); $i++
+                if ($sc -eq '\' -and $i -lt $len) { [void]$sb.Append($Source[$i]); $i++; continue }
+                if ($sc -eq '"') { break }
+            }
+            continue
+        }
+        if ($ch -eq '/' -and $next -eq '/') {
+            $i += 2
+            while ($i -lt $len -and $Source[$i] -ne "`n") { $i++ }
+            continue
+        }
+        if ($ch -eq '/' -and $next -eq '*') {
+            $end = $Source.IndexOf('*/', $i + 2, [StringComparison]::Ordinal)
+            $i = if ($end -lt 0) { $len } else { $end + 2 }
+            [void]$sb.Append(' ')
+            continue
+        }
+        if ($ch -eq '/') {
+            # Check if regex literal (preceded by '=' or '(' or 'matches')
+            $j = $i - 1; while ($j -ge 0 -and [char]::IsWhiteSpace($Source[$j])) { $j-- }
+            $isRx = ($j -ge 0 -and ($Source[$j] -eq '=' -or $Source[$j] -eq '(' -or ($j -ge 6 -and $Source.Substring($j - 6, 7) -ieq 'matches')))
+            if ($isRx) {
+                [void]$sb.Append($ch); $i++; $inClass = $false
+                while ($i -lt $len) {
+                    $rc = $Source[$i]; [void]$sb.Append($rc); $i++
+                    if ($rc -eq '\' -and $i -lt $len) { [void]$sb.Append($Source[$i]); $i++; continue }
+                    if ($inClass) { if ($rc -eq ']') { $inClass = $false }; continue }
+                    if ($rc -eq '[') { $inClass = $true; continue }
+                    if ($rc -eq '/') { break }
+                }
+                continue
+            }
+        }
+        [void]$sb.Append($ch); $i++
+    }
+    return $sb.ToString()
+}
+
 function Convert-DroverYaraSource {
     param(
         [string]$Source,
@@ -502,8 +551,8 @@ function Convert-DroverYaraSource {
         [string]$SourcePath = $null
     )
 
-    # Strip C-style /* ... */ comments (replacing with a space so adjacent tokens never merge) and inspect imports/includes
-    $cleaned = [Regex]::Replace($Source, '/\*[\s\S]*?\*/', ' ')
+    # Strip C-style /* ... */ and // line comments outside string/regex literals and inspect imports/includes
+    $cleaned = Strip-DroverYaraComments $Source
     $fileWarnings = [System.Collections.Generic.List[string]]::new()
     foreach ($im in [Regex]::Matches($cleaned, '(?m)^\s*import\s+"([^"]+)"')) {
         $fileWarnings.Add("YARA module import '$($im.Groups[1].Value)' is not available in KQL telemetry.")

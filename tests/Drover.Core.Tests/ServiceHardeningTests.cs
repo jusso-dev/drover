@@ -2609,6 +2609,48 @@ public sealed class ServiceHardeningTests
         Assert.Equal(2, pulled.Count);
     }
 
+    [Fact]
+    public void Pass62_YaraCompactHexGlobalWarningAndMitreBoundaryNormalization()
+    {
+        var yara = """
+            global rule GlobalCompactHexTest : APT1234 CERT2026 T1059_001 {
+              meta:
+                description = "Tests compact hex, global warning, and MITRE boundary/tactic normalization"
+                mitre = "T1059.001, APT9999, T10599"
+                tactic = "Defense Evasion, command_and_control, NotARealTactic"
+              strings:
+                $compact_ascii = { 6D696D696B61747A }
+                $compact_wide  = { 6D0069006D0069006B00610074007A00 }
+              condition:
+                $compact_ascii or $compact_wide
+            }
+            """;
+        var conv = new Drover.Core.Converters.Yara.YaraToSentinelConverter();
+        var res = conv.ConvertSource(yara);
+        var rule = Assert.Single(res.AnalyticRules);
+
+        // 1. Compact space-less ASCII and UTF-16LE wide hex both extracted "mimikatz"
+        Assert.Contains("mimikatz", rule.Query);
+        Assert.Contains(rule.Warnings, w => w.Contains("embedded ASCII substring 'mimikatz'"));
+        Assert.Contains(rule.Warnings, w => w.Contains("embedded UTF-16LE wide string 'mimikatz'"));
+
+        // 2. Global rule emits explicit warning
+        Assert.Contains(rule.Warnings, w => w.Contains("marked 'global'"));
+
+        // 3. MITRE extraction respects word boundaries (no APT1234/CERT2026/T10599 false positives), captures sub-techniques, normalizes tactics
+        Assert.Single(rule.Techniques);
+        Assert.Equal("T1059", rule.Techniques[0]);
+        Assert.Contains("T1059.001", rule.SubTechniques);
+        Assert.Contains("DefenseEvasion", rule.Tactics);
+        Assert.Contains("CommandAndControl", rule.Tactics);
+        Assert.DoesNotContain("NotARealTactic", rule.Tactics);
+        Assert.Contains(rule.Warnings, w => w.Contains("unrecognised MITRE tactic 'NotARealTactic'"));
+
+        // 4. Converted rule passes ContentValidator with zero errors
+        var val = new ContentValidator().ValidateBundle(new DroverBundle { Name = "yara-val", AnalyticRules = [rule] });
+        Assert.True(val.IsValid, string.Join("; ", val.Issues.Select(i => $"{i.Code}: {i.Message}")));
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -54,7 +54,7 @@ public sealed class YaraToSentinelConverter
         {
             var warnings = new List<string>();
             var hashes = ExtractHashes(yara, warnings);
-            var (tactics, techniques) = ExtractMitre(yara);
+            var (tactics, techniques, subTechniques) = ExtractMitre(yara, warnings);
             if (options.ExtractThreatIntel) result.ExtractedIndicators.AddRange(ExtractStixIndicators(yara, hashes));
 
             var kql = BuildKqlQuery(yara, cleaned, hashes, options.TargetMode, warnings);
@@ -76,7 +76,7 @@ public sealed class YaraToSentinelConverter
                 result.AnalyticRules.Add(new()
                 {
                     Id = DeterministicGuid.FromString($"yara:{yara.Name}").ToString(), DisplayName = displayName, Description = desc, Kind = "Scheduled", Severity = severity, Enabled = options.Enabled,
-                    Query = kql, QueryFrequency = ContentLoaders.NormalizeDuration(options.QueryFrequency, "PT1H"), QueryPeriod = ContentLoaders.NormalizeDuration(options.QueryPeriod, "PT1H"), Tactics = tactics, Techniques = techniques, EntityMappings = entities,
+                    Query = kql, QueryFrequency = ContentLoaders.NormalizeDuration(options.QueryFrequency, "PT1H"), QueryPeriod = ContentLoaders.NormalizeDuration(options.QueryPeriod, "PT1H"), Tactics = tactics, Techniques = techniques, SubTechniques = subTechniques, EntityMappings = entities,
                     SourceFormat = "Yara", SourcePath = sourcePath, Warnings = warnings, Metadata = yara.Meta
                 });
             }
@@ -96,6 +96,8 @@ public sealed class YaraToSentinelConverter
             warnings.Add($"YARA file includes external file(s) ({string.Join(", ", rule.Includes)}) which are not resolved during KQL conversion.");
         if (rule.IsPrivate)
             warnings.Add($"YARA rule '{rule.Name}' is marked 'private' (helper rule in YARA); verify whether it should be deployed as a standalone Sentinel detection.");
+        if (rule.IsGlobal)
+            warnings.Add($"YARA rule '{rule.Name}' is marked 'global' (acts as a precondition for all rules in the YARA file); verify its standalone Sentinel detection scope.");
 
         var preds = new Dictionary<string, (string Val, bool RawHexAscii)>(rule.Strings.Count, StringComparer.OrdinalIgnoreCase);
         var hexSkipped = new List<string>();
@@ -375,23 +377,32 @@ public sealed class YaraToSentinelConverter
                 if (i >= len) break;
                 var ch0 = Unsafe.Add(ref src, i);
                 if (ch0 <= ' ') { i++; continue; }
-                if (i + 1 < len && (i + 2 == len || Unsafe.Add(ref src, i + 2) <= ' '))
+                var tokEnd = i;
+                while (tokEnd < len && Unsafe.Add(ref src, tokEnd) > ' ') tokEnd++;
+                var tokLen = tokEnd - i;
+                if (tokLen >= 2 && (tokLen & 1) == 0 && IsAllHex(span.Slice(i, tokLen)))
                 {
-                    var ch1 = Unsafe.Add(ref src, i + 1);
-                    int hi = ch0 < 128 ? Unsafe.Add(ref lut, ch0) : -1, lo = ch1 < 128 ? Unsafe.Add(ref lut, ch1) : -1;
-                    var b = (hi << 4) | lo;
-                    if (hi >= 0 && lo >= 0 && (uint)(b - 0x20) <= 0x5Eu)
+                    for (var p = i; p < tokEnd; p += 2)
                     {
-                        if (curCount == 0) curStart = w;
-                        Unsafe.Add(ref dst, w++) = (char)b;
-                        curCount++; i += 3; continue;
+                        var b = ((int)Unsafe.Add(ref lut, Unsafe.Add(ref src, p)) << 4) | (byte)Unsafe.Add(ref lut, Unsafe.Add(ref src, p + 1));
+                        if ((uint)(b - 0x20) <= 0x5Eu)
+                        {
+                            if (curCount == 0) curStart = w;
+                            Unsafe.Add(ref dst, w++) = (char)b;
+                            curCount++;
+                        }
+                        else
+                        {
+                            if (curCount > bestCount) { bestStart = curStart; bestCount = curCount; }
+                            curCount = 0;
+                        }
                     }
-                    if (curCount > bestCount) { bestStart = curStart; bestCount = curCount; }
-                    curCount = 0; i += 3; continue;
+                    i = tokEnd;
+                    continue;
                 }
                 if (curCount > bestCount) { bestStart = curStart; bestCount = curCount; }
                 curCount = 0;
-                while (i < len && Unsafe.Add(ref src, i) > ' ') i++;
+                i = tokEnd;
             }
             if (curCount > bestCount) { bestStart = curStart; bestCount = curCount; }
             return bestCount < 5 ? null : new string(decoded.Slice(bestStart, bestCount));
@@ -406,18 +417,19 @@ public sealed class YaraToSentinelConverter
         for (var i = 0; i < span.Length;)
         {
             if (span[i] <= ' ') { i++; continue; }
-            if (i + 1 < span.Length && (i + 2 == span.Length || span[i + 2] <= ' '))
+            var tokEnd = i;
+            while (tokEnd < span.Length && span[tokEnd] > ' ') tokEnd++;
+            var tokLen = tokEnd - i;
+            if (tokLen >= 2 && (tokLen & 1) == 0 && IsAllHex(span.Slice(i, tokLen)))
             {
-                var c0 = span[i]; var c1 = span[i + 1];
-                int hi = c0 < 128 ? lut[c0] : -1, lo = c1 < 128 ? lut[c1] : -1;
-                bytes.Add(hi >= 0 && lo >= 0 ? (hi << 4) | lo : -1);
-                i += 3;
+                for (var p = i; p < tokEnd; p += 2)
+                    bytes.Add(((int)lut[span[p]] << 4) | (byte)lut[span[p + 1]]);
             }
             else
             {
                 bytes.Add(-1);
-                while (i < span.Length && span[i] > ' ') i++;
             }
+            i = tokEnd;
         }
         var best = "";
         var cur = new StringBuilder(32);
@@ -489,28 +501,55 @@ public sealed class YaraToSentinelConverter
         return list;
     }
 
+    private static readonly Dictionary<string, string> NormalizedTactics =
+        ContentValidator.ValidTactics.ToDictionary(t => t.ToLowerInvariant(), t => t, StringComparer.OrdinalIgnoreCase);
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static (List<string> Tactics, List<string> Techniques) ExtractMitre(YaraRule rule)
+    private static (List<string> Tactics, List<string> Techniques, List<string> SubTechniques) ExtractMitre(YaraRule rule, List<string> warnings)
     {
-        var tactics = new List<string>(2); var techs = new List<string>(2);
-        static void ScanTechs(ReadOnlySpan<char> s, List<string> dst)
+        var tactics = new List<string>(2); var techs = new List<string>(2); var subs = new List<string>(2);
+        static void ScanTechs(ReadOnlySpan<char> s, List<string> dstTechs, List<string> dstSubs)
         {
             for (var i = 0; i + 4 < s.Length; i++)
-                if ((s[i] is 'T' or 't') && char.IsAsciiDigit(s[i + 1]) && char.IsAsciiDigit(s[i + 2]) && char.IsAsciiDigit(s[i + 3]) && char.IsAsciiDigit(s[i + 4]))
+            {
+                if (s[i] is not ('T' or 't')) continue;
+                if (i > 0 && char.IsLetterOrDigit(s[i - 1])) continue;
+                if (!(char.IsAsciiDigit(s[i + 1]) && char.IsAsciiDigit(s[i + 2]) && char.IsAsciiDigit(s[i + 3]) && char.IsAsciiDigit(s[i + 4]))) continue;
+                if (i + 5 < s.Length && char.IsAsciiDigit(s[i + 5])) continue;
+                var parent = $"T{s.Slice(i + 1, 4)}";
+                if (!dstTechs.Contains(parent, StringComparer.OrdinalIgnoreCase)) dstTechs.Add(parent);
+                if (i + 8 < s.Length && s[i + 5] == '.' && char.IsAsciiDigit(s[i + 6]) && char.IsAsciiDigit(s[i + 7]) && char.IsAsciiDigit(s[i + 8]) &&
+                    (i + 9 == s.Length || !char.IsAsciiDigit(s[i + 9])))
                 {
-                    var t = $"T{s.Slice(i + 1, 4)}";
-                    if (!dst.Contains(t)) dst.Add(t);
-                    i += 4;
+                    var sub = $"{parent}.{s.Slice(i + 6, 3)}";
+                    if (!dstSubs.Contains(sub, StringComparer.OrdinalIgnoreCase)) dstSubs.Add(sub);
+                    i += 8;
                 }
+                else i += 4;
+            }
         }
         foreach (var (k, v) in rule.Meta)
         {
-            if (k.Contains("mitre", StringComparison.OrdinalIgnoreCase) || k.Contains("technique", StringComparison.OrdinalIgnoreCase) || k.Contains("attack", StringComparison.OrdinalIgnoreCase)) ScanTechs(v, techs);
+            if (k.Contains("mitre", StringComparison.OrdinalIgnoreCase) || k.Contains("technique", StringComparison.OrdinalIgnoreCase) || k.Contains("attack", StringComparison.OrdinalIgnoreCase))
+                ScanTechs(v, techs, subs);
             if (k.Contains("tactic", StringComparison.OrdinalIgnoreCase))
-                foreach (var t in v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) if (!tactics.Contains(t, StringComparer.OrdinalIgnoreCase)) tactics.Add(t);
+            {
+                foreach (var raw in v.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var compact = raw.Replace("_", "").Replace("-", "").Replace(" ", "");
+                    if (NormalizedTactics.TryGetValue(compact, out var canonical))
+                    {
+                        if (!tactics.Contains(canonical, StringComparer.OrdinalIgnoreCase)) tactics.Add(canonical);
+                    }
+                    else
+                    {
+                        warnings.Add($"YARA meta '{k}' contains unrecognised MITRE tactic '{raw}'; skipped.");
+                    }
+                }
+            }
         }
-        foreach (var tag in rule.Tags) ScanTechs(tag, techs);
+        foreach (var tag in rule.Tags) ScanTechs(tag, techs, subs);
         if (tactics.Count == 0) tactics.Add("Execution");
-        return (tactics, techs);
+        return (tactics, techs, subs);
     }
 }
