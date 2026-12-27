@@ -3145,6 +3145,43 @@ rule YaraCommentSafety {
             }
         }
 
+        It 'Puts results, validation findings and warnings where reviewers and CI look' {
+            InModuleScope Drover {
+                $rep = New-DroverValidationReport
+                Add-DroverValidationIssue $rep 'Warning' 'DR-X-001' 'AnalyticRule' 'Rule | A' "Careful`nhere"
+                Add-DroverValidationIssue $rep 'Error' 'DR-X-002' 'ThreatIntel' 'secret.example' 'secret.example is bad'
+                Add-DroverValidationIssue $rep 'Warning' 'DR-X-003' 'Manifest' 'drover.yaml' "Odd$([char]7) & <text>"
+                $plan = [PSCustomObject]@{ PSTypeName = 'Drover.DeploymentPlan'; OfflineMode = $false; WorkspaceName = 'ws'; CreateCount = 1; UpdateCount = 0; ReplaceCount = 0; DeleteCount = 0; UploadCount = 1; UnchangedCount = 0; Validation = $rep
+                    Items = @([PSCustomObject]@{ Operation = 'Create'; ResourceType = 'AnalyticRule'; DisplayName = 'Rule | A'; Reason = 'New'; Changes = $null }, [PSCustomObject]@{ Operation = 'Upload'; ResourceType = 'ThreatIntel'; DisplayName = 'secret.example'; Reason = 'New'; Changes = @([PSCustomObject]@{ Field = 'pattern'; Before = 'secret.example'; After = 'x' }) }) }
+                $md = Render-DroverPlanMarkdown -Plan $plan -RedactThreatIntel $true
+                $md | Should -Match '\*\*Validation\*\*: FAILED \(`1` error\(s\), `2` warning\(s\)\)'
+                $md | Should -Match 'DR-X-001`\*\* `AnalyticRule/Rule \\\| A`: Careful here'
+                $md | Should -Not -Match 'secret\.example'
+                Render-DroverPlanMarkdown -Plan $plan | Should -Match 'secret\.example is bad'
+
+                $started = [DateTimeOffset]::UtcNow.AddSeconds(-90)
+                $sum = New-DroverDeploymentSummary -DryRun $false -StartedAt $started -Results @(
+                    (New-DroverItemDeploymentResult 'AnalyticRule' 'a' 'Good' $true 'Upserted'), (New-DroverItemDeploymentResult 'Watchlist' 'b' 'Bad' $false 'Failed' '403 Forbidden'))
+                $text = Render-DroverDeploymentMarkdown $sum
+                $text | Should -Match 'Deployment \(Live\)'
+                $text | Should -Match '\| FAILED \| Watchlist \| Bad \| Failed \| 403 Forbidden \|'
+                $text | Should -Match 'Duration\*\*: `9\d\.\d\ds`'
+
+                $bundle = [PSCustomObject]@{ Name = 'b'; AnalyticRules = @([PSCustomObject]@{ DisplayName = 'Rule | A' }); HuntingQueries = @(); Watchlists = @(); Parsers = @(); AutomationRules = @(); Workbooks = @(); ThreatIntelIndicators = @(); ExchangeBlockedDomains = @() }
+                $xml = [xml](Build-DroverJUnitXml -Bundle $bundle -Validation $rep)
+                $xml.testsuites.tests | Should -Be '3'
+                $xml.testsuites.failures | Should -Be '1'
+                $cases = @($xml.testsuites.testsuite.testcase)
+                ($cases | Where-Object name -eq 'Rule | A').'system-out' | Should -Match 'WARNING DR-X-001\] Careful'
+                ($cases | Where-Object name -eq 'drover.yaml').'system-out' | Should -Be '[WARNING DR-X-003] Odd & <text>'
+
+                $out = @(Publish-DroverAdoSummary -InputObject $sum 6>&1 | ForEach-Object { [string]$_ })
+                $out | Should -Contain '##vso[task.setvariable variable=DROVER_FAILED_COUNT;isOutput=true]1'
+                $out -join "`n" | Should -Match 'type=error\]Watchlist/Bad: 403 Forbidden'
+                @(Publish-DroverAdoSummary -InputObject $plan 6>&1 | ForEach-Object { [string]$_ }) | Should -Contain '##vso[task.setvariable variable=DROVER_CREATE_COUNT;isOutput=true]1'
+            }
+        }
+
         It 'Uses the CLI''s code for each kind of query problem' {
             InModuleScope Drover {
                 $schema = [PSCustomObject]@{ Tables = @{ T = @{ A = 'string' } } }

@@ -253,6 +253,9 @@ public static class AzureDevOpsReporter
         return sb.ToString();
     }
 
+    /// <summary>Drops control characters, which XML does not allow: one in a message would otherwise stop the whole report being written.</summary>
+    private static string XmlText(string s) => string.Concat(s.Where(c => c is '\t' or '\n' or '\r' or (>= ' ' and not '\uFFFE' and not '\uFFFF')));
+
     public static string BuildJUnitXml(DroverBundle bundle, ValidationReport report, bool redactThreatIntel = false)
     {
         var sensitiveTi = redactThreatIntel ? CollectSensitiveThreatIntelNames(bundle) : null;
@@ -265,15 +268,15 @@ public static class AzureDevOpsReporter
             var isRedacted = redactThreatIntel && type.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) &&
                 ((tlpOverride is not null && DroverInternal.IsSensitiveTlp(tlpOverride)) || (sensitiveTi is { Count: > 0 } && sensitiveTi.Contains(name)));
             var displayName = isRedacted ? $"[REDACTED - {tlpOverride ?? "sensitive TLP"}] #{++redactedSeq}" : name;
-            var tc = new XElement("testcase", new XAttribute("classname", $"Drover.{type}"), new XAttribute("name", displayName));
+            var tc = new XElement("testcase", new XAttribute("classname", $"Drover.{type}"), new XAttribute("name", XmlText(displayName)));
             if (issuesByKey.TryGetValue(key, out var issues))
             {
                 matched.Add(key);
                 var errs = issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
                 var warns = issues.Where(i => i.Severity == ValidationSeverity.Warning).ToList();
-                string Fmt(ValidationIssue i) => isRedacted ? $"[{i.Code}] [REDACTED sensitive indicator finding]" : $"[{i.Code}] {i.Message}";
+                string Fmt(ValidationIssue i) => isRedacted ? $"[{i.Code}] [REDACTED sensitive indicator finding]" : XmlText($"[{i.Code}] {i.Message}");
                 if (errs.Count > 0) tc.Add(new XElement("failure", new XAttribute("message", string.Join("; ", errs.Select(Fmt))), string.Join("\n", errs.Select(Fmt))));
-                if (warns.Count > 0) tc.Add(new XElement("system-out", string.Join("\n", warns.Select(w => isRedacted ? $"[WARNING {w.Code}] [REDACTED sensitive indicator finding]" : $"[WARNING {w.Code}] {w.Message}"))));
+                if (warns.Count > 0) tc.Add(new XElement("system-out", string.Join("\n", warns.Select(w => isRedacted ? $"[WARNING {w.Code}] [REDACTED sensitive indicator finding]" : XmlText($"[WARNING {w.Code}] {w.Message}")))));
             }
             cases.Add(tc);
         }
@@ -287,7 +290,7 @@ public static class AzureDevOpsReporter
         foreach (var ex in bundle.ExchangeBlockedDomains) AddCase("ExchangeBlockDomain", ex.Value);
         foreach (var (k, list) in issuesByKey) if (!matched.Contains(k)) AddCase(list[0].ResourceType, list[0].ResourceName);
         var fails = cases.Count(tc => tc.Element("failure") is not null);
-        var suite = new XElement("testsuite", new XAttribute("name", $"DroverValidation:{bundle.Name}"), new XAttribute("tests", cases.Count), new XAttribute("failures", fails), new XAttribute("errors", 0), cases);
+        var suite = new XElement("testsuite", new XAttribute("name", XmlText($"DroverValidation:{bundle.Name}")), new XAttribute("tests", cases.Count), new XAttribute("failures", fails), new XAttribute("errors", 0), cases);
         return new XDocument(new XDeclaration("1.0", "utf-8", "yes"), new XElement("testsuites", new XAttribute("tests", cases.Count), new XAttribute("failures", fails), new XAttribute("errors", 0), suite)).ToString();
     }
 

@@ -848,11 +848,11 @@ function Build-DroverDeploymentPlan {
 }
 
 function New-DroverDeploymentSummary {
-    param([bool]$DryRun, [object[]]$Results)
+    param([bool]$DryRun, [object[]]$Results, [DateTimeOffset]$StartedAt = [DateTimeOffset]::UtcNow)
     $s = [PSCustomObject]@{
         PSTypeName  = 'Drover.DeploymentSummary'
         DryRun      = $DryRun
-        StartedAt   = [DateTimeOffset]::UtcNow
+        StartedAt   = $StartedAt
         CompletedAt = [DateTimeOffset]::UtcNow
         Results     = @($Results)
     }
@@ -876,6 +876,7 @@ function Invoke-DroverDeployBundle {
         [object]$ReviewedPlan = $null
     )
 
+    $startedAt = [DateTimeOffset]::UtcNow
     $state = if ($StatePath) { Load-DroverState $StatePath } else { $null }
     if ($ReviewedPlan) { [void](Sync-DroverDeployedIds -Bundle $Bundle -Client $Client) }
     $plan = if ($ReviewedPlan) { $ReviewedPlan } else { Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client -State $state -IncludeOrphans $Prune -SkipExistingEnabled $SkipExistingEnabled }
@@ -1004,7 +1005,7 @@ function Invoke-DroverDeployBundle {
         Save-DroverState -StatePath $StatePath -State @{ WorkspaceKey = Build-DroverWorkspaceKey $Client.Target; UpdatedAt = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture); Resources = $tracked.ToArray() }
     }
 
-    return New-DroverDeploymentSummary -DryRun $DryRun -Results $results.ToArray()
+    return New-DroverDeploymentSummary -DryRun $DryRun -Results $results.ToArray() -StartedAt $startedAt
 }
 
 function Invoke-DroverExportBundle {

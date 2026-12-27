@@ -58,8 +58,8 @@ function Publish-DroverAdoSummary {
     process {
         $tn = ($InputObject.PSObject.TypeNames | Select-Object -First 1)
         $md = if ($tn -eq 'Drover.DeploymentPlan') { Render-DroverPlanMarkdown -Plan $InputObject -RedactKql:$RedactKql -RedactThreatIntel:$RedactThreatIntel }
-              elseif ($tn -eq 'Drover.DeploymentSummary') { Render-DroverDeploymentMarkdown $InputObject }
-              else { "## Drover Validation ($($InputObject.ErrorCount) error(s), $($InputObject.WarningCount) warning(s))" }
+              elseif ($tn -eq 'Drover.DeploymentSummary') { Render-DroverDeploymentMarkdown $InputObject -RedactThreatIntel:$RedactThreatIntel }
+              else { (@("## Drover Validation ($($InputObject.ErrorCount) error(s), $($InputObject.WarningCount) warning(s))", '') + @(Get-DroverIssueMarkdown @($InputObject.Issues) $RedactThreatIntel)) -join "`n" }
         if (-not [string]::IsNullOrWhiteSpace($SummaryMarkdownPath)) {
             $p = Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $SummaryMarkdownPath) -Content $md
             Write-Host "##vso[task.uploadsummary]$(ConvertTo-DroverVsoData $p)"
@@ -75,6 +75,18 @@ function Publish-DroverAdoSummary {
                 Write-Host "##vso[task.logissue type=$t;${src}code=$(ConvertTo-DroverVsoValue $iss.Code)]$(ConvertTo-DroverVsoData "$($iss.ResourceType)/${rName}: $rMsg")"
             }
         }
+        # Same output variables as the CLI, for later pipeline steps to test
+        $counts = [ordered]@{}
+        if ($valObj) { $counts['ERROR'] = $valObj.ErrorCount; $counts['WARNING'] = $valObj.WarningCount }
+        if ($tn -eq 'Drover.DeploymentPlan') { foreach ($n in 'Create', 'Update', 'Replace', 'Delete', 'Upload', 'Unchanged') { $counts[$n.ToUpperInvariant()] = $InputObject."${n}Count" } }
+        elseif ($tn -eq 'Drover.DeploymentSummary') {
+            foreach ($r in @($InputObject.Results | Where-Object { -not $_.Succeeded })) {
+                $hide = $RedactThreatIntel -and $r.ResourceType -ieq 'ThreatIntel'
+                Write-Host "##vso[task.logissue type=error]$(ConvertTo-DroverVsoData "$($r.ResourceType)/$(if ($hide) { '[REDACTED]' } else { $r.DisplayName }): $(if ($hide -or -not $r.Message) { 'Deployment failed' } else { $r.Message })")"
+            }
+            $counts['SUCCEEDED'] = $InputObject.SucceededCount; $counts['FAILED'] = $InputObject.FailedCount
+        }
+        foreach ($k in $counts.Keys) { Write-Host "##vso[task.setvariable variable=DROVER_${k}_COUNT;isOutput=true]$($counts[$k])" }
     }
 }
 
@@ -94,7 +106,7 @@ function Publish-DroverAdoPrComment {
             $Markdown
         } else {
             $tn = ($InputObject.PSObject.TypeNames | Select-Object -First 1)
-            if ($tn -eq 'Drover.DeploymentSummary') { Render-DroverDeploymentMarkdown $InputObject }
+            if ($tn -eq 'Drover.DeploymentSummary') { Render-DroverDeploymentMarkdown $InputObject -RedactThreatIntel:$RedactThreatIntel }
             else { Render-DroverPlanMarkdown -Plan $InputObject -RedactKql:$RedactKql -RedactThreatIntel:$RedactThreatIntel }
         }
         $prId = if ($env:SYSTEM_PULLREQUEST_PULLREQUESTID) { $env:SYSTEM_PULLREQUEST_PULLREQUESTID } else { 'unknown' }

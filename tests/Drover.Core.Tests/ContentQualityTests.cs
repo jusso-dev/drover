@@ -433,6 +433,15 @@ public sealed class ContentQualityTests
     }
 
     [Fact]
+    public void JUnit_SurvivesControlCharactersInFindings()
+    {
+        var report = new ValidationReport();
+        report.Issues.Add(new(ValidationSeverity.Error, "DR-X-001", "AnalyticRule", "Bell\a", "Odd\u0001 <text>", null));
+        var xml = System.Xml.Linq.XDocument.Parse(Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(new DroverBundle { Name = "b" }, report));
+        Assert.Equal("[DR-X-001] Odd <text>", xml.Descendants("failure").Single().Attribute("message")!.Value);
+    }
+
+    [Fact]
     public void DependencyIndex_LeavesOutOtherWorkspacesAndExpandsWildcards()
     {
         var rules = new List<AnalyticRuleDefinition>
