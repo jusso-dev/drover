@@ -72,6 +72,7 @@ jobs:
           $env:INPUT_COMMAND = 'plan'
           $env:INPUT_MANIFESTPATH = 'examples/drover.yaml'
           $env:INPUT_HTMLREPORTPATH = 'dist/ado-smoke.html'
+          node --test tests/Drover.AdoTask.Tests/index.test.cjs
           node azure-devops-extension/tasks/DroverSentinelV1/index.js
 
       - name: Upload Test Results (always)

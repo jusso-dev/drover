@@ -48,7 +48,7 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
             return new Uri($"{ep.GetLeftPart(UriPartial.Path).TrimEnd('/')}/{container}");
         }
         if (!AccountNameRegex().IsMatch(accountOrEndpoint)) throw new ArgumentException($"Invalid storage account name '{accountOrEndpoint}' (3-24 lowercase letters and digits).");
-        var suffix = managementEndpoint?.Contains("usgov", StringComparison.OrdinalIgnoreCase) == true ? "core.usgovcloudapi.net" : managementEndpoint?.Contains("chinacloud", StringComparison.OrdinalIgnoreCase) == true ? "core.chinacloudapi.cn" : "core.windows.net";
+        var suffix = managementEndpoint?.Contains("usgov", StringComparison.OrdinalIgnoreCase) == true ? "core.usgovcloudapi.net" : managementEndpoint?.Contains("china", StringComparison.OrdinalIgnoreCase) == true ? "core.chinacloudapi.cn" : "core.windows.net";
         return new Uri($"https://{accountOrEndpoint}.blob.{suffix}/{container}");
     }
 
@@ -83,6 +83,7 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, Uri uri, CancellationToken ct, Action<HttpRequestMessage>? configure = null, bool allowNotFound = false)
     {
         var maxDelay = TimeSpan.FromSeconds(30);
+        var refreshedToken = false;
         for (var attempt = 0; ; attempt++)
         {
             using var req = new HttpRequestMessage(method, uri);
@@ -98,7 +99,7 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
             }
             if (resp.IsSuccessStatusCode || (allowNotFound && resp.StatusCode == HttpStatusCode.NotFound)) return resp;
             var transient = resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout || (int)resp.StatusCode >= 500;
-            if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0) { _tokens.InvalidateToken(_scope); resp.Dispose(); continue; }
+            if (resp.StatusCode == HttpStatusCode.Unauthorized && !refreshedToken) { refreshedToken = true; _tokens.InvalidateToken(_scope); resp.Dispose(); continue; }
             if (transient && attempt < 3)
             {
                 var delay = SentinelRestClient.ResolveRetryDelay(resp.Headers, maxDelay) ?? TimeSpan.FromMilliseconds(500 * (1 << attempt));
@@ -148,7 +149,7 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
                 var props = b.Element("Properties");
                 result.Add(new(b.Element("Name")?.Value ?? "",
                     long.TryParse(props?.Element("Content-Length")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var len) ? len : 0,
-                    DateTimeOffset.TryParse(props?.Element("Last-Modified")?.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var lm) ? lm : null));
+                    DateTimeOffset.TryParse(props?.Element("Last-Modified")?.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var lm) ? lm : null));
             }
             var nextMarker = doc.Root?.Element("NextMarker")?.Value is { Length: > 0 } nm ? nm : null;
             if (nextMarker is null || !seenMarkers.Add(nextMarker)) break;

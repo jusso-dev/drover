@@ -119,6 +119,33 @@ function resolveCloudEndpoints(cloudInput, endpointEnvironment) {
   };
 }
 
+function parseRetryAfterMs(headerValue, maxMs = 10_000, nowMs = Date.now()) {
+  if (headerValue === null || headerValue === undefined) return null;
+  const trimmed = String(headerValue).trim();
+  if (!trimmed) return null;
+  const secs = Number(trimmed);
+  if (Number.isFinite(secs)) {
+    return Math.max(0, Math.min(maxMs, Math.round(secs * 1000)));
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    return Math.max(0, Math.min(maxMs, parsedDate - nowMs));
+  }
+  return null;
+}
+
+function parseSafeInt(raw, label, min, max) {
+  const trimmed = String(raw ?? '').trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${label} '${raw}'. Expected an integer between ${min} and ${max}.`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new Error(`Invalid ${label} '${raw}'. Expected an integer between ${min} and ${max}.`);
+  }
+  return n;
+}
+
 async function fetchJsonWithRetry(url, init, label, maxRetries = 2) {
   for (let attempt = 0; ; attempt++) {
     let resp;
@@ -133,12 +160,8 @@ async function fetchJsonWithRetry(url, init, label, maxRetries = 2) {
     }
     const transient = resp.status === 429 || resp.status === 408 || resp.status >= 500;
     if (transient && attempt < maxRetries) {
-      const ra = resp.headers.get('retry-after');
-      let delayMs = 300 * (1 << attempt);
-      if (ra) {
-        const secs = Number(ra);
-        if (Number.isFinite(secs) && secs > 0) delayMs = Math.min(10_000, secs * 1000);
-      }
+      const raMs = parseRetryAfterMs(resp.headers.get('retry-after'), 10_000);
+      const delayMs = raMs !== null ? raMs : 300 * (1 << attempt);
       await new Promise((r) => setTimeout(r, delayMs));
       continue;
     }
@@ -357,7 +380,7 @@ async function main() {
       break;
 
     case 'apply':
-      cliArgs.push('apply', manifestPath, '--ado', '--summary', summaryPath);
+      cliArgs.push('apply', manifestPath, '--ado', '--summary', summaryPath, `--redact-ti=${redactTi}`);
       if (dryRun) cliArgs.push('--dry-run');
       if (confirmDestructive) cliArgs.push('--yes');
       if (force) cliArgs.push('--force');
@@ -370,7 +393,7 @@ async function main() {
         cliArgs.push('--targets-file', targetsFile);
         if (canary) cliArgs.push('--canary', canary);
       }
-      if (maxChanges) cliArgs.push('--max-changes', maxChanges);
+      if (maxChanges) cliArgs.push('--max-changes', String(parseSafeInt(maxChanges, 'maxChanges', 1, 100000)));
       if (htmlReportPath) cliArgs.push('--html', htmlReportPath);
       appendWorkspaceArgs();
       break;
@@ -406,8 +429,10 @@ async function main() {
       if (specs.length === 0) {
         throw new Error("Input 'threatIntelPath' is required when command is 'import-ti'.");
       }
-      cliArgs.push('import', 'threat-intel', ...specs, '--ado', '--summary', summaryPath,
-        '--source', tiSource, '--tlp', tiTlp, '--confidence', tiConfidence, '--valid-days', tiValidDays);
+      const safeConfidence = parseSafeInt(tiConfidence, 'tiConfidence', 0, 100);
+      const safeValidDays = parseSafeInt(tiValidDays, 'tiValidDays', 1, 3650);
+      cliArgs.push('import', 'threat-intel', ...specs, '--ado', '--summary', summaryPath, `--redact-ti=${redactTi}`,
+        '--source', tiSource, '--tlp', tiTlp, '--confidence', String(safeConfidence), '--valid-days', String(safeValidDays));
       if (tiLabels) cliArgs.push('--label', tiLabels);
       if (statePath) cliArgs.push('--state', statePath);
       if (syncRevocations) cliArgs.push('--sync-revocations');
@@ -453,19 +478,13 @@ async function main() {
       if (exchangeOrganization) cliArgs.push('--organization', exchangeOrganization);
       if (resolvedCloud) cliArgs.push('--cloud', authRes.endpoints.exchangeCloud);
       if (exchangeExpiresDays) {
-        if (!/^\d+$/.test(exchangeExpiresDays)) {
-          throw new Error(`Invalid exchangeExpiresDays '${exchangeExpiresDays}'. Expected 0 (no expiration) or an integer between 1 and 3650.`);
-        }
-        const expDays = Number(exchangeExpiresDays);
-        if (expDays > 3650) {
-          throw new Error(`Invalid exchangeExpiresDays '${exchangeExpiresDays}'. Expected 0 (no expiration) or an integer between 1 and 3650.`);
-        }
+        const expDays = parseSafeInt(exchangeExpiresDays, 'exchangeExpiresDays', 0, 3650);
         if (expDays > 0) cliArgs.push('--expires-days', String(expDays));
       }
       if (exchangeProtectedDomains) cliArgs.push('--protect', exchangeProtectedDomains);
       if (statePath) cliArgs.push('--state', statePath);
       if (prune) cliArgs.push('--prune');
-      if (maxChanges) cliArgs.push('--max-changes', maxChanges);
+      if (maxChanges) cliArgs.push('--max-changes', String(parseSafeInt(maxChanges, 'maxChanges', 1, 100000)));
       if (dryRun) cliArgs.push('--dry-run');
       if (confirmDestructive) cliArgs.push('--yes');
       if (force) cliArgs.push('--force');
@@ -525,4 +544,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { resolveCloudEndpoints, assertSecureTokenUrl, escapeVso };
+module.exports = { resolveCloudEndpoints, assertSecureTokenUrl, escapeVso, parseRetryAfterMs, parseSafeInt };

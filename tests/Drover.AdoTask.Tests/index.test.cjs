@@ -1,0 +1,76 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  resolveCloudEndpoints,
+  assertSecureTokenUrl,
+  escapeVso,
+  parseRetryAfterMs,
+  parseSafeInt
+} = require('../../azure-devops-extension/tasks/DroverSentinelV1/index.js');
+
+test('resolveCloudEndpoints maps public, USGov, and China clouds accurately', () => {
+  const autoPub = resolveCloudEndpoints('', '');
+  assert.equal(autoPub.cloud, '');
+  assert.equal(autoPub.authorityHost, 'https://login.microsoftonline.com');
+  assert.equal(autoPub.armScope, 'https://management.azure.com/.default');
+
+  const explicitPub = resolveCloudEndpoints('commercial', '');
+  assert.equal(explicitPub.cloud, 'AzurePublic');
+
+  const usgov = resolveCloudEndpoints('', 'AzureUSGovernment');
+  assert.equal(usgov.cloud, 'AzureUSGovernment');
+  assert.equal(usgov.exchangeCloud, 'USGov');
+  assert.equal(usgov.authorityHost, 'https://login.microsoftonline.us');
+  assert.equal(usgov.armScope, 'https://management.usgovcloudapi.net/.default');
+  assert.equal(usgov.exchangeScope, 'https://outlook.office365.us/.default');
+
+  const china = resolveCloudEndpoints('AzureChina', '');
+  assert.equal(china.cloud, 'AzureChina');
+  assert.equal(china.authorityHost, 'https://login.chinacloudapi.cn');
+  assert.equal(china.armScope, 'https://management.chinacloudapi.cn/.default');
+
+  assert.throws(() => resolveCloudEndpoints('MarsCloud', ''), /Unknown Azure cloud/);
+});
+
+test('assertSecureTokenUrl permits HTTPS and loopback HTTP, rejects remote HTTP', () => {
+  assert.equal(assertSecureTokenUrl('https://login.microsoftonline.com/tenant/oauth2/v2.0/token', 'Entra').protocol, 'https:');
+  assert.equal(assertSecureTokenUrl('http://127.0.0.1:8080/oidc', 'OIDC').hostname, '127.0.0.1');
+  assert.equal(assertSecureTokenUrl('http://localhost:9000/oidc', 'OIDC').hostname, 'localhost');
+  assert.throws(() => assertSecureTokenUrl('http://evil.example/oidc', 'OIDC'), /HTTPS required/);
+  assert.throws(() => assertSecureTokenUrl('not-a-url', 'OIDC'), /Invalid OIDC URL/);
+});
+
+test('escapeVso encodes all Azure Pipelines logging command control characters', () => {
+  assert.equal(escapeVso('100% ok; [warn]\r\nnext'), '100%AZP25 ok%3B %5Bwarn%5D%0D%0Anext');
+  assert.equal(escapeVso(null), '');
+});
+
+test('parseRetryAfterMs handles seconds, RFC 7231 HTTP-dates, clamping, and invalid input', () => {
+  assert.equal(parseRetryAfterMs('2', 10_000), 2000);
+  assert.equal(parseRetryAfterMs('30', 10_000), 10_000);
+  assert.equal(parseRetryAfterMs('-5', 10_000), 0);
+
+  const now = Date.UTC(2026, 11, 27, 4, 0, 0);
+  const futureDate = new Date(now + 5000).toUTCString();
+  assert.equal(parseRetryAfterMs(futureDate, 10_000, now), 5000);
+
+  const farFuture = new Date(now + 60_000).toUTCString();
+  assert.equal(parseRetryAfterMs(farFuture, 10_000, now), 10_000);
+
+  const pastDate = new Date(now - 5000).toUTCString();
+  assert.equal(parseRetryAfterMs(pastDate, 10_000, now), 0);
+
+  assert.equal(parseRetryAfterMs('', 10_000), null);
+  assert.equal(parseRetryAfterMs('not-a-delay', 10_000), null);
+});
+
+test('parseSafeInt validates integer bounds strictly', () => {
+  assert.equal(parseSafeInt('80', 'tiConfidence', 0, 100), 80);
+  assert.equal(parseSafeInt('0', 'exchangeExpiresDays', 0, 3650), 0);
+  assert.throws(() => parseSafeInt('-1', 'tiConfidence', 0, 100), /Invalid tiConfidence/);
+  assert.throws(() => parseSafeInt('101', 'tiConfidence', 0, 100), /Invalid tiConfidence/);
+  assert.throws(() => parseSafeInt('10.5', 'maxChanges', 1, 100000), /Invalid maxChanges/);
+  assert.throws(() => parseSafeInt('5; rm -rf', 'maxChanges', 1, 100000), /Invalid maxChanges/);
+});

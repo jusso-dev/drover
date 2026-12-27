@@ -48,6 +48,7 @@ public sealed class ThreatIntelParser
         internal static readonly uint HIpv4 = HashPrefix("[ipv4-addr:value = '");
         internal static readonly uint HIpv6 = HashPrefix("[ipv6-addr:value = '");
         internal static readonly uint HDomain = HashPrefix("[domain-name:value = '");
+        internal static readonly uint HSha512 = HashPrefix("[file:hashes.'sha-512' = '");
         internal static readonly uint HSha256 = HashPrefix("[file:hashes.'sha-256' = '");
         internal static readonly uint HSha1 = HashPrefix("[file:hashes.'sha-1' = '");
         internal static readonly uint HMd5 = HashPrefix("[file:hashes.'md5' = '");
@@ -186,6 +187,7 @@ public sealed class ThreatIntelParser
                     if (hint.Equals("domain", StringComparison.OrdinalIgnoreCase) || hint.Equals("domain-name", StringComparison.OrdinalIgnoreCase)) { var v = ToLowerFast(EscapeStix(value)); var p = string.Concat("[domain-name:value = '", v, "']"); patternHash = FastAsciiIgnoreCaseComparer.HashWithPrefix(FastAsciiIgnoreCaseComparer.HDomain, v, p); return ("domain", p); }
                     break;
                 case 's':
+                    if (hint.Equals("sha512", StringComparison.OrdinalIgnoreCase) || hint.Equals("sha-512", StringComparison.OrdinalIgnoreCase)) { var v = ToLowerFast(EscapeStix(value)); var p = string.Concat("[file:hashes.'SHA-512' = '", v, "']"); patternHash = FastAsciiIgnoreCaseComparer.HashWithPrefix(FastAsciiIgnoreCaseComparer.HSha512, v, p); return ("sha512", p); }
                     if (hint.Equals("sha256", StringComparison.OrdinalIgnoreCase) || hint.Equals("sha-256", StringComparison.OrdinalIgnoreCase)) { var v = ToLowerFast(EscapeStix(value)); var p = string.Concat("[file:hashes.'SHA-256' = '", v, "']"); patternHash = FastAsciiIgnoreCaseComparer.HashWithPrefix(FastAsciiIgnoreCaseComparer.HSha256, v, p); return ("sha256", p); }
                     if (hint.Equals("sha1", StringComparison.OrdinalIgnoreCase) || hint.Equals("sha-1", StringComparison.OrdinalIgnoreCase)) { var v = ToLowerFast(EscapeStix(value)); var p = string.Concat("[file:hashes.'SHA-1' = '", v, "']"); patternHash = FastAsciiIgnoreCaseComparer.HashWithPrefix(FastAsciiIgnoreCaseComparer.HSha1, v, p); return ("sha1", p); }
                     break;
@@ -197,6 +199,7 @@ public sealed class ThreatIntelParser
                     break;
                 case 'f':
                     if (hint.Equals("filename", StringComparison.OrdinalIgnoreCase) || hint.Equals("file", StringComparison.OrdinalIgnoreCase) || hint.Equals("file:name", StringComparison.OrdinalIgnoreCase)) { var v = EscapeStix(value); var p = string.Concat("[file:name = '", v, "']"); patternHash = FastAsciiIgnoreCaseComparer.HashWithPrefix(FastAsciiIgnoreCaseComparer.HFile, v, p); return ("filename", p); }
+                    if (hint.Equals("file:sha512", StringComparison.OrdinalIgnoreCase)) { var v = ToLowerFast(EscapeStix(value)); var p = string.Concat("[file:hashes.'SHA-512' = '", v, "']"); patternHash = FastAsciiIgnoreCaseComparer.HashWithPrefix(FastAsciiIgnoreCaseComparer.HSha512, v, p); return ("sha512", p); }
                     if (hint.Equals("file:sha256", StringComparison.OrdinalIgnoreCase)) { var v = ToLowerFast(EscapeStix(value)); var p = string.Concat("[file:hashes.'SHA-256' = '", v, "']"); patternHash = FastAsciiIgnoreCaseComparer.HashWithPrefix(FastAsciiIgnoreCaseComparer.HSha256, v, p); return ("sha256", p); }
                     if (hint.Equals("file:sha1", StringComparison.OrdinalIgnoreCase)) { var v = ToLowerFast(EscapeStix(value)); var p = string.Concat("[file:hashes.'SHA-1' = '", v, "']"); patternHash = FastAsciiIgnoreCaseComparer.HashWithPrefix(FastAsciiIgnoreCaseComparer.HSha1, v, p); return ("sha1", p); }
                     if (hint.Equals("file:md5", StringComparison.OrdinalIgnoreCase)) { var v = ToLowerFast(EscapeStix(value)); var p = string.Concat("[file:hashes.'MD5' = '", v, "']"); patternHash = FastAsciiIgnoreCaseComparer.HashWithPrefix(FastAsciiIgnoreCaseComparer.HMd5, v, p); return ("md5", p); }
@@ -210,7 +213,8 @@ public sealed class ThreatIntelParser
             }
         }
         var escaped = EscapeStix(value); string kind, pat;
-        if (hint.IsEmpty && IsHexLen(value, 64)) (kind, pat) = ("sha256", $"[file:hashes.'SHA-256' = '{ToLowerFast(escaped)}']");
+        if (hint.IsEmpty && IsHexLen(value, 128)) (kind, pat) = ("sha512", $"[file:hashes.'SHA-512' = '{ToLowerFast(escaped)}']");
+        else if (hint.IsEmpty && IsHexLen(value, 64)) (kind, pat) = ("sha256", $"[file:hashes.'SHA-256' = '{ToLowerFast(escaped)}']");
         else if (hint.IsEmpty && IsHexLen(value, 40)) (kind, pat) = ("sha1", $"[file:hashes.'SHA-1' = '{ToLowerFast(escaped)}']");
         else if (hint.IsEmpty && IsHexLen(value, 32)) (kind, pat) = ("md5", $"[file:hashes.'MD5' = '{ToLowerFast(escaped)}']");
         else if (value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) (kind, pat) = ("url", $"[url:value = '{escaped}']");
@@ -378,7 +382,7 @@ public sealed class ThreatIntelParser
         };
     }
 
-    private static ReadOnlySpan<char> MapMispType(string? t) => t?.ToLowerInvariant() switch { "domain" or "hostname" => "domain", "url" or "uri" => "url", "md5" => "md5", "sha1" => "sha1", "sha256" => "sha256", "email-src" or "email-dst" => "email", _ => default };
+    private static ReadOnlySpan<char> MapMispType(string? t) => t?.ToLowerInvariant() switch { "domain" or "hostname" => "domain", "url" or "uri" => "url", "md5" => "md5", "sha1" => "sha1", "sha256" => "sha256", "sha512" => "sha512", "filename" => "filename", "email-src" or "email-dst" => "email", _ => default };
 
     private readonly record struct CsvCols(int Val, int Type, int Conf, int Tlp, int Src, int Desc, int Name, int Vf, int Vu, int Tags, int Revoked, int Max);
 
@@ -585,8 +589,8 @@ public sealed class ThreatIntelParser
     {
         var refanged = RefangSpan(rawVal); var (kind, pattern) = InferStixPatternRefanged(refanged, typeSpan, out patternHash);
         var src = srcSpan.IsEmpty ? options.Source : srcSpan.ToString();
-        var vf = !vfSpan.IsEmpty && DateTimeOffset.TryParse(vfSpan, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var vfp) ? vfp : now;
-        var vu = !vuSpan.IsEmpty && DateTimeOffset.TryParse(vuSpan, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var vup) ? vup : (vf == now ? defaultUntil : vf.AddDays(options.DefaultValidDays));
+        var vf = !vfSpan.IsEmpty && DateTimeOffset.TryParse(vfSpan, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var vfp) ? vfp : now;
+        var vu = !vuSpan.IsEmpty && DateTimeOffset.TryParse(vuSpan, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var vup) ? vup : (vf == now ? defaultUntil : vf.AddDays(options.DefaultValidDays));
         var ind = new ThreatIntelIndicator(now, vf, vu, kind, refanged, pattern,
             nameSpan.IsEmpty ? refanged : nameSpan.ToString(),
             descSpan.IsEmpty ? $"Imported {kind} indicator from {src}" : descSpan.ToString(),

@@ -89,6 +89,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 {
     private static readonly MediaTypeWithQualityHeaderValue JsonAccept = new("application/json");
     private static readonly ProductInfoHeaderValue UserAgent = new("Drover-Sentinel", "0.3.0");
+    private static readonly string[] MillisecondRetryHeaders = ["x-ms-retry-after-ms", "retry-after-ms"];
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
@@ -134,7 +135,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     {
         if (headers is null) return null;
         if (ResolveRetryAfterDelay(headers.RetryAfter, maxDelay) is { } std) return std;
-        foreach (var headerName in new[] { "x-ms-retry-after-ms", "retry-after-ms" })
+        foreach (var headerName in MillisecondRetryHeaders)
         {
             if (headers.TryGetValues(headerName, out var vals))
             {
@@ -297,8 +298,16 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             await _tiRateLimiter.WaitAsync(ct);
             var resp = await SendJsonAsync(HttpMethod.Post, url, SentinelPayloadBuilder.BuildThreatIntelUploadPayload(batch, sourceSystem), ct, applyArmWriteLimiter: false) as JsonObject;
             var errArr = resp?["errors"] as JsonArray;
-            if (errArr is not null) foreach (var err in errArr.OfType<JsonObject>()) rejected.Add($"batch[{b}] record[{err["recordIndex"]?.ToString() ?? "?"}]: {err["errorMessages"]?.ToJsonString() ?? err.ToJsonString()}");
-            uploaded += Math.Max(0, batch.Count - (errArr?.Count ?? 0));
+            var failedIndices = new HashSet<string>(StringComparer.Ordinal);
+            var unindexedErrors = 0;
+            if (errArr is not null)
+                foreach (var err in errArr.OfType<JsonObject>())
+                {
+                    var recIdx = err["recordIndex"]?.ToString();
+                    if (!string.IsNullOrWhiteSpace(recIdx)) failedIndices.Add(recIdx); else unindexedErrors++;
+                    rejected.Add($"batch[{b}] record[{recIdx ?? "?"}]: {err["errorMessages"]?.ToJsonString() ?? err.ToJsonString()}");
+                }
+            uploaded += Math.Max(0, batch.Count - (failedIndices.Count + unindexedErrors));
             onBatchCompleted?.Invoke(b, uploaded);
         }
         if (rejected.Count > 0) throw new InvalidOperationException($"Threat intelligence upload rejected {rejected.Count} indicator(s) ({uploaded} succeeded): {string.Join("; ", rejected.Take(5))}");
@@ -747,9 +756,18 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         }
     }
 
+    private string ResolveAllowedEndpoint(string candidateUrl, string label)
+    {
+        var resolved = candidateUrl.StartsWith('/') && !candidateUrl.StartsWith("//", StringComparison.Ordinal)
+            ? (Uri.TryCreate(_managementUri, candidateUrl, out var rel) ? rel.AbsoluteUri : candidateUrl)
+            : candidateUrl;
+        DroverInternal.EnsureAllowedEndpoint(_managementUri, resolved, label);
+        return resolved;
+    }
+
     private async Task<JsonNode?> PollLroAsync(string pollUrl, string scope, HttpResponseHeaders? initialHeaders, CancellationToken ct)
     {
-        DroverInternal.EnsureAllowedEndpoint(_managementUri, pollUrl, "LRO");
+        var currentUrl = ResolveAllowedEndpoint(pollUrl, "LRO");
         var deadline = DateTimeOffset.UtcNow + _options.LroTimeout;
         var nextDelay = ResolveRetryDelay(initialHeaders, _options.MaxRetryDelay) ?? _options.LroPollInterval;
         var consecutive401 = 0;
@@ -762,19 +780,26 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
                 await Task.Delay(nextDelay > remaining ? remaining : nextDelay, ct);
             }
             var token = await _tokenProvider.GetAccessTokenAsync(scope, ct);
-            using var resp = await _retryPipeline.ExecuteAsync(async tct => { using var req = CreateRequest(HttpMethod.Get, pollUrl, token, null); return await _http.SendAsync(req, tct); }, ct);
+            using var resp = await _retryPipeline.ExecuteAsync(async tct => { using var req = CreateRequest(HttpMethod.Get, currentUrl, token, null); return await _http.SendAsync(req, tct); }, ct);
             if (resp.StatusCode == HttpStatusCode.Unauthorized && consecutive401 == 0) { consecutive401++; _tokenProvider.InvalidateToken(scope); nextDelay = TimeSpan.Zero; continue; }
             consecutive401 = 0;
             var content = await resp.Content.ReadAsStringAsync(ct);
-            if (!resp.IsSuccessStatusCode) throw new SentinelApiException(resp.StatusCode, "GET (LRO)", pollUrl, content);
-            if (resp.StatusCode == HttpStatusCode.Accepted) { nextDelay = ResolveRetryDelay(resp.Headers, _options.MaxRetryDelay) ?? _options.LroPollInterval; continue; }
-            var node = ParseJsonResponse(content, "GET (LRO)", pollUrl);
+            if (!resp.IsSuccessStatusCode) throw new SentinelApiException(resp.StatusCode, "GET (LRO)", currentUrl, content);
+            var updatedPoll = (resp.Headers.TryGetValues("Azure-AsyncOperation", out var v) ? v.FirstOrDefault() : null) ?? resp.Headers.Location?.ToString();
+            if (resp.StatusCode == HttpStatusCode.Accepted)
+            {
+                if (!string.IsNullOrWhiteSpace(updatedPoll)) currentUrl = ResolveAllowedEndpoint(updatedPoll, "LRO");
+                nextDelay = ResolveRetryDelay(resp.Headers, _options.MaxRetryDelay) ?? _options.LroPollInterval;
+                continue;
+            }
+            var node = ParseJsonResponse(content, "GET (LRO)", currentUrl);
             var status = ExtractLroStatus(node);
             if (string.IsNullOrWhiteSpace(status) || status.Equals("Succeeded", StringComparison.OrdinalIgnoreCase) || status.Equals("Completed", StringComparison.OrdinalIgnoreCase) || status.Equals("Deleted", StringComparison.OrdinalIgnoreCase)) return node;
-            if (status.Equals("Failed", StringComparison.OrdinalIgnoreCase) || status.Equals("Canceled", StringComparison.OrdinalIgnoreCase) || status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase)) throw new SentinelApiException(HttpStatusCode.InternalServerError, "LRO", pollUrl, content);
+            if (status.Equals("Failed", StringComparison.OrdinalIgnoreCase) || status.Equals("Canceled", StringComparison.OrdinalIgnoreCase) || status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase)) throw new SentinelApiException(HttpStatusCode.InternalServerError, "LRO", currentUrl, content);
+            if (!string.IsNullOrWhiteSpace(updatedPoll)) currentUrl = ResolveAllowedEndpoint(updatedPoll, "LRO");
             nextDelay = ResolveRetryDelay(resp.Headers, _options.MaxRetryDelay) ?? _options.LroPollInterval;
         }
-        throw new TimeoutException($"Timed out waiting for Azure LRO at '{pollUrl}' after {_options.LroTimeout}.");
+        throw new TimeoutException($"Timed out waiting for Azure LRO at '{currentUrl}' after {_options.LroTimeout}.");
     }
 
     private static JsonNode? ParseJsonResponse(string content, string method, string url)

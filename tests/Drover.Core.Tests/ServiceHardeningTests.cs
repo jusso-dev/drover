@@ -2651,6 +2651,111 @@ public sealed class ServiceHardeningTests
         Assert.True(val.IsValid, string.Join("; ", val.Issues.Select(i => $"{i.Code}: {i.Message}")));
     }
 
+    [Fact]
+    public async Task Pass63_StixUrlRegexOperatorsSha512MispFilenameBlob401AndLroRelativeLocation()
+    {
+        // 1. StixPatternValidator: reject hostless/malformed authority URLs, non-string MATCHES/LIKE/ISSUBSET RHS, and broken MATCHES regex
+        Assert.False(StixPatternValidator.Validate("[url:value = 'http:///path']").IsValid);
+        Assert.False(StixPatternValidator.Validate("[url:value = 'https:evil.example/a']").IsValid);
+        Assert.False(StixPatternValidator.Validate("[url:value = 'https://evil..example/a']").IsValid);
+        Assert.False(StixPatternValidator.Validate("[url:value = 'https://-bad.example/a']").IsValid);
+        Assert.True(StixPatternValidator.Validate("[url:value = 'https://c2.evil.example/beacon?a=1']").IsValid);
+        Assert.True(StixPatternValidator.Validate("[url:value = 'http://192.0.2.10:8080/stage']").IsValid);
+        Assert.True(StixPatternValidator.Validate("[url:value = 'http://[2001:db8::1]/stage']").IsValid);
+        Assert.True(StixPatternValidator.Validate("[url:value = 'http://localhost:8080/x']").IsValid);
+
+        var nonStrMatches = StixPatternValidator.Validate("[domain-name:value MATCHES 123]");
+        Assert.False(nonStrMatches.IsValid);
+        Assert.True(nonStrMatches.IsSyntaxError);
+        Assert.False(StixPatternValidator.Validate("[ipv4-addr:value ISSUBSET true]").IsValid);
+
+        var badRegex = StixPatternValidator.Validate("[domain-name:value MATCHES '[unclosed']");
+        Assert.False(badRegex.IsValid);
+        Assert.False(badRegex.IsSyntaxError);
+        Assert.Contains("Invalid regex", badRegex.ErrorMessage);
+        Assert.True(StixPatternValidator.Validate("[domain-name:value MATCHES '^c2-[0-9]+\\\\.evil\\\\.example$']").IsValid);
+
+        // 2. ThreatIntelParser: SHA-512 auto-detection & explicit hint, MISP filename mapping, UTC CSV timestamps
+        var sha512 = new string('a', 128);
+        var (kind512, pat512) = ThreatIntelParser.InferStixPattern(sha512);
+        Assert.Equal("sha512", kind512);
+        Assert.Equal($"[file:hashes.'SHA-512' = '{sha512}']", pat512);
+        Assert.True(StixPatternValidator.Validate(pat512).IsValid);
+
+        var mispJson = $$"""
+        {
+          "Event": {
+            "info": "Test MISP",
+            "Attribute": [
+              { "type": "filename", "value": "dropper.xyz", "to_ids": true },
+              { "type": "sha512", "value": "{{sha512.ToUpperInvariant()}}", "to_ids": true }
+            ]
+          }
+        }
+        """;
+        var parser = new ThreatIntelParser();
+        var mispItems = parser.ParseContent(mispJson, "misp");
+        Assert.Equal(2, mispItems.Count);
+        Assert.Contains(mispItems, i => i.IndicatorKind == "filename" && i.Pattern == "[file:name = 'dropper.xyz']");
+        Assert.Contains(mispItems, i => i.IndicatorKind == "sha512" && i.Pattern == $"[file:hashes.'SHA-512' = '{sha512}']");
+
+        var csv = "indicator,valid_from,valid_until\n198.51.100.7,2026-01-15,2026-02-15\n";
+        var csvItems = parser.ParseContent(csv, "csv");
+        Assert.Single(csvItems);
+        Assert.Equal(TimeSpan.Zero, csvItems[0].ValidFrom.Offset);
+        Assert.Equal(TimeSpan.Zero, csvItems[0].ValidUntil!.Value.Offset);
+
+        // 3. AzureBlobStore: China endpoint detection + 401 token refresh after transient 503 retry
+        var chinaUri = AzureBlobStore.BuildContainerUri("secopsbackups", "sentinel", "https://management.china.example");
+        Assert.Equal("https://secopsbackups.blob.core.chinacloudapi.cn/sentinel", chinaUri.AbsoluteUri);
+
+        var blobCalls = 0;
+        var invalidations = 0;
+        var tokProv = new TrackingTokenProvider(() => invalidations++);
+        using var blobHttp = new HttpClient(new StubHttpHandler(_ =>
+        {
+            blobCalls++;
+            if (blobCalls == 1) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            if (blobCalls == 2) return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) };
+        }));
+        using var blobStore = new AzureBlobStore(new Uri("https://acct.blob.core.windows.net/backups"), tokProv, blobHttp);
+        var bytes = await blobStore.DownloadAsync("snap.zip");
+        Assert.Equal(new byte[] { 1, 2, 3 }, bytes);
+        Assert.Equal(3, blobCalls);
+        Assert.Equal(1, invalidations);
+
+        // 4. SentinelRestClient: relative Azure-AsyncOperation LRO path resolved safely against management endpoint
+        var lroCalls = 0;
+        using var armHttp = new HttpClient(new StubHttpHandler(req =>
+        {
+            lroCalls++;
+            if (req.Method == HttpMethod.Put)
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent("{}") };
+                r.Headers.TryAddWithoutValidation("Azure-AsyncOperation", "/subscriptions/sub-1/providers/Microsoft.SecurityInsights/operations/op-1?api-version=2024-03-01");
+                return r;
+            }
+            Assert.Equal("https://management.azure.com/subscriptions/sub-1/providers/Microsoft.SecurityInsights/operations/op-1?api-version=2024-03-01", req.RequestUri!.AbsoluteUri);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"status":"Succeeded"}""") };
+        }));
+        var target = new SentinelWorkspaceTarget { SubscriptionId = "sub-1", ResourceGroupName = "rg-1", WorkspaceName = "ws-1" };
+        using var client = new SentinelRestClient(target, new StaticAccessTokenProvider("fake-token"), armHttp,
+            new SentinelClientOptions { MaxRetries = 0, LroPollInterval = TimeSpan.FromMilliseconds(1) });
+        await client.PutRawResourceAsync(RawResourceKinds.Settings, "ueba", new JsonObject { ["kind"] = "Ueba", ["properties"] = new JsonObject() });
+        Assert.Equal(2, lroCalls);
+
+        // 5. drover apply ParseOptions accepts --redact-ti=false
+        var parsedApply = Drover.Cli.Program.ParseOptions(["--redact-ti=false", "--diff"], ["dry-run", "yes", "auto-approve", "diff", "redact-ti", "redact-kql", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], ["html"]);
+        Assert.Equal("false", parsedApply["redact-ti"]);
+    }
+
+    private sealed class TrackingTokenProvider(Action onInvalidate) : IAccessTokenProvider
+    {
+        public Task<string> GetAccessTokenAsync(string scope, CancellationToken ct = default) => Task.FromResult("fake-token");
+        public void InvalidateToken(string scope) => onInvalidate();
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

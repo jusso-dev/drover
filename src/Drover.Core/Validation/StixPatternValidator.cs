@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Drover.Core.Validation;
 
@@ -150,7 +151,31 @@ public static class StixPatternValidator
         if (value.IsEmpty) return false;
         foreach (var c in value) if (char.IsWhiteSpace(c)) return false;
         if (!Uri.TryCreate(value.ToString(), UriKind.Absolute, out var uri)) return false;
-        return uri.Scheme.Length >= 2 && char.IsAsciiLetter(uri.Scheme[0]);
+        if (uri.Scheme.Length < 2 || !char.IsAsciiLetter(uri.Scheme[0])) return false;
+        if (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+            uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
+            uri.Scheme.Equals("ftp", StringComparison.OrdinalIgnoreCase) ||
+            uri.Scheme.Equals("ftps", StringComparison.OrdinalIgnoreCase) ||
+            uri.Scheme.Equals("ws", StringComparison.OrdinalIgnoreCase) ||
+            uri.Scheme.Equals("wss", StringComparison.OrdinalIgnoreCase))
+        {
+            var slen = uri.Scheme.Length;
+            if (value.Length < slen + 4 || !value.Slice(slen, 3).Equals("://", StringComparison.Ordinal))
+                return false;
+            if (string.IsNullOrEmpty(uri.Host) || uri.HostNameType == UriHostNameType.Unknown) return false;
+            if (uri.HostNameType is not (UriHostNameType.IPv4 or UriHostNameType.IPv6) && !IsValidUrlHostname(uri.Host)) return false;
+        }
+        return true;
+    }
+
+    private static bool IsValidUrlHostname(ReadOnlySpan<char> host)
+    {
+        if (host.Length > 1 && host[^1] == '.') host = host[..^1];
+        if (host.Length is 0 or > 253) return false;
+        if (host.IndexOf('.') >= 0) return IsValidDomain(host);
+        if (host[0] == '-' || host[^1] == '-' || host.Length > 63) return false;
+        foreach (var c in host) if (!char.IsAsciiLetterOrDigit(c) && c != '-') return false;
+        return true;
     }
 
     internal static bool IsValidMacAddress(ReadOnlySpan<char> value)
@@ -346,6 +371,13 @@ public static class StixPatternValidator
             }
 
             if (!ParseLiteral(out var isString, out var stringValue)) return false;
+            if (op is "LIKE" or "MATCHES" or "ISSUBSET" or "ISSUPERSET" && !isString)
+                return Fail($"STIX operator '{op}' requires a single-quoted string literal.");
+            if (op == "MATCHES" && isString && FirstSemanticError is null)
+            {
+                try { _ = new Regex(stringValue!, RegexOptions.None, TimeSpan.FromMilliseconds(200)); }
+                catch (ArgumentException ex) { FirstSemanticError = $"Invalid regex '{stringValue}' in MATCHES pattern: {ex.Message}"; }
+            }
             if (checkSemantics && isString) CheckSemanticValue(objectType, propPath, stringValue!);
             return true;
         }
