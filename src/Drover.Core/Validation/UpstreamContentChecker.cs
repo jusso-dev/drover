@@ -117,7 +117,7 @@ public static partial class UpstreamContentChecker
     public static string RenderSkipList(IEnumerable<UpstreamRuleVerdict> verdicts) =>
         "# Drover upstream skip list: rules that failed 'drover lint --upstream'. Remove a line once the rule is fixed.\n" +
         string.Concat(verdicts.Where(v => v.Blocking).OrderBy(v => v.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .Select(v => $"{v.RuleId}  # {v.DisplayName}: {v.Issues.First(i => i.Severity == ValidationSeverity.Error).Code}\n"));
+            .Select(v => $"{v.RuleId}  # {v.DisplayName.Replace('\r', ' ').Replace('\n', ' ')}: {v.Issues.FirstOrDefault(i => i.Severity == ValidationSeverity.Error)?.Code ?? "ERROR"}\n"));
 
     public static HashSet<string> LoadSkipList(string path) =>
         File.ReadLines(path).Select(l => { var i = l.IndexOf('#'); return (i >= 0 ? l[..i] : l).Trim(); }).Where(l => l.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);

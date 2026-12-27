@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -332,7 +333,7 @@ public sealed partial class ContentValidator
                 if (duplicateCount > 0)
                     Add(r, ValidationSeverity.Warning, "DR-WL-006", "Watchlist", name, $"Found {duplicateCount} duplicate itemsSearchKey '{wl.ItemsSearchKey}' value(s) (e.g. {string.Join(", ", sampleDuplicates)}).", wl.SourcePath);
                 if (estBytes > SentinelPayloadBuilder.WatchlistInlineRawContentLimitBytes)
-                    Add(r, ValidationSeverity.Warning, "DR-WL-009", "Watchlist", name, $"Estimated watchlist CSV payload (~{estBytes / 1_000_000.0:F1} MB) exceeds Sentinel's 3.8 MB inline rawContent limit and will require item-by-item API upload.", wl.SourcePath);
+                    Add(r, ValidationSeverity.Warning, "DR-WL-009", "Watchlist", name, $"Estimated watchlist CSV payload (~{(estBytes / 1_000_000.0).ToString("F1", CultureInfo.InvariantCulture)} MB) exceeds Sentinel's 3.8 MB inline rawContent limit and will require item-by-item API upload.", wl.SourcePath);
             }
         }
         return r;
@@ -426,7 +427,12 @@ public sealed partial class ContentValidator
         var r = existing ?? new ValidationReport();
         var name = string.IsNullOrWhiteSpace(wb.DisplayName) ? "(unnamed)" : wb.DisplayName;
         if (string.IsNullOrWhiteSpace(wb.DisplayName)) Add(r, ValidationSeverity.Error, "DR-WB-001", "Workbook", name, "Workbook displayName is required.", wb.SourcePath);
-        try { using var _ = JsonDocument.Parse(wb.SerializedData); }
+        try
+        {
+            using var doc = JsonDocument.Parse(wb.SerializedData);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                Add(r, ValidationSeverity.Error, "DR-WB-002", "Workbook", name, $"Workbook serializedData must be a JSON object (found {doc.RootElement.ValueKind}).", wb.SourcePath);
+        }
         catch (Exception ex) { Add(r, ValidationSeverity.Error, "DR-WB-002", "Workbook", name, $"Workbook serializedData is not valid JSON: {ex.Message}", wb.SourcePath); }
         return r;
     }
@@ -452,11 +458,12 @@ public sealed partial class ContentValidator
         duration = default;
         if (string.IsNullOrWhiteSpace(value)) return false;
         var s = value.AsSpan().Trim();
-        // Fast path for standard positive P[nD][T[nH][nM][nS]] without XmlConvert allocations
-        if (s.Length >= 3 && s[0] == 'P')
+        if (s.Length < 3 || s[0] != 'P' || s[^1] == 'T') return false;
+        // Fast path for standard non-negative P[nD][T[nH][nM][nS]] without XmlConvert allocations
         {
             long d = 0, h = 0, m = 0, sec = 0;
-            var i = 1; var inTime = false; var ok = true; var any = false;
+            var i = 1; var inTime = false; var ok = true; var anyDate = false; var anyTime = false;
+            var timeStage = 0; // 0=none, 1=H, 2=M, 3=S
             while (i < s.Length)
             {
                 if (s[i] == 'T') { if (inTime) { ok = false; break; } inTime = true; i++; continue; }
@@ -465,21 +472,21 @@ public sealed partial class ContentValidator
                 if (!ok || digits == 0 || i >= s.Length) { ok = false; break; }
                 switch (s[i++])
                 {
-                    case 'D' when !inTime: d = num; any = true; break;
-                    case 'H' when inTime: h = num; any = true; break;
-                    case 'M' when inTime: m = num; any = true; break;
-                    case 'S' when inTime: sec = num; any = true; break;
+                    case 'D' when !inTime && !anyDate: d = num; anyDate = true; break;
+                    case 'H' when inTime && timeStage < 1: h = num; anyTime = true; timeStage = 1; break;
+                    case 'M' when inTime && timeStage < 2: m = num; anyTime = true; timeStage = 2; break;
+                    case 'S' when inTime && timeStage < 3: sec = num; anyTime = true; timeStage = 3; break;
                     default: ok = false; break;
                 }
                 if (!ok) break;
             }
-            if (ok && any)
+            if (ok && (anyDate || anyTime) && (!inTime || anyTime))
             {
                 try { duration = new TimeSpan((int)d, (int)h, (int)m, (int)sec); return true; }
                 catch (ArgumentOutOfRangeException) { return false; }
             }
         }
-        try { duration = XmlConvert.ToTimeSpan(s.ToString()); return true; }
+        try { duration = XmlConvert.ToTimeSpan(s.ToString()); return duration >= TimeSpan.Zero; }
         catch { return false; }
     }
 

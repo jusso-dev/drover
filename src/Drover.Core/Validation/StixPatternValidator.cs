@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -251,25 +252,32 @@ public static class StixPatternValidator
                 if (TryConsumeKeyword("WITHIN"))
                 {
                     SkipWs();
+                    var numStart = Pos;
                     if (!ParseNumber(allowNegative: false)) return Fail($"Expected positive number after WITHIN at position {Pos}.");
+                    if (!double.TryParse(_s[numStart..Pos], NumberStyles.Float, CultureInfo.InvariantCulture, out var secs) || secs <= 0)
+                        return Fail($"WITHIN duration must be greater than 0 seconds at position {numStart}.");
                     SkipWs();
                     if (!TryConsumeKeyword("SECONDS")) return Fail($"Expected SECONDS after WITHIN duration at position {Pos}.");
                 }
                 else if (TryConsumeKeyword("REPEATS"))
                 {
                     SkipWs();
+                    var intStart = Pos;
                     if (!ParseInteger(allowNegative: false)) return Fail($"Expected positive integer after REPEATS at position {Pos}.");
+                    if (!long.TryParse(_s[intStart..Pos], NumberStyles.None, CultureInfo.InvariantCulture, out var times) || times <= 0)
+                        return Fail($"REPEATS count must be a positive integer (>= 1) at position {intStart}.");
                     SkipWs();
                     if (!TryConsumeKeyword("TIMES")) return Fail($"Expected TIMES after REPEATS count at position {Pos}.");
                 }
                 else if (TryConsumeKeyword("START"))
                 {
                     SkipWs();
-                    if (!ParseTimestampLiteral()) return false;
+                    if (!ParseTimestampLiteral(out var startTs)) return false;
                     SkipWs();
                     if (!TryConsumeKeyword("STOP")) return Fail($"Expected STOP after START timestamp at position {Pos}.");
                     SkipWs();
-                    if (!ParseTimestampLiteral()) return false;
+                    if (!ParseTimestampLiteral(out var stopTs)) return false;
+                    if (stopTs <= startTs) return Fail("STIX START/STOP qualifier requires STOP timestamp to be strictly later than START.");
                 }
                 else break;
             }
@@ -440,7 +448,7 @@ public static class StixPatternValidator
                 return true;
             }
             if ((c is 't' or 'T') && Pos + 1 < _s.Length && _s[Pos + 1] == '\'')
-                return ParseTimestampLiteral();
+                return ParseTimestampLiteral(out _);
             if ((c is 'h' or 'H') && Pos + 1 < _s.Length && _s[Pos + 1] == '\'')
             {
                 Pos++;
@@ -467,14 +475,31 @@ public static class StixPatternValidator
             return Fail($"Unexpected literal token at position {Pos} in STIX 2.1 pattern.");
         }
 
-        private bool ParseTimestampLiteral()
+        private bool ParseTimestampLiteral(out DateTimeOffset parsed)
         {
+            parsed = default;
             if (Pos + 1 >= _s.Length || _s[Pos] is not ('t' or 'T') || _s[Pos + 1] != '\'')
                 return Fail($"Expected STIX timestamp literal (t'YYYY-MM-DDTHH:MM:SSZ') at position {Pos}.");
             Pos++;
             if (!ParseSingleQuotedString(out var ts)) return false;
-            if (!ts.EndsWith('Z') || !DateTimeOffset.TryParse(ts, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out _))
+            if (!IsStrictRfc3339Utc(ts) || !DateTimeOffset.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out parsed))
                 return Fail($"Invalid STIX 2.1 UTC timestamp literal t'{ts}'.");
+            return true;
+        }
+
+        private static bool IsStrictRfc3339Utc(string ts)
+        {
+            if (ts.Length < 20 || ts[^1] != 'Z' || ts[4] != '-' || ts[7] != '-' || ts[10] != 'T' || ts[13] != ':' || ts[16] != ':')
+                return false;
+            for (var i = 0; i < 19; i++)
+            {
+                if (i is 4 or 7 or 10 or 13 or 16) continue;
+                if (!char.IsAsciiDigit(ts[i])) return false;
+            }
+            if (ts.Length == 20) return true;
+            if (ts[19] != '.' || ts.Length < 22) return false;
+            for (var i = 20; i < ts.Length - 1; i++)
+                if (!char.IsAsciiDigit(ts[i])) return false;
             return true;
         }
 

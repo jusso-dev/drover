@@ -39,7 +39,7 @@ public static partial class KustoSchemaValidator
     private static readonly ConditionalWeakTable<WorkspaceSchemaCache, SchemaBundle> StateCache = new();
     private static readonly FunctionSymbol WatchlistFn = new("_GetWatchlist", ScalarTypes.Dynamic, new Parameter("alias", ScalarTypes.String));
 
-    public static void SaveSchemaCache(WorkspaceSchemaCache cache, string path) { DroverInternal.EnsureParentDir(path); File.WriteAllText(Path.GetFullPath(path), JsonSerializer.Serialize(cache, DroverInternal.JsonIndented)); }
+    public static void SaveSchemaCache(WorkspaceSchemaCache cache, string path) => DroverInternal.AtomicWriteAllText(path, JsonSerializer.Serialize(cache, DroverInternal.JsonIndented));
     public static WorkspaceSchemaCache LoadSchemaCache(string path) => JsonSerializer.Deserialize<WorkspaceSchemaCache>(File.ReadAllText(path), DroverInternal.JsonIndented) ?? throw new InvalidOperationException($"Failed to parse workspace schema cache '{path}'.");
 
     public static GlobalState BuildGlobalState(WorkspaceSchemaCache schemaCache)

@@ -1252,6 +1252,75 @@ public sealed class ServiceHardeningTests
         Assert.Single(exClient.WriteCalls);
     }
 
+    [Fact]
+    public void ValidatorsAndYaraConverterEnforceStrictDurationsStixQualifiersWorkbookObjectsAndQuantifierBounds()
+    {
+        // 1. TryParseIsoDuration rejects negative, trailing T, duplicate, and out-of-order units while keeping valid ISO-8601
+        Assert.False(ContentValidator.TryParseIsoDuration("-PT1H", out _));
+        Assert.False(ContentValidator.TryParseIsoDuration("P1DT", out _));
+        Assert.False(ContentValidator.TryParseIsoDuration("P2D1D", out _));
+        Assert.False(ContentValidator.TryParseIsoDuration("PT1H2H", out _));
+        Assert.False(ContentValidator.TryParseIsoDuration("PT30M1H", out _));
+        Assert.True(ContentValidator.TryParseIsoDuration("P1DT2H30M15S", out var fullTs));
+        Assert.Equal(new TimeSpan(1, 2, 30, 15), fullTs);
+        Assert.True(ContentValidator.TryParseIsoDuration("PT0.5S", out var fracTs));
+        Assert.Equal(TimeSpan.FromMilliseconds(500), fracTs);
+
+        // 2. ValidateWorkbook requires a JSON object root (rejects arrays/primitives)
+        var validator = new ContentValidator();
+        var arrayWb = validator.ValidateWorkbook(new WorkbookDefinition { DisplayName = "Bad WB", SerializedData = "[1, 2, 3]" });
+        Assert.Contains(arrayWb.Issues, i => i.Code == "DR-WB-002" && i.Severity == ValidationSeverity.Error);
+        var okWb = validator.ValidateWorkbook(new WorkbookDefinition { DisplayName = "Good WB", SerializedData = """{"version":"Notebook/1.0","items":[]}""" });
+        Assert.True(okWb.IsValid);
+
+        // 3. STIX 2.1 qualifiers reject zero WITHIN/REPEATS, inverted START/STOP, and non-RFC3339 timestamps
+        Assert.False(StixPatternValidator.Validate("[ipv4-addr:value = '198.51.100.1'] WITHIN 0 SECONDS").IsValid);
+        Assert.False(StixPatternValidator.Validate("[ipv4-addr:value = '198.51.100.1'] REPEATS 0 TIMES").IsValid);
+        Assert.False(StixPatternValidator.Validate("[ipv4-addr:value = '198.51.100.1'] START t'2026-01-02T00:00:00Z' STOP t'2026-01-01T00:00:00Z'").IsValid);
+        Assert.False(StixPatternValidator.Validate("[ipv4-addr:value = '198.51.100.1'] START t'2026-01-01T00:00:00Z' STOP t'2026-01-01T00:00:00Z'").IsValid);
+        Assert.False(StixPatternValidator.Validate("[ipv4-addr:value = '198.51.100.1'] START t'2026/01/01Z' STOP t'2026-01-02T00:00:00Z'").IsValid);
+        Assert.True(StixPatternValidator.Validate("[ipv4-addr:value = '198.51.100.1'] WITHIN 30 SECONDS REPEATS 2 TIMES START t'2026-01-01T00:00:00.250Z' STOP t'2026-01-01T01:00:00Z'").IsValid);
+
+        // 4. YARA converter normalizes shorthand durations and fails closed on unsatisfiable N-of quantifiers
+        var yaraConv = new Drover.Core.Converters.Yara.YaraToSentinelConverter();
+        var okYara = yaraConv.ConvertSource("""
+            rule SampleYara {
+                strings:
+                    $a = "suspicious_marker"
+                condition:
+                    $a
+            }
+            """, new Drover.Core.Converters.Yara.YaraConversionOptions { QueryFrequency = "15m", QueryPeriod = "1h" });
+        Assert.Equal("PT15M", Assert.Single(okYara.AnalyticRules).QueryFrequency);
+        Assert.Equal("PT1H", okYara.AnalyticRules[0].QueryPeriod);
+
+        var impossibleQuant = """
+            rule ImpossibleQuant {
+                strings:
+                    $a = "text_indicator"
+                    $hex = { 4D 5A 90 00 03 00 }
+                condition:
+                    2 of them
+            }
+            """;
+        var ex = Assert.Throws<InvalidOperationException>(() => yaraConv.ConvertSource(impossibleQuant));
+        Assert.Contains("only 1 telemetry-translatable", ex.Message);
+
+        // 5. AsimLinter handles stray closing parens without breaking subsequent params
+        var asimParams = AsimLinter.ParseFunctionParameters("a:string=x), disabled:bool=false");
+        Assert.Equal(2, asimParams.Count);
+        Assert.Equal("disabled", asimParams[1].Name);
+
+        // 6. UpstreamContentChecker.RenderSkipList sanitizes multiline display names
+        var skipText = UpstreamContentChecker.RenderSkipList([
+            new UpstreamRuleVerdict("rule-1", "Line1\nLine2", null, null, true, [new ValidationIssue(ValidationSeverity.Error, "DR-KQL-006", "AnalyticRule", "Line1", "err")])
+        ]);
+        var skipLines = skipText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, skipLines.Length);
+        Assert.Contains("rule-1", skipLines[1]);
+        Assert.Contains("Line1 Line2", skipLines[1]);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

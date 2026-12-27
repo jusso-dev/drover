@@ -1,9 +1,11 @@
 using System.Buffers;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Drover.Core.Client;
 using Drover.Core.Converters.Sigma;
+using Drover.Core.Loaders;
 using Drover.Core.Models;
 using Drover.Core.Validation;
 
@@ -74,7 +76,7 @@ public sealed class YaraToSentinelConverter
                 result.AnalyticRules.Add(new()
                 {
                     Id = DeterministicGuid.FromString($"yara:{yara.Name}").ToString(), DisplayName = displayName, Description = desc, Kind = "Scheduled", Severity = severity, Enabled = options.Enabled,
-                    Query = kql, QueryFrequency = options.QueryFrequency, QueryPeriod = options.QueryPeriod, Tactics = tactics, Techniques = techniques, EntityMappings = entities,
+                    Query = kql, QueryFrequency = ContentLoaders.NormalizeDuration(options.QueryFrequency, "PT1H"), QueryPeriod = ContentLoaders.NormalizeDuration(options.QueryPeriod, "PT1H"), Tactics = tactics, Techniques = techniques, EntityMappings = entities,
                     SourceFormat = "Yara", SourcePath = sourcePath, Warnings = warnings, Metadata = yara.Meta
                 });
             }
@@ -269,12 +271,12 @@ public sealed class YaraToSentinelConverter
                 if (i < condition.Length && condition[i] == '%')
                 {
                     i++;
-                    if (!int.TryParse(num, out var pct) || pct is < 0 or > 100)
+                    if (!int.TryParse(num, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pct) || pct is < 0 or > 100)
                         throw new InvalidOperationException($"Unsupported percentage quantifier '{num}%' in YARA condition of rule '{ruleName}'.");
                     tokens.Add(new(CondTokKind.Percent, $"{pct}%"));
                     continue;
                 }
-                if (!int.TryParse(num, out _)) throw new InvalidOperationException($"Unsupported numeric literal '{num}' in YARA condition of rule '{ruleName}'.");
+                if (!int.TryParse(num, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)) throw new InvalidOperationException($"Unsupported numeric literal '{num}' in YARA condition of rule '{ruleName}'.");
                 tokens.Add(new(CondTokKind.Number, num));
                 continue;
             }
@@ -308,13 +310,22 @@ public sealed class YaraToSentinelConverter
         if (quant is "all" or "100%") return JoinParen(matched, " and ");
         if (quant is "any" or "1") return JoinParen(matched, " or ");
         if (quant is "0" or "none") return string.Concat("not(", JoinParen(matched, " or "), ")");
-        if (quant.EndsWith('%') && int.TryParse(quant[..^1], out var pct))
+        if (quant.EndsWith('%') && int.TryParse(quant[..^1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var pct))
         {
             if (pct == 0) return "true";
             var needed = Math.Max(1, (int)Math.Ceiling(matched.Count * pct / 100.0));
             return needed == 1 ? JoinParen(matched, " or ") : $"(({string.Join(" + ", matched.Select(m => $"toint({m})"))}) >= {needed})";
         }
-        if (int.TryParse(quant, out var n) && n > 1) return $"(({string.Join(" + ", matched.Select(m => $"toint({m})"))}) >= {n})";
+        if (int.TryParse(quant, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 1)
+        {
+            if (n > matched.Count)
+            {
+                var omittedHex = hexSkipped.Where(h => patterns.Any(pat => pat == "*" || SigmaConditionCompiler.WildcardMatch(pat, h))).ToList();
+                var suffix = omittedHex.Count > 0 ? $" (omitted binary-only hex strings: {string.Join(", ", omittedHex)})" : "";
+                throw new InvalidOperationException($"YARA rule '{ruleName}' quantifier '{quant} of ({string.Join(", ", patterns)})' requires {n} matches, but only {matched.Count} telemetry-translatable string(s) are available{suffix}.");
+            }
+            return $"(({string.Join(" + ", matched.Select(m => $"toint({m})"))}) >= {n})";
+        }
         throw new InvalidOperationException($"Unsupported YARA quantifier '{quant}'.");
     }
 

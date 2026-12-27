@@ -39,7 +39,7 @@ public static partial class AsimLinter
             if (quote is not null) { if (c == '\\' && i + 1 < s.Length) { i++; continue; } if (c == quote) quote = null; continue; }
             if (c is '\'' or '"') quote = c;
             else if (c is '(' or '[') depth++;
-            else if (c is ')' or ']') depth--;
+            else if (c is ')' or ']') { if (depth > 0) depth--; }
             else if (c == ',' && depth == 0) { yield return s[start..i]; start = i + 1; }
         }
         if (start < s.Length) yield return s[start..];
