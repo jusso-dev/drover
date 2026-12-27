@@ -3010,6 +3010,37 @@ rule YaraCommentSafety {
                 (@($up | Where-Object Blocking | ForEach-Object DisplayName) | Sort-Object) -join ',' | Should -Be 'Nested,NoMatch'
             }
         }
+
+        It 'Shares schema files with the CLI and refuses one without tables' {
+            InModuleScope Drover -Parameters @{ Dir = "$TestDrive" } {
+                param($Dir)
+                $mock = New-DroverMockClient -WorkspaceName 'ws-schema'
+                $mock.Tables.Add([PSCustomObject]@{ Name = 'SecurityEvent'; Plan = 'Analytics'; SubType = ''; Columns = @([PSCustomObject]@{ Name = 'Account'; Type = 'string' }) })
+                Mock Get-DroverRequiredClient { $mock }
+                $null = Export-DroverSchema -OutputPath "$Dir/exported.json"
+                $written = Get-Content -LiteralPath "$Dir/exported.json" -Raw | ConvertFrom-Json
+                # A list even for a single table and column, which is what the CLI reads
+                , $written.Tables | Should -BeOfType [array]
+                , $written.Tables[0].Columns | Should -BeOfType [array]
+                $written.Tables[0].Columns[0].Name | Should -Be 'Account'
+
+                Set-Content -LiteralPath "$Dir/older.json" -Value '{"Tables":{"SecurityEvent":{"Account":"string"},"SigninLogs":{"User":"string"}}}'
+                (Get-DroverSchemaTableNames (Import-DroverSchemaFile "$Dir/exported.json")) -join ',' | Should -Be 'SecurityEvent'
+                ((Get-DroverSchemaTableNames (Import-DroverSchemaFile "$Dir/older.json")) | Sort-Object) -join ',' | Should -Be 'SecurityEvent,SigninLogs'
+
+                $rule = New-DroverAnalyticRuleObject -Id '11111111-1111-4111-8111-111111111111' -DisplayName 'R' -Query 'SecurityEvent | join (Gone) on Account' -Enabled $true
+                foreach ($file in 'exported', 'older') {
+                    $issues = @((Test-DroverContent -InputObject $rule -SchemaPath "$Dir/$file.json").Issues | Where-Object Code -eq 'DR-KQL-003')
+                    $issues.Count | Should -Be 1
+                    $issues[0].Message | Should -Match 'Gone'
+                }
+
+                Set-Content -LiteralPath "$Dir/wrong.json" -Value '{"analyticRules":[]}'
+                { Import-DroverSchemaFile "$Dir/wrong.json" } | Should -Throw '*lists no tables*'
+                Set-Content -LiteralPath "$Dir/broken.json" -Value '{broken'
+                { Import-DroverSchemaFile "$Dir/broken.json" } | Should -Throw '*Invalid workspace schema JSON*'
+            }
+        }
     }
 
     Context 'Upgrading rules from Content Hub templates' {

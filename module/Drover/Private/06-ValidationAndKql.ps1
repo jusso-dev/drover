@@ -387,6 +387,30 @@ function Get-DroverKqlDependencies {
     }
 }
 
+function Get-DroverSchemaTableNames {
+    <# Table names in a schema export: a list of { Name, Columns }, or the { TableName: { Column: type } } map older versions wrote. #>
+    param([object]$SchemaCache)
+    $tables = $SchemaCache.Tables
+    if ($tables -is [System.Collections.IDictionary]) { return @($tables.Keys | ForEach-Object { [string]$_ }) }
+    if ($tables -is [System.Management.Automation.PSCustomObject]) { return @($tables.PSObject.Properties.Name) }
+    return @($tables | ForEach-Object { [string](Get-DroverDictValue $_ @('Name') '') } | Where-Object { $_ })
+}
+
+function Import-DroverSchemaFile {
+    param([Parameter(Mandatory)][string]$Path)
+    $full = Resolve-DroverPath $Path
+    try { $schema = ConvertFrom-DroverJson ([System.IO.File]::ReadAllText($full)) }
+    catch [System.IO.IOException] { throw }
+    catch { throw "Invalid workspace schema JSON '$full': $($_.Exception.Message)" }
+    # Without tables every check would be skipped and the content would look fine
+    $tables = if ($schema -is [System.Collections.IDictionary]) { Get-DroverDictValue $schema @('Tables') } else { $null }
+    $loaded = [PSCustomObject]@{ Tables = $tables }
+    if ($null -eq $tables -or @(Get-DroverSchemaTableNames $loaded).Count -eq 0) {
+        throw "Workspace schema file '$full' lists no tables. Create it with Export-DroverSchema or 'drover schema export'."
+    }
+    return $loaded
+}
+
 function Resolve-DroverLocalTables {
     <#
     Which of a query's tables this workspace has. Skips tables read only from another workspace, workspace functions called by
@@ -555,7 +579,7 @@ function Test-DroverKqlStatic {
 
     if ($SchemaCache -and $SchemaCache.Tables) {
         $deps = Get-DroverKqlDependencies $Query
-        $tblKeys = if ($SchemaCache.Tables -is [System.Collections.IDictionary]) { @($SchemaCache.Tables.Keys) } else { @($SchemaCache.Tables.PSObject.Properties.Name) }
+        $tblKeys = @(Get-DroverSchemaTableNames $SchemaCache)
         foreach ($tbl in (Resolve-DroverLocalTables $deps $tblKeys).Missing) {
             Add-DroverValidationIssue $Report 'Error' 'DR-KQL-003' $ResourceType $ResourceName "Table '$tbl' not found in workspace schema cache." $SourcePath
         }
@@ -1280,8 +1304,7 @@ function Invoke-DroverUpstreamCheck {
     )
     $tblSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if ($SchemaCache -and $SchemaCache.Tables) {
-        $tNames = if ($SchemaCache.Tables -is [System.Collections.IDictionary]) { @($SchemaCache.Tables.Keys) } else { @($SchemaCache.Tables.PSObject.Properties.Name) }
-        foreach ($k in $tNames) { [void]$tblSet.Add([string]$k) }
+        foreach ($k in (Get-DroverSchemaTableNames $SchemaCache)) { [void]$tblSet.Add([string]$k) }
     }
     $fnSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$Functions, [StringComparer]::OrdinalIgnoreCase)
 

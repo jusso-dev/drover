@@ -302,7 +302,7 @@ function Test-DroverUpstreamContent {
         [switch]$Gcc,
         [string]$SkipListPath
     )
-    $schema = if (-not [string]::IsNullOrWhiteSpace($SchemaPath)) { ConvertFrom-DroverJson ([System.IO.File]::ReadAllText((Resolve-DroverPath $SchemaPath))) }
+    $schema = if (-not [string]::IsNullOrWhiteSpace($SchemaPath)) { Import-DroverSchemaFile $SchemaPath }
               else { Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'ExportSchema' }
     $rules = [System.Collections.Generic.List[object]]::new()
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {

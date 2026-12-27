@@ -1404,16 +1404,15 @@ function Invoke-DroverClient {
         'ExportSchema' {
             if ($isMock -and $Client.SchemaCache) { return $Client.SchemaCache }
             $tables = Invoke-DroverClient -Client $Client -Action 'ListTables'
-            $tblMap = [ordered]@{}
-            foreach ($tb in $tables) {
-                $colMap = [ordered]@{}
-                foreach ($c in @($tb.Columns)) { $colMap[$c.Name] = $c.Type }
-                $tblMap[$tb.Name] = $colMap
-            }
+            # Same layout as 'drover schema export', so either tool can read the file
+            $tblList = @(foreach ($tb in $tables) {
+                $cols = @(foreach ($c in @($tb.Columns)) { [ordered]@{ Name = $c.Name; Type = $c.Type } })
+                if ($cols.Count -gt 0) { [ordered]@{ Name = $tb.Name; Columns = $cols } }
+            })
             return [PSCustomObject]@{
                 WorkspaceName = $t.WorkspaceName
                 ExportedAt    = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
-                Tables        = $tblMap
+                Tables        = $tblList
             }
         }
         'ListRawResources' {

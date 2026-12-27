@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Drover.Core.Models;
 using Kusto.Language;
@@ -44,7 +45,15 @@ public static partial class KustoSchemaValidator
     {
         try
         {
-            return JsonSerializer.Deserialize<WorkspaceSchemaCache>(File.ReadAllText(path), DroverInternal.JsonIndented)
+            var root = JsonNode.Parse(File.ReadAllText(path), new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+            // The PowerShell module used to write tables as { "SecurityEvent": { "Account": "string" } } rather than a list
+            if (root is JsonObject o && o["Tables"] is JsonObject map)
+                o["Tables"] = new JsonArray([.. map.Select(t => (JsonNode)new JsonObject
+                {
+                    ["Name"] = t.Key,
+                    ["Columns"] = new JsonArray([.. (t.Value as JsonObject ?? []).Select(c => (JsonNode)new JsonObject { ["Name"] = c.Key, ["Type"] = c.Value?.ToString() ?? "string" })])
+                })]);
+            return root.Deserialize<WorkspaceSchemaCache>(DroverInternal.JsonIndented)
                 ?? throw new InvalidDataException($"Failed to parse workspace schema cache '{path}': JSON root was null.");
         }
         catch (JsonException ex)

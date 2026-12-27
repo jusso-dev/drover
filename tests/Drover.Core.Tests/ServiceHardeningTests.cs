@@ -2132,6 +2132,16 @@ public sealed class ServiceHardeningTests
             File.WriteAllText(badSchema, "{broken");
             var ex = Assert.Throws<InvalidDataException>(() => KustoSchemaValidator.LoadSchemaCache(badSchema));
             Assert.Contains("bad-schema.json", ex.Message);
+
+            // The layout older PowerShell exports used loads the same as the CLI's own
+            var psSchema = Path.Combine(dir, "ps-schema.json");
+            File.WriteAllText(psSchema, """{"WorkspaceName":"w","ExportedAt":"2026-12-28T00:00:00.0000000+00:00","Tables":{"SecurityEvent":{"Account":"string","EventID":"int"}}}""");
+            var table = Assert.Single(KustoSchemaValidator.LoadSchemaCache(psSchema).Tables);
+            Assert.Equal("SecurityEvent", table.Name);
+            Assert.Equal(["Account:string", "EventID:int"], table.Columns.Select(c => $"{c.Name}:{c.Type}"));
+            var saved = Path.Combine(dir, "saved.json");
+            KustoSchemaValidator.SaveSchemaCache(KustoSchemaValidator.LoadSchemaCache(psSchema), saved);
+            Assert.Equal(2, Assert.Single(KustoSchemaValidator.LoadSchemaCache(saved).Tables).Columns.Count);
         }
         finally { Directory.Delete(dir, true); }
     }
