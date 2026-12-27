@@ -2383,4 +2383,110 @@ rule YaraCommentSafety {
         }
         finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
+
+    It 'Detects and deploys a change to any analytic rule setting without inventing drift' {
+        InModuleScope Drover {
+            $base = @{
+                Id = '11111111-1111-4111-8111-111111111111'; DisplayName = 'R'; Severity = 'High'; Query = 'SecurityEvent | take 1'
+                Tactics = @('Execution', 'Persistence'); Techniques = @('T1059', 'T1053'); SubTechniques = @('T1059.001')
+                EntityMappings = @(@{ entityType = 'Host'; fieldMappings = @(@{ identifier = 'HostName'; columnName = 'Computer' }) }, @{ entityType = 'IP'; fieldMappings = @(@{ identifier = 'Address'; columnName = 'Ip' }) })
+                CustomDetails = @{ User = 'Account' }
+                AlertDetailsOverride = @{ alertDisplayNameFormat = 'Alert {{Computer}}' }
+                IncidentConfiguration = @{ createIncident = $true; groupingConfiguration = @{ enabled = $true; lookbackDuration = 'PT5H'; matchingMethod = 'Selected'; groupByEntities = @('Host', 'IP') } }
+            }
+            $make = { param([hashtable]$With = @{}) $a = $base.Clone(); foreach ($k in $With.Keys) { $a[$k] = $With[$k] }; New-DroverAnalyticRuleObject @a }
+            # What Sentinel returns for a rule: the body we sent, with lists reordered and extra empty fields echoed back
+            $asLive = {
+                param($Rule)
+                $props = ConvertFrom-DroverJson ((Build-DroverAnalyticRulePayload $Rule).properties | ConvertTo-Json -Depth 20)
+                if ($props['tactics']) { [Array]::Reverse($props['tactics']) }
+                if ($props['entityMappings']) { $props['entityMappings'] = @($props['entityMappings'][1], $props['entityMappings'][0]) }
+                if ($props['alertDetailsOverride']) { $props['alertDetailsOverride']['alertDynamicProperties'] = @(); $props['alertDetailsOverride']['alertTacticsColumnName'] = $null }
+                $props['lastModifiedUtc'] = '2027-01-01T00:00:00Z'
+                ConvertFrom-DroverArmAnalyticRule -ArmObject @{ name = $Rule.Id; kind = $Rule.Kind; properties = $props }
+            }
+            $live = & $asLive (& $make)
+            $same = Compare-DroverAnalyticRule -Current $live -Desired (& $make)
+            $same.Operation | Should -Be 'Unchanged' -Because $same.Reason
+
+            $edits = [ordered]@{
+                suppressionEnabled    = @{ SuppressionEnabled = $true }
+                suppressionDuration   = @{ SuppressionDuration = 'PT1H' }
+                eventGroupingSettings = @{ EventGroupingAggregationKind = 'AlertPerResult' }
+                tactics               = @{ Tactics = @('Execution') }
+                techniques            = @{ Techniques = @('T1059') }
+                subTechniques         = @{ SubTechniques = @('T1059.003') }
+                entityMappings        = @{ EntityMappings = @(@{ entityType = 'Host'; fieldMappings = @(@{ identifier = 'HostName'; columnName = 'DeviceName' }) }) }
+                customDetails         = @{ CustomDetails = @{ User = 'TargetAccount' } }
+                alertDetailsOverride  = @{ AlertDetailsOverride = @{ alertDisplayNameFormat = 'Other' } }
+                incidentConfiguration = @{ IncidentConfiguration = @{ createIncident = 'false' } }
+            }
+            foreach ($field in $edits.Keys) {
+                $diff = Compare-DroverAnalyticRule -Current $live -Desired (& $make $edits[$field])
+                $diff.Operation | Should -Be 'Update' -Because "$field changed"
+                @($diff.Changes | ForEach-Object { $_.Field }) | Should -Be @($field)
+            }
+
+            # An edit to entity mappings alone used to be skipped as "In sync"
+            $mock = New-DroverMockClient -WorkspaceName 'ws-diff'
+            $mock.AnalyticRules.Add($live)
+            $bundle = [PSCustomObject]@{
+                Name = 'b'; AnalyticRules = @(& $make $edits['entityMappings'])
+                HuntingQueries = @(); ThreatIntelIndicators = @(); ContentHubSolutions = @(); Watchlists = @(); AutomationRules = @(); Workbooks = @(); Parsers = @(); ExchangeBlockedDomains = @()
+                Overlays = $null; LoadWarnings = @()
+            }
+            (Invoke-DroverDeployBundle -Bundle $bundle -Client $mock).Results[0].Action | Should -Be 'Upserted'
+            (Invoke-DroverDeployBundle -Bundle $bundle -Client $mock).Results[0].Action | Should -Be 'Skipped'
+
+            # Sub-techniques bring their parent, and quoted booleans mean what they say
+            $sub = (Build-DroverAnalyticRulePayload (& $make @{ Techniques = @(); SubTechniques = @('t1110.003') })).properties
+            @($sub.techniques) | Should -Be @('T1110')
+            @($sub.subTechniques) | Should -Be @('T1110.003')
+            (Build-DroverAnalyticRulePayload (& $make $edits['incidentConfiguration'])).properties.incidentConfiguration.createIncident | Should -BeFalse
+        }
+    }
+
+    It 'Compares hunts, parsers, automation rules, workbooks and watchlist rows by content' {
+        InModuleScope Drover -Parameters @{ Examples = $script:ExamplesDir } {
+            param($Examples)
+            $hunt = [PSCustomObject]@{ Id = 'h1'; DisplayName = 'Hunt'; Description = 'D'; Query = 'T'; Tactics = @('Execution'); Techniques = @('T1059.001'); SourcePath = $null }
+            $parser = [PSCustomObject]@{ Id = 'p1'; DisplayName = 'P'; FunctionAlias = 'fP'; FunctionParameters = 'a:string'; Category = 'Parsers'; Description = 'D'; Query = 'T'; SourcePath = $null }
+            $auto = Load-DroverAutomationRuleFromFile (Join-Path $Examples 'automation-rules/tag-sigma-high.yaml')
+            $auto.Id = 'a1'
+            $book = [PSCustomObject]@{ Id = 'w1'; DisplayName = 'W'; Category = 'sentinel'; SerializedData = '{"version":"Notebook/1.0","items":[1,2]}'; Tags = @{}; SourcePath = $null }
+            $list = [PSCustomObject]@{ Alias = 'Vip'; DisplayName = 'Vip'; ItemsSearchKey = 'K'; Items = @([ordered]@{ K = '1'; V = 'a' }, [ordered]@{ K = '2'; V = 'b' }); SourcePath = $null }
+
+            $body = ConvertFrom-DroverJson ((ConvertTo-DroverAutomationRulePayload $auto).properties | ConvertTo-Json -Depth 20)
+            foreach ($act in $body['actions']) { foreach ($l in @($act['actionConfiguration']['labels'])) { if ($l) { $l['labelType'] = 'AutoAssigned' } } }
+            $huntTags = Get-DroverSavedSearchTags (Build-DroverHuntingQueryPayload $hunt).properties.tags
+            $huntTags.Description | Should -Be 'D'
+            $huntTags.Techniques | Should -Be @('T1059')
+
+            $mock = New-DroverMockClient -WorkspaceName 'ws-content'
+            $mock.HuntingQueries.Add([PSCustomObject]@{ Id = 'h1'; DisplayName = 'Hunt'; Description = $huntTags.Description; Query = 'T'; Tactics = $huntTags.Tactics; Techniques = $huntTags.Techniques })
+            $mock.Parsers.Add($parser.PSObject.Copy())
+            $mock.AutomationRules.Add([PSCustomObject]@{ Id = 'a1'; DisplayName = $body['displayName']; Order = $body['order']; Enabled = $true; TriggersOn = 'Incidents'; TriggersWhen = 'Created'; Conditions = $body['triggeringLogic']['conditions']; Actions = $body['actions'] })
+            $mock.Workbooks.Add([PSCustomObject]@{ Id = 'w1'; DisplayName = 'W'; Category = 'sentinel'; SerializedData = "{ `"items`": [1, 2],`n `"version`": `"Notebook/1.0`" }"; Tags = @{} })
+            $mock.Watchlists.Add([PSCustomObject]@{ Alias = 'Vip'; DisplayName = 'Vip'; Description = ''; ItemsSearchKey = 'K'; Labels = @() })
+            $mock.WatchlistItems['Vip'] = @(@{ V = 'b'; K = '2' }, @{ V = 'a'; K = '1'; _DroverId = 'x' })
+
+            $bundle = [PSCustomObject]@{
+                Name = 'b'; AnalyticRules = @(); HuntingQueries = @($hunt); Parsers = @($parser); AutomationRules = @($auto); Workbooks = @($book); Watchlists = @($list)
+                ThreatIntelIndicators = @(); ContentHubSolutions = @(); ExchangeBlockedDomains = @(); Overlays = $null; LoadWarnings = @()
+            }
+            $drift = Invoke-DroverDriftDetect -Bundle $bundle -Client $mock
+            (@($drift.Items | ForEach-Object { "$($_.ResourceType): $($_.Detail)" }) -join '; ') | Should -BeExactly ''
+            $drift.InSyncCount | Should -Be 5
+
+            $hunt.Description = 'New'; $parser.FunctionParameters = 'b:string'; $auto.Order = 11
+            $book.SerializedData = '{"version":"Notebook/1.0","items":[2,1]}'; $list.Items[1]['V'] = 'c'
+            $details = @{}
+            foreach ($item in (Invoke-DroverDriftDetect -Bundle $bundle -Client $mock).Items) { $details[$item.ResourceType] = $item.Detail }
+            $details['HuntingQuery'] | Should -BeExactly 'Changed: tags'
+            $details['KqlParser'] | Should -BeExactly 'Changed: functionParameters'
+            $details['AutomationRule'] | Should -BeExactly 'Changed: order'
+            $details['Workbook'] | Should -BeExactly 'Changed: serializedData'
+            $details['Watchlist'] | Should -BeLike 'Watchlist items differ: 1 row(s) in the repo but not live, 1 live*'
+        }
+    }
 }

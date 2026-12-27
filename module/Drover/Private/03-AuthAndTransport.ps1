@@ -520,10 +520,10 @@ function Build-DroverAnalyticRulePayload {
             $ic = $Rule.IncidentConfiguration
             $gc = Get-DroverDictValue $ic @('GroupingConfiguration')
             $props['incidentConfiguration'] = [ordered]@{
-                createIncident        = [bool](Get-DroverDictValue $ic @('CreateIncident') $true)
+                createIncident        = ConvertTo-DroverBool (Get-DroverDictValue $ic @('CreateIncident')) $true
                 groupingConfiguration = [ordered]@{
-                    enabled              = [bool](Get-DroverDictValue $gc @('Enabled') $false)
-                    reopenClosedIncident = [bool](Get-DroverDictValue $gc @('ReopenClosedIncident') $false)
+                    enabled              = ConvertTo-DroverBool (Get-DroverDictValue $gc @('Enabled')) $false
+                    reopenClosedIncident = ConvertTo-DroverBool (Get-DroverDictValue $gc @('ReopenClosedIncident')) $false
                     lookbackDuration     = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $gc @('LookbackDuration') 'PT5H')) 'PT5H'
                     matchingMethod       = [string](Get-DroverDictValue $gc @('MatchingMethod') 'AllEntities')
                     groupByEntities      = (ConvertTo-DroverStringList (Get-DroverDictValue $gc @('GroupByEntities')))
@@ -550,11 +550,14 @@ function Build-DroverAnalyticRulePayload {
     if ($Rule.Tactics -and $Rule.Tactics.Count -gt 0) { $props['tactics'] = @($Rule.Tactics) }
     $techs = [System.Collections.Generic.List[string]]::new()
     $subs  = [System.Collections.Generic.List[string]]::new()
-    foreach ($t in @($Rule.Techniques)) {
-        if ($t -match '^T\d{4}\.\d{3}$') { $subs.Add($t); $p = $t.Split('.')[0]; if (-not $techs.Contains($p)) { $techs.Add($p) } }
-        elseif (-not [string]::IsNullOrWhiteSpace($t) -and -not $techs.Contains($t)) { $techs.Add($t) }
+    # Sentinel wants the parent technique alongside every sub-technique
+    foreach ($t in @($Rule.SubTechniques) + @($Rule.Techniques)) {
+        if ([string]::IsNullOrWhiteSpace($t)) { continue }
+        $t = $t.Trim().ToUpperInvariant()
+        $parent = $t.Split('.')[0]
+        if ($t.Contains('.') -and -not $subs.Contains($t)) { $subs.Add($t) }
+        if (-not $techs.Contains($parent)) { $techs.Add($parent) }
     }
-    foreach ($s in @($Rule.SubTechniques)) { if (-not [string]::IsNullOrWhiteSpace($s) -and -not $subs.Contains($s)) { $subs.Add($s) } }
     if ($techs.Count -gt 0) { $props['techniques'] = $techs.ToArray() }
     if ($subs.Count -gt 0)  { $props['subTechniques'] = $subs.ToArray() }
     if ($Rule.EntityMappings -and $Rule.EntityMappings.Count -gt 0) { $props['entityMappings'] = @($Rule.EntityMappings) }
@@ -625,6 +628,64 @@ function Get-DroverRequiredClient {
         throw 'Not connected to a Microsoft Sentinel workspace. Run Connect-DroverSentinel first.'
     }
     return $script:DroverSession.Client
+}
+
+function Get-DroverSavedSearchTags {
+    <# Reads the description, tactics and techniques that saved searches keep in their tags. #>
+    param([object]$Tags)
+    $info = @{ Description = ''; Tactics = @(); Techniques = @() }
+    foreach ($tag in @($Tags)) {
+        $value = [string](Get-DroverDictValue $tag @('value') '')
+        switch ([string](Get-DroverDictValue $tag @('name') '')) {
+            'description' { $info.Description = $value }
+            'tactics'     { $info.Tactics = @($value.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+            'techniques'  { $info.Techniques = @($value.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+        }
+    }
+    return $info
+}
+
+function Build-DroverSavedSearchTags {
+    param([string]$Description, [string[]]$Tactics = @(), [string[]]$Techniques = @())
+    $values = [ordered]@{
+        description = $Description
+        tactics     = @($Tactics | Where-Object { $_ }) -join ','
+        techniques  = @($Techniques | Where-Object { $_ } | ForEach-Object { $_.Trim().ToUpperInvariant().Split('.')[0] } | Select-Object -Unique) -join ','
+    }
+    # Log Analytics limits tag values to 256 characters
+    return , @(foreach ($name in $values.Keys) {
+        $v = [string]$values[$name]
+        if ($v) { [ordered]@{ name = $name; value = $v.Substring(0, [Math]::Min(256, $v.Length)) } }
+    })
+}
+
+function Build-DroverHuntingQueryPayload {
+    param([object]$Hunt)
+    return [ordered]@{
+        etag       = '*'
+        properties = [ordered]@{
+            category    = 'Hunting Queries'
+            displayName = $Hunt.DisplayName
+            query       = $Hunt.Query
+            version     = 2
+            tags        = Build-DroverSavedSearchTags -Description $Hunt.Description -Tactics $Hunt.Tactics -Techniques $Hunt.Techniques
+        }
+    }
+}
+
+function Build-DroverParserPayload {
+    param([object]$Parser)
+    $props = [ordered]@{
+        category      = if ($Parser.Category) { $Parser.Category } else { 'Parsers' }
+        displayName   = if ($Parser.DisplayName) { $Parser.DisplayName } else { $Parser.FunctionAlias }
+        functionAlias = $Parser.FunctionAlias
+        query         = $Parser.Query
+        version       = 2
+    }
+    if ($Parser.FunctionParameters) { $props['functionParameters'] = $Parser.FunctionParameters }
+    $tags = Build-DroverSavedSearchTags -Description ([string](Get-DroverDictValue $Parser @('Description') ''))
+    if ($tags.Count -gt 0) { $props['tags'] = $tags }
+    return [ordered]@{ etag = '*'; properties = $props }
 }
 
 function ConvertTo-DroverAutomationRulePayload {
@@ -814,15 +875,16 @@ function Invoke-DroverClient {
             foreach ($o in $raw) {
                 $p = $o['properties']
                 if ($p -and ([string]$p['category']) -ieq 'Hunting Queries') {
+                    $info = Get-DroverSavedSearchTags $p['tags']
                     $out.Add([PSCustomObject]@{
                         PSTypeName  = 'Drover.HuntingQuery'
                         Id          = [string]$o['name']
                         DisplayName = [string]$p['displayName']
                         Category    = 'Hunting Queries'
                         Query       = [string]$p['query']
-                        Description = ''
-                        Tactics     = @()
-                        Techniques  = @()
+                        Description = $info.Description
+                        Tactics     = $info.Tactics
+                        Techniques  = $info.Techniques
                         SourcePath  = $null
                     })
                 }
@@ -841,20 +903,7 @@ function Invoke-DroverClient {
                 }
                 $Client.HuntingQueries.Add($h); return
             }
-            $tags = [System.Collections.Generic.List[object]]::new()
-            if ($h.Description) { $tags.Add(@{ name = 'description'; value = $h.Description.Substring(0, [Math]::Min(256, $h.Description.Length)) }) }
-            if ($h.Tactics -and $h.Tactics.Count -gt 0) { $tags.Add(@{ name = 'tactics'; value = ($h.Tactics -join ',') }) }
-            if ($h.Techniques -and $h.Techniques.Count -gt 0) { $tags.Add(@{ name = 'techniques'; value = ($h.Techniques -join ',') }) }
-            $payload = @{
-                etag       = '*'
-                properties = @{
-                    category    = 'Hunting Queries'
-                    displayName = $h.DisplayName
-                    query       = $h.Query
-                    version     = 2
-                    tags        = $tags.ToArray()
-                }
-            }
+            $payload = Build-DroverHuntingQueryPayload $h
             $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/$([Uri]::EscapeDataString($id))?api-version=$($t.OperationalInsightsApiVersion)"
             [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite)
             return
@@ -874,7 +923,7 @@ function Invoke-DroverClient {
                         FunctionAlias      = [string]$p['functionAlias']
                         FunctionParameters = [string]$p['functionParameters']
                         Category           = if ($p['category']) { [string]$p['category'] } else { 'Parsers' }
-                        Description        = ''
+                        Description        = (Get-DroverSavedSearchTags $p['tags']).Description
                         Query              = [string]$p['query']
                         SourcePath         = $null
                     })
@@ -893,16 +942,8 @@ function Invoke-DroverClient {
                 }
                 $Client.Parsers.Add($p); return
             }
-            $props = @{
-                category      = if ($p.Category) { $p.Category } else { 'Parsers' }
-                displayName   = if ($p.DisplayName) { $p.DisplayName } else { $p.FunctionAlias }
-                functionAlias = $p.FunctionAlias
-                query         = $p.Query
-                version       = 2
-            }
-            if ($p.FunctionParameters) { $props['functionParameters'] = $p.FunctionParameters }
             $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/$([Uri]::EscapeDataString($id))?api-version=$($t.OperationalInsightsApiVersion)"
-            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body @{ etag = '*'; properties = $props } -IsWrite)
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body (Build-DroverParserPayload $p) -IsWrite)
             return
         }
         'DeleteSavedSearch' {

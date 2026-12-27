@@ -31,6 +31,28 @@ function Get-DroverAbsorbBlocker {
     return $null
 }
 
+function Get-DroverWatchlistRowDrift {
+    <# Describes how live watchlist rows differ from the bundle, or returns $null when they match. #>
+    param([object]$Client, [object]$Watchlist)
+    $toSet = {
+        param([object[]]$Rows)
+        $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($row in $Rows) {
+            if ($null -eq $row) { continue }
+            $names = if ($row -is [System.Collections.IDictionary]) { @($row.Keys) } else { @($row.PSObject.Properties.Name) }
+            $cells = @(foreach ($n in $names) { if (-not ([string]$n).StartsWith('_')) { "$(([string]$n).ToLowerInvariant())=$(([string](Get-DroverDictValue $row @([string]$n) '')).Trim())" } }) | Sort-Object -CaseSensitive
+            [void]$set.Add($cells -join [char]0x1F)
+        }
+        return , $set
+    }
+    $want = & $toSet @($Watchlist.Items)
+    $have = & $toSet @(Invoke-DroverClient -Client $Client -Action 'ListWatchlistItems' -Payload @{ Alias = $Watchlist.Alias })
+    $missing = @($want | Where-Object { -not $have.Contains($_) }).Count
+    $extra = @($have | Where-Object { -not $want.Contains($_) }).Count
+    if ($missing -eq 0 -and $extra -eq 0) { return $null }
+    return "Watchlist items differ: $missing row(s) in the repo but not live, $extra live row(s) not in the repo"
+}
+
 function Invoke-DroverDriftDetect {
     param(
         [PSCustomObject]$Bundle,
@@ -45,6 +67,13 @@ function Invoke-DroverDriftDetect {
     $inSync = 0
 
     foreach ($i in $plan.Items) {
+        if ($i.ResourceType -eq 'Watchlist' -and $i.Operation -eq 'Update') {
+            # The plan always schedules a watchlist sync; drift needs the real answer
+            $wl = @($Bundle.Watchlists | Where-Object { $_.Alias -ieq $i.ResourceId })[0]
+            $detail = Get-DroverWatchlistRowDrift -Client $Client -Watchlist $wl
+            if (-not $detail) { $inSync++; continue }
+            $i.Reason = $detail
+        }
         switch ($i.Operation) {
             'Unchanged' { $inSync++ }
             'Update'    { $items.Add([PSCustomObject]@{ PSTypeName = 'Drover.DriftItem'; ResourceType = $i.ResourceType; ResourceId = $i.ResourceId; DisplayName = $i.DisplayName; Kind = 'Modified'; Detail = $i.Reason; SourcePath = $i.SourcePath; ChangedBy = $null }) }

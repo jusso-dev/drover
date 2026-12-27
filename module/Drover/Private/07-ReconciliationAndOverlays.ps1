@@ -229,6 +229,79 @@ function Load-DroverFpCatalog {
     return ,$entries.ToArray()
 }
 
+function ConvertTo-DroverCanonicalText {
+    <#
+    Renders a value as stable text for comparison: keys sorted and lower-cased, empty values dropped, strings trimmed.
+    Lists are sorted too unless -Ordered is set, because Sentinel does not keep their order.
+    #>
+    param([object]$Value, [switch]$Ordered)
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [string]) { return ($Value -replace "`r`n", "`n").Trim() }
+    if ($Value -is [bool]) { return $Value.ToString().ToLowerInvariant() }
+    if ($Value -is [ValueType]) { return [Convert]::ToString($Value, [System.Globalization.CultureInfo]::InvariantCulture) }
+    $isMap = $Value -is [System.Collections.IDictionary]
+    if (-not $isMap -and $Value -is [System.Collections.IEnumerable]) {
+        $items = @(foreach ($v in $Value) { ConvertTo-DroverCanonicalText $v -Ordered:$Ordered } ) | Where-Object { $_ }
+        if (-not $Ordered) { $items = @($items | Sort-Object -Unique -CaseSensitive) }
+        if (@($items).Count -eq 0) { return '' }
+        return '[' + ($items -join ', ') + ']'
+    }
+    $names = @(if ($isMap) { $Value.Keys } else { $Value.PSObject.Properties.Name })
+    $parts = @(foreach ($name in $names) {
+        $text = ConvertTo-DroverCanonicalText $(if ($isMap) { , $Value[$name] } else { , $Value.$name }) -Ordered:$Ordered
+        if ($text) { "$(([string]$name).ToLowerInvariant()): $text" }
+    }) | Sort-Object -CaseSensitive
+    if (@($parts).Count -eq 0) { return '' }
+    return '{' + ($parts -join ', ') + '}'
+}
+
+function Compare-DroverPayload {
+    <# Compares two request bodies field by field and returns the plan operation, reason and field changes. #>
+    param([System.Collections.IDictionary]$Current, [System.Collections.IDictionary]$Desired)
+    $changes = [System.Collections.Generic.List[object]]::new()
+    foreach ($field in @(@($Desired.Keys) + @($Current.Keys) | Select-Object -Unique)) {
+        $before = if ($field -eq 'query') { Normalize-DroverQueryText $Current[$field] } else { ConvertTo-DroverCanonicalText $Current[$field] }
+        $after  = if ($field -eq 'query') { Normalize-DroverQueryText $Desired[$field] } else { ConvertTo-DroverCanonicalText $Desired[$field] }
+        if ($before -cne $after) { $changes.Add([PSCustomObject]@{ Field = $field; Before = $before; After = $after }) }
+    }
+    if ($changes.Count -eq 0) { return @{ Operation = 'Unchanged'; Reason = 'In sync'; Changes = @() } }
+    return @{ Operation = 'Update'; Reason = "Changed: $(@($changes | ForEach-Object { $_.Field }) -join ', ')"; Changes = $changes.ToArray() }
+}
+
+function Compare-DroverAutomationRule {
+    param([object]$Current, [object]$Desired)
+    $sides = foreach ($rule in $Current, $Desired) {
+        $props = (ConvertTo-DroverAutomationRulePayload $rule).properties
+        $flat = [ordered]@{ displayName = $props.displayName; order = $props.order }
+        foreach ($k in $props.triggeringLogic.Keys) { $flat[$k] = $props.triggeringLogic[$k] }
+        # Keep only the settings Drover manages; the API echoes extra detail such as owner names and label types
+        $flat['actions'] = @(foreach ($act in $props.actions) {
+            $cfg = $act.actionConfiguration
+            $keep = [ordered]@{ order = $act.order; actionType = $act.actionType }
+            foreach ($n in 'severity', 'status', 'classification', 'classificationReason', 'classificationComment', 'logicAppResourceId', 'title', 'description') {
+                $keep[$n] = Get-DroverDictValue $cfg @($n)
+            }
+            $keep['owner'] = Get-DroverDictValue (Get-DroverDictValue $cfg @('owner')) @('objectId')
+            $keep['labels'] = @(foreach ($l in (Get-DroverDictList $cfg @('labels'))) { if ($l -is [string]) { $l } else { Get-DroverDictValue $l @('labelName') } })
+            $keep
+        })
+        $flat
+    }
+    return Compare-DroverPayload $sides[0] $sides[1]
+}
+
+function Compare-DroverWorkbook {
+    param([object]$Current, [object]$Desired)
+    $sides = foreach ($wb in $Current, $Desired) {
+        $data = [string]$wb.SerializedData
+        try { $data = ConvertTo-DroverCanonicalText (ConvertFrom-DroverJson $data) -Ordered } catch { Write-Verbose "Workbook '$($wb.DisplayName)' content is not JSON; comparing it as text." }
+        [ordered]@{ displayName = $wb.DisplayName; category = if ($wb.Category) { ([string]$wb.Category).ToLowerInvariant() } else { 'sentinel' }; serializedData = $data }
+    }
+    $diff = Compare-DroverPayload $sides[0] $sides[1]
+    foreach ($c in $diff.Changes) { if ($c.Field -eq 'serializedData') { $c.Before = "$(([string]$Current.SerializedData).Length) chars"; $c.After = "$(([string]$Desired.SerializedData).Length) chars" } }
+    return $diff
+}
+
 function Compare-DroverAnalyticRule {
     param([object]$Current, [object]$Desired)
     $ck = if ($Current.Kind) { $Current.Kind } else { 'Scheduled' }
@@ -278,6 +351,22 @@ function Compare-DroverAnalyticRule {
         $dOp = Normalize-DroverTriggerOperator $Desired.TriggerOperator
         if ($cOp -cne $dOp) { Add-Diff 'triggerOperator' $cOp $dOp }
         if ([int]$Current.TriggerThreshold -ne [int]$Desired.TriggerThreshold) { Add-Diff 'triggerThreshold' ([string][int]$Current.TriggerThreshold) ([string][int]$Desired.TriggerThreshold) }
+    }
+
+    # Compare the remaining settings as they would be sent, so defaults and ordering never look like changes
+    $cp = (Build-DroverAnalyticRulePayload $Current).properties
+    $dp = (Build-DroverAnalyticRulePayload $Desired).properties
+    if (-not $cp['subTechniques']) { [void]$dp.Remove('subTechniques') }
+    if ($dp['techniques']) {
+        # Sentinel drops techniques outside its supported range, so they would show as drift forever
+        $dp['techniques'] = @($dp['techniques'] | Where-Object { $cp['techniques'] -contains $_ -or ($_ -match '^T(\d{4})$' -and [int]$Matches[1] -ge 1001 -and [int]$Matches[1] -le 1665) })
+    }
+    foreach ($field in 'suppressionEnabled', 'suppressionDuration', 'eventGroupingSettings', 'incidentConfiguration', 'productFilter', 'severitiesFilter',
+        'displayNamesFilter', 'displayNamesExcludeFilter', 'tactics', 'techniques', 'subTechniques', 'entityMappings', 'customDetails', 'alertDetailsOverride') {
+        $b = ConvertTo-DroverCanonicalText $cp[$field]
+        $a = ConvertTo-DroverCanonicalText $dp[$field]
+        $same = if ($field -in 'customDetails', 'entityMappings', 'alertDetailsOverride') { $b -ceq $a } else { $b -ieq $a }
+        if (-not $same) { Add-Diff $field $b $a }
     }
     if ($changed.Count -eq 0) { return @{ Operation = 'Unchanged'; Reason = 'In sync'; Changes = @() } }
     return @{ Operation = 'Update'; Reason = "Changed: $($changed -join ', ')"; Changes = $diffs.ToArray() }
@@ -590,8 +679,8 @@ function Build-DroverDeploymentPlan {
     foreach ($p in @($Bundle.Parsers)) {
         $id = Resolve-DroverSearchId $p 'parser'; $k = $id.ToLowerInvariant()
         if ($exParsers.ContainsKey($k)) {
-            $op = if ((Normalize-DroverQueryText $exParsers[$k].Query) -ceq (Normalize-DroverQueryText $p.Query)) { 'Unchanged' } else { 'Update' }
-            Add-PlanItem 'KqlParser' $id $p.FunctionAlias $op $(if ($op -eq 'Unchanged') { 'In sync' } else { 'Query changed' }) $p.SourcePath
+            $diff = Compare-DroverPayload (Build-DroverParserPayload $exParsers[$k]).properties (Build-DroverParserPayload $p).properties
+            Add-PlanItem 'KqlParser' $id $p.FunctionAlias $diff.Operation $diff.Reason $p.SourcePath $diff.Changes
         }
         else { Add-PlanItem 'KqlParser' $id $p.FunctionAlias 'Create' 'New KQL parser' $p.SourcePath }
     }
@@ -624,21 +713,27 @@ function Build-DroverDeploymentPlan {
     foreach ($h in @($Bundle.HuntingQueries)) {
         $id = Resolve-DroverSearchId $h 'hunt'; $k = $id.ToLowerInvariant()
         if ($exHunts.ContainsKey($k)) {
-            $op = if ((Normalize-DroverQueryText $exHunts[$k].Query) -ceq (Normalize-DroverQueryText $h.Query)) { 'Unchanged' } else { 'Update' }
-            Add-PlanItem 'HuntingQuery' $id $h.DisplayName $op $(if ($op -eq 'Unchanged') { 'In sync' } else { 'Query changed' }) $h.SourcePath
+            $diff = Compare-DroverPayload (Build-DroverHuntingQueryPayload $exHunts[$k]).properties (Build-DroverHuntingQueryPayload $h).properties
+            Add-PlanItem 'HuntingQuery' $id $h.DisplayName $diff.Operation $diff.Reason $h.SourcePath $diff.Changes
         }
         else { Add-PlanItem 'HuntingQuery' $id $h.DisplayName 'Create' 'New hunting query' $h.SourcePath }
     }
 
     foreach ($a in @($Bundle.AutomationRules)) {
         $id = Resolve-DroverRuleId $a; $k = $id.ToLowerInvariant()
-        if ($exAutos.ContainsKey($k)) { Add-PlanItem 'AutomationRule' $id $a.DisplayName 'Update' 'Sync automation rule' $a.SourcePath }
+        if ($exAutos.ContainsKey($k)) {
+            $diff = Compare-DroverAutomationRule -Current $exAutos[$k] -Desired $a
+            Add-PlanItem 'AutomationRule' $id $a.DisplayName $diff.Operation $diff.Reason $a.SourcePath $diff.Changes
+        }
         else { Add-PlanItem 'AutomationRule' $id $a.DisplayName 'Create' 'New automation rule' $a.SourcePath }
     }
 
     foreach ($wb in @($Bundle.Workbooks)) {
         $id = Resolve-DroverWorkbookId $wb; $k = $id.ToLowerInvariant()
-        if ($exWbs.ContainsKey($k)) { Add-PlanItem 'Workbook' $id $wb.DisplayName 'Update' 'Sync workbook' $wb.SourcePath }
+        if ($exWbs.ContainsKey($k)) {
+            $diff = Compare-DroverWorkbook -Current $exWbs[$k] -Desired $wb
+            Add-PlanItem 'Workbook' $id $wb.DisplayName $diff.Operation $diff.Reason $wb.SourcePath $diff.Changes
+        }
         else { Add-PlanItem 'Workbook' $id $wb.DisplayName 'Create' 'New workbook' $wb.SourcePath }
     }
 

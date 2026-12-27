@@ -632,15 +632,8 @@ function Load-DroverHuntingQueriesFromFile {
             if ($cat -ine 'Hunting Queries') { continue }
             $rawName = [string](Get-DroverDictValue $resolved @('name') '')
             $id = if ($rawName.Contains('/')) { $rawName.Split('/')[-1] } else { $rawName }
-            $desc = ''
-            $tactics = @(); $techs = @()
-            foreach ($tag in @($p['tags'])) {
-                $tn = [string](Get-DroverDictValue $tag @('name') '')
-                $tv = [string](Get-DroverDictValue $tag @('value') '')
-                if ($tn -ieq 'description') { $desc = $tv }
-                elseif ($tn -ieq 'tactics') { $tactics = @($tv.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-                elseif ($tn -ieq 'techniques') { $techs = @($tv.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-            }
+            $info = Get-DroverSavedSearchTags $p['tags']
+            $desc = $info.Description; $tactics = $info.Tactics; $techs = $info.Techniques
             $out.Add([PSCustomObject]@{
                 PSTypeName  = 'Drover.HuntingQuery'
                 Id          = $id
