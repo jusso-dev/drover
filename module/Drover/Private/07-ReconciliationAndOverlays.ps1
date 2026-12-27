@@ -578,6 +578,7 @@ function Load-DroverBundle {
                 EnableDeployedRules         = ConvertTo-DroverBool (Get-DroverDictValue $ch @('enableDeployedRules') $false) $false
                 IncludeTemplates            = ConvertTo-DroverStringList (Get-DroverDictValue $ch @('includeTemplates'))
                 ExcludeTemplates            = ConvertTo-DroverStringList (Get-DroverDictValue $ch @('excludeTemplates'))
+                SeverityOverride            = [string](Get-DroverDictValue $ch @('severityOverride') '')
             })
         }
     }
@@ -1009,6 +1010,11 @@ function Invoke-DroverDeployBundle {
     foreach ($sol in @($Bundle.ContentHubSolutions)) {
         Exec-Step 'ContentHubSolution' $sol.ContentId (Get-DroverCoalesce $sol.DisplayName $sol.ContentId) {
             param($op) Invoke-DroverClient -Client $Client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $sol.ContentId; Version = $sol.Version }
+        }
+        $installed = $results[$results.Count - 1]
+        if (-not $DryRun -and $installed.Succeeded -and $installed.Action -ne 'Skipped' -and (ConvertTo-DroverBool (Get-DroverDictValue $sol @('DeployAnalyticRuleTemplates')) $false)) {
+            try { foreach ($r in @(Invoke-DroverTemplateRuleDeployment -Client $Client -Solution $sol)) { $results.Add($r) } }
+            catch { $results.Add((New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $sol.ContentId $sol.ContentId $false 'Failed' "The solution's rule templates could not be read: $($_.Exception.Message)")) }
         }
     }
     foreach ($p in @($Bundle.Parsers)) {

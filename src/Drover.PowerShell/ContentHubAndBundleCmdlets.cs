@@ -32,8 +32,8 @@ public sealed class InstallDroverContentHubSolutionCmdlet : DroverCmdletBase
             {
                 var c = DroverSession.RequireClient(); await c.InstallContentHubSolutionAsync(id, Version, CancellationToken);
                 if (DeployAnalyticRules.IsPresent)
-                    foreach (var r in await new ContentHubService(c).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = id, Version = Version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = EnableRules.IsPresent, IncludeTemplates = [.. IncludeTemplate], ExcludeTemplates = [.. ExcludeTemplate], SeverityOverride = SeverityOverride }, CancellationToken))
-                    { await c.UpsertAnalyticRuleAsync(r, CancellationToken); WriteObject(new ItemDeploymentResult("ContentHubAnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Upserted")); }
+                    foreach (var r in await new ContentHubService(c).DeployTemplateRulesAsync(new() { ContentId = id, Version = Version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = EnableRules.IsPresent, IncludeTemplates = [.. IncludeTemplate], ExcludeTemplates = [.. ExcludeTemplate], SeverityOverride = SeverityOverride }, ct: CancellationToken))
+                        WriteObject(r);
                 return "Installed";
             });
     }

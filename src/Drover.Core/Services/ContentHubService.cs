@@ -22,6 +22,32 @@ public sealed partial class ContentHubService(ISentinelClient client)
         return rules;
     }
 
+    /// <summary>
+    /// Creates the analytic rules that come with a solution. A rule that is live and enabled stays enabled, and a template already in
+    /// use under another ID is left alone, so a deployment never switches off or duplicates a detection.
+    /// </summary>
+    public async Task<List<ItemDeploymentResult>> DeployTemplateRulesAsync(ContentHubSolutionSpec spec, string resourceType = "ContentHubAnalyticRule", CancellationToken ct = default)
+    {
+        var results = new List<ItemDeploymentResult>();
+        var rules = await ExtractAnalyticRulesFromTemplatesAsync(spec, ct);
+        if (rules.Count == 0) return results;
+        var live = await client.ListAnalyticRulesAsync(ct);
+        foreach (var rule in rules)
+        {
+            var id = rule.ResolveRuleId();
+            var mine = live.FirstOrDefault(r => r.ResolveRuleId().Equals(id, StringComparison.OrdinalIgnoreCase));
+            if (mine is null && live.FirstOrDefault(r => string.Equals(r.AlertRuleTemplateName, rule.AlertRuleTemplateName, StringComparison.OrdinalIgnoreCase)) is { } other)
+            {
+                results.Add(new(resourceType, other.ResolveRuleId(), other.DisplayName, true, "Skipped", $"Already deployed from template '{rule.AlertRuleTemplateName}'"));
+                continue;
+            }
+            rule.Enabled |= mine?.Enabled == true;
+            await client.UpsertAnalyticRuleAsync(rule, ct);
+            results.Add(new(resourceType, id, rule.DisplayName, true, "Upserted"));
+        }
+        return results;
+    }
+
     public async Task<List<PlanItem>> DetectTemplateDriftAsync(IEnumerable<AnalyticRuleDefinition> existingRules, CancellationToken ct = default)
     {
         var withTpls = existingRules.Where(r => !string.IsNullOrWhiteSpace(r.AlertRuleTemplateName)).ToList();

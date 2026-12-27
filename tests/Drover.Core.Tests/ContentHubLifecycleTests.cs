@@ -121,6 +121,34 @@ public sealed class ContentHubLifecycleTests
     }
 
     [Fact]
+    public async Task TemplateRules_AreNeverSwitchedOffOrDuplicated()
+    {
+        static ContentTemplateInfo Template(string id, string name) => new()
+        {
+            Name = id, ContentId = id, DisplayName = name, ContentKind = "AnalyticsRule", Version = "1.0.0", PackageId = "pack.a",
+            RawMainTemplateJson = """{"resources":[{"type":"Microsoft.SecurityInsights/AlertRuleTemplates","kind":"Scheduled","properties":{"displayName":"NAME","severity":"Low","query":"T"}}]}""".Replace("NAME", name)
+        };
+        var client = new InMemorySentinelClient("sub", "rg", "ws");
+        client.Templates.Add(Template("t1", "Odd logon"));
+        client.Templates.Add(Template("t2", "Odd process"));
+        client.AnalyticRules.Add(new() { Id = "bbbbbbbb-1111-4111-8111-111111111111", DisplayName = "Made in the portal", Enabled = true, Query = "T", AlertRuleTemplateName = "t2" });
+        var hub = new ContentHubService(client);
+        var spec = new ContentHubSolutionSpec { ContentId = "pack.a", DeployAnalyticRuleTemplates = true };
+
+        var first = await hub.DeployTemplateRulesAsync(spec);
+        Assert.Equal(["Upserted", "Skipped"], first.Select(r => r.Action));
+        Assert.Equal(2, client.AnalyticRules.Count);
+        var created = client.AnalyticRules.Single(r => r.AlertRuleTemplateName == "t1");
+        Assert.False(created.Enabled);
+
+        // Someone switches it on, then the solution is updated with the default setting
+        created.Enabled = true;
+        await hub.DeployTemplateRulesAsync(spec);
+        Assert.Equal(2, client.AnalyticRules.Count);
+        Assert.All(client.AnalyticRules, r => Assert.True(r.Enabled));
+    }
+
+    [Fact]
     public void EvaluatesArmTemplateExpressionsAndRejectsUnresolvedExpressions()
     {
         var validTemplate = new ContentTemplateInfo

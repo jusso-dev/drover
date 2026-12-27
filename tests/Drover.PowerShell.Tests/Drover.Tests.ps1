@@ -3608,6 +3608,58 @@ rule YaraCommentSafety {
         }
     }
 
+    Context 'Rules that come with a Content Hub solution' {
+        BeforeEach {
+            $script:HubMock = New-DroverMockClient -WorkspaceName 'ws-hub'
+            $tpl = { param([string]$Id, [string]$Name, [hashtable]$Props = @{}, [string]$Package = 'pack.a') $p = @{ displayName = $Name; severity = 'Low'; query = 'T'; queryFrequency = 'PT1H'; queryPeriod = 'PT1H'; triggerOperator = 'GreaterThan'; triggerThreshold = 0 }; foreach ($k in $Props.Keys) { $p[$k] = $Props[$k] }
+                [PSCustomObject]@{ ContentId = $Id; PackageId = $Package; DisplayName = $Name; ContentKind = 'AnalyticsRule'; Version = '1.2.0'; MainTemplate = @{ parameters = @{}; variables = @{ prefix = 'Pack' }; resources = @(@{ type = 'Microsoft.SecurityInsights/AlertRuleTemplates'; name = $Id; kind = 'Scheduled'; properties = $p }) } } }
+            $script:HubMock.ContentTemplates.Add((& $tpl 't1' 'Odd logon' @{ description = "[replace(trim(' a-b '), '-', variables('prefix'))]" }))
+            $script:HubMock.ContentTemplates.Add((& $tpl 't2' 'Odd process'))
+            $script:HubMock.ContentTemplates.Add((& $tpl 't3' 'Broken' @{ query = "[variables('missing')]" }))
+            $script:HubMock.ContentTemplates.Add((& $tpl 't9' 'Someone else' @{} 'pack.b'))
+            Set-DroverTestClient -Client $script:HubMock
+        }
+
+        It 'Creates them when asked, and honours every switch' {
+            $res = @(Install-DroverContentHubSolution -ContentId 'pack.a')
+            $script:HubMock.AnalyticRules.Count | Should -Be 0
+            $res = @(Install-DroverContentHubSolution -ContentId 'pack.a' -DeployAnalyticRules -EnableRules -IncludeTemplate 'odd' -ExcludeTemplate 't2' -SeverityOverride 'high')
+            $res.ResourceType | Should -Be @('ContentHubSolution', 'ContentHubAnalyticRule')
+            $rule = $script:HubMock.AnalyticRules[0]
+            $script:HubMock.AnalyticRules.Count | Should -Be 1
+            "$($rule.DisplayName)|$($rule.Enabled)|$($rule.Severity)|$($rule.AlertRuleTemplateName)|$($rule.TemplateVersion)|$($rule.Description)" | Should -Be 'Odd logon|True|High|t1|1.2.0|aPackb'
+        }
+
+        It 'Reports a template it cannot resolve and still creates the others, switched off by default' {
+            $res = @(Install-DroverContentHubSolution -ContentId 'pack.a' -DeployAnalyticRules)
+            ($res | Where-Object { -not $_.Succeeded }).Message | Should -Match "could not be resolved.*missing"
+            ($script:HubMock.AnalyticRules | ForEach-Object { "$($_.DisplayName):$($_.Enabled)" } | Sort-Object) -join ',' | Should -Be 'Odd logon:False,Odd process:False'
+        }
+
+        It 'Never switches off a rule or creates a second copy of one' {
+            [void](Install-DroverContentHubSolution -ContentId 'pack.a' -DeployAnalyticRules -IncludeTemplate 't1')
+            $script:HubMock.AnalyticRules[0].Enabled = $true
+            $portal = New-DroverAnalyticRule -Id 'bbbbbbbb-1111-4111-8111-111111111111' -DisplayName 'Made in the portal' -Kind 'Scheduled' -Severity 'High' -Enabled $true -Query 'T' -QueryFrequency 'PT1H'
+            $portal.AlertRuleTemplateName = 't2'
+            $script:HubMock.AnalyticRules.Add($portal)
+            $res = @(Install-DroverContentHubSolution -ContentId 'pack.a' -DeployAnalyticRules -ExcludeTemplate 't3')
+            $script:HubMock.AnalyticRules.Count | Should -Be 2
+            @($script:HubMock.AnalyticRules | Where-Object { -not $_.Enabled }).Count | Should -Be 0
+            ($res | Where-Object Action -eq 'Skipped').DisplayName | Should -Be 'Made in the portal'
+        }
+
+        It 'Creates them from a manifest too' {
+            InModuleScope Drover -Parameters @{ C = $script:HubMock } {
+                param($C)
+                $bundle = Load-DroverBundle -Manifest @{ name = 'b'; contentHub = @(@{ contentId = 'pack.a'; deployAnalyticRuleTemplates = $true; enableDeployedRules = $true; includeTemplates = @('t2'); severityOverride = 'Medium' }) } -BaseDir ([System.IO.Path]::GetTempPath())
+                $sum = Invoke-DroverDeployBundle -Bundle $bundle -Client $C
+                $sum.FailedCount | Should -Be 0
+                "$($C.AnalyticRules[0].DisplayName)|$($C.AnalyticRules[0].Enabled)|$($C.AnalyticRules[0].Severity)" | Should -Be 'Odd process|True|Medium'
+                [void](Invoke-DroverDeployBundle -Bundle $bundle -Client (New-DroverMockClient -WorkspaceName 'ws-dry') -DryRun $true)
+            }
+        }
+    }
+
     Context 'Upgrading rules from Content Hub templates' {
         BeforeEach {
             $script:TplMock = New-DroverMockClient -WorkspaceName 'ws-upgrade-tpl'

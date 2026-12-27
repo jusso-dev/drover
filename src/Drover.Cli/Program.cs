@@ -1001,11 +1001,10 @@ public static partial class Program
         if (!json) Console.WriteLine($"Installed Content Hub solution '{contentId}'.");
         if (deployRules)
         {
-            foreach (var r in await new ContentHubService(client).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = contentId!, Version = version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = enableRules }, ct))
+            foreach (var r in await new ContentHubService(client).DeployTemplateRulesAsync(new() { ContentId = contentId!, Version = version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = enableRules }, "AnalyticRule", ct))
             {
-                await client.UpsertAnalyticRuleAsync(r, ct);
-                results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Upserted"));
-                if (!json) Console.WriteLine($"  Upserted analytic rule: {r.DisplayName}");
+                results.Add(r);
+                if (!json) Console.WriteLine($"  {r.Action} analytic rule: {r.DisplayName}{(r.Message is null ? "" : $" ({r.Message})")}");
             }
         }
         if (json) PrintResults(results, true, false);

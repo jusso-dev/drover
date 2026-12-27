@@ -545,6 +545,56 @@ function Get-DroverTemplateRule {
     return $null
 }
 
+function Assert-DroverArmResolved {
+    <# Throws when a value still holds an ARM expression, such as [variables('x')], that Drover could not work out #>
+    param([object]$Value, [string]$Label)
+    if ($Value -is [string]) {
+        if ($Value.Trim() -match '^\[[A-Za-z_]\w*\s*\(.*\)\]$') { throw "Content Hub template '$Label' contains an ARM expression that could not be resolved: $Value" }
+    }
+    elseif ($Value -is [System.Collections.IDictionary]) { foreach ($k in $Value.Keys) { Assert-DroverArmResolved $Value[$k] $Label } }
+    elseif ($Value -is [System.Collections.IEnumerable]) { foreach ($item in $Value) { Assert-DroverArmResolved $item $Label } }
+}
+
+function Invoke-DroverTemplateRuleDeployment {
+    <#
+    Creates the analytic rules that come with a Content Hub solution, one result per rule. A rule that is live and enabled stays
+    enabled, and a template that is already in use under another ID is left alone, so nothing is switched off or duplicated.
+    #>
+    param([object]$Client, [object]$Solution)
+    $list = { param([string]$Key) (ConvertTo-DroverStringList (Get-DroverDictValue $Solution @($Key))) }
+    $include = & $list 'IncludeTemplates'; $exclude = & $list 'ExcludeTemplates'
+    $named = { param($Template, [string[]]$Terms) @($Terms | Where-Object { $_ -and ($Template.ContentId -ieq $_ -or ([string]$Template.DisplayName).IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0) }).Count -gt 0 }
+    $enable = ConvertTo-DroverBool (Get-DroverDictValue $Solution @('EnableDeployedRules')) $false
+    $severity = [string](Get-DroverDictValue $Solution @('SeverityOverride') '')
+    $live = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
+    foreach ($t in @(Invoke-DroverClient -Client $Client -Action 'ListContentTemplates')) {
+        if ($t.ContentKind -ine 'AnalyticsRule' -or $t.PackageId -ine $Solution.ContentId) { continue }
+        if (@($include | Where-Object { $_ }).Count -gt 0 -and -not (& $named $t $include)) { continue }
+        if (& $named $t $exclude) { continue }
+        $id = (Get-DroverDeterministicGuid "contenthub-rule:$($t.ContentId)").ToString('D')
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            $rule = Get-DroverTemplateRule -Template $t -Target $Client.Target
+            if (-not $rule) { continue }
+            $mine = $live | Where-Object { (Resolve-DroverRuleId $_) -ieq $id } | Select-Object -First 1
+            $other = $live | Where-Object { $_.AlertRuleTemplateName -ieq $t.ContentId } | Select-Object -First 1
+            if (-not $mine -and $other) {
+                New-DroverItemDeploymentResult 'ContentHubAnalyticRule' (Resolve-DroverRuleId $other) $other.DisplayName $true 'Skipped' "Already deployed from template '$($t.ContentId)'"
+                continue
+            }
+            $rule.Id = $id
+            $rule.AlertRuleTemplateName = $t.ContentId
+            $rule.TemplateVersion = $t.Version
+            $rule.Enabled = $enable -or ($null -ne $mine -and $mine.Enabled)
+            if ($severity.Trim()) { $rule.Severity = Normalize-DroverSeverity $severity }
+            Assert-DroverArmResolved (Build-DroverAnalyticRulePayload $rule).properties $t.ContentId
+            Invoke-DroverClient -Client $Client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $rule }
+            New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $id $rule.DisplayName $true 'Upserted' $null $sw.Elapsed
+        }
+        catch { New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $id $t.DisplayName $false 'Failed' $_.Exception.Message $sw.Elapsed }
+    }
+}
+
 function Merge-DroverTemplateRule {
     <#
     Builds the upgraded rule. The template supplies the query, description, MITRE mapping, entity mappings, custom details and alert

@@ -351,7 +351,7 @@ public sealed class BundleOrchestrator
                 {
                     await client.InstallContentHubSolutionAsync(sol.ContentId, sol.Version, ct);
                     if (sol.DeployAnalyticRuleTemplates)
-                        foreach (var tr in await hub.ExtractAnalyticRulesFromTemplatesAsync(sol, ct)) { await client.UpsertAnalyticRuleAsync(tr, ct); AddResult(new("ContentHubAnalyticRule", tr.ResolveRuleId(), tr.DisplayName, true, "Upserted", null, sw.Elapsed)); }
+                        foreach (var r in await hub.DeployTemplateRulesAsync(sol, ct: ct)) AddResult(r);
                 }
                 AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, options.DryRun ? "WouldInstall" : "Installed", null, sw.Elapsed));
             }

@@ -33,6 +33,9 @@ function Install-DroverContentHubSolution {
             $client = Get-DroverRequiredClient
             Invoke-DroverClient -Client $client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $id; Version = $Version }
             Write-Output (New-DroverItemDeploymentResult 'ContentHubSolution' $id $id $true 'Installed')
+            if ($DeployAnalyticRules) {
+                Invoke-DroverTemplateRuleDeployment -Client $client -Solution @{ ContentId = $id; EnableDeployedRules = [bool]$EnableRules; IncludeTemplates = $IncludeTemplate; ExcludeTemplates = $ExcludeTemplate; SeverityOverride = $SeverityOverride }
+            }
         }
     }
 }
