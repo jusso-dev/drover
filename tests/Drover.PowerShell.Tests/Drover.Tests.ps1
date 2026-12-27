@@ -578,7 +578,7 @@ entityMappings:
             $schemaMsg | Should -Match 'DR-AR-023'
             $schemaMsg | Should -Match 'DR-AR-003'
             $schemaMsg | Should -Match 'DR-AR-013'
-            $schemaMsg | Should -Match 'DR-KQL-001'
+            $schemaMsg | Should -Match 'DR-KQL-002'
             ($failed | Where-Object { $_.SourcePath -like '*10-template.yaml' }).Message | Should -Match 'DR-AR-021.*AlertRuleTemplate'
 
             # Missing path emits explicit PathNotFound error
@@ -1774,7 +1774,7 @@ rule/*c*/BlockCommentAndFlags {
 
                 $kqlRep = New-DroverValidationReport
                 Test-DroverKqlStatic -Query "SecurityEvent | where Url == 'https://a.example' // matches regex '(?=foo)'" -ResourceType 'AnalyticRule' -ResourceName 'CommentOk' -SourcePath 'r.yaml' -Report $kqlRep
-                @($kqlRep.Issues | Where-Object { $_.Code -eq 'DR-KQL-006' }).Count | Should -Be 0
+                @($kqlRep.Issues | Where-Object { $_.Code -eq 'DR-KQL-008' }).Count | Should -Be 0
                 (Test-DroverRe2Incompatibility '[\](?=foo)]') | Should -BeNullOrEmpty
                 (Test-DroverRe2Incompatibility '[\]a](?=foo)') | Should -Match 'lookahead'
                 (Test-DroverRe2Incompatibility '(?>abc)') | Should -Match 'atomic'
@@ -2052,7 +2052,7 @@ rule YaraCommentSafety {
 
                 $reFnRep = New-DroverValidationReport
                 Test-DroverKqlStatic -Query "SecurityEvent | extend a = extract(@'(?<=user=)\w+', 0, CommandLine) | extend b = extract_all(@'(?!adm)\w+', CommandLine) | extend c = replace_regex(CommandLine, @'(a+)\1', '`$1')" -ResourceType 'AnalyticRule' -ResourceName 'ReFnRule' -SourcePath 'r.yaml' -Report $reFnRep
-                (@($reFnRep.Issues | Where-Object { $_.Code -eq 'DR-KQL-006' })).Count | Should -Be 3
+                (@($reFnRep.Issues | Where-Object { $_.Code -eq 'DR-KQL-008' })).Count | Should -Be 3
 
                 $multiAbsFile = Join-Path $TmpDir 'multi-doc.yaml'
                 $multiAbsText = "id: m1`nname: First`nquery: SecurityEvent | take 1`n---`nid: m2`nname: Second`nquery: SecurityEvent | take 2`n"
@@ -2120,7 +2120,7 @@ rule YaraCommentSafety {
                 param($q)
                 $rep = New-DroverValidationReport
                 Test-DroverKqlStatic -Query $q -ResourceType 'AnalyticRule' -ResourceName 'r' -SourcePath 'r.yaml' -Report $rep
-                @($rep.Issues | Where-Object { $_.Code -eq 'DR-KQL-006' }).Count
+                @($rep.Issues | Where-Object { $_.Code -eq 'DR-KQL-008' }).Count
             }
             (& $hits 'T | extend a = extract(@"user=''(?<=x)\w+", 0, C)') | Should -Be 1
             (& $hits 'T | extend a = replace_regex(strcat(A, ",", B), @"(a+)\1", "z")') | Should -Be 1
@@ -3003,7 +3003,7 @@ rule YaraCommentSafety {
 
                 # Offline checks against an exported schema agree
                 $schema = [PSCustomObject]@{ Tables = @{ SecurityEvent = @('Account'); SecurityAlert = @('A'); SigninLogs = @('A') } }
-                $missing = { param([string]$q) $rep = New-DroverValidationReport; Test-DroverKqlStatic -Query $q -Report $rep -ResourceType 'AnalyticRule' -ResourceName 'x' -SchemaCache $schema; @($rep.Issues | Where-Object Code -eq 'DR-KQL-003' | ForEach-Object { ($_.Message -split "'")[1] }) -join ',' }
+                $missing = { param([string]$q) $rep = New-DroverValidationReport; Test-DroverKqlStatic -Query $q -Report $rep -ResourceType 'AnalyticRule' -ResourceName 'x' -SchemaCache $schema; @($rep.Issues | Where-Object Code -eq 'DR-KQL-006' | ForEach-Object { ($_.Message -split "'")[1] }) -join ',' }
                 & $missing $queries.Remote | Should -Be ''
                 & $missing $queries.Wildcard | Should -Be ''
                 & $missing $queries.Nested | Should -Be 'GoneTable'
@@ -3031,7 +3031,7 @@ rule YaraCommentSafety {
 
                 $rule = New-DroverAnalyticRuleObject -Id '11111111-1111-4111-8111-111111111111' -DisplayName 'R' -Query 'SecurityEvent | join (Gone) on Account' -Enabled $true
                 foreach ($file in 'exported', 'older') {
-                    $issues = @((Test-DroverContent -InputObject $rule -SchemaPath "$Dir/$file.json").Issues | Where-Object Code -eq 'DR-KQL-003')
+                    $issues = @((Test-DroverContent -InputObject $rule -SchemaPath "$Dir/$file.json").Issues | Where-Object Code -eq 'DR-KQL-006')
                     $issues.Count | Should -Be 1
                     $issues[0].Message | Should -Match 'Gone'
                 }
@@ -3111,6 +3111,19 @@ rule YaraCommentSafety {
                 $ids = @($skip -split "`n" | ForEach-Object { ($_ -split '#')[0].Trim() } | Where-Object { $_ })
                 ($ids | Sort-Object) -join ',' | Should -Be (@($by.WrongCase.RuleId, $by.Broken.RuleId, $by.Joined.RuleId | Sort-Object) -join ',')
                 $skip | Should -Match 'WrongCase: DR-KQL-006'
+            }
+        }
+
+        It 'Uses the CLI''s code for each kind of query problem' {
+            InModuleScope Drover {
+                $schema = [PSCustomObject]@{ Tables = @{ T = @{ A = 'string' } } }
+                $codes = { param([string]$q) $rep = New-DroverValidationReport; Test-DroverKqlStatic -Query $q -Report $rep -ResourceType 'AnalyticRule' -ResourceName 'x' -SchemaCache $schema; @($rep.Issues | ForEach-Object { $_.Code } | Select-Object -Unique) -join ',' }
+                $expected = [ordered]@{
+                    'T | where (A == "x"' = 'DR-KQL-002'; 'T | where A in (dynamic(["x"))' = 'DR-KQL-003'; 'T | where A == "x")' = 'DR-KQL-005'; 'let f = () { T ; f()' = 'DR-KQL-005'
+                    'T | where A == "x' = 'DR-KQL-005'; 'search * | take 1' = 'DR-KQL-004'; 'T | where A matches regex "(?=x)"' = 'DR-KQL-008'; 'Gone | take 1' = 'DR-KQL-006'; 'T | where a == "x"' = 'DR-KQL-006'
+                    'T | where A == ")" // it''s (' = ''; 'T | where A == @"C:\" and A != "say \"hi\""' = ''; "T | extend B = ``````it's (``````" = ''
+                }
+                foreach ($q in $expected.Keys) { & $codes $q | Should -BeExactly $expected[$q] -Because $q }
             }
         }
 

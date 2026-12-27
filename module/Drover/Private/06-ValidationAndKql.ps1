@@ -561,21 +561,28 @@ function Test-DroverKqlStatic {
     )
 
     $clean = Strip-DroverKqlCommentsAndStrings $Query
-    # Balanced parens/brackets
-    $pDepth = 0; $bDepth = 0
-    for ($i = 0; $i -lt $clean.Length; $i++) {
-        switch ($clean[$i]) {
-            '(' { $pDepth++ }
-            ')' { $pDepth--; if ($pDepth -lt 0) { Add-DroverValidationIssue $Report 'Error' 'DR-KQL-001' $ResourceType $ResourceName "Unbalanced ')' in KQL query." $SourcePath; return } }
-            '[' { $bDepth++ }
-            ']' { $bDepth--; if ($bDepth -lt 0) { Add-DroverValidationIssue $Report 'Error' 'DR-KQL-001' $ResourceType $ResourceName "Unbalanced ']' in KQL query." $SourcePath; return } }
+    # Codes match the CLI: 002 unclosed parenthesis, 003 unclosed bracket, 005 any other syntax error
+    $tokens = ConvertTo-DroverKqlTokens $Query
+    $open = [System.Collections.Generic.Stack[string]]::new()
+    $pairs = @{ ')' = '('; ']' = '['; '}' = '{' }
+    for ($i = 0; $i -lt $tokens.V.Count; $i++) {
+        if ($tokens.K[$i] -ne 'o') { continue }
+        $ch = $tokens.V[$i]
+        if ($ch -eq '"' -or $ch -eq "'") { Add-DroverValidationIssue $Report 'Error' 'DR-KQL-005' $ResourceType $ResourceName "Unterminated string in KQL query (missing closing $ch)." $SourcePath; return }
+        if ($ch -in '(', '[', '{') { $open.Push($ch) }
+        elseif ($pairs.ContainsKey($ch)) {
+            if ($open.Count -gt 0 -and $open.Peek() -eq $pairs[$ch]) { [void]$open.Pop() }
+            elseif ($open.Count -eq 0) { Add-DroverValidationIssue $Report 'Error' 'DR-KQL-005' $ResourceType $ResourceName "Unbalanced '$ch' in KQL query." $SourcePath; return }
+            else { break }
         }
     }
-    if ($pDepth -ne 0 -or $bDepth -ne 0) {
-        Add-DroverValidationIssue $Report 'Error' 'DR-KQL-001' $ResourceType $ResourceName 'Unbalanced parentheses or brackets in KQL query.' $SourcePath
+    if ($open.Count -gt 0) {
+        $unclosed = $open.Peek()
+        $code = switch ($unclosed) { '(' { 'DR-KQL-002' } '[' { 'DR-KQL-003' } default { 'DR-KQL-005' } }
+        Add-DroverValidationIssue $Report 'Error' $code $ResourceType $ResourceName "Unbalanced '$unclosed' in KQL query: it is never closed." $SourcePath
     }
     if ($clean -match '(?i)\bsearch\s+\*') {
-        Add-DroverValidationIssue $Report 'Warning' 'DR-KQL-005' $ResourceType $ResourceName "Query uses 'search *', which scans all workspace tables and hurts performance." $SourcePath
+        Add-DroverValidationIssue $Report 'Warning' 'DR-KQL-004' $ResourceType $ResourceName "Query uses 'search *', which scans all workspace tables and hurts performance." $SourcePath
     }
     # RE2 incompatibility check (lookaround / backreferences inside matches regex), ignoring // comments outside strings
     $ncSb = [System.Text.StringBuilder]::new($Query.Length)
@@ -615,7 +622,7 @@ function Test-DroverKqlStatic {
         $reErr = Test-DroverRe2Incompatibility $rxUse.Pattern
         if ($reErr) {
             $what = if ($rxUse.Function) { "KQL '$($rxUse.Function)()' regex '$($rxUse.Pattern)' is incompatible with RE2" } else { "Regex '$($rxUse.Pattern)' is incompatible with KQL RE2" }
-            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "${what}: $reErr." $SourcePath
+            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-008' $ResourceType $ResourceName "${what}: $reErr." $SourcePath
         }
     }
 
@@ -627,7 +634,7 @@ function Test-DroverKqlStatic {
             Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "The name '$($bad.Name)' does not refer to any known column. Did you mean '$($bad.Column)' ($($bad.Table))?" $SourcePath
         }
         foreach ($tbl in $local.Missing) {
-            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-003' $ResourceType $ResourceName "Table '$tbl' not found in workspace schema cache." $SourcePath
+            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "Table '$tbl' not found in workspace schema cache." $SourcePath
         }
     }
 }
@@ -1404,7 +1411,7 @@ function Invoke-DroverUpstreamCheck {
         $checks = New-DroverValidationReport
         Invoke-DroverValidateAnalyticRule -Rule $rule -Report $checks -SchemaCache $(if ($known.Count -gt 0) { $SchemaCache } else { $null })
         # Missing tables are reported below, where parsers called by bare name are known not to be tables
-        foreach ($i in $checks.Issues) { if ($i.Severity -ne 'Info' -and $i.Code -ne 'DR-KQL-003') { $rep.Issues.Add($i) } }
+        foreach ($i in $checks.Issues) { if ($i.Severity -ne 'Info' -and $i.Message -notlike 'Table ''*'' not found in workspace schema cache.') { $rep.Issues.Add($i) } }
 
         foreach ($t in $missing) {
             Add-DroverValidationIssue $rep $(if ($StrictTables) { 'Error' } else { 'Warning' }) 'DR-UP-001' 'AnalyticRule' $rule.DisplayName "Table '$t' does not exist in this workspace. The rule would deploy but never fire until its connector is installed." $rule.SourcePath
