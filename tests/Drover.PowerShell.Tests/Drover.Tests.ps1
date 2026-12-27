@@ -1320,4 +1320,46 @@ rule Yara_Count_Op {
         }
         finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
     }
+
+    It 'Enforces HTTPS on PowerShell OIDC and ADO PR comments, blocks Exchange CRLF header injection, and accepts punycode TLDs' {
+        InModuleScope Drover {
+            # 1. OIDC rejects remote http:// URI before sending SYSTEM_ACCESSTOKEN
+            $savedOidc = $env:SYSTEM_OIDCREQUESTURI; $savedTok = $env:SYSTEM_ACCESSTOKEN
+            $savedSc = $env:AZURESUBSCRIPTION_SERVICE_CONNECTION_ID; $savedTid = $env:AZURESUBSCRIPTION_TENANT_ID; $savedCid = $env:AZURESUBSCRIPTION_CLIENT_ID
+            try {
+                $env:SYSTEM_OIDCREQUESTURI = 'http://evil.example/oidc'
+                $env:SYSTEM_ACCESSTOKEN = 'fake-sys-tok'
+                $env:AZURESUBSCRIPTION_SERVICE_CONNECTION_ID = 'sc-1'
+                $env:AZURESUBSCRIPTION_TENANT_ID = 'tid-1'
+                $env:AZURESUBSCRIPTION_CLIENT_ID = 'cid-1'
+                $cache = New-DroverTokenCache
+                { Get-DroverAccessToken -TokenCache $cache } | Should -Throw '*HTTPS required*'
+            }
+            finally {
+                $env:SYSTEM_OIDCREQUESTURI = $savedOidc; $env:SYSTEM_ACCESSTOKEN = $savedTok
+                $env:AZURESUBSCRIPTION_SERVICE_CONNECTION_ID = $savedSc; $env:AZURESUBSCRIPTION_TENANT_ID = $savedTid; $env:AZURESUBSCRIPTION_CLIENT_ID = $savedCid
+            }
+
+            # 2. ADO PR comment rejects remote http:// SYSTEM_COLLECTIONURI
+            $savedColl = $env:SYSTEM_COLLECTIONURI; $savedProj = $env:SYSTEM_TEAMPROJECT
+            $savedRepo = $env:BUILD_REPOSITORY_ID; $savedPr = $env:SYSTEM_PULLREQUEST_PULLREQUESTID; $savedAdoTok = $env:SYSTEM_ACCESSTOKEN
+            try {
+                $env:SYSTEM_COLLECTIONURI = 'http://evil.example/org'
+                $env:SYSTEM_TEAMPROJECT = 'proj'
+                $env:BUILD_REPOSITORY_ID = 'repo'
+                $env:SYSTEM_PULLREQUEST_PULLREQUESTID = '7'
+                $env:SYSTEM_ACCESSTOKEN = 'fake-sys-tok'
+                { Invoke-DroverAdoPrComment -Markdown 'test' } | Should -Throw '*HTTPS required*'
+            }
+            finally {
+                $env:SYSTEM_COLLECTIONURI = $savedColl; $env:SYSTEM_TEAMPROJECT = $savedProj
+                $env:BUILD_REPOSITORY_ID = $savedRepo; $env:SYSTEM_PULLREQUEST_PULLREQUESTID = $savedPr; $env:SYSTEM_ACCESSTOKEN = $savedAdoTok
+            }
+
+            # 3. Exchange rejects CRLF injection in Organization header and accepts punycode TLDs
+            (Test-DroverExchangeEntry -Value 'evil.xn--p1ai' -ListType 'Sender') | Should -BeNullOrEmpty
+            Connect-DroverExchange -TenantId 'contoso.onmicrosoft.com' -Organization "contoso.com`r`nX-Evil: 1" -AccessToken 'fake-tok' | Out-Null
+            { Invoke-DroverExchangeHttp -Method 'POST' -Uri 'https://outlook.office365.com/adminapi/beta/contoso.onmicrosoft.com/InvokeCommand' -JsonBody '{}' } | Should -Throw '*invalid control characters*'
+        }
+    }
 }

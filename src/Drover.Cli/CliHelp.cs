@@ -53,7 +53,7 @@ public static partial class Program
               drover import analytic-rules   <path-or-glob...> [--enable|--disable] [--skip-existing-enabled] [--dry-run] [--yes] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
               drover import hunting-queries  <path-or-glob...> [--dry-run] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
               drover import threat-intel     <path-or-glob...> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--feed-name <name>] [--tlp TLP:AMBER] [--confidence 75] [--valid-days 90] [--label <tags>] [--description <text>] [--revoke] [--allow-filenames] [--state <file>] [--sync-revocations] [--dry-run] [--json]
-              drover import watchlists       <path-or-glob...> [--alias <name>] [--search-key <col>] [--display-name <name>] [--description <text>] [--provider <name>] [--label <tags>] [--dry-run] [--force] [--json]
+              drover import watchlists       <path-or-glob...> [--alias <name>] [--search-key <col>] [--display-name <name>] [--description <text>] [--provider <name>] [--label <tags>] [--dry-run] [--yes] [--force] [--json]
               drover import exchange-domains <path-or-glob...> [--domain <d1,d2>] [--tenant <id>] [--protect <d1,d2>] [--dry-run] [--json]
             """,
         "export" => """

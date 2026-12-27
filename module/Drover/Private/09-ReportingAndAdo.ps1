@@ -96,7 +96,7 @@ code { background: rgba(148,163,184,0.15); padding: 0.15rem 0.35rem; border-radi
 <header>
   <div>
     <h1>Drover - $(Escape-DroverHtml $bundleName)</h1>
-    <div class="meta">Hallmark Cobalt Report · $(Escape-DroverHtml $modeLabel) · Generated $([DateTimeOffset]::UtcNow.ToString('u'))</div>
+    <div class="meta">Hallmark Cobalt Report · $(Escape-DroverHtml $modeLabel) · Generated $([DateTimeOffset]::UtcNow.ToString('u', [System.Globalization.CultureInfo]::InvariantCulture))</div>
   </div>
   <div><span class="badge">v$script:DroverVersion</span>$tlpBadge</div>
 </header>
@@ -218,13 +218,20 @@ function Invoke-DroverAdoPrComment {
     if (-not ($coll -and $proj -and $repo -and $prId -and $tok)) {
         throw 'Azure DevOps PR comment environment variables are incomplete (SYSTEM_COLLECTIONURI, SYSTEM_TEAMPROJECT, BUILD_REPOSITORY_ID, SYSTEM_PULLREQUEST_PULLREQUESTID, SYSTEM_ACCESSTOKEN).'
     }
+    $parsedColl = $null
+    if (-not ([Uri]::TryCreate($coll, [UriKind]::Absolute, [ref]$parsedColl) -and ($parsedColl.Scheme -ieq 'https' -or ($parsedColl.Scheme -ieq 'http' -and $parsedColl.IsLoopback)))) {
+        throw "Refusing to send Azure DevOps access token to insecure SYSTEM_COLLECTIONURI '$coll' (HTTPS required)."
+    }
     $headers = @{ Authorization = "Bearer $tok" }
-    $baseUrl = "$($coll.TrimEnd('/'))/$([Uri]::EscapeDataString($proj))/_apis/git/repositories/$repo/pullRequests/$prId/threads?api-version=7.1"
+    $escProj = [Uri]::EscapeDataString($proj)
+    $escRepo = [Uri]::EscapeDataString($repo)
+    $escPrId = [Uri]::EscapeDataString($prId)
+    $baseUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads?api-version=7.1"
     $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers
     $existing = $threads.value | Where-Object { $_.comments -and ($_.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) } | Select-Object -First 1
     if ($existing) {
         $cid = $existing.comments[0].id
-        $patchUrl = "$($coll.TrimEnd('/'))/$([Uri]::EscapeDataString($proj))/_apis/git/repositories/$repo/pullRequests/$prId/threads/$($existing.id)/comments/${cid}?api-version=7.1"
+        $patchUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads/$($existing.id)/comments/${cid}?api-version=7.1"
         [void](Invoke-RestMethod -Method Patch -Uri $patchUrl -Headers $headers -ContentType 'application/json' -Body (@{ content = $Markdown } | ConvertTo-Json))
         return "Updated Azure DevOps PR #$prId comment thread $($existing.id)."
     }

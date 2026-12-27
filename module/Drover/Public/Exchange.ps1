@@ -64,7 +64,11 @@ function Invoke-DroverExchangeHttp {
         $req.Headers.Accept.Add([System.Net.Http.Headers.MediaTypeWithQualityHeaderValue]::new('application/json'))
         $req.Headers.UserAgent.Add([System.Net.Http.Headers.ProductInfoHeaderValue]::new('Drover-PowerShell', $script:DroverVersion))
         if (-not [string]::IsNullOrWhiteSpace($script:DroverExchangeSession.Organization)) {
-            [void]$req.Headers.TryAddWithoutValidation('X-AnchorMailbox', "UPN:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@$($script:DroverExchangeSession.Organization)")
+            $org = $script:DroverExchangeSession.Organization.Trim()
+            if ($org.IndexOfAny([char[]]@("`r", "`n")) -ge 0) {
+                throw "Exchange Online Organization value contains invalid control characters."
+            }
+            [void]$req.Headers.TryAddWithoutValidation('X-AnchorMailbox', "UPN:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@$org")
         }
         if ($null -ne $JsonBody) {
             $req.Content = [System.Net.Http.StringContent]::new($JsonBody, [System.Text.Encoding]::UTF8, 'application/json')
@@ -142,11 +146,14 @@ function Invoke-DroverExchangeCmdlet {
     $resp = Invoke-DroverExchangeHttp -Method 'POST' -Uri $uri -JsonBody $body
     $items = [System.Collections.Generic.List[object]]::new()
     if ($resp -and $resp.PSObject.Properties['value'] -and $resp.value) { foreach ($v in $resp.value) { $items.Add($v) } }
-    $next = if ($resp -and $resp.PSObject.Properties['@odata.nextLink']) { $resp.'@odata.nextLink' } else { $null }
-    while (-not [string]::IsNullOrWhiteSpace($next)) {
+    $next = if ($resp -and $resp.PSObject.Properties['@odata.nextLink']) { [string]$resp.'@odata.nextLink' } else { $null }
+    $seenLinks = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $pages = 0
+    while (-not [string]::IsNullOrWhiteSpace($next) -and $pages -lt 200 -and $seenLinks.Add($next)) {
+        $pages++
         $page = Invoke-DroverExchangeHttp -Method 'GET' -Uri $next
         if ($page -and $page.PSObject.Properties['value'] -and $page.value) { foreach ($v in $page.value) { $items.Add($v) } }
-        $next = if ($page -and $page.PSObject.Properties['@odata.nextLink']) { $page.'@odata.nextLink' } else { $null }
+        $next = if ($page -and $page.PSObject.Properties['@odata.nextLink']) { [string]$page.'@odata.nextLink' } else { $null }
     }
     return $items.ToArray()
 }
@@ -193,7 +200,7 @@ function Test-DroverExchangeEntry {
         }
         $domainPart = $atParts[1]
     }
-    if ($domainPart.Length -gt 253 -or -not ($domainPart -match '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')) {
+    if ($domainPart.Length -gt 253 -or -not ($domainPart -match '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$')) {
         return "Invalid domain '$Value'."
     }
     if ($ProtectedSet -and ($ProtectedSet.Contains($Value) -or $ProtectedSet.Contains($domainPart))) {
@@ -301,7 +308,7 @@ function Import-DroverExchangeBlockedDomain {
     for ($i = 0; $i -lt $list.Count; $i += 50) {
         $chunk = @($list[$i..([Math]::Min($i + 49, $list.Count - 1))])
         $params = @{ ListType = $ListType; Block = $true; Entries = $chunk; Notes = $Notes }
-        if ($ExpiresDays -gt 0) { $params['ExpirationDate'] = [DateTimeOffset]::UtcNow.AddDays($ExpiresDays).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+        if ($ExpiresDays -gt 0) { $params['ExpirationDate'] = [DateTimeOffset]::UtcNow.AddDays($ExpiresDays).ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture) }
         else { $params['NoExpiration'] = $true }
         [void](Invoke-DroverExchangeCmdlet -CmdletName 'New-TenantAllowBlockListItems' -Parameters $params)
         foreach ($d in $chunk) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${ListType}:${d}" $d $true 'Blocked' $Notes) }

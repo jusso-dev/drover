@@ -69,6 +69,10 @@ parameters:
   - name: force
     type: boolean
     default: false
+  - name: confirmDestructive
+    displayName: Confirm destructive watchlist replacements (immutable itemsSearchKey changes)
+    type: boolean
+    default: false
   - name: postPrComment
     type: boolean
     default: true
@@ -201,6 +205,7 @@ jobs:
                     DROVER_CHECK_RBAC: ${{ parameters.checkRbac }}
                     DROVER_DRY_RUN: ${{ parameters.dryRun }}
                     DROVER_FORCE: ${{ parameters.force }}
+                    DROVER_CONFIRM_DESTRUCTIVE: ${{ parameters.confirmDestructive }}
                     DROVER_EXTRA_ARGS: ${{ parameters.extraArgs }}
                   script: |
                     $reports = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'drover-watchlists'
@@ -221,7 +226,8 @@ jobs:
                     if ($env:DROVER_WL_LABELS)            { $cli += '--label', $env:DROVER_WL_LABELS }
                     if ($env:DROVER_CHECK_RBAC -eq 'True') { $cli += '--check-rbac' }
                     if ($env:DROVER_DRY_RUN -eq 'True')    { $cli += '--dry-run' }
-                    if ($env:DROVER_FORCE -eq 'True')      { $cli += '--force' }
+                    if ($env:DROVER_FORCE -eq 'True')               { $cli += '--force' }
+                    if ($env:DROVER_CONFIRM_DESTRUCTIVE -eq 'True') { $cli += '--yes' }
                     if ($env:DROVER_EXTRA_ARGS)           { $cli += -split $env:DROVER_EXTRA_ARGS }
                     Write-Host "drover $cli"
                     drover @cli

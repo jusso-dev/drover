@@ -1201,6 +1201,48 @@ public sealed class ServiceHardeningTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public async Task CliImportWatchlistsGuardsReplaceAndExchangeApplyForwardsSkipValidation()
+    {
+        // 1. import watchlists defaults safely to dry-run (exit 6, zero writes) on immutable itemsSearchKey Replace unless --yes
+        var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        client.Watchlists.Add(new WatchlistMetadataInfo { Alias = "VIPs", DisplayName = "VIPs", ItemsSearchKey = "OldKey" });
+        var bundle = new DroverBundle
+        {
+            Watchlists =
+            [
+                new WatchlistDefinition
+                {
+                    Alias = "VIPs",
+                    DisplayName = "VIPs",
+                    ItemsSearchKey = "NewKey",
+                    Items = [new() { ["NewKey"] = "alice@contoso.com" }]
+                }
+            ]
+        };
+
+        var noYesOpts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["json"] = "true" };
+        var blockedRc = await Drover.Cli.Program.RunImportWatchlistsCoreAsync(bundle, client, "vips.csv", noYesOpts, 1, 1, default);
+        Assert.Equal(6, blockedRc);
+        Assert.Empty(client.WriteCalls);
+
+        var yesOpts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["yes"] = "true", ["json"] = "true" };
+        var okRc = await Drover.Cli.Program.RunImportWatchlistsCoreAsync(bundle, client, "vips.csv", yesOpts, 1, 1, default);
+        Assert.Equal(0, okRc);
+        Assert.Contains(client.WriteCalls, c => c.Contains("VIPs", StringComparison.OrdinalIgnoreCase));
+
+        // 2. exchange block-domains forwards --skip-validation through to ExchangeBlockService.ApplyAsync
+        var exClient = new InMemoryExchangeOnlineClient("contoso.onmicrosoft.com");
+        var skipOpts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["skip-validation"] = "true", ["json"] = "true" };
+        var invalidEntries = new List<ExchangeBlockEntry>
+        {
+            new() { Value = "not-a-valid-domain", EntryType = "Domain", ListType = "Sender" }
+        };
+        var exRc = await Drover.Cli.Program.RunExchangeApplyCoreAsync(invalidEntries, exClient, "bad.txt", skipOpts, new ExchangeSyncOptions(), default);
+        Assert.Equal(0, exRc);
+        Assert.Single(exClient.WriteCalls);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

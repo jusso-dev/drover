@@ -113,7 +113,7 @@ public static partial class Program
 
     private static async Task<int> RunImportWatchlistsAsync(List<string> specs, string[] optArgs, CancellationToken ct)
     {
-        var opts = ParseOptions(optArgs, ["dry-run", "force", "skip-validation", "check-rbac", "ado", "json"],
+        var opts = ParseOptions(optArgs, ["dry-run", "yes", "auto-approve", "force", "skip-validation", "check-rbac", "ado", "json"],
             [.. WsOpts, "alias", "search-key", "display-name", "description", "provider", "label", "junit", "html", "summary", "concurrency"]);
         if (!TryParseConcurrency(opts, 4, out var conc)) return 1;
 
@@ -187,6 +187,31 @@ public static partial class Program
         }
         if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
         if (!deployOpts.DryRun && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
+        if (!deployOpts.DryRun && client.Target.IsConfigured && bundle.Watchlists.Count > 0 && !opts.ContainsKey("yes") && !opts.ContainsKey("auto-approve"))
+        {
+            var preview = await new BundleOrchestrator().BuildPlanAsync(bundle, client, null, includeOrphans: false, ct: ct);
+            if (preview.HasDestructiveChanges)
+            {
+                var destructive = preview.Items.Where(i => i.Operation is PlanOperation.Delete or PlanOperation.Replace).ToList();
+                if (json)
+                    PrintJson(new
+                    {
+                        dryRun = true,
+                        confirmationRequired = true,
+                        deleteCount = preview.DeleteCount,
+                        replaceCount = preview.ReplaceCount,
+                        message = $"Destructive watchlist changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)). Defaulting to safe dry-run preview; pass --yes to confirm.",
+                        destructiveItems = destructive.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, changes = i.Changes })
+                    });
+                else
+                {
+                    Console.Error.WriteLine($"Destructive watchlist changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)). Defaulting to safe dry-run preview (no workspace changes made):");
+                    foreach (var d in destructive) Console.Error.WriteLine($"  ! [{d.ResourceType,-18}] {d.DisplayName} -- {d.Reason}");
+                    Console.Error.WriteLine("Re-run with --yes to confirm replacing existing watchlists.");
+                }
+                return ExitConfirmationRequired;
+            }
+        }
         if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
         var summary = await new BundleOrchestrator().DeployBundleAsync(bundle, client, deployOpts, ct);
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), json ? null : "HTML deployment report");
@@ -323,6 +348,7 @@ public static partial class Program
             StatePath = opts.GetValueOrDefault("state"),
             MaxChanges = maxChanges,
             ListType = listType,
+            SkipValidation = opts.ContainsKey("skip-validation"),
             ProtectedDomains = protectedDomains
         };
         return true;
@@ -372,7 +398,7 @@ public static partial class Program
             return 0;
         }
         foreach (var i in items)
-            Console.WriteLine($"  {i.ListType,-7} {i.Value,-40} {(i.ExpirationDate.HasValue ? i.ExpirationDate.Value.ToString("yyyy-MM-dd") : "Never     ")}  {i.Notes ?? ""}");
+            Console.WriteLine($"  {i.ListType,-7} {i.Value,-40} {(i.ExpirationDate.HasValue ? i.ExpirationDate.Value.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "Never     ")}  {i.Notes ?? ""}");
         Console.WriteLine($"{items.Count} blocked {listType} entry/entries in Exchange tenant '{client.Target.ResolvedTenantSegment}'.");
         return 0;
     }
@@ -429,7 +455,8 @@ public static partial class Program
         foreach (var e in entries) validator.ValidateExchangeBlockEntry(e, validation, syncOpts.ProtectedDomains);
 
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, validation), json ? null : "JUnit validation report");
-        if (!validation.IsValid && !opts.ContainsKey("skip-validation"))
+        if (opts.ContainsKey("skip-validation")) syncOpts.SkipValidation = true;
+        if (!validation.IsValid && !syncOpts.SkipValidation)
         {
             if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(validation, Console.Out);
             if (json) PrintJson(new { valid = false, errors = validation.Issues.Where(i => i.Severity == ValidationSeverity.Error) });

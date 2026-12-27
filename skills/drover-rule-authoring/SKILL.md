@@ -18,7 +18,7 @@ severity: High                                 # Informational | Low | Medium | 
 kind: Scheduled                                # Scheduled | NRT
 queryFrequency: 15m                            # Scheduled only. 5m..14d. Accepts 15m/1h/1d or PT15M/PT1H/P1D
 queryPeriod: 1h                                # Scheduled only. 5m..14d, must be >= queryFrequency
-triggerOperator: gt                            # gt | lt | eq | ne (anything else silently becomes gt)
+triggerOperator: gt                            # gt | lt | eq | ne (invalid values fail DR-AR-021)
 triggerThreshold: 0
 suppressionEnabled: false
 suppressionDuration: 5h

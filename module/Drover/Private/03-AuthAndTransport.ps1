@@ -123,11 +123,19 @@ function Get-DroverAccessToken {
     $cid     = if ($env:AZURESUBSCRIPTION_CLIENT_ID) { $env:AZURESUBSCRIPTION_CLIENT_ID } else { $env:AZURE_CLIENT_ID }
 
     if ($oidcUri -and $sysTok -and $svcConn -and $tid -and $cid) {
+        $parsedOidc = $null
+        if (-not ([Uri]::TryCreate($oidcUri, [UriKind]::Absolute, [ref]$parsedOidc) -and ($parsedOidc.Scheme -ieq 'https' -or ($parsedOidc.Scheme -ieq 'http' -and $parsedOidc.IsLoopback)))) {
+            throw "Refusing to send Azure DevOps access token to insecure OIDC URI '$oidcUri' (HTTPS required)."
+        }
         $sep = if ($oidcUri.Contains('?')) { '&' } else { '?' }
         $reqUrl = "${oidcUri}${sep}api-version=7.1&serviceConnectionId=$([Uri]::EscapeDataString($svcConn))"
         $oidcResp = Invoke-RestMethod -Method Post -Uri $reqUrl -Headers @{ Authorization = "Bearer $sysTok" } -ContentType 'application/json' -Body '{}'
         $assertion = $oidcResp.oidcToken
         $tokenUrl = "$($TokenCache.AuthorityHost)/$([Uri]::EscapeDataString($tid))/oauth2/v2.0/token"
+        $parsedTok = $null
+        if (-not ([Uri]::TryCreate($tokenUrl, [UriKind]::Absolute, [ref]$parsedTok) -and ($parsedTok.Scheme -ieq 'https' -or ($parsedTok.Scheme -ieq 'http' -and $parsedTok.IsLoopback)))) {
+            throw "Refusing to exchange OIDC assertion against insecure token URL '$tokenUrl' (HTTPS required)."
+        }
         $body = @{
             client_id             = $cid
             grant_type            = 'client_credentials'

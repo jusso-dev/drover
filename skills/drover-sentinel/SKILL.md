@@ -88,7 +88,7 @@ drover import analytic-rules <file|folder|glob...> --dry-run
 drover import analytic-rules ./rules/new-rule.yaml [--enable|--disable]
 drover import hunting-queries ./hunting/*.yaml
 drover import threat-intel ./threat-intel/**/* --source "SecOps-CTI" --tlp TLP:AMBER --dry-run --json
-drover import watchlists ./watchlists/**/* --dry-run --json
+drover import watchlists ./watchlists/**/* [--yes] --dry-run --json
 drover import exchange-domains ./exchange/blocked-domains.* --tenant <tenant-id> --protect contoso.com --dry-run --json
 ```
 
