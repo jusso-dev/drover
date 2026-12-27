@@ -847,47 +847,194 @@ SecurityIncident
     return [PSCustomObject]@{ Rules = @($entries | ForEach-Object { $_.Entry }); Warnings = $warnings.ToArray() }
 }
 
-function Invoke-DroverSourceHealth {
-    param([object]$Client, [string[]]$Tables = @(), [int]$NewSinceDays = 7, [int]$Days = 30)
-    $wsTables = @(Invoke-DroverClient -Client $Client -Action 'ListTables')
-    $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules' | Where-Object Enabled)
-    $warnings = [System.Collections.Generic.List[string]]::new()
-    $usageMap = @{}
-    try {
-        $uRes = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = "Usage | where TimeGenerated > ago(${Days}d) | summarize FirstSeen=min(TimeGenerated), LastSeen=max(TimeGenerated), Mb=sum(Quantity) by DataType"; Timespan = [TimeSpan]::FromDays($Days) }
-        foreach ($row in $uRes.Rows) {
-            $dt = if ($row -is [System.Collections.IDictionary]) { Get-DroverDictValue $row @('DataType') } elseif ($row.PSObject.Properties['DataType']) { $row.DataType } else { $null }
-            if ($dt) { $usageMap[[string]$dt] = $row }
-        }
-    }
-    catch { $warnings.Add("Usage table query unavailable: $($_.Exception.Message)") }
+function ConvertTo-DroverNumber {
+    param([object]$Value)
+    $n = 0.0
+    if ($null -ne $Value -and [double]::TryParse([Convert]::ToString($Value, [System.Globalization.CultureInfo]::InvariantCulture), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n) -and -not [double]::IsNaN($n) -and -not [double]::IsInfinity($n)) { return $n }
+    return 0.0
+}
 
-    $targetTables = if ($Tables.Count -gt 0) { $Tables } else { @($wsTables | ForEach-Object { $_.Name }) }
-    $entries = foreach ($tn in $targetTables) {
-        $tInfo = $wsTables | Where-Object Name -ieq $tn | Select-Object -First 1
-        $u = $usageMap[$tn]
-        $flags = [System.Collections.Generic.List[string]]::new()
-        $enabledCovering = @($rules | Where-Object { $_.Query -and ((Get-DroverKqlDependencies $_.Query).Tables -contains $tn) } | ForEach-Object { $_.DisplayName })
-        if ($tInfo -and $tInfo.Plan -and $tInfo.Plan -ine 'Analytics' -and $enabledCovering.Count -gt 0) { $flags.Add('rules-on-non-analytics-plan') }
-        if ($enabledCovering.Count -eq 0) { $flags.Add('no-detections') }
-        $rawMb = $null
-        if ($null -ne $u) {
-            $rawMb = if ($u -is [System.Collections.IDictionary]) { Get-DroverDictValue $u @('Mb') } elseif ($u.PSObject.Properties['Mb']) { $u.Mb } else { $null }
-        }
-        $mbNum = 0.0
-        if ($null -ne $rawMb -and [double]::TryParse([string]$rawMb, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mbNum) -and -not [double]::IsNaN($mbNum) -and -not [double]::IsInfinity($mbNum)) {
-            $mbPerDay = [Math]::Round($mbNum / [Math]::Max(1, $Days), 2)
-        } else { $mbPerDay = 0.0 }
+function ConvertTo-DroverSeenTime {
+    <# Reads a timestamp from a query result. Kusto returns the year 1 or 1601 for "never", which is not a date anyone saw. #>
+    param([object]$Value)
+    $t = ConvertTo-DroverUtcTime $Value
+    if ($t -and $t.Year -gt 1970) { return $t }
+    return $null
+}
+
+function Invoke-DroverSourceHealth {
+    <#
+    Health of log sources: is data arriving steadily, on time and parsed into columns, does any detection read it, and is the
+    connector behind it healthy. The Usage table gives cheap history for every table; per-table queries run only for new or
+    requested tables on the Analytics plan, because other plans charge for each query.
+    #>
+    param([object]$Client, [string[]]$Tables = @(), [int]$NewSinceDays = 7, [int]$Days = 30, [bool]$DeepAll = $false, [bool]$IncludeConnectors = $false,
+        [int]$StaleAfterHours = 6, [int]$SampleRows = 1000, [double]$LagMinutes = 30, [Nullable[DateTimeOffset]]$Now = $null)
+    $at = if ($Now) { ([DateTimeOffset]$Now).ToUniversalTime() } else { [DateTimeOffset]::UtcNow }
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    $query = {
+        param([string]$Label, [hashtable]$Payload)
+        try { return , @((Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload $Payload).Rows | Where-Object { $_ }) }
+        catch { $warnings.Add("${Label}: $(($_.Exception.Message -split "`n")[0])"); return $null }
+    }
+    $list = { param([string]$Action) try { return , @(Invoke-DroverClient -Client $Client -Action $Action | Where-Object { $_ }) } catch { $warnings.Add("${Action}: $(($_.Exception.Message -split "`n")[0])"); return , @() } }
+
+    $tableInfo = @{}
+    foreach ($t in (& $list 'ListTables')) { if ($t.Name) { $tableInfo[$t.Name.ToLowerInvariant()] = $t } }
+    $planOf = { param([string]$Name) if ($tableInfo.ContainsKey($Name.ToLowerInvariant())) { [string]$tableInfo[$Name.ToLowerInvariant()].Plan } else { $null } }
+    $span = [TimeSpan]::FromDays($Days + 1)
+    $summary = & $query 'Usage table' @{ Timespan = $span; Kql = "Usage`n| where TimeGenerated > ago(${Days}d)`n| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Mb = sum(Quantity), Hours24 = dcountif(bin(TimeGenerated, 1h), TimeGenerated > ago(24h)) by DataType" }
+    $daily = & $query 'Usage daily volume' @{ Timespan = $span; Kql = "Usage`n| where TimeGenerated > ago(${Days}d)`n| summarize Mb = sum(Quantity) by DataType, Day = startofday(TimeGenerated)" }
+    $perDay = @{}
+    foreach ($row in @($daily | Where-Object { $_ })) {
+        $dt = [string](Get-DroverDictValue $row @('DataType') ''); $day = ConvertTo-DroverSeenTime (Get-DroverDictValue $row @('Day'))
+        if (-not $dt -or -not $day) { continue }
+        if (-not $perDay.ContainsKey($dt)) { $perDay[$dt] = [System.Collections.Generic.SortedDictionary[DateTime, double]]::new() }
+        $perDay[$dt][$day.UtcDateTime.Date] = ConvertTo-DroverNumber (Get-DroverDictValue $row @('Mb'))
+    }
+
+    $newEntry = {
+        param([string]$Name)
         [PSCustomObject]@{
-            PSTypeName   = 'Drover.SourceHealthEntry'
-            Table        = $tn
-            Plan         = if ($tInfo) { $tInfo.Plan } else { $null }
-            MbPerDay     = $mbPerDay
-            EnabledRules = $enabledCovering
-            Flags        = $flags.ToArray()
+            PSTypeName = 'Drover.SourceHealthEntry'; Table = $Name; Plan = & $planOf $Name; FirstSeen = $null; LastSeen = $null; IsNew = $false
+            MbPerDay = 0.0; MbLastDay = $null; MedianMbPerDay = $null; HoursWithDataLast24 = 0
+            DeepChecked = $false; RowsLast24h = $null; LagP50Minutes = $null; LagP95Minutes = $null; FutureRows = $null
+            EmptyColumns = @(); EnabledRules = @(); RulesReadingEmptyColumns = @(); AvailableTemplates = @(); Flags = [System.Collections.Generic.List[string]]::new()
         }
     }
-    return [PSCustomObject]@{ WorkspaceName = $Client.Target.WorkspaceName; Sources = @($entries); Connectors = @(); Warnings = $warnings.ToArray() }
+    $sources = [ordered]@{}
+    foreach ($row in @($summary | Where-Object { $_ })) {
+        $dt = [string](Get-DroverDictValue $row @('DataType') '')
+        if (-not $dt -or $dt -in 'Usage', 'Operation') { continue }
+        $e = & $newEntry $dt
+        $e.FirstSeen = ConvertTo-DroverSeenTime (Get-DroverDictValue $row @('FirstSeen'))
+        $e.LastSeen = ConvertTo-DroverSeenTime (Get-DroverDictValue $row @('LastSeen'))
+        $e.MbPerDay = [Math]::Round((ConvertTo-DroverNumber (Get-DroverDictValue $row @('Mb'))) / [Math]::Max(1, $Days), 3)
+        $e.HoursWithDataLast24 = ConvertTo-DroverCount (Get-DroverDictValue $row @('Hours24'))
+        # A first record at the very start of the lookback has older data behind it, so the table is not new
+        $e.IsNew = $null -ne $e.FirstSeen -and $e.FirstSeen -gt $at.AddDays(-$NewSinceDays) -and $e.FirstSeen -gt $at.AddDays(1 - $Days)
+        if ($perDay.ContainsKey($dt)) {
+            $complete = @($perDay[$dt].GetEnumerator() | Where-Object { $_.Key -lt $at.UtcDateTime.Date } | ForEach-Object { $_.Value })
+            if ($complete.Count -gt 0) { $e.MbLastDay = [Math]::Round($complete[-1], 3) }
+            $baseline = @($complete | Select-Object -SkipLast 1 | Sort-Object)
+            if ($baseline.Count -ge 3) { $e.MedianMbPerDay = [Math]::Round($baseline[[int][Math]::Floor($baseline.Count / 2)], 3) }
+        }
+        $sources[$dt.ToLowerInvariant()] = $e
+    }
+    foreach ($t in $Tables) {
+        if ($sources.Contains($t.ToLowerInvariant())) { continue }
+        $e = & $newEntry $t
+        if ($null -ne $summary) { $e.Flags.Add('stale') }
+        $sources[$t.ToLowerInvariant()] = $e
+    }
+
+    # Detections that read each source, following workspace functions one level down, and templates nobody uses yet
+    $rules = & $list 'ListAnalyticRules'
+    $viaParser = @{}
+    foreach ($p in (& $list 'ListParsers')) { if ($p.FunctionAlias) { $viaParser[$p.FunctionAlias.ToLowerInvariant()] = @((Get-DroverKqlDependencies $p.Query).Tables) } }
+    $tablesOf = {
+        param([string]$Kql)
+        $deps = Get-DroverKqlDependencies $Kql
+        foreach ($n in @($deps.Tables) + @($deps.Functions)) { if ($viaParser.ContainsKey($n.ToLowerInvariant())) { $viaParser[$n.ToLowerInvariant()] } else { $n } }
+    }
+    $enabled = @($rules | Where-Object { $_.Enabled -and $_.Query } | ForEach-Object { @{ Name = $_.DisplayName; Query = $_.Query; Tables = @(& $tablesOf $_.Query) } })
+    $usedTemplates = @($rules | ForEach-Object { $_.AlertRuleTemplateName } | Where-Object { $_ })
+    $templates = @(foreach ($t in (& $list 'ListContentTemplates')) {
+        if ($t.ContentKind -ine 'AnalyticsRule' -or $usedTemplates -contains $t.ContentId) { continue }
+        $r = Get-DroverTemplateRule -Template $t -Target $Client.Target
+        if ($r -and $r.Query) { @{ Name = $r.DisplayName; Tables = @((Get-DroverKqlDependencies $r.Query).Tables) } }
+    })
+
+    foreach ($e in $sources.Values) {
+        $e.EnabledRules = @($enabled | Where-Object { $_.Tables -contains $e.Table } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+        $e.AvailableTemplates = @($templates | Where-Object { $_.Tables -contains $e.Table } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+        if ($e.IsNew) { $e.Flags.Add('new') }
+        if ($e.LastSeen) {
+            # Usage rows are hourly and can land a few hours late, so only call a steady source stale after a longer silence
+            $silent = $at - $e.LastSeen
+            if ($silent.TotalHours -gt 26 -or ($e.HoursWithDataLast24 -ge 20 -and $silent.TotalHours -gt $StaleAfterHours)) { $e.Flags.Add('stale') }
+            elseif (-not $e.IsNew -and $e.HoursWithDataLast24 -gt 0 -and $e.HoursWithDataLast24 -lt 12 -and $e.MedianMbPerDay -gt 0) { $e.Flags.Add('gappy') }
+        }
+        if ($e.MedianMbPerDay -gt 0 -and $null -ne $e.MbLastDay) {
+            if ($e.MbLastDay -lt $e.MedianMbPerDay * 0.5) { $e.Flags.Add('volume-drop') }
+            elseif ($e.MbLastDay -gt $e.MedianMbPerDay * 3) { $e.Flags.Add('volume-spike') }
+        }
+        if ($e.MbPerDay -gt 0 -and $e.EnabledRules.Count -eq 0) { $e.Flags.Add('no-detections') }
+        if ($e.Plan -and $e.Plan -ine 'Analytics' -and $e.EnabledRules.Count -gt 0) { $e.Flags.Add('rules-on-non-analytics-plan') }
+    }
+
+    $systemColumns = @('TenantId', 'SourceSystem', 'MG', 'ManagementGroupName', 'Computer', 'RawData', 'Type', 'TimeGenerated', 'Time_t')
+    foreach ($e in @($sources.Values | Where-Object { $_.IsNew -or $DeepAll -or $Tables -contains $_.Table })) {
+        if (-not $e.Plan) { $warnings.Add("$($e.Table): table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."); continue }
+        if ($e.Plan -ine 'Analytics') { $warnings.Add("$($e.Table): $($e.Plan) plan, deep checks skipped (queries are billed per GB scanned)."); continue }
+        $safe = "['$($e.Table -replace '[''\[\]\\\r\n]', '')']"
+        # The window runs past now, because the API would otherwise hide rows dated in the future
+        $stats = & $query "$($e.Table) stats" @{ From = $at.AddDays(-2); To = $at.AddDays(1); Kql = "$safe`n| where TimeGenerated > ago(1d)`n| extend _lagSec = datetime_diff('second', ingestion_time(), TimeGenerated)`n| summarize Rows = count(), LagP50 = percentile(_lagSec, 50), LagP95 = percentile(_lagSec, 95), FutureRows = countif(TimeGenerated > now() + 5m), LastRow = max(TimeGenerated), LastNonFutureRow = maxif(TimeGenerated, TimeGenerated <= now() + 5m)" }
+        $s = @($stats | Where-Object { $_ }) | Select-Object -First 1
+        if ($s) {
+            $e.DeepChecked = $true
+            $e.RowsLast24h = [long](ConvertTo-DroverNumber (Get-DroverDictValue $s @('Rows')))
+            $e.FutureRows = [long](ConvertTo-DroverNumber (Get-DroverDictValue $s @('FutureRows')))
+            $e.LagP50Minutes = [Math]::Round((ConvertTo-DroverNumber (Get-DroverDictValue $s @('LagP50'))) / 60, 1)
+            $e.LagP95Minutes = [Math]::Round((ConvertTo-DroverNumber (Get-DroverDictValue $s @('LagP95'))) / 60, 1)
+            $lastRow = ConvertTo-DroverSeenTime (Get-DroverDictValue $s @('LastRow'))
+            if ($lastRow -and (-not $e.LastSeen -or $lastRow -gt $e.LastSeen)) { $e.LastSeen = $lastRow }
+            # Usage lags by hours, so a recent row in the table itself outranks it
+            $recent = ConvertTo-DroverSeenTime (Get-DroverDictValue $s @('LastNonFutureRow'))
+            if ($recent -and $e.RowsLast24h -gt $e.FutureRows -and ($at - $recent).TotalHours -le $StaleAfterHours) { [void]$e.Flags.Remove('stale') }
+            if ($e.LagP95Minutes -gt $LagMinutes) { $e.Flags.Add('latency') }
+            if ($e.RowsLast24h -gt 0 -and $e.FutureRows -gt [Math]::Max(1, [Math]::Floor($e.RowsLast24h / 100))) { $e.Flags.Add('future-timestamps') }
+        }
+        if (-not $e.RowsLast24h) { continue }
+        $fill = & $query "$($e.Table) column fill" @{ Timespan = [TimeSpan]::FromDays(2); Kql = "$safe`n| where TimeGenerated > ago(1d)`n| take $SampleRows`n| extend _b = pack_all()`n| mv-expand _kv = _b`n| extend _k = tostring(bag_keys(_kv)[0])`n| extend _v = tostring(_kv[_k])`n| summarize Sampled = count(), NonEmpty = countif(isnotempty(_v) and _v != `"{}`" and _v != `"[]`") by _k" }
+        $fill = @($fill | Where-Object { $_ })
+        if ($fill.Count -eq 0) { continue }
+        $filled = @{}; $sampled = 0
+        foreach ($row in $fill) {
+            $k = [string](Get-DroverDictValue $row @('_k') '')
+            $filled[$k] = [long]$filled[$k] + [long](ConvertTo-DroverNumber (Get-DroverDictValue $row @('NonEmpty')))
+            $sampled = [Math]::Max($sampled, (ConvertTo-DroverNumber (Get-DroverDictValue $row @('Sampled'))))
+        }
+        $schema = @(Get-DroverDictList $tableInfo[$e.Table.ToLowerInvariant()] @('Columns') | ForEach-Object { $_ } | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.Name } })
+        $business = @($(if ($schema.Count -gt 0) { $schema } else { $filled.Keys }) | Where-Object { $_ -and -not $_.StartsWith('_') -and $systemColumns -notcontains $_ })
+        $e.EmptyColumns = @($business | Where-Object { -not $filled[$_] } | Sort-Object)
+        if ($e.EmptyColumns.Count -gt 0) { $e.Flags.Add('empty-columns') }
+        if ($e.Table -like '*_CL' -and $filled['RawData'] -gt $sampled / 2 -and $business.Count -gt 0 -and $e.EmptyColumns.Count -eq $business.Count) { $e.Flags.Add('parse-failure') }
+        $e.RulesReadingEmptyColumns = @(foreach ($r in @($enabled | Where-Object { $_.Tables -contains $e.Table })) {
+            $code = Strip-DroverKqlCommentsAndStrings $r.Query
+            $hits = @($e.EmptyColumns | Where-Object { $code -cmatch "\b$([Regex]::Escape($_))\b" })
+            if ($hits.Count -gt 0) { "$($r.Name): $($hits -join ', ')" }
+        })
+        if ($e.RulesReadingEmptyColumns.Count -gt 0) { $e.Flags.Add('rule-reads-empty-column') }
+    }
+
+    $connectors = @()
+    if ($IncludeConnectors) {
+        $rows = & $query 'SentinelHealth (enable health monitoring for data connectors)' @{ Timespan = [TimeSpan]::FromDays(15); Kql = "SentinelHealth`n| where TimeGenerated > ago($([Math]::Min($Days, 14))d)`n| where SentinelResourceType == `"Data connector`"`n| summarize arg_max(TimeGenerated, Status, Description, ExtendedProperties), Failures = countif(Status == `"Failure`") by SentinelResourceName, SentinelResourceKind`n| extend DestinationTable = tostring(ExtendedProperties.DestinationTable)" }
+        $connectors = @(foreach ($row in @($rows | Where-Object { $_ })) {
+            $status = [string](Get-DroverDictValue $row @('Status') '')
+            $dest = [string](Get-DroverDictValue $row @('DestinationTable') '')
+            $flags = [System.Collections.Generic.List[string]]::new()
+            if ($status -ieq 'Failure') { $flags.Add('connector-failing') }
+            # Stays unknown when Usage could not be read: missing evidence is not evidence of silence
+            $hasData = $null
+            if ($dest -and $null -ne $summary) {
+                $seen = if ($sources.Contains($dest.ToLowerInvariant())) { $sources[$dest.ToLowerInvariant()].LastSeen } else { $null }
+                $hasData = $null -ne $seen -and ($at - $seen).TotalHours -lt 26
+                if ($status -ieq 'Success' -and -not $hasData) { $flags.Add('silent-connector') }
+            }
+            [PSCustomObject]@{
+                PSTypeName = 'Drover.ConnectorHealthEntry'; Name = [string](Get-DroverDictValue $row @('SentinelResourceName') ''); Kind = [string](Get-DroverDictValue $row @('SentinelResourceKind') '')
+                Status = $status; LastEvent = ConvertTo-DroverSeenTime (Get-DroverDictValue $row @('TimeGenerated')); Failures = ConvertTo-DroverCount (Get-DroverDictValue $row @('Failures'))
+                Description = [string](Get-DroverDictValue $row @('Description') ''); DestinationTable = $dest; DestinationHasRecentData = $hasData; Flags = $flags.ToArray()
+            }
+        })
+    }
+
+    foreach ($e in $sources.Values) { $e.Flags = $e.Flags.ToArray() }
+    $ordered = @($sources.Values | Sort-Object @{ Expression = 'IsNew'; Descending = $true }, @{ Expression = { $_.Flags.Count }; Descending = $true }, 'Table')
+    if ($Tables.Count -gt 0) { $ordered = @($ordered | Where-Object { $Tables -contains $_.Table }) }
+    return [PSCustomObject]@{ WorkspaceName = $Client.Target.WorkspaceName; Sources = $ordered; Connectors = $connectors; Warnings = $warnings.ToArray() }
 }
 
 function Invoke-DroverTableUsage {
@@ -971,59 +1118,134 @@ function Update-DroverKqlIdentifiers {
     return $sb.ToString()
 }
 
-function Invoke-DroverTableMigrationScan {
-    param([object]$Client, [string[]]$ExtraCatalogPaths = @())
-    $catPath = Join-Path $script:DroverModuleRoot 'Catalogs/migrations.yaml'
-    $migs = @{}
-    foreach ($p in (@($catPath) + $ExtraCatalogPaths)) {
-        if (-not (Test-Path -LiteralPath $p)) { continue }
-        $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p))
-        foreach ($m in (Get-DroverDictList $doc @('migrations'))) {
-            $from = [string](Get-DroverDictValue $m @('from') '')
-            if ($from) { $migs[$from.ToLowerInvariant()] = $m }
+function Get-DroverWorkbookQueries {
+    <# Every KQL string in a workbook's item tree. #>
+    param([string]$SerializedData)
+    if ([string]::IsNullOrWhiteSpace($SerializedData)) { return , @() }
+    try { $root = ConvertFrom-DroverJson $SerializedData } catch { return , @() }
+    $found = [System.Collections.Generic.List[string]]::new()
+    $stack = [System.Collections.Generic.Stack[object]]::new()
+    $stack.Push($root)
+    while ($stack.Count -gt 0) {
+        $node = $stack.Pop()
+        if ($node -is [System.Collections.IDictionary]) {
+            foreach ($k in $node.Keys) {
+                if ($k -ieq 'query' -and $node[$k] -is [string]) { if ($node[$k].Trim()) { $found.Add($node[$k]) } }
+                elseif ($null -ne $node[$k]) { $stack.Push($node[$k]) }
+            }
+        }
+        elseif ($node -is [System.Collections.IEnumerable] -and -not ($node -is [string])) { foreach ($v in $node) { if ($null -ne $v) { $stack.Push($v) } } }
+    }
+    return , $found.ToArray()
+}
+
+function Get-DroverTableRewrite {
+    <# Proposes a query for a catalogued migration, or returns $null when a person has to rewrite it. #>
+    param([string]$Query, [System.Collections.IDictionary]$Migration)
+    $from = [string](Get-DroverDictValue $Migration @('from') ''); $to = [string](Get-DroverDictValue $Migration @('to') '')
+    switch ([string](Get-DroverDictValue $Migration @('rewrite') 'manual')) {
+        'prelude' {
+            $prelude = ([string](Get-DroverDictValue $Migration @('prelude') '')).Trim()
+            if (-not $prelude) { return $null }
+            if (-not $prelude.EndsWith(';')) { $prelude += ';' }
+            if ($Query.Contains($prelude)) { return $Query }
+            return "// drover migrate-tables: $from -> $to ($(Get-DroverDictValue $Migration @('source')))`n$prelude`n$($Query.TrimStart())"
+        }
+        'rename' {
+            $map = [hashtable]::new([StringComparer]::Ordinal)
+            if ($from -and $to) { $map[$from] = $to }
+            $columns = Get-DroverDictValue $Migration @('columns')
+            if ($columns -is [System.Collections.IDictionary]) { foreach ($c in $columns.Keys) { if (-not [string]::IsNullOrWhiteSpace([string]$c)) { $map[[string]$c] = [string]$columns[$c] } } }
+            return Update-DroverKqlIdentifiers -Kql $Query -Replacements $map
         }
     }
+    return $null
+}
+
+function Invoke-DroverTableMigrationScan {
+    <#
+    Finds rules, hunts, parsers and workbooks that read retired tables, content on Classic custom logs, and Logic Apps that still
+    post to the HTTP Data Collector API. Reads only: rewrites are proposals for review.
+    #>
+    param([object]$Client, [string[]]$ExtraCatalogPaths = @(), [string[]]$PlaybookResourceGroups = @())
+    $migrations = @{}
+    $builtIn = Join-Path $script:DroverModuleRoot 'Catalogs/migrations.yaml'
+    foreach ($p in @($builtIn) + $ExtraCatalogPaths) {
+        if (-not (Test-Path -LiteralPath $p)) { throw "Table migration catalogue not found: '$p'." }
+        try { $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p)) } catch { throw "Failed to parse table migration catalogue '$p': $($_.Exception.Message)" }
+        foreach ($m in (Get-DroverDictList $doc @('migrations'))) {
+            $from = [string](Get-DroverDictValue $m @('from') '')
+            if ($from) { $migrations[$from.ToLowerInvariant()] = $m }
+        }
+    }
+    $classic = @()
+    try { $classic = @(Invoke-DroverClient -Client $Client -Action 'ListTables' | Where-Object { $_.SubType -ieq 'Classic' -and $_.Name -like '*_CL' } | ForEach-Object { $_.Name }) }
+    catch { Write-Warning "Table list unavailable, so Classic custom logs are not checked: $($_.Exception.Message)" }
+
+    $content = [System.Collections.Generic.List[object]]::new()
+    foreach ($r in (Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')) { $content.Add(@{ Type = 'AnalyticRule'; Id = Resolve-DroverRuleId $r; Name = $r.DisplayName; Query = $r.Query }) }
+    foreach ($h in (Invoke-DroverClient -Client $Client -Action 'ListHuntingQueries')) { $content.Add(@{ Type = 'HuntingQuery'; Id = Resolve-DroverSearchId $h 'hunt'; Name = $h.DisplayName; Query = $h.Query }) }
+    foreach ($p in (Invoke-DroverClient -Client $Client -Action 'ListParsers')) { $content.Add(@{ Type = 'Parser'; Id = Resolve-DroverSearchId $p 'parser'; Name = $p.FunctionAlias; Query = $p.Query }) }
+    foreach ($wb in (Invoke-DroverClient -Client $Client -Action 'ListWorkbooks')) {
+        $n = 0
+        foreach ($q in (Get-DroverWorkbookQueries $wb.SerializedData)) { $content.Add(@{ Type = 'Workbook'; Id = "$(Resolve-DroverWorkbookId $wb)#$n"; Name = $wb.DisplayName; Query = $q }); $n++ }
+    }
+
     $findings = [System.Collections.Generic.List[object]]::new()
-    foreach ($r in (Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')) {
-        foreach ($tbl in (Get-DroverKqlDependencies $r.Query).Tables) {
-            $k = $tbl.ToLowerInvariant()
-            if ($migs.ContainsKey($k)) {
-                $m = $migs[$k]
-                $rwKind = [string](Get-DroverDictValue $m @('rewrite') '')
-                $proposed = $null
-                if ($rwKind -ieq 'prelude' -and $m['prelude']) {
-                    $proposed = "$($m['prelude'])`n$($r.Query)"
-                }
-                elseif ($rwKind -ieq 'rename') {
-                    $repMap = @{}
-                    $fromTbl = [string](Get-DroverDictValue $m @('from') '')
-                    $toTbl = [string](Get-DroverDictValue $m @('to') '')
-                    if ($fromTbl -and $toTbl) { $repMap[$fromTbl] = $toTbl }
-                    $cols = Get-DroverDictValue $m @('columns')
-                    if ($cols -is [System.Collections.IDictionary]) {
-                        foreach ($ck in $cols.Keys) { if (-not [string]::IsNullOrWhiteSpace([string]$ck)) { $repMap[[string]$ck] = [string]$cols[$ck] } }
-                    }
-                    if ($repMap.Count -gt 0) {
-                        $exactMap = [hashtable]::new([StringComparer]::Ordinal)
-                        foreach ($rk in $repMap.Keys) { $exactMap[[string]$rk] = [string]$repMap[$rk] }
-                        $proposed = Update-DroverKqlIdentifiers -Kql $r.Query -Replacements $exactMap
-                    }
-                }
-                $findings.Add([PSCustomObject]@{
-                    PSTypeName    = 'Drover.MigrationFinding'
-                    ContentType   = 'AnalyticRule'
-                    Id            = Resolve-DroverRuleId $r
-                    DisplayName   = $r.DisplayName
-                    LegacyTable   = $tbl
-                    NewTable      = [string](Get-DroverDictValue $m @('to') '')
-                    Kind          = [string](Get-DroverDictValue $m @('rewrite') 'manual')
-                    Detail        = [string](Get-DroverDictValue $m @('notes') '')
-                    ProposedQuery = $proposed
-                })
+    $add = {
+        param($Item, [string]$Legacy, [string]$New, [string]$Kind, [string]$Detail, $Proposed)
+        $findings.Add([PSCustomObject]@{ PSTypeName = 'Drover.MigrationFinding'; ContentType = $Item.Type; Id = $Item.Id; DisplayName = $Item.Name; LegacyTable = $Legacy; NewTable = $(if ($New) { $New } else { $null }); Kind = $Kind; Detail = $Detail; ProposedQuery = $Proposed })
+    }
+    foreach ($item in $content) {
+        if ([string]::IsNullOrWhiteSpace($item.Query)) { continue }
+        foreach ($table in (Get-DroverKqlDependencies $item.Query).Tables) {
+            $m = $migrations[$table.ToLowerInvariant()]
+            if ($m) {
+                $from = [string](Get-DroverDictValue $m @('from')); $to = [string](Get-DroverDictValue $m @('to') ''); $retired = [string](Get-DroverDictValue $m @('retired') '')
+                $proposed = Get-DroverTableRewrite -Query $item.Query -Migration $m
+                $detail = "Reads retired table $from$(if ($retired) { " (retired $retired)" }); replacement $to. $(Get-DroverDictValue $m @('notes'))".Trim()
+                & $add $item $from $to $(if ($proposed) { [string](Get-DroverDictValue $m @('rewrite')) } else { 'manual' }) $detail $proposed
+            }
+            elseif ($classic -contains $table) {
+                & $add $item $table '' 'legacy-ingestion' "Reads $table, a Classic custom-log table fed by the HTTP Data Collector API (support ended 14 Sep 2026). When its connector moves to CCF / Logs Ingestion API the table name and schema usually change." $null
             }
         }
     }
-    return ,$findings.ToArray()
+
+    foreach ($rg in @($PlaybookResourceGroups | Where-Object { $_ } | Select-Object -Unique)) {
+        $scope = if ($rg.StartsWith('/')) { $rg.TrimEnd('/') } else { "/subscriptions/$($Client.Target.SubscriptionId)/resourceGroups/$rg" }
+        try { $apps = @(Invoke-DroverClient -Client $Client -Action 'ListLogicApps' -Payload @{ Scope = $scope }) }
+        catch { Write-Warning "Could not read Logic Apps in '$rg': $($_.Exception.Message)"; continue }
+        foreach ($app in $apps) {
+            $types = Get-DroverDataCollectorLogTypes (Get-DroverDictValue (Get-DroverDictValue $app @('properties')) @('definition'))
+            if ($types.Count -eq 0) { continue }
+            $name = [string](Get-DroverDictValue $app @('name') '')
+            & $add @{ Type = 'Playbook'; Id = [string](Get-DroverDictValue $app @('id') "$scope/providers/Microsoft.Logic/workflows/$name"); Name = $name } $null '' 'data-collector-api' "Sends to the HTTP Data Collector API (Log-Type: $($types -join ', ')). Move to the Logs Ingestion API with a DCR; the target table becomes <name>_CL created as DCR-based." $null
+        }
+    }
+    return , $findings.ToArray()
+}
+
+function Get-DroverDataCollectorLogTypes {
+    <# The Log-Type of every Logic App action that uses the azureloganalyticsdatacollector connection. #>
+    param([object]$Definition)
+    $types = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $stack = [System.Collections.Generic.Stack[object]]::new()
+    if ($null -ne $Definition) { $stack.Push($Definition) }
+    while ($stack.Count -gt 0) {
+        $node = $stack.Pop()
+        if ($node -is [System.Collections.IDictionary]) {
+            $inputs = Get-DroverDictValue $node @('inputs')
+            $hostInfo = Get-DroverDictValue $inputs @('host')
+            if ($null -ne $hostInfo -and (ConvertTo-Json -InputObject $hostInfo -Depth 10 -Compress) -like '*azureloganalyticsdatacollector*') {
+                $type = Get-DroverDictValue (Get-DroverDictValue $inputs @('headers')) @('Log-Type')
+                [void]$types.Add($(if ($type -is [string] -and $type.Trim()) { $type } else { '(unknown)' }))
+            }
+            foreach ($k in $node.Keys) { if ($null -ne $node[$k]) { $stack.Push($node[$k]) } }
+        }
+        elseif ($node -is [System.Collections.IEnumerable] -and -not ($node -is [string])) { foreach ($v in $node) { if ($null -ne $v) { $stack.Push($v) } } }
+    }
+    return , @($types)
 }
 
 function Set-DroverQueryClock {

@@ -288,7 +288,7 @@ function Get-DroverSourceHealth {
     if ($Days -le $NewSinceDays) {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-Days ($Days) must be greater than -NewSinceDays ($NewSinceDays), otherwise every table looks new."), 'InvalidLookbackWindow', [System.Management.Automation.ErrorCategory]::InvalidArgument, $Days))
     }
-    $rep = Invoke-DroverSourceHealth -Client (Get-DroverRequiredClient) -Tables $Table -NewSinceDays $NewSinceDays -Days $Days
+    $rep = Invoke-DroverSourceHealth -Client (Get-DroverRequiredClient) -Tables $Table -NewSinceDays $NewSinceDays -Days $Days -DeepAll:$DeepAll -IncludeConnectors:$IncludeConnectors
     foreach ($w in $rep.Warnings) { Write-Warning $w }
     foreach ($s in $rep.Sources) { Write-Output $s }
     if ($IncludeConnectors) { foreach ($c in $rep.Connectors) { Write-Output $c } }
@@ -361,7 +361,7 @@ function Find-DroverTableMigration {
     [CmdletBinding()]
     param([string[]]$CatalogPath = @(), [string[]]$PlaybookResourceGroup = @())
     $extra = @($CatalogPath | ForEach-Object { Resolve-DroverPath $_ })
-    foreach ($f in (Invoke-DroverTableMigrationScan -Client (Get-DroverRequiredClient) -ExtraCatalogPaths $extra)) { Write-Output $f }
+    foreach ($f in (Invoke-DroverTableMigrationScan -Client (Get-DroverRequiredClient) -ExtraCatalogPaths $extra -PlaybookResourceGroups $PlaybookResourceGroup)) { Write-Output $f }
 }
 
 function Test-DroverWorkspaceDoctor {

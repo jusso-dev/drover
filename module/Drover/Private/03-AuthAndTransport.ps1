@@ -1397,6 +1397,10 @@ function Invoke-DroverClient {
                 }
             }))
         }
+        'ListLogicApps' {
+            if ($isMock) { return @($Client.RawResources["logicApps:$($Payload.Scope)"]) }
+            return (Invoke-DroverArmPagedList -Client $Client -Url "$($t.ManagementEndpoint)$($Payload.Scope)/providers/Microsoft.Logic/workflows?api-version=2019-05-01")
+        }
         'ExportSchema' {
             if ($isMock -and $Client.SchemaCache) { return $Client.SchemaCache }
             $tables = Invoke-DroverClient -Client $Client -Action 'ListTables'

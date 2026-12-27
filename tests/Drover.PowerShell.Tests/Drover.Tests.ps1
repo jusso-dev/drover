@@ -3032,4 +3032,86 @@ rule YaraCommentSafety {
         ($res | ForEach-Object { $_.Action }) | Should -Be @('Updated', 'Unchanged')
         $mock.AnalyticRules[0].Severity | Should -Be 'High'
     }
+
+    It 'Flags quiet, shrinking, new and unparsed sources and failing connectors' {
+        InModuleScope Drover {
+            $now = [DateTimeOffset]'2027-01-31T12:00:00Z'
+            $mock = New-DroverMockClient -WorkspaceName 'ws-sources'
+            foreach ($t in 'Steady', 'Quiet', 'Shrinking', 'Fresh_CL', 'Archive') {
+                $mock.Tables.Add([PSCustomObject]@{ Name = $t; Plan = $(if ($t -eq 'Archive') { 'Basic' } else { 'Analytics' }); SubType = ''; Columns = @(@{ Name = 'TimeGenerated' }, @{ Name = 'User' }, @{ Name = 'Action' } | ForEach-Object { [PSCustomObject]$_ }) })
+            }
+            $mock.Parsers.Add([PSCustomObject]@{ Id = 'p'; FunctionAlias = 'fSteady'; Query = 'Steady | extend X = 1' })
+            $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id '1' -DisplayName 'Via parser' -Enabled $true -Query 'fSteady | take 1'))
+            $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id '2' -DisplayName 'Reads fresh' -Enabled $true -Query 'Fresh_CL | where Action == "User"'))
+            $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id '3' -DisplayName 'Reads archive' -Enabled $true -Query 'Archive | take 1'))
+            $script:Queries = [System.Collections.Generic.List[string]]::new()
+            $mock.QueryHandler = {
+                param($kql)
+                $script:Queries.Add($kql)
+                $use = { param($Name, $First, $Last, $Hours) @{ DataType = $Name; FirstSeen = $First; LastSeen = $Last; Mb = 300; Hours24 = $Hours } }
+                $rows = if ($kql -like '*SentinelHealth*') {
+                    @(@{ SentinelResourceName = 'Good'; Status = 'Success'; DestinationTable = 'Steady' }, @{ SentinelResourceName = 'Silent'; Status = 'Success'; DestinationTable = 'Quiet' }, @{ SentinelResourceName = 'Bad'; Status = 'Failure'; Failures = 4 })
+                }
+                elseif ($kql -like '*startofday*') { 1..6 | ForEach-Object { @{ DataType = 'Shrinking'; Day = "2027-01-$(24 + $_)T00:00:00Z"; Mb = $(if ($_ -eq 6) { 1 } else { 10 }) } } }
+                elseif ($kql -like 'Usage*') {
+                    @((& $use 'Steady' '2027-01-01T13:00:00Z' '2027-01-31T11:00:00Z' 24), (& $use 'Quiet' '2027-01-01T13:00:00Z' '2027-01-29T11:00:00Z' 0), (& $use 'Shrinking' '2027-01-01T13:00:00Z' '2027-01-31T11:00:00Z' 24),
+                      (& $use 'Fresh_CL' '2027-01-29T00:00:00Z' '2027-01-31T11:00:00Z' 24), (& $use 'Archive' '2027-01-01T13:00:00Z' '2027-01-31T11:00:00Z' 24))
+                }
+                elseif ($kql -like '*_lagSec*') { @(@{ Rows = 1000; LagP50 = 60; LagP95 = 7200; FutureRows = 50; LastRow = '2027-01-31T11:30:00Z'; LastNonFutureRow = '2027-01-31T11:30:00Z' }) }
+                elseif ($kql -like '*bag_keys*') { @(@{ _k = 'User'; Sampled = 100; NonEmpty = 90 }, @{ _k = 'Action'; Sampled = 100; NonEmpty = 0 }) }
+                [PSCustomObject]@{ Rows = @($rows) }
+            }
+            $report = Invoke-DroverSourceHealth -Client $mock -Days 30 -NewSinceDays 7 -IncludeConnectors $true -Now $now
+            $flags = @{}
+            foreach ($s in $report.Sources) { $flags[$s.Table] = @($s.Flags) -join ',' }
+            $flags['Steady'] | Should -BeExactly '' -Because 'a rule reads it through a parser'
+            $flags['Quiet'] | Should -BeExactly 'stale,no-detections'
+            $flags['Shrinking'] | Should -BeExactly 'volume-drop,no-detections'
+            $flags['Archive'] | Should -BeExactly 'rules-on-non-analytics-plan'
+            $flags['Fresh_CL'] | Should -BeExactly 'new,latency,future-timestamps,empty-columns,rule-reads-empty-column'
+            ($report.Sources | Where-Object Table -eq 'Fresh_CL').RulesReadingEmptyColumns | Should -Be @('Reads fresh: Action')
+            $c = @{}
+            foreach ($x in $report.Connectors) { $c[$x.Name] = @($x.Flags) -join ',' }
+            $c['Good'] | Should -BeExactly ''
+            $c['Silent'] | Should -BeExactly 'silent-connector'
+            $c['Bad'] | Should -BeExactly 'connector-failing'
+            @($script:Queries | Where-Object { $_ -like "*'Steady'*" }).Count | Should -Be 0 -Because 'only new or requested tables are queried directly'
+
+            $script:Queries.Clear()
+            $deep = Invoke-DroverSourceHealth -Client $mock -DeepAll $true -Now $now
+            @($script:Queries | Where-Object { $_ -like "*'Archive'*" }).Count | Should -Be 0 -Because 'queries on a Basic table cost money'
+            ($deep.Warnings -join ' ') | Should -Match 'Archive: Basic plan, deep checks skipped'
+
+            $mock.QueryHandler = { param($kql) throw 'No access' }
+            $blind = Invoke-DroverSourceHealth -Client $mock -Tables @('Steady') -Now $now
+            $blind.Sources[0].Flags | Should -Not -Contain 'stale' -Because 'Usage could not be read'
+        }
+    }
+
+    It 'Scans hunts, parsers, workbooks, classic logs and playbooks for retired tables' {
+        InModuleScope Drover {
+            $mock = New-DroverMockClient -WorkspaceName 'ws-migrate'
+            $old = 'ThreatIntelligenceIndicator'
+            $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id '1' -DisplayName 'Rule' -Query "$old | take 1"))
+            $mock.HuntingQueries.Add([PSCustomObject]@{ Id = 'h'; DisplayName = 'Hunt'; Query = "$old | take 2" })
+            $mock.Parsers.Add([PSCustomObject]@{ Id = 'p'; FunctionAlias = 'fTi'; Query = $old })
+            $mock.Workbooks.Add([PSCustomObject]@{ Id = 'w'; DisplayName = 'Book'; SerializedData = (@{ items = @(@{ content = @{ query = "$old | count" } }, @{ content = @{ items = @(@{ content = @{ query = 'OldApp_CL | count' } }) } }) } | ConvertTo-Json -Depth 10) })
+            $mock.Tables.Add([PSCustomObject]@{ Name = 'OldApp_CL'; Plan = 'Analytics'; SubType = 'Classic' })
+            $scope = "/subscriptions/$($mock.Target.SubscriptionId)/resourceGroups/rg-play"
+            $mock.RawResources["logicApps:$scope"] = @(
+                @{ id = "$scope/a"; name = 'Sender'; properties = @{ definition = @{ actions = @{ Send = @{ inputs = @{ host = @{ connection = @{ name = "@parameters('`$connections')['azureloganalyticsdatacollector']" } }; headers = @{ 'Log-Type' = 'OldApp' } } } } } } }
+                @{ id = "$scope/b"; name = 'Other'; properties = @{ definition = @{ actions = @{} } } }
+            )
+            $found = Invoke-DroverTableMigrationScan -Client $mock -PlaybookResourceGroups @('rg-play')
+            @($found | ForEach-Object { "$($_.ContentType):$($_.Kind)" } | Sort-Object) | Should -Be @('AnalyticRule:prelude', 'HuntingQuery:prelude', 'Parser:prelude', 'Playbook:data-collector-api', 'Workbook:legacy-ingestion', 'Workbook:prelude')
+            ($found | Where-Object ContentType -eq 'Playbook').Detail | Should -Match 'Log-Type: OldApp'
+
+            $rule = ($found | Where-Object ContentType -eq 'AnalyticRule').ProposedQuery
+            $rule | Should -Match "let $old = ThreatIntelIndicators"
+            $mock.AnalyticRules[0].Query = $rule
+            $again = Invoke-DroverTableMigrationScan -Client $mock
+            @($again | ForEach-Object { $_.ContentType } | Sort-Object -Unique) | Should -Be @('HuntingQuery', 'Parser', 'Workbook') -Because 'the rewritten query no longer reads the retired table'
+            { Invoke-DroverTableMigrationScan -Client $mock -ExtraCatalogPaths @('/no/such.yaml') } | Should -Throw '*catalogue not found*'
+        }
+    }
 }
