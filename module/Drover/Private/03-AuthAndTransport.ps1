@@ -10,6 +10,8 @@ $script:DroverRawResourceKinds = @(
     'contentPackages', 'savedSearches', 'watchlists', 'alertRules',
     'automationRules', 'workbooks', 'settings', 'metadata', 'dataConnectors'
 )
+# The rest are backed up for reference only, and restored when asked for by name
+$script:DroverDefaultRestoreKinds = @('contentPackages', 'savedSearches', 'watchlists', 'alertRules', 'automationRules', 'workbooks')
 
 function New-DroverWorkspaceTarget {
     param(

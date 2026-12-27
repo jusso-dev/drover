@@ -35,6 +35,14 @@ public static class BackupService
     public const long MaxTotalUncompressedBytes = 256L * 1024 * 1024;
     public static readonly string[] DefaultRestoreKinds = [RawResourceKinds.ContentPackages, RawResourceKinds.SavedSearches, RawResourceKinds.Watchlists, RawResourceKinds.AlertRules, RawResourceKinds.AutomationRules, RawResourceKinds.Workbooks];
 
+    /// <summary>
+    /// The manifest warnings that mean content a restore would normally bring back is missing. Collections that are only kept for
+    /// reference, such as data connectors, do not count.
+    /// </summary>
+    public static List<string> MissingContent(BackupManifest manifest) =>
+        [.. (manifest.Warnings ?? []).Where(w => w is not null && (w.StartsWith("watchlist '", StringComparison.Ordinal) || DefaultRestoreKinds.Any(k => IsGapFor(k, w))))];
+    private static bool IsGapFor(string kind, string warning) => warning.StartsWith($"{kind}: not backed up", StringComparison.OrdinalIgnoreCase);
+
     // Server-owned fields that must not be sent back on PUT.
     private static readonly string[] ReadOnlyTopLevel = ["id", "etag", "systemData", "type"];
     private static readonly HashSet<string> ReadOnlyProps = new(StringComparer.OrdinalIgnoreCase)
@@ -247,6 +255,8 @@ public static class BackupService
             if (!kinds.Contains(kind)) continue;
             ct.ThrowIfCancellationRequested();
             var items = Load(kind);
+            if ((manifest.Warnings ?? []).FirstOrDefault(w => w is not null && IsGapFor(kind, w)) is { } gap)
+                results.Add(new(kind, "*", kind, false, "Failed", $"The backup could not read this content when it was taken, so there is nothing to restore. {gap}"));
             if (items.Count == 0) continue;
             HashSet<string> existing;
             try { existing = (await client.ListRawResourcesAsync(kind, ct)).Select(o => TryStr(o["name"]) ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase); }
@@ -271,8 +281,10 @@ public static class BackupService
                     WatchlistDefinition wl;
                     try { wl = ToWatchlist(body, files, rewrites); }
                     catch (WatchlistRowsMissingException ex) { results.Add(new("Watchlist", name, name, false, "Failed", ex.Message)); continue; }
-                    if (existing.Contains(wl.Alias) && !options.Overwrite) { results.Add(new("Watchlist", wl.Alias, wl.DisplayName, true, "Skipped", "Exists (pass --overwrite to replace)")); continue; }
+                    if (existing.Contains(wl.Alias) && !options.Overwrite) { results.Add(new("Watchlist", wl.Alias, wl.DisplayName, true, "Skipped", await DescribeExistingWatchlistAsync(client, wl, ct))); continue; }
                     await RunAsync(results, "Watchlist", wl.Alias, wl.DisplayName, $"{(options.DryRun ? "Would" : "")}{(existing.Contains(wl.Alias) ? "Sync" : "Create")} ({wl.Items.Count} items)", options.DryRun, () => client.UpsertWatchlistAsync(wl, ct));
+                    // The watchlist may now exist with only some of its rows, and a plain second run would skip it
+                    if (results[^1] is { Succeeded: false } failed) results[^1] = failed with { Message = $"{failed.Message} Some rows may be missing: run it again with --overwrite --kinds watchlists." };
                 }
                 continue;
             }
@@ -305,6 +317,17 @@ public static class BackupService
 
         if (crossWorkspace) await WarnOnUnresolvedReferencesAsync(files, manifest, client, results, rewrites, ct);
         return results;
+    }
+
+    private static async Task<string> DescribeExistingWatchlistAsync(ISentinelClient client, WatchlistDefinition wl, CancellationToken ct)
+    {
+        try
+        {
+            var live = (await client.ListRawResourcesAsync(RawResourceKinds.WatchlistItems(wl.Alias), ct)).Count;
+            if (live != wl.Items.Count) return $"Exists with {live} row(s), and the backup has {wl.Items.Count} (pass --overwrite to replace)";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { } // The count only adds detail
+        return "Exists (pass --overwrite to replace)";
     }
 
     private static async Task RunAsync(List<ItemDeploymentResult> results, string type, string id, string name, string action, bool dryRun, Func<Task> work)
@@ -412,11 +435,15 @@ public static class BackupService
     public static string BlobPrefix(SentinelWorkspaceTarget t, string? prefix) => $"{(string.IsNullOrWhiteSpace(prefix) ? "" : prefix.Trim('/') + "/")}{t.SubscriptionId}/{t.ResourceGroupName}/{t.WorkspaceName}/".ToLowerInvariant();
     public static string BlobName(SentinelWorkspaceTarget t, string? prefix, DateTimeOffset at) => $"{BlobPrefix(t, prefix)}{at.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)}.zip";
 
+    /// <summary>Only names <see cref="BlobName"/> gives its files, so another zip in the folder is neither deleted nor counted as a backup.</summary>
+    private static bool IsBackupName(ReadOnlySpan<char> name) =>
+        name.EndsWith(".zip", StringComparison.Ordinal) && DateTime.TryParseExact(name[..^4], "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
     /// <summary>Deletes all but the newest <paramref name="keep"/> backups under the workspace prefix. Returns deleted names.</summary>
     public static async Task<List<string>> PruneAsync(IBlobStore store, string workspacePrefix, int keep, bool dryRun, CancellationToken ct = default)
     {
         if (keep < 1) throw new ArgumentOutOfRangeException(nameof(keep), "Keep at least one backup.");
-        var backups = (await store.ListAsync(workspacePrefix, ct)).Where(b => b.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)).OrderByDescending(b => b.Name, StringComparer.Ordinal).ToList();
+        var backups = (await store.ListAsync(workspacePrefix, ct)).Where(b => b.Name.StartsWith(workspacePrefix, StringComparison.Ordinal) && IsBackupName(b.Name.AsSpan(workspacePrefix.Length))).OrderByDescending(b => b.Name, StringComparer.Ordinal).ToList();
         var doomed = backups.Skip(keep).Select(b => b.Name).ToList();
         if (!dryRun) foreach (var n in doomed) await store.DeleteAsync(n, ct);
         return doomed;

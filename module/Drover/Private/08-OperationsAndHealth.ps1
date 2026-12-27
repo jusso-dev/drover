@@ -353,6 +353,20 @@ function ConvertTo-DroverCellText {
     return [Convert]::ToString($Value, [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
+function Get-DroverBackupGaps {
+    <#
+    The backup warnings that mean content a restore would normally bring back is missing. Collections that are only kept for
+    reference, such as data connectors, do not count. With -Kind, only the warning about that kind.
+    #>
+    param([object[]]$Warnings = @(), [string]$Kind)
+    $kinds = if ($Kind) { @($Kind) } else { @($script:DroverDefaultRestoreKinds) }
+    foreach ($w in $Warnings) {
+        $text = [string]$w
+        if (-not $Kind -and $text.StartsWith("watchlist '", [StringComparison]::Ordinal)) { $text; continue }
+        foreach ($k in $kinds) { if ($text.StartsWith("${k}: not backed up", [StringComparison]::OrdinalIgnoreCase)) { $text; break } }
+    }
+}
+
 function Invoke-DroverBackupRestore {
     param(
         [byte[]]$ZipBytes,
@@ -427,8 +441,7 @@ function Invoke-DroverBackupRestore {
     if ($apiVersion -and -not $apiVersion.StartsWith('drover-backup/', [StringComparison]::Ordinal)) { throw "Unsupported backup format '$apiVersion'." }
 
     # Parsers before the rules that call them, watchlists before the rules that read them, rules before their automation rules
-    $defaultKinds = @('contentPackages', 'savedSearches', 'watchlists', 'alertRules', 'automationRules', 'workbooks')
-    $wanted = @(if ($Kinds.Count -gt 0) { $Kinds } else { $defaultKinds })
+    $wanted = @(if ($Kinds.Count -gt 0) { $Kinds } else { $script:DroverDefaultRestoreKinds })
     $unknown = @($wanted | Where-Object { $script:DroverRawResourceKinds -notcontains $_ })
     if ($unknown.Count -gt 0) { throw "Unknown resource kind(s): $($unknown -join ', '). Expected: $($script:DroverRawResourceKinds -join ', ')." }
     $restoreOrder = @($script:DroverRawResourceKinds | Where-Object { $wanted -contains $_ })
@@ -450,6 +463,8 @@ function Invoke-DroverBackupRestore {
 
     foreach ($kind in $restoreOrder) {
         $paths = @(& $entriesFor $kind)
+        $gap = Get-DroverBackupGaps -Warnings @(Get-DroverDictValue $manifest @('warnings') @()) -Kind $kind | Select-Object -First 1
+        if ($gap) { $results.Add((New-DroverItemDeploymentResult $kind '*' $kind $false 'Failed' "The backup could not read this content when it was taken, so there is nothing to restore. $gap")) }
         if ($paths.Count -eq 0) { continue }
         $existingNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         try {
@@ -480,7 +495,15 @@ function Invoke-DroverBackupRestore {
                     continue
                 }
                 if (-not $Overwrite -and $existingNames.Contains($name)) {
-                    $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' 'Already exists (pass -Overwrite to replace)'))
+                    $detail = 'Already exists (pass -Overwrite to replace)'
+                    if ($kind -eq 'watchlists') {
+                        try {
+                            $liveRows = @(Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = "watchlistItems:$name" }).Count
+                            if ($liveRows -ne $watchlist.Items.Count) { $detail = "Already exists with $liveRows row(s), and the backup has $($watchlist.Items.Count) (pass -Overwrite to replace)" }
+                        }
+                        catch { Write-Verbose "Could not count the rows of watchlist '$name': $($_.Exception.Message)" }
+                    }
+                    $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' $detail))
                     continue
                 }
                 if ($DryRun) {
@@ -508,7 +531,12 @@ function Invoke-DroverBackupRestore {
                 }
                 $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Restored' $(if ($kind -eq 'watchlists') { "$($watchlist.Items.Count) row(s)" })))
             }
-            catch { $results.Add((New-DroverItemDeploymentResult $kind $name $name $false 'Failed' $_.Exception.Message)) }
+            catch {
+                $why = $_.Exception.Message
+                # The watchlist may now exist with only some of its rows, and a plain second run would skip it
+                if ($kind -eq 'watchlists' -and $why -notlike '*no rows for watchlist*') { $why = "$why Some rows may be missing: run it again with -Overwrite -Kind watchlists." }
+                $results.Add((New-DroverItemDeploymentResult $kind $name $name $false 'Failed' $why))
+            }
         }
     }
     return ,$results.ToArray()

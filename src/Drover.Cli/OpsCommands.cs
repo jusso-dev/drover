@@ -66,7 +66,10 @@ public static partial class Program
                     var name = BackupService.BlobName(target, opts.GetValueOrDefault("prefix"), manifest.CreatedAt);
                     if (!dryRun) await store.UploadAsync(name, zip, "application/zip", ct);
                     written.Add(store.Describe(name));
-                    if (keepCount is { } keep)
+                    // An incomplete backup must not push out complete ones
+                    if (keepCount is not null && BackupService.MissingContent(manifest).Count > 0)
+                        manifest.Warnings.Add("Older backups were kept: this one is incomplete, so --keep was not applied.");
+                    else if (keepCount is { } keep)
                         pruned = await BackupService.PruneAsync(store, BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")), keep, dryRun, ct);
                 }
                 if (json) PrintJson(new { dryRun, workspace = target.WorkspaceName, sizeBytes = zip.Length, sha256 = BackupService.Sha256(zip), counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
@@ -101,7 +104,7 @@ public static partial class Program
                 {
                     var (m, _) = BackupService.Open(zip!);
                     if (json) PrintJson(new { valid = true, m.WorkspaceName, m.CreatedAt, m.DroverVersion, m.Counts, files = m.Files.Count, m.Warnings });
-                    else { Console.WriteLine($"VALID backup of '{m.WorkspaceName}' taken {m.CreatedAt.ToUniversalTime().ToString("u", CultureInfo.InvariantCulture)} by drover {m.DroverVersion}: {m.Files.Count} files, all SHA-256 hashes match."); foreach (var (k, v) in m.Counts) Console.WriteLine($"  {k,-16} {v}"); }
+                    else { Console.WriteLine($"VALID backup of '{m.WorkspaceName}' taken {m.CreatedAt.ToUniversalTime().ToString("u", CultureInfo.InvariantCulture)} by drover {m.DroverVersion}: {m.Files.Count} files, all SHA-256 hashes match."); foreach (var (k, v) in m.Counts) Console.WriteLine($"  {k,-16} {v}"); foreach (var w in m.Warnings ?? []) Console.Error.WriteLine($"  warning: {w}"); }
                     return 0;
                 }
                 catch (InvalidDataException ex)

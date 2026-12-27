@@ -50,7 +50,8 @@ public sealed class BackupDroverWorkspaceCmdlet : DroverCmdletBase
                 using var store = new AzureBlobStore(AzureBlobStore.BuildContainerUri(StorageAccount, Container, client.Target.ManagementEndpoint), new AzureIdentityTokenProvider(authorityHost: AzureIdentityTokenProvider.ResolveAuthorityHost(client.Target.ManagementEndpoint), subscriptionId: client.Target.SubscriptionId));
                 store.UploadAsync(name, zip, "application/zip", CancellationToken).GetAwaiter().GetResult();
                 WriteHostInfo($"Wrote backup -> {store.Describe(name)}");
-                if (Keep is { } k) foreach (var gone in BackupService.PruneAsync(store, BackupService.BlobPrefix(client.Target, Prefix), k, false, CancellationToken).GetAwaiter().GetResult()) WriteVerbose($"Pruned {gone}");
+                if (Keep is not null && BackupService.MissingContent(manifest).Count > 0) WriteWarning("Older backups were kept: this one is incomplete, so -Keep was not applied.");
+                else if (Keep is { } k) foreach (var gone in BackupService.PruneAsync(store, BackupService.BlobPrefix(client.Target, Prefix), k, false, CancellationToken).GetAwaiter().GetResult()) WriteVerbose($"Pruned {gone}");
             }
         }
         WriteObject(manifest);

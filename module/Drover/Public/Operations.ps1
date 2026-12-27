@@ -36,7 +36,9 @@ function Backup-DroverWorkspace {
         $blobName = "$folder$($res.Manifest.CreatedAt.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)).zip"
         if ($PSCmdlet.ShouldProcess("$StorageAccount/$Container/$blobName", 'Upload Sentinel workspace backup zip')) {
             [void](Invoke-DroverBlobRequest -Client $client -Method 'PUT' -StorageAccount $StorageAccount -Container $Container -BlobName $blobName -Content $res.ZipBytes)
-            if ($null -ne $Keep) { foreach ($gone in (Remove-DroverOldBackups -Client $client -StorageAccount $StorageAccount -Container $Container -Folder $folder -Keep $Keep)) { Write-Verbose "Deleted old backup $gone" } }
+            # An incomplete backup must not push out complete ones
+            if ($null -ne $Keep -and @(Get-DroverBackupGaps -Warnings $res.Manifest.Warnings).Count -gt 0) { Write-Warning 'Older backups were kept: this one is incomplete, so -Keep was not applied.' }
+            elseif ($null -ne $Keep) { foreach ($gone in (Remove-DroverOldBackups -Client $client -StorageAccount $StorageAccount -Container $Container -Folder $folder -Keep $Keep)) { Write-Verbose "Deleted old backup $gone" } }
         }
     }
     Write-Output $res.Manifest

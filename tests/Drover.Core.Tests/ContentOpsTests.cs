@@ -196,10 +196,10 @@ public sealed class ContentOpsTests
         try
         {
             var store = new LocalDirectoryBlobStore(dir);
-            foreach (var n in new[] { "p/a/20260101T000000Z.zip", "p/a/20260301T000000Z.zip", "p/a/20260201T000000Z.zip", "p/a/notes.txt" }) await store.UploadAsync(n, [1], "application/zip");
+            foreach (var n in new[] { "p/a/20260101T000000Z.zip", "p/a/20260301T000000Z.zip", "p/a/20260201T000000Z.zip", "p/a/notes.txt", "p/a/manual.zip", "p/a/old/20250101T000000Z.zip" }) await store.UploadAsync(n, [1], "application/zip");
             var gone = await BackupService.PruneAsync(store, "p/a/", 2, dryRun: false);
             Assert.Equal(["p/a/20260101T000000Z.zip"], gone);
-            Assert.Equal(3, (await store.ListAsync("p/")).Count);
+            Assert.Equal(5, (await store.ListAsync("p/")).Count); // other zips are neither deleted nor counted
             Assert.Throws<ArgumentException>(() => store.Describe("../../etc/passwd"));
         }
         finally { Directory.Delete(dir, true); }
@@ -595,11 +595,38 @@ public sealed class ContentOpsTests
         public Task InstallContentHubSolutionAsync(string contentId, string? version = null, CancellationToken ct = default) => inner.InstallContentHubSolutionAsync(contentId, version, ct);
     }
 
-    private sealed class ThrowingRawClient : ISentinelClient
+    [Fact]
+    public async Task IncompleteBackup_IsReportedByRestoreAndHoldsPruning()
+    {
+        var (zip, manifest) = await BackupService.CreateAsync(new ThrowingRawClient(RawResourceKinds.AlertRules), "test");
+        Assert.StartsWith("alertRules:", Assert.Single(BackupService.MissingContent(manifest)));
+        var results = await BackupService.RestoreAsync(zip, new InMemorySentinelClient(), new());
+        var gap = Assert.Single(results, r => !r.Succeeded);
+        Assert.Equal(RawResourceKinds.AlertRules, gap.ResourceType);
+        Assert.Contains("403 Forbidden", gap.Message);
+        Assert.DoesNotContain(await BackupService.RestoreAsync(zip, new InMemorySentinelClient(), new() { Kinds = [RawResourceKinds.Watchlists] }), r => !r.Succeeded);
+
+        // Data connectors are never restored by default, so not reading them leaves the backup usable
+        Assert.Empty(BackupService.MissingContent((await BackupService.CreateAsync(new ThrowingRawClient(), "test")).Manifest));
+        Assert.Single(BackupService.MissingContent(new() { Warnings = ["watchlist 'Vip' items: not backed up (403)"] }));
+    }
+
+    [Fact]
+    public async Task Restore_SaysWhenAnExistingWatchlistHasFewerRowsThanTheBackup()
+    {
+        var zip = PowerShellBackup(("raw/watchlists/Vip.json", WatchlistJson("Vip")), ("raw/watchlistItems/Vip.json", RowsJson("Vip", "x")));
+        var target = new InMemorySentinelClient();
+        await target.UpsertWatchlistAsync(new() { Alias = "Vip", DisplayName = "Vip", ItemsSearchKey = "K" });
+        var result = Assert.Single(await BackupService.RestoreAsync(zip, target, new()));
+        Assert.Equal("Skipped", result.Action);
+        Assert.Contains("Exists with 0 row(s), and the backup has 1", result.Message);
+    }
+
+    private sealed class ThrowingRawClient(string blocked = RawResourceKinds.DataConnectors) : ISentinelClient
     {
         private readonly InMemorySentinelClient _inner = new();
         public SentinelWorkspaceTarget Target => _inner.Target;
-        public Task<List<JsonObject>> ListRawResourcesAsync(string kind, CancellationToken ct = default) => kind == RawResourceKinds.DataConnectors ? throw new InvalidOperationException("403 Forbidden") : _inner.ListRawResourcesAsync(kind, ct);
+        public Task<List<JsonObject>> ListRawResourcesAsync(string kind, CancellationToken ct = default) => kind == blocked ? throw new InvalidOperationException("403 Forbidden") : _inner.ListRawResourcesAsync(kind, ct);
         public Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) => _inner.ListAnalyticRulesAsync(ct);
         public Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default) => _inner.UpsertAnalyticRuleAsync(rule, ct);
         public Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => _inner.ListHuntingQueriesAsync(ct);

@@ -2820,6 +2820,15 @@ rule YaraCommentSafety {
                 ($results | Where-Object ResourceType -eq 'savedSearches').Message | Should -Match 'Rejected'
                 ($results | Where-Object ResourceType -eq 'workbooks').Action | Should -Be 'Restored'
                 { Invoke-DroverBackupRestore -ZipBytes $zip -Client $Dst -Kinds @('alertRulez') } | Should -Throw '*Unknown resource kind*'
+
+                # Rules could not be read at backup time either: restoring that backup says so, and a short watchlist is noticed
+                $gapZip = (Invoke-DroverBackupCreate -Client $Src).ZipBytes
+                $other = New-DroverMockClient -WorkspaceName 'ws-other'
+                $other.Watchlists.Add([PSCustomObject]@{ Alias = 'Vip'; DisplayName = 'VIP list'; ItemsSearchKey = 'User' })
+                $other.WatchlistItems['Vip'] = @([ordered]@{ User = 'a@example.com' })
+                $gapped = Invoke-DroverBackupRestore -ZipBytes $gapZip -Client $other
+                ($gapped | Where-Object ResourceType -eq 'alertRules').Message | Should -Match 'nothing to restore.*Forbidden'
+                ($gapped | Where-Object ResourceType -eq 'watchlists').Message | Should -Match 'exists with 1 row\(s\), and the backup has 2'
             }
         }
 
@@ -3775,6 +3784,17 @@ rule YaraCommentSafety {
                 [void](Backup-DroverWorkspace -StorageAccount 'stacct' -Container 'backups' -Prefix 'nightly/' -Keep 3)
                 # The upload is one of the three kept
                 $script:Deleted -join ',' | Should -Be "${folder}20260201T000000Z.zip,${folder}20260101T000000Z.zip"
+
+                # An incomplete backup deletes nothing, however few are to be kept
+                $script:Deleted.Clear()
+                $script:RealClient = ${function:Invoke-DroverClient}
+                Mock Invoke-DroverClient { & $script:RealClient @PesterBoundParameters }
+                Mock Invoke-DroverClient { throw 'Forbidden' } -ParameterFilter { $Action -eq 'ListRawResources' -and $Payload.Kind -eq 'alertRules' }
+                [void](Backup-DroverWorkspace -StorageAccount 'stacct' -Container 'backups' -Prefix 'nightly/' -Keep 1 -WarningVariable warned -WarningAction SilentlyContinue)
+                $script:Deleted.Count | Should -Be 0
+                "$warned" | Should -Match 'Older backups were kept'
+                @(Get-DroverBackupGaps -Warnings @('dataConnectors: not backed up (x)')).Count | Should -Be 0
+                @(Get-DroverBackupGaps -Warnings @("watchlist 'Vip' items: not backed up (x)")).Count | Should -Be 1
             }
         }
 
