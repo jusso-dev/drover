@@ -58,6 +58,41 @@ public sealed class ContentOpsTests
         Assert.NotNull(KqlDependencyExtractor.Extract("|||| not kql ("));
     }
 
+    [Fact]
+    public async Task RuleHealth_DoesNotCallAnotherWorkspacesParserMissing()
+    {
+        var client = new InMemorySentinelClient("sub", "rg", "ws");
+        client.AnalyticRules.Add(new AnalyticRuleDefinition
+        {
+            Id = "11111111-1111-1111-1111-111111111111", DisplayName = "Cross-workspace", Kind = "Scheduled", Enabled = true, Severity = "High",
+            Query = "workspace('soc').SocParser() | join (LocalGone()) on Account"
+        });
+        var rule = Assert.Single((await RuleHealthService.BuildAsync(client, new())).Rules);
+        Assert.Equal(["LocalGone"], rule.MissingFunctions);
+    }
+
+    /// <summary>The same cases run against the PowerShell module (Drover.Tests.ps1), so the two tools cannot drift apart.</summary>
+    [Fact]
+    public void KqlDependencies_MatchTheCasesSharedWithPowerShell()
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "kql-dependencies.json"));
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        static string List(System.Text.Json.JsonElement c, string key) =>
+            c.TryGetProperty(key, out var v) ? string.Join(",", v.EnumerateArray().Select(x => x.GetString()).Order(StringComparer.OrdinalIgnoreCase)) : "";
+        static string Join(IEnumerable<string> names) => string.Join(",", names.Order(StringComparer.OrdinalIgnoreCase));
+
+        var wrong = new List<string>();
+        foreach (var c in doc.RootElement.EnumerateArray())
+        {
+            var d = KqlDependencyExtractor.Extract(c.GetProperty("query").GetString());
+            var expected = $"{List(c, "tables")} | {List(c, "remoteOnly")} | {List(c, "watchlists")} | {List(c, "functions")} | {List(c, "remoteOnlyFunctions")}";
+            var actual = $"{Join(d.Tables)} | {Join(d.RemoteOnlyTables)} | {Join(d.Watchlists)} | {Join(d.Functions)} | {Join(d.RemoteOnlyFunctions)}";
+            if (expected != actual) wrong.Add($"{c.GetProperty("name").GetString()}: expected {expected}, got {actual}");
+        }
+        Assert.True(doc.RootElement.GetArrayLength() > 100);
+        Assert.Empty(wrong);
+    }
+
     // ---------- backup / restore / migrate ----------
     [Fact]
     public async Task Backup_IsVerifiableAndDeterministicForSameContent()

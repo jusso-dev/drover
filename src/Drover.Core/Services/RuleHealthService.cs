@@ -153,7 +153,7 @@ public static class RuleHealthService
             }
             // Functions starting with '_' are Sentinel built-ins (_GetWatchlist, _ASim_*, _Im_*), always present.
             if (functions is not null)
-                e.MissingFunctions.AddRange(deps.Functions.Where(f => !f.StartsWith('_') && !functions.Contains(f) && knownTables?.Contains(f) != true));
+                e.MissingFunctions.AddRange(deps.Functions.Where(f => !deps.RemoteOnlyFunctions.Contains(f, StringComparer.OrdinalIgnoreCase) && !f.StartsWith('_') && !functions.Contains(f) && knownTables?.Contains(f) != true));
             if (watchlists is not null)
                 e.MissingWatchlists.AddRange(deps.Watchlists.Where(w => !watchlists.Contains(w)));
         }

@@ -9,6 +9,8 @@ public sealed record KqlDependencies(IReadOnlyList<string> Tables, IReadOnlyList
     public static readonly KqlDependencies Empty = new([], [], []);
     /// <summary>Tables referenced only through cross-workspace/cluster/database/app qualifiers (never locally unqualified).</summary>
     public IReadOnlyList<string> RemoteOnlyTables { get; init; } = [];
+    /// <summary>Functions called only in another workspace or cluster (<c>workspace('x').Parser()</c>), so this one cannot be missing them.</summary>
+    public IReadOnlyList<string> RemoteOnlyFunctions { get; init; } = [];
 }
 
 /// <summary>
@@ -30,6 +32,8 @@ public static class KqlDependencyExtractor
         "workspace", "database", "cluster", "app"
     };
 
+    private static readonly HashSet<string> LookupPlugins = new(StringComparer.OrdinalIgnoreCase) { "ipv4_lookup", "ipv6_lookup" };
+
     public static KqlDependencies Extract(string? query)
     {
         if (string.IsNullOrWhiteSpace(query)) return KqlDependencies.Empty;
@@ -41,6 +45,7 @@ public static class KqlDependencyExtractor
         var localTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var remoteTables = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var functions = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var localFunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var watchlists = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var globals = GlobalState.Default;
         var binders = Binders(code.Syntax);
@@ -72,6 +77,7 @@ public static class KqlDependencyExtractor
             if (IsBound(binders, name, call) || SpecialCalls.Contains(name) || call.Parent is EvaluateOperator) continue;
             if (globals.GetFunction(name) is not null || globals.GetAggregate(name) is not null || globals.GetPlugIn(name) is not null) continue;
             functions.Add(name);
+            if (!(call.Parent is PathExpression scoped && ReferenceEquals(scoped.Selector, call) && IsScopePath(scoped.Expression))) localFunctions.Add(name);
         }
 
         foreach (var nr in code.Syntax.GetDescendants<NameReference>())
@@ -85,7 +91,7 @@ public static class KqlDependencyExtractor
             if (qualified) remoteTables.Add(name); else localTables.Add(name);
         }
         remoteTables.ExceptWith(localTables);
-        return new([.. tables], [.. functions], [.. watchlists]) { RemoteOnlyTables = [.. remoteTables] };
+        return new([.. tables], [.. functions], [.. watchlists]) { RemoteOnlyTables = [.. remoteTables], RemoteOnlyFunctions = [.. functions.Where(f => !localFunctions.Contains(f))] };
     }
 
     private static bool IsBound(List<(string Name, int From, int To)> binders, string name, SyntaxNode node) =>
@@ -115,6 +121,9 @@ public static class KqlDependencyExtractor
     /// <summary>True when <paramref name="arg"/> is passed to an in-scope <c>let</c> function whose target parameter is tabular (<c>(T:(*))</c>).</summary>
     private static bool IsTabularArgument(SyntaxNode arg, string? paramName, FunctionCallExpression call)
     {
+        // evaluate ipv4_lookup(Ranges, ...): the plugin's first argument is the table to look up in
+        if (call.Parent is EvaluateOperator)
+            return paramName is null && LookupPlugins.Contains(call.Name.SimpleName) && call.ArgumentList.Expressions.Count > 0 && ReferenceEquals(call.ArgumentList.Expressions[0], arg);
         var decl = ResolveLetFunction(call);
         if (decl is null) return false;
         var parms = decl.Parameters.Parameters;
@@ -189,6 +198,7 @@ public static class KqlDependencyExtractor
             SeparatedElement<Expression> { Parent.Parent: ExpressionList { Parent: FunctionCallExpression call } } se => IsTabularArgument(se, null, call),
             SimpleNamedExpression { Parent: SeparatedElement<Expression> { Parent.Parent: ExpressionList { Parent: FunctionCallExpression call } } } named
                 when ReferenceEquals(named.Expression, node) => IsTabularArgument(named.Parent, named.Name.SimpleName, call),
+            MakeGraphTableAndKeyClause nodes => ReferenceEquals(nodes.Table, node),
             _ => false
         };
     }

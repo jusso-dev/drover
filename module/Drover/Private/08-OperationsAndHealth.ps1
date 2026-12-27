@@ -820,9 +820,9 @@ SecurityIncident
         $present = @()
         if ($CheckDependencies -and $r.Query) {
             $deps = Get-DroverKqlDependencies $r.Query
-            $candidates = @($deps.Tables | Where-Object { $_ -notlike '_ASim_*' -and $_ -notlike '_Im_*' -and -not ($null -ne $parsers -and $parsers.Contains($_)) })
-            if ($null -ne $tables) { $e.MissingTables = @($candidates | Where-Object { -not $tables.Contains($_) }) }
-            $present = @($candidates | Where-Object { $e.MissingTables -notcontains $_ })
+            $local = Resolve-DroverLocalTables $deps $tables $parsers
+            $e.MissingTables = @($local.Missing)
+            $present = @($local.Present)
             if ($null -ne $watchlists) { $e.MissingWatchlists = @($deps.Watchlists | Where-Object { -not $watchlists.Contains($_) }) }
         }
         $entries.Add(@{ Entry = $e; Flags = $flags; Tables = $present })
@@ -1312,7 +1312,7 @@ function Invoke-DroverBacktest {
         $parsers = @()
         try { $parsers = @(Invoke-DroverClient -Client $Client -Action 'ListParsers' | ForEach-Object { $_.FunctionAlias }) } catch { Write-Verbose "Parsers unavailable: $($_.Exception.Message)" }
         for ($i = 0; $i -lt $Rules.Count; $i++) {
-            $tablesOf[$i] = @((Get-DroverKqlDependencies ([string]$Rules[$i].Query)).Tables | Where-Object { $_ -notlike '_ASim_*' -and $_ -notlike '_Im_*' -and $parsers -notcontains $_ })
+            $tablesOf[$i] = @((Resolve-DroverLocalTables (Get-DroverKqlDependencies ([string]$Rules[$i].Query)) $null $parsers).Present)
         }
         $all = @($tablesOf.Values | ForEach-Object { $_ } | Where-Object { $_ } | Sort-Object -Unique)
         # When the check itself fails, replay the rules anyway instead of calling them blind

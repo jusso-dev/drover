@@ -80,96 +80,333 @@ function Strip-DroverKqlCommentsAndStrings {
     return $sb.ToString()
 }
 
-function Get-DroverKqlDependencies {
+# Tokens for the dependency scan: comments, strings, names, numbers, then any other single character
+$script:DroverKqlTokenRegex = [Regex]::new(@'
+(?<c>//[^\n]*)|(?<s>[hH]?(?:```[\s\S]*?```|@"(?:[^"]|"")*"|@'(?:[^']|'')*'|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(?<i>[\p{L}_$]\w*)|(?<n>\d[\w.]*)|(?<o>\S)
+'@.Trim(), [System.Text.RegularExpressions.RegexOptions]'Compiled, CultureInvariant')
+
+function ConvertFrom-DroverKqlStringToken {
+    param([string]$Token)
+    $t = $Token
+    if ($t.Length -gt 1 -and $t[0] -in 'h', 'H') { $t = $t.Substring(1) }
+    if ($t.StartsWith('```')) { return $t.Substring(3, $t.Length - 6) }
+    if ($t.StartsWith('@')) { $q = [string]$t[1]; return $t.Substring(2, $t.Length - 3).Replace($q + $q, $q) }
+    return [Regex]::Replace($t.Substring(1, $t.Length - 2), '\\(.)', '$1')
+}
+
+function ConvertTo-DroverKqlTokens {
+    <# Splits a query into tokens: V (text), K (kind: i name, q quoted name, s string, n number, o other) and M (index of the matching bracket). #>
     param([string]$Kql)
-    $tables = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $funcs  = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $wls    = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $locals = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-
-    if ([string]::IsNullOrWhiteSpace($Kql)) {
-        return [PSCustomObject]@{ Tables = @(); Functions = @(); Watchlists = @() }
+    $v = [System.Collections.Generic.List[string]]::new(); $k = [System.Collections.Generic.List[string]]::new()
+    foreach ($m in $script:DroverKqlTokenRegex.Matches($Kql)) {
+        if ($m.Groups['c'].Success) { continue }
+        $v.Add($m.Value)
+        $k.Add($(if ($m.Groups['i'].Success) { 'i' } elseif ($m.Groups['s'].Success) { 's' } elseif ($m.Groups['n'].Success) { 'n' } else { 'o' }))
+        # ['My Table'] is a quoted name unless it indexes the value before it
+        $n = $v.Count
+        if ($m.Value -eq ']' -and $n -ge 3 -and $k[$n - 2] -eq 's' -and $v[$n - 3] -eq '[') {
+            $before = if ($n -ge 4) { $n - 4 } else { -1 }
+            if ($before -ge 0 -and ($k[$before] -in 'q', 's' -or $v[$before] -in ')', ']' -or ($k[$before] -eq 'i' -and $v[$before] -notin 'union', 'join', 'lookup', 'in', 'kind'))) { continue }
+            $name = ConvertFrom-DroverKqlStringToken $v[$n - 2]
+            $v.RemoveRange($n - 3, 3); $k.RemoveRange($n - 3, 3)
+            $v.Add($name); $k.Add('q')
+        }
     }
+    $match = [int[]]::new($v.Count)
+    $open = [System.Collections.Generic.Stack[int]]::new()
+    for ($x = 0; $x -lt $v.Count; $x++) {
+        $match[$x] = $x
+        if ($k[$x] -ne 'o') { continue }
+        if ($v[$x] -in '(', '[', '{') { $open.Push($x); $match[$x] = $v.Count }
+        elseif ($v[$x] -in ')', ']', '}' -and $open.Count -gt 0) { $o = $open.Pop(); $match[$o] = $x; $match[$x] = $o }
+    }
+    return @{ V = $v.ToArray(); K = $k.ToArray(); M = $match }
+}
 
-    # Strip // line comments outside string literals before scanning _GetWatchlist('alias')
-    $noLineCommentsSb = [System.Text.StringBuilder]::new($Kql.Length)
-    $ci = 0; $cn = $Kql.Length
-    while ($ci -lt $cn) {
-        $cc = $Kql[$ci]
-        if ($cc -eq '/' -and $ci + 1 -lt $cn -and $Kql[$ci + 1] -eq '/') {
-            while ($ci -lt $cn -and $Kql[$ci] -ne "`n") { $ci++ }
+function Split-DroverKqlRange {
+    <# Splits tokens From..To (To excluded) on a separator outside brackets. Returns a flat list: start, end, start, end... #>
+    param([hashtable]$S, [int]$From, [int]$To, [string]$On)
+    $out = [System.Collections.Generic.List[int]]::new()
+    $start = $From
+    for ($x = $From; $x -lt $To; $x++) {
+        if ($S.K[$x] -ne 'o') { continue }
+        if ($S.V[$x] -eq $On) { $out.Add($start); $out.Add($x); $start = $x + 1 }
+        elseif ($S.V[$x] -in '(', '[', '{') { $x = $S.M[$x] }
+    }
+    $out.Add($start); $out.Add($To)
+    return , $out.ToArray()
+}
+
+function Get-DroverKqlBinding {
+    <# The innermost let, parameter or 'as' name in scope, or $null. A let function's binding lists which parameters are tables. #>
+    param([hashtable]$S, [string]$Name)
+    for ($x = $S.Scopes.Count - 1; $x -ge 0; $x--) { if ($S.Scopes[$x].ContainsKey($Name)) { return $S.Scopes[$x][$Name] } }
+    return $null
+}
+
+function Add-DroverKqlTable {
+    param([hashtable]$S, [string]$Name, [bool]$Remote)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return }
+    [void]$S.Tables.Add($Name.Trim())
+    if (-not $Remote) { [void]$S.Local.Add($Name.Trim()) }
+}
+
+function Read-DroverKqlStatements {
+    param([hashtable]$S, [int]$From, [int]$To)
+    $S.Scopes.Add([System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal))
+    $parts = Split-DroverKqlRange $S $From $To ';'
+    for ($p = 0; $p -lt $parts.Count; $p += 2) {
+        $a = $parts[$p]; $b = $parts[$p + 1]
+        if ($a -ge $b) { continue }
+        if ($S.K[$a] -eq 'i' -and $S.V[$a] -cin 'set', 'declare', 'alias', 'restrict' -and $a + 1 -lt $b -and $S.K[$a + 1] -eq 'i') { continue }
+        if (-not ($S.V[$a] -ceq 'let' -and $S.K[$a] -eq 'i' -and $a + 2 -lt $b -and $S.V[$a + 2] -eq '=')) { Read-DroverKqlTabular $S $a $b; continue }
+
+        $name = $S.V[$a + 1]; $a += 3
+        $binding = @{ Params = @() }
+        $f = if ($a -lt $b -and $S.V[$a] -ceq 'view') { $a + 1 } else { $a }
+        $body = if ($f -lt $b -and $S.V[$f] -eq '(') { $S.M[$f] + 1 } else { $b }
+        if ($body -lt $b -and $S.V[$body] -eq '{') {
+            $scope = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+            $params = Split-DroverKqlRange $S ($f + 1) ($body - 1) ','
+            $binding.Params = @(for ($q = 0; $q -lt $params.Count; $q += 2) {
+                $pa = $params[$q]
+                if ($pa -ge $params[$q + 1]) { continue }
+                $scope[$S.V[$pa]] = @{ Params = @() }
+                @{ Name = $S.V[$pa]; Tabular = ($pa + 2 -lt $params[$q + 1] -and $S.V[$pa + 1] -eq ':' -and $S.V[$pa + 2] -eq '(') }
+            })
+            $S.Scopes.Add($scope)
+            Read-DroverKqlStatements $S ($body + 1) ([Math]::Min($S.M[$body], $b))
+            $S.Scopes.RemoveAt($S.Scopes.Count - 1)
+        }
+        else { Read-DroverKqlTabular $S $a $b }
+        $S.Scopes[$S.Scopes.Count - 1][$name] = $binding
+    }
+    $S.Scopes.RemoveAt($S.Scopes.Count - 1)
+}
+
+function Read-DroverKqlTabular {
+    <# A whole pipeline: a source followed by operators. Also accepts a scalar expression, which simply has no source table. #>
+    param([hashtable]$S, [int]$From, [int]$To, [switch]$OperatorsOnly)
+    if ($From -ge $To) { return }
+    $parts = Split-DroverKqlRange $S $From $To '|'
+    # '| as n' names the rest of this pipeline only
+    $S.Scopes.Add([System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal))
+    for ($p = 0; $p -lt $parts.Count; $p += 2) {
+        if ($p -eq 0 -and -not $OperatorsOnly) { Read-DroverKqlSource $S $parts[0] $parts[1] } else { Read-DroverKqlOperator $S $parts[$p] $parts[$p + 1] }
+    }
+    $S.Scopes.RemoveAt($S.Scopes.Count - 1)
+}
+
+function Read-DroverKqlSource {
+    param([hashtable]$S, [int]$From, [int]$To, [switch]$Wildcards)
+    if ($From -ge $To) { return }
+    $v = $S.V; $first = $v[$From]; $kind = $S.K[$From]
+    if ($first -eq '(' -and $S.M[$From] -eq $To - 1) { Read-DroverKqlTabular $S ($From + 1) ($To - 1); return }
+    if ($Wildcards -and $first -eq '*' -and $To - $From -eq 1) { Add-DroverKqlTable $S '*' $false; return }
+    if ($kind -notin 'i', 'q') { Read-DroverKqlScalar $S $From $To; return }
+    if ($To - $From -eq 1) {
+        if ($kind -eq 'q' -or ($first -notin 'true', 'false', 'null' -and $null -eq (Get-DroverKqlBinding $S $first))) { Add-DroverKqlTable $S $first $false }
+        return
+    }
+    if ($kind -eq 'i' -and $first -cin 'union', 'find', 'search', 'print', 'range') { Read-DroverKqlOperator $S $From $To; return }
+
+    # workspace('x').Table, cluster('x').database('y').table('Table'): follow the path to its last part
+    $at = $From; $remote = $false
+    while ($at + 1 -lt $To -and $v[$at] -in 'workspace', 'database', 'cluster', 'app' -and $v[$at + 1] -eq '(' -and $S.M[$at + 1] + 1 -lt $To -and $v[$S.M[$at + 1] + 1] -eq '.') { $at = $S.M[$at + 1] + 2; $remote = $true }
+    if ($at -ge $To) { return }
+    $last = -join $v[$at..($To - 1)]
+    if ($S.K[$at] -in 'i', 'q' -and (($remote -and $at -eq $To - 1) -or ($Wildcards -and $last -match '^\w+\*$'))) { Add-DroverKqlTable $S $last $remote; return }
+    if ($v[$at] -ieq 'table' -and $v[$at + 1] -eq '(' -and $S.M[$at + 1] -eq $To - 1 -and $S.K[$at + 2] -eq 's' -and ($remote -or $null -eq (Get-DroverKqlBinding $S 'table'))) {
+        Add-DroverKqlTable $S (ConvertFrom-DroverKqlStringToken $v[$at + 2]) $remote
+        return
+    }
+    if ($remote -and $at + 1 -lt $To -and $v[$at + 1] -eq '(') { [void]$S.Functions.Add($v[$at]); $at++ }
+    Read-DroverKqlScalar $S $at $To
+}
+
+function Skip-DroverKqlOptions {
+    <# Steps over kind=x, withsource=x, hint.strategy=x #>
+    param([hashtable]$S, [int]$From, [int]$To)
+    $x = $From
+    while ($x + 2 -lt $To -and $S.K[$x] -eq 'i') {
+        if ($S.V[$x + 1] -eq '=') { $x += 3 }
+        elseif ($S.V[$x + 1] -eq '.' -and $x + 4 -lt $To -and $S.V[$x + 3] -eq '=') { $x += 5 }
+        else { break }
+    }
+    return $x
+}
+
+function Read-DroverKqlOperator {
+    <# One operator, From pointing at its name #>
+    param([hashtable]$S, [int]$From, [int]$To)
+    if ($From -ge $To) { return }
+    $v = $S.V; $op = $v[$From]; $a = $From + 1
+    if ($a + 1 -lt $To -and $v[$a] -eq '-' -and $S.K[$a + 1] -eq 'i') { $op = "$op-$($v[$a + 1])"; $a += 2 }
+    switch -CaseSensitive ($op) {
+        { $_ -cin 'join', 'lookup' } {
+            $a = Skip-DroverKqlOptions $S $a $To
+            $on = $a
+            while ($on -lt $To -and -not ($S.K[$on] -eq 'i' -and $v[$on] -ceq 'on')) { if ($S.K[$on] -eq 'o' -and $v[$on] -in '(', '[', '{') { $on = $S.M[$on] }; $on++ }
+            $on = [Math]::Min($on, $To)
+            Read-DroverKqlTabular $S $a $on
+            Read-DroverKqlScalar $S $on $To
+            return
+        }
+        'union' {
+            $a = Skip-DroverKqlOptions $S $a $To
+            $list = Split-DroverKqlRange $S $a $To ','
+            for ($x = 0; $x -lt $list.Count; $x += 2) { Read-DroverKqlSource $S $list[$x] $list[$x + 1] -Wildcards }
+            return
+        }
+        { $_ -cin 'find', 'search' } {
+            $a = Skip-DroverKqlOptions $S $a $To
+            if ($a + 1 -lt $To -and $v[$a] -ceq 'in' -and $v[$a + 1] -eq '(') {
+                $end = [Math]::Min($S.M[$a + 1], $To)
+                $list = Split-DroverKqlRange $S ($a + 2) $end ','
+                for ($x = 0; $x -lt $list.Count; $x += 2) { Read-DroverKqlSource $S $list[$x] $list[$x + 1] -Wildcards }
+                $a = $end + 1
+            }
+            Read-DroverKqlScalar $S $a $To
+            return
+        }
+        'as' {
+            $a = Skip-DroverKqlOptions $S $a $To
+            if ($a -lt $To) { $S.Scopes[$S.Scopes.Count - 1][$v[$a]] = @{ Params = @() } }
+            return
+        }
+        'invoke' { Read-DroverKqlScalar $S $a $To -PipedArgument; return }
+        'evaluate' {
+            # The plugin's own name is not a workspace function
+            $a = Skip-DroverKqlOptions $S $a $To
+            if ($a + 1 -lt $To -and $v[$a] -in 'ipv4_lookup', 'ipv6_lookup' -and $v[$a + 1] -eq '(') {
+                # Their first argument is the table to look up in
+                $list = Split-DroverKqlRange $S ($a + 2) ([Math]::Min($S.M[$a + 1], $To)) ','
+                Read-DroverKqlTabular $S $list[0] $list[1]
+                $a = $list[1]
+            }
+            Read-DroverKqlScalar $S ($a + 1) $To
+            return
+        }
+        'make-graph' {
+            # ... with Nodes on Id, (MoreNodes | where X) on Id
+            while ($a -lt $To -and -not ($S.K[$a] -eq 'i' -and $v[$a] -ceq 'with')) { if ($S.K[$a] -eq 'o' -and $v[$a] -in '(', '[', '{') { $a = $S.M[$a] }; $a++ }
+            if ($a -ge $To) { return }
+            $list = Split-DroverKqlRange $S ($a + 1) $To ','
+            for ($x = 0; $x -lt $list.Count; $x += 2) {
+                $on = $list[$x]
+                while ($on -lt $list[$x + 1] -and -not ($S.K[$on] -eq 'i' -and $v[$on] -ceq 'on')) { if ($S.K[$on] -eq 'o' -and $v[$on] -in '(', '[', '{') { $on = $S.M[$on] }; $on++ }
+                Read-DroverKqlTabular $S $list[$x] ([Math]::Min($on, $list[$x + 1]))
+            }
+            return
+        }
+        { $_ -cin 'fork', 'facet', 'partition', 'mv-apply' } {
+            # Their bracketed parts hold operators applied to the rows already in hand
+            for ($x = $a; $x -lt $To; $x++) {
+                if ($S.K[$x] -ne 'o' -or $v[$x] -notin '(', '{') { continue }
+                $end = [Math]::Min($S.M[$x], $To)
+                $isBody = $op -ceq 'fork' -or ($op -ceq 'partition' -and $end -eq $To - 1) -or ($op -ceq 'facet' -and $v[$x - 1] -ceq 'with') -or ($op -ceq 'mv-apply' -and $v[$x - 1] -ceq 'on')
+                if (-not $isBody) { Read-DroverKqlScalar $S ($x + 1) $end }
+                elseif ($v[$x] -eq '{') { Read-DroverKqlStatements $S ($x + 1) $end }
+                else { Read-DroverKqlTabular $S ($x + 1) $end -OperatorsOnly }
+                $x = $end
+            }
+            return
+        }
+        default { Read-DroverKqlScalar $S $a $To }
+    }
+}
+
+function Read-DroverKqlScalar {
+    <# Finds the calls and nested queries inside an expression. Bare names here are columns or variables, never tables. #>
+    param([hashtable]$S, [int]$From, [int]$To, [switch]$PipedArgument)
+    $v = $S.V; $k = $S.K
+    for ($x = $From; $x -lt $To; $x++) {
+        if ($k[$x] -ne 'o' -or $v[$x] -ne '(') { continue }
+        $end = [Math]::Min($S.M[$x], $To)
+        $before = $x - 1
+        if ($before -ge $From -and $v[$before] -eq '~') { $before-- }
+        $name = if ($before -ge $From -and $k[$before] -eq 'i') { $v[$before] } else { '' }
+
+        if ($name -eq '' -or $name -cin 'in', 'has_any', 'has_all', 'and', 'or', 'by', 'on', 'between', 'has', 'contains') {
+            $list = Split-DroverKqlRange $S ($x + 1) $end ','
+            $pipe = Split-DroverKqlRange $S ($x + 1) $end '|'
+            # 'x in (T)' reads T, 'x in (a, b)' is a list of values
+            if ($pipe.Count -gt 2 -or ($name -ceq 'in' -and $list.Count -eq 2)) { Read-DroverKqlTabular $S ($x + 1) $end; $x = $end }
             continue
         }
-        if ($cc -eq '@' -and $ci + 1 -lt $cn -and ($Kql[$ci + 1] -eq "'" -or $Kql[$ci + 1] -eq '"')) {
-            $cq = $Kql[$ci + 1]; [void]$noLineCommentsSb.Append($cc); [void]$noLineCommentsSb.Append($cq); $ci += 2
-            while ($ci -lt $cn) {
-                [void]$noLineCommentsSb.Append($Kql[$ci])
-                if ($Kql[$ci] -eq $cq) {
-                    if ($ci + 1 -lt $cn -and $Kql[$ci + 1] -eq $cq) { [void]$noLineCommentsSb.Append($Kql[$ci + 1]); $ci += 2; continue }
-                    $ci++; break
-                }
-                $ci++
-            }
+
+        if ($name -ieq '_GetWatchlist') {
+            if ($x + 1 -lt $end -and $k[$x + 1] -eq 's') { $alias = ConvertFrom-DroverKqlStringToken $v[$x + 1]; if (-not [string]::IsNullOrWhiteSpace($alias)) { [void]$S.Watchlists.Add($alias) } }
+            $x = $end
             continue
         }
-        if ($cc -eq "'" -or $cc -eq '"') {
-            $cq = $cc; [void]$noLineCommentsSb.Append($cq); $ci++
-            while ($ci -lt $cn) {
-                if ($Kql[$ci] -eq '\' -and $ci + 1 -lt $cn) { [void]$noLineCommentsSb.Append($Kql[$ci]); [void]$noLineCommentsSb.Append($Kql[$ci + 1]); $ci += 2; continue }
-                [void]$noLineCommentsSb.Append($Kql[$ci])
-                if ($Kql[$ci] -eq $cq) { $ci++; break }
-                $ci++
-            }
+        if ($name -cin 'materialize', 'toscalar', 'totable') { Read-DroverKqlTabular $S ($x + 1) $end; $x = $end; continue }
+
+        $binding = Get-DroverKqlBinding $S $name
+        if ($null -eq $binding) {
+            if (-not $script:DroverKqlKeywords.Contains($name) -and $name -notin 'table', 'workspace', 'database', 'cluster', 'app', 'view') { [void]$S.Functions.Add($name); [void]$S.LocalFunctions.Add($name) }
             continue
         }
-        [void]$noLineCommentsSb.Append($cc); $ci++
-    }
-    foreach ($m in [Regex]::Matches($noLineCommentsSb.ToString(), "_GetWatchlist\s*\(\s*['""]([^'""]+)['""]\s*\)", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
-        [void]$wls.Add($m.Groups[1].Value)
-    }
-
-    $clean = Strip-DroverKqlCommentsAndStrings $Kql
-    # Track let bindings & | as aliases
-    foreach ($m in [Regex]::Matches($clean, '\blet\s+([A-Za-z_][A-Za-z0-9_]*)\s*=')) { [void]$locals.Add($m.Groups[1].Value) }
-    foreach ($m in [Regex]::Matches($clean, '\|\s*as\s+(?:hint\.\w+=\w+\s+)*([A-Za-z_][A-Za-z0-9_]*)')) { [void]$locals.Add($m.Groups[1].Value) }
-
-    # Detect non-builtin function calls like _Im_ProcessCreate(...) or DroverProcessNormalized()
-    foreach ($m in [Regex]::Matches($clean, '(?<![A-Za-z0-9_\.])([A-Za-z_][A-Za-z0-9_]*)\s*\(')) {
-        $fn = $m.Groups[1].Value
-        if (-not $script:DroverKqlKeywords.Contains($fn) -and -not $locals.Contains($fn) -and $fn -ine '_GetWatchlist') {
-            [void]$funcs.Add($fn)
-        }
-    }
-
-    # Detect tabular heads: start of statement, after ';', after 'let X =', inside union/join/lookup
-    foreach ($stmt in $clean.Split(';')) {
-        $st = $stmt.Trim()
-        if ([string]::IsNullOrWhiteSpace($st)) { continue }
-        if ($st -match '^let\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.+)$') { $st = $Matches[1].Trim() }
-        if ($st -match '^([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()') {
-            $head = $Matches[1]
-            if (-not $script:DroverKqlKeywords.Contains($head) -and -not $locals.Contains($head)) {
-                [void]$tables.Add($head)
+        $list = Split-DroverKqlRange $S ($x + 1) $end ','
+        for ($n = 0; $n -lt $list.Count; $n += 2) {
+            $a = $list[$n]; $b = $list[$n + 1]
+            if ($a -ge $b) { continue }
+            $target = $null
+            if ($a + 1 -lt $b -and $k[$a] -eq 'i' -and $v[$a + 1] -eq '=' -and ($a + 2 -ge $b -or $v[$a + 2] -notin '=', '~')) { $target = $binding.Params | Where-Object { $_.Name -ceq $v[$a] } | Select-Object -First 1; $a += 2 }
+            else {
+                # T | invoke f(a) passes T as the first parameter
+                $pos = $n / 2 + $(if ($PipedArgument) { 1 } else { 0 })
+                if ($pos -lt @($binding.Params).Count) { $target = @($binding.Params)[$pos] }
             }
+            if ($target -and $target.Tabular) { Read-DroverKqlTabular $S $a $b } else { Read-DroverKqlScalar $S $a $b }
         }
+        $x = $end
     }
-    foreach ($m in [Regex]::Matches($clean, '\b(?:join|lookup)\s+(?:kind\s*=\s*\w+\s+)?(?:hint\.\w+=\w+\s+)*\(\s*([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()')) {
-        $tn = $m.Groups[1].Value
-        if (-not $script:DroverKqlKeywords.Contains($tn) -and -not $locals.Contains($tn)) { [void]$tables.Add($tn) }
-    }
-    foreach ($m in [Regex]::Matches($clean, '\bunion\s+(?:isfuzzy\s*=\s*\w+\s+)?(?:withsource\s*=\s*\w+\s+)?([A-Za-z_][A-Za-z0-9_,\s\(\)]+)')) {
-        foreach ($tok in [Regex]::Matches($m.Groups[1].Value, '(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)(?!\s*\()')) {
-            $tn = $tok.Groups[1].Value
-            if ($tn -eq 'where' -or $tn -eq 'project') { break }
-            if (-not $script:DroverKqlKeywords.Contains($tn) -and -not $locals.Contains($tn)) { [void]$tables.Add($tn) }
-        }
-    }
+}
 
+function Get-DroverKqlDependencies {
+    <#
+    The tables, functions and watchlists a query reads, wherever they appear: sources, joins, unions, let functions and
+    subqueries. Follows KQL scoping, so a name declared by let, a function parameter or '| as' is not reported as a table.
+    Tables keeps a union wildcard as written (Security*). RemoteOnlyTables and RemoteOnlyFunctions
+    are used only from another workspace or cluster, so this workspace cannot be missing them.
+    #>
+    param([string]$Kql)
+    $new = { , [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase) }
+    $s = @{ Tables = (& $new); Local = (& $new); Functions = (& $new); LocalFunctions = (& $new); Watchlists = (& $new); Scopes = [System.Collections.Generic.List[object]]::new() }
+    if (-not [string]::IsNullOrWhiteSpace($Kql)) {
+        $s += ConvertTo-DroverKqlTokens $Kql
+        Read-DroverKqlStatements $s 0 $s.V.Count
+    }
     [PSCustomObject]@{
-        Tables     = @($tables | Sort-Object)
-        Functions  = @($funcs | Sort-Object)
-        Watchlists = @($wls | Sort-Object)
+        Tables              = @($s.Tables | Sort-Object)
+        Functions           = @($s.Functions | Sort-Object)
+        Watchlists          = @($s.Watchlists | Sort-Object)
+        RemoteOnlyTables    = @($s.Tables | Where-Object { -not $s.Local.Contains($_) } | Sort-Object)
+        RemoteOnlyFunctions = @($s.Functions | Where-Object { -not $s.LocalFunctions.Contains($_) } | Sort-Object)
     }
+}
+
+function Resolve-DroverLocalTables {
+    <#
+    Which of a query's tables this workspace has. Skips tables read only from another workspace, workspace functions called by
+    bare name and the built-in ASIM parsers, and expands a union wildcard (Security*) to the tables it matches.
+    Without a table list nothing is Missing and wildcards are left out.
+    #>
+    param([object]$Dependencies, [object]$Known, [object]$Functions)
+    $present = [System.Collections.Generic.List[string]]::new(); $missing = [System.Collections.Generic.List[string]]::new()
+    foreach ($t in $Dependencies.Tables) {
+        if ($Dependencies.RemoteOnlyTables -contains $t -or $t -like '_ASim_*' -or $t -like '_Im_*' -or ($null -ne $Functions -and $Functions -contains $t)) { continue }
+        if ($t.EndsWith('*')) {
+            if ($null -eq $Known) { continue }
+            $prefix = $t.Substring(0, $t.Length - 1)
+            $matched = @($Known | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) })
+            if ($matched.Count -eq 0) { $missing.Add($t) } else { foreach ($m in $matched) { if (-not $present.Contains($m)) { $present.Add($m) } } }
+        }
+        elseif ($null -ne $Known -and $Known -notcontains $t) { $missing.Add($t) }
+        elseif (-not $present.Contains($t)) { $present.Add($t) }
+    }
+    return [PSCustomObject]@{ Present = $present.ToArray(); Missing = $missing.ToArray() }
 }
 
 function New-DroverValidationReport {
@@ -319,10 +556,8 @@ function Test-DroverKqlStatic {
     if ($SchemaCache -and $SchemaCache.Tables) {
         $deps = Get-DroverKqlDependencies $Query
         $tblKeys = if ($SchemaCache.Tables -is [System.Collections.IDictionary]) { @($SchemaCache.Tables.Keys) } else { @($SchemaCache.Tables.PSObject.Properties.Name) }
-        foreach ($tbl in $deps.Tables) {
-            if (-not ($tblKeys -contains $tbl)) {
-                Add-DroverValidationIssue $Report 'Error' 'DR-KQL-003' $ResourceType $ResourceName "Table '$tbl' not found in workspace schema cache." $SourcePath
-            }
+        foreach ($tbl in (Resolve-DroverLocalTables $deps $tblKeys).Missing) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-KQL-003' $ResourceType $ResourceName "Table '$tbl' not found in workspace schema cache." $SourcePath
         }
     }
 }
@@ -1057,7 +1292,9 @@ function Invoke-DroverUpstreamCheck {
         $hasDefender = $false; $hasSentinel = $false
         foreach ($t in $deps.Tables) {
             if ($script:DroverDefenderTables.Contains($t)) { $hasDefender = $true } else { $hasSentinel = $true }
-            if ($tblSet.Count -gt 0 -and -not $tblSet.Contains($t) -and -not $fnSet.Contains($t)) {
+        }
+        if ($tblSet.Count -gt 0) {
+            foreach ($t in (Resolve-DroverLocalTables $deps $tblSet $fnSet).Missing) {
                 Add-DroverValidationIssue $rep 'Error' 'DR-UP-001' 'AnalyticRule' $rule.DisplayName "Table '$t' is not present in the target workspace schema." $rule.SourcePath
             }
         }

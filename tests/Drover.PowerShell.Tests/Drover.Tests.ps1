@@ -2943,6 +2943,75 @@ rule YaraCommentSafety {
         }
     }
 
+    Context 'Finding the tables a query reads' {
+        It 'Matches the cases shared with the CLI' {
+            $path = Join-Path $PSScriptRoot '../shared/kql-dependencies.json'
+            InModuleScope Drover -Parameters @{ Path = $path } {
+                param($Path)
+                $cases = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+                @($cases).Count | Should -BeGreaterThan 100
+                $list = { param($Case, [string]$Key) if ($Case.PSObject.Properties[$Key]) { @($Case.$Key | Sort-Object) -join ',' } else { '' } }
+                $wrong = @(foreach ($c in $cases) {
+                    $d = Get-DroverKqlDependencies $c.query
+                    $expected = "$(& $list $c 'tables') | $(& $list $c 'remoteOnly') | $(& $list $c 'watchlists') | $(& $list $c 'remoteOnlyFunctions')"
+                    $actual = "$($d.Tables -join ',') | $($d.RemoteOnlyTables -join ',') | $($d.Watchlists -join ',') | $($d.RemoteOnlyFunctions -join ',')"
+                    if ($expected -cne $actual) { "$($c.name): expected $expected, got $actual" }
+                    # PowerShell also lists built-in functions, so check only that the workspace's own are there
+                    if ($c.PSObject.Properties['functions']) { foreach ($f in $c.functions) { if ($d.Functions -notcontains $f) { "$($c.name): function $f not found" } } }
+                })
+                $wrong -join "`n" | Should -BeExactly ''
+            }
+        }
+
+        It 'Never throws on an unfinished or malformed query' {
+            InModuleScope Drover {
+                $bad = '|||| not kql (', 'let', 'let x', 'let x =', 'let f = (', 'let f = (a:', 'let f = (a:int) {', 'union', 'union ,', 'T | join', 'T | join (', 'T | join kind=', 'T | join on',
+                    'T | union (A, ', "workspace('x').", "workspace('x'", 'table(', "table('", ')))', '}{', 'T | where a in (', 'T | evaluate', 'T | evaluate ipv4_lookup(', 'T | make-graph a --> b with',
+                    'T | as', 'T | invoke', 'T | mv-apply x on', 'T | fork (', "['", "['a'", 'T | where a == "unclosed', '_GetWatchlist(', 'f(a=', ';;;', '(', '()', '| take 1', 'T |', 'T | mv-', 'find in (', 'let f = (x:int) { x }; f(x='
+                foreach ($q in $bad) { { Get-DroverKqlDependencies $q } | Should -Not -Throw -Because $q }
+                (Get-DroverKqlDependencies 'T | join').Tables | Should -Be 'T'
+            }
+        }
+
+        It 'Checks remote tables, wildcards and parsers the way the workspace resolves them' {
+            InModuleScope Drover {
+                $mock = New-DroverMockClient -WorkspaceName 'ws-deps'
+                $queries = [ordered]@{
+                    Remote     = "union SecurityEvent, workspace('other').OnlyThere"
+                    Wildcard   = 'union Security*, SigninLogs'
+                    NoMatch    = 'union Nothing*, SecurityEvent'
+                    Nested     = 'SecurityEvent | where Account in ((GoneTable | project Account))'
+                    ViaParser  = 'MyParser | join (_Im_ProcessCreate) on Account'
+                }
+                $n = 0
+                foreach ($k in $queries.Keys) { $n++; $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id "0000000$n-0000-4000-8000-00000000000$n" -DisplayName $k -Query $queries[$k] -Enabled $true)) }
+                foreach ($t in 'SecurityEvent', 'SecurityAlert', 'SigninLogs') { $mock.Tables.Add([PSCustomObject]@{ Name = $t; Plan = 'Analytics'; SubType = '' }) }
+                $mock.Parsers.Add([PSCustomObject]@{ Id = 'p1'; FunctionAlias = 'MyParser'; Query = 'SecurityEvent' })
+                $script:Asked = [System.Collections.Generic.List[string]]::new()
+                $mock.QueryHandler = { param($kql, $ts) if ($kql -like '*_DroverTable*') { $script:Asked.Add($kql) }; [PSCustomObject]@{ Rows = @(@{ _DroverTable = 'SecurityEvent' }) } }
+
+                $report = Invoke-DroverRuleHealth -Client $mock -Days 14
+                $by = @{}; foreach ($r in $report.Rules) { $by[$r.DisplayName] = $r }
+                $by['Remote'].MissingTables.Count | Should -Be 0
+                $by['Wildcard'].MissingTables.Count | Should -Be 0
+                ($by['Wildcard'].TablesWithoutData | Sort-Object) -join ',' | Should -Be 'SecurityAlert,SigninLogs'
+                $by['NoMatch'].MissingTables | Should -Be 'Nothing*'
+                $by['Nested'].MissingTables | Should -Be 'GoneTable'
+                $by['ViaParser'].MissingTables.Count | Should -Be 0
+                ($script:Asked -join ' ') | Should -Not -Match 'OnlyThere|\*,|MyParser'
+
+                # Offline checks against an exported schema agree
+                $schema = [PSCustomObject]@{ Tables = @{ SecurityEvent = @('Account'); SecurityAlert = @('A'); SigninLogs = @('A') } }
+                $missing = { param([string]$q) $rep = New-DroverValidationReport; Test-DroverKqlStatic -Query $q -Report $rep -ResourceType 'AnalyticRule' -ResourceName 'x' -SchemaCache $schema; @($rep.Issues | Where-Object Code -eq 'DR-KQL-003' | ForEach-Object { ($_.Message -split "'")[1] }) -join ',' }
+                & $missing $queries.Remote | Should -Be ''
+                & $missing $queries.Wildcard | Should -Be ''
+                & $missing $queries.Nested | Should -Be 'GoneTable'
+                $up = Invoke-DroverUpstreamCheck -Rules @($mock.AnalyticRules) -SchemaCache $schema -Functions @('MyParser')
+                (@($up | Where-Object Blocking | ForEach-Object DisplayName) | Sort-Object) -join ',' | Should -Be 'Nested,NoMatch'
+            }
+        }
+    }
+
     Context 'Upgrading rules from Content Hub templates' {
         BeforeEach {
             $script:TplMock = New-DroverMockClient -WorkspaceName 'ws-upgrade-tpl'
