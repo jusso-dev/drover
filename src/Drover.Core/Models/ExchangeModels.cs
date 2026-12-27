@@ -17,9 +17,12 @@ public sealed class ExchangeTenantTarget
         {
             if (!string.IsNullOrWhiteSpace(AdminApiEndpointOverride)) return AdminApiEndpointOverride.TrimEnd('/');
             var c = Cloud?.Trim().ToLowerInvariant() ?? "";
-            return c is "usgov" or "azureusgovernment" or "gcc" or "gcchigh" or "dod"
-                ? "https://outlook.office365.us"
-                : "https://outlook.office365.com";
+            return c switch
+            {
+                "" or "commercial" or "public" or "azurepublic" or "azurecloud" => "https://outlook.office365.com",
+                "usgov" or "azureusgovernment" or "gcc" or "gcchigh" or "dod" => "https://outlook.office365.us",
+                _ => throw new ArgumentException($"Unknown Exchange Online cloud '{Cloud}'. Expected: Commercial or USGov.")
+            };
         }
     }
 

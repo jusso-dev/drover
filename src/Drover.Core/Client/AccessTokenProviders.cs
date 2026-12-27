@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using Azure.Core;
 using Azure.Identity;
@@ -28,7 +29,9 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
     {
         if (string.IsNullOrWhiteSpace(cloudOrEndpoint)) return AzureAuthorityHosts.AzurePublicCloud;
         var v = cloudOrEndpoint.Trim().ToLowerInvariant();
-        return v.Contains("usgov") || v == "azureusgovernment" ? AzureAuthorityHosts.AzureGovernment : v.Contains("chinacloud") || v == "azurechina" ? AzureAuthorityHosts.AzureChina : AzureAuthorityHosts.AzurePublicCloud;
+        return v.Contains("usgov") || v is "azureusgovernment" or "gcc" or "gcchigh" or "dod" ? AzureAuthorityHosts.AzureGovernment
+            : v.Contains("chinacloud") || v is "azurechina" or "china" ? AzureAuthorityHosts.AzureChina
+            : AzureAuthorityHosts.AzurePublicCloud;
     }
 
     public void InvalidateToken(string scope) => _cache.TryRemove(scope, out _);
@@ -94,10 +97,7 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
                 var errTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
                 await Task.WhenAll(outTask, errTask, proc.WaitForExitAsync(timeoutCts.Token)).ConfigureAwait(false);
                 if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(outTask.Result)) return null;
-                using var doc = JsonDocument.Parse(outTask.Result);
-                var token = doc.RootElement.TryGetProperty("accessToken", out var p) ? p.GetString() : null;
-                if (string.IsNullOrWhiteSpace(token)) return null;
-                return (token, doc.RootElement.TryGetProperty("expires_on", out var e) && e.TryGetInt64(out var unix) ? DateTimeOffset.FromUnixTimeSeconds(unix) : DateTimeOffset.UtcNow.AddMinutes(30));
+                return ParseAzureCliTokenJson(outTask.Result);
             }
             catch
             {
@@ -106,6 +106,29 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
             }
         }
         catch { return null; }
+    }
+
+    internal static (string Token, DateTimeOffset ExpiresOn)? ParseAzureCliTokenJson(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+        var token = doc.RootElement.TryGetProperty("accessToken", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        if (string.IsNullOrWhiteSpace(token)) return null;
+
+        var expires = DateTimeOffset.UtcNow.AddMinutes(30);
+        if (doc.RootElement.TryGetProperty("expires_on", out var e))
+        {
+            if (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var unix))
+                expires = DateTimeOffset.FromUnixTimeSeconds(unix);
+            else if (e.ValueKind == JsonValueKind.String && long.TryParse(e.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out unix))
+                expires = DateTimeOffset.FromUnixTimeSeconds(unix);
+        }
+        else if (doc.RootElement.TryGetProperty("expiresOn", out var eo) && eo.ValueKind == JsonValueKind.String &&
+                 DateTimeOffset.TryParse(eo.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var parsed))
+        {
+            expires = parsed.ToUniversalTime();
+        }
+        return (token, expires);
     }
 
     internal static bool ContainsDisallowedCliChars(string value)

@@ -98,9 +98,9 @@ public static class SentinelPayloadBuilder
             var obj = new JsonObject
             {
                 ["id"] = ind.ResolveStixId(), ["type"] = "indicator", ["spec_version"] = string.IsNullOrWhiteSpace(ind.SpecVersion) ? "2.1" : ind.SpecVersion,
-                ["created"] = ind.Created.UtcDateTime.ToString("O"), ["modified"] = ind.Modified.UtcDateTime.ToString("O"),
+                ["created"] = ind.Created.UtcDateTime.ToString("O", CultureInfo.InvariantCulture), ["modified"] = ind.Modified.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
                 ["name"] = string.IsNullOrWhiteSpace(ind.Name) ? ind.RawValue : ind.Name, ["description"] = ind.Description ?? "", ["pattern"] = ind.Pattern,
-                ["pattern_type"] = string.IsNullOrWhiteSpace(ind.PatternType) ? "stix" : ind.PatternType, ["valid_from"] = ind.ValidFrom.UtcDateTime.ToString("O"),
+                ["pattern_type"] = string.IsNullOrWhiteSpace(ind.PatternType) ? "stix" : ind.PatternType, ["valid_from"] = ind.ValidFrom.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
                 ["confidence"] = Math.Clamp(ind.Confidence, 0, 100), ["revoked"] = ind.Revoked,
                 ["indicator_types"] = DroverInternal.ToJsonArray(ind.IndicatorTypes.Count > 0 ? ind.IndicatorTypes : ["malicious-activity"]),
                 ["labels"] = DroverInternal.ToJsonArray(ind.Labels.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -108,7 +108,7 @@ public static class SentinelPayloadBuilder
             var markings = new List<string>(ind.ObjectMarkingRefs);
             if (ResolveTlpMarkingRef(ind.TlpLevel) is { } tm && !markings.Contains(tm, StringComparer.OrdinalIgnoreCase)) markings.Add(tm);
             DroverInternal.SetArrIf(obj, "object_marking_refs", markings);
-            if (ind.ValidUntil.HasValue) obj["valid_until"] = ind.ValidUntil.Value.UtcDateTime.ToString("O");
+            if (ind.ValidUntil.HasValue) obj["valid_until"] = ind.ValidUntil.Value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
             if (ind.ExternalReferences.Count > 0) { var refs = new JsonArray(); foreach (var url in ind.ExternalReferences) refs.Add(new JsonObject { ["source_name"] = ind.Source, ["url"] = url }); obj["external_references"] = refs; }
             arr.Add(obj);
         }
@@ -339,7 +339,18 @@ public static class SentinelPayloadBuilder
         var conds = new JsonArray();
         foreach (var c in rule.Conditions)
         {
-            if (!string.IsNullOrWhiteSpace(c.RawJson) && JsonNode.Parse(c.RawJson) is JsonObject raw) { conds.Add(raw); continue; }
+            if (!string.IsNullOrWhiteSpace(c.RawJson))
+            {
+                try
+                {
+                    if (JsonNode.Parse(c.RawJson) is JsonObject raw) { conds.Add(raw); continue; }
+                    throw new InvalidOperationException($"Automation rule '{rule.DisplayName}' condition rawJson must be a JSON object.");
+                }
+                catch (JsonException ex)
+                {
+                    throw new InvalidOperationException($"Automation rule '{rule.DisplayName}' has invalid condition rawJson: {ex.Message}", ex);
+                }
+            }
             var cp = new JsonObject { ["propertyName"] = c.PropertyName };
             if (!string.IsNullOrWhiteSpace(c.ChangeType)) cp["changeType"] = c.ChangeType;
             cp["operator"] = c.Operator; cp["propertyValues"] = DroverInternal.ToJsonArray(c.PropertyValues);
@@ -362,7 +373,7 @@ public static class SentinelPayloadBuilder
             actions.Add(ao);
         }
         var logic = new JsonObject { ["isEnabled"] = rule.Enabled, ["triggersOn"] = rule.TriggersOn, ["triggersWhen"] = rule.TriggersWhen, ["conditions"] = conds };
-        if (rule.ExpirationTimeUtc.HasValue) logic["expirationTimeUtc"] = rule.ExpirationTimeUtc.Value.UtcDateTime.ToString("O");
+        if (rule.ExpirationTimeUtc.HasValue) logic["expirationTimeUtc"] = rule.ExpirationTimeUtc.Value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
         return new JsonObject { ["properties"] = new JsonObject { ["displayName"] = rule.DisplayName, ["order"] = rule.Order, ["triggeringLogic"] = logic, ["actions"] = actions } };
     }
 

@@ -1541,6 +1541,53 @@ public sealed class ServiceHardeningTests
         Assert.Equal("MyParser", Assert.Single(parsers).FunctionAlias);
     }
 
+    [Fact]
+    public void AzureCliTokenParserAutomationConditionValidationAndExchangeCloudGuards()
+    {
+        // 1. ParseAzureCliTokenJson handles string expires_on (newer/older az CLI), numeric expires_on, and ISO expiresOn without throwing
+        var strExp = AzureIdentityTokenProvider.ParseAzureCliTokenJson("""{"accessToken":"tok-str","expires_on":"1893456000"}""");
+        Assert.NotNull(strExp);
+        Assert.Equal("tok-str", strExp.Value.Token);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1893456000), strExp.Value.ExpiresOn);
+
+        var numExp = AzureIdentityTokenProvider.ParseAzureCliTokenJson("""{"accessToken":"tok-num","expires_on":1893456000}""");
+        Assert.NotNull(numExp);
+        Assert.Equal("tok-num", numExp.Value.Token);
+
+        var isoExp = AzureIdentityTokenProvider.ParseAzureCliTokenJson("""{"accessToken":"tok-iso","expiresOn":"2030-01-01T00:00:00Z"}""");
+        Assert.NotNull(isoExp);
+        Assert.Equal(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero), isoExp.Value.ExpiresOn);
+
+        // Authority host aliases match ResolveManagementEndpoint
+        Assert.Equal(Azure.Identity.AzureAuthorityHosts.AzureGovernment, AzureIdentityTokenProvider.ResolveAuthorityHost("gcc"));
+        Assert.Equal(Azure.Identity.AzureAuthorityHosts.AzureChina, AzureIdentityTokenProvider.ResolveAuthorityHost("china"));
+
+        // 2. Automation rule condition validation catches empty propertyName, missing propertyValues, and corrupt rawJson (DR-AU-008)
+        var validator = new ContentValidator();
+        var badAuto = new AutomationRuleDefinition
+        {
+            DisplayName = "Bad Conds",
+            Order = 1,
+            Actions = [new AutomationRuleAction { Order = 1, ActionType = "ModifyProperties", Severity = "High" }],
+            Conditions =
+            [
+                new AutomationRuleCondition { PropertyName = "", PropertyValues = ["x"] },
+                new AutomationRuleCondition { PropertyName = "IncidentSeverity", PropertyValues = [] },
+                new AutomationRuleCondition { RawJson = "{not-valid-json" },
+                new AutomationRuleCondition { ConditionType = "PropertyChanged", PropertyName = "IncidentOwner", ChangeType = "Changed" }
+            ]
+        };
+        var autoRep = validator.ValidateAutomationRule(badAuto);
+        Assert.Equal(3, autoRep.Issues.Count(i => i.Code == "DR-AU-008" && i.Severity == ValidationSeverity.Error));
+
+        // BuildAutomationRulePayload wraps corrupt RawJson in clear InvalidOperationException
+        Assert.Throws<InvalidOperationException>(() => SentinelPayloadBuilder.BuildAutomationRulePayload(badAuto));
+
+        // 3. ExchangeTenantTarget rejects unknown cloud names cleanly
+        Assert.Equal("https://outlook.office365.us", new ExchangeTenantTarget { TenantId = "t", Cloud = "USGov" }.AdminApiEndpoint);
+        Assert.Throws<ArgumentException>(() => _ = new ExchangeTenantTarget { TenantId = "t", Cloud = "MarsCloud" }.AdminApiEndpoint);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

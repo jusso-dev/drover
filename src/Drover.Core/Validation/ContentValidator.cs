@@ -391,6 +391,30 @@ public sealed partial class ContentValidator
         if (!string.IsNullOrWhiteSpace(rule.TriggersWhen) && !ValidAutomationTriggersWhen.Contains(rule.TriggersWhen))
             Add(r, ValidationSeverity.Error, "DR-AU-004", "AutomationRule", name, $"Invalid automation rule triggersWhen '{rule.TriggersWhen}'. Must be Created or Updated.", rule.SourcePath);
 
+        for (var ci = 0; ci < rule.Conditions.Count; ci++)
+        {
+            var cond = rule.Conditions[ci];
+            if (!string.IsNullOrWhiteSpace(cond.RawJson))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(cond.RawJson);
+                    if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                        Add(r, ValidationSeverity.Error, "DR-AU-008", "AutomationRule", name, $"conditions[{ci}].rawJson must be a JSON object.", rule.SourcePath);
+                }
+                catch (JsonException ex)
+                {
+                    Add(r, ValidationSeverity.Error, "DR-AU-008", "AutomationRule", name, $"conditions[{ci}].rawJson is not valid JSON: {ex.Message}", rule.SourcePath);
+                }
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(cond.PropertyName))
+                Add(r, ValidationSeverity.Error, "DR-AU-008", "AutomationRule", name, $"conditions[{ci}] requires a non-empty propertyName.", rule.SourcePath);
+            var isPropChanged = string.Equals(cond.ConditionType, "PropertyChanged", StringComparison.OrdinalIgnoreCase);
+            if (!isPropChanged && cond.PropertyValues.Count == 0)
+                Add(r, ValidationSeverity.Error, "DR-AU-008", "AutomationRule", name, $"conditions[{ci}] ('{cond.PropertyName}') requires at least one entry in propertyValues.", rule.SourcePath);
+        }
+
         var seenOrders = new HashSet<int>();
         for (var i = 0; i < rule.Actions.Count; i++)
         {
