@@ -81,6 +81,7 @@ public static class BackupService
             if (kind == RawResourceKinds.Watchlists)
             {
                 var total = 0;
+                var seenWlItems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var wl in items)
                 {
                     var alias = TryStr((wl["properties"] as JsonObject)?["watchlistAlias"]) ?? TryStr(wl["name"]);
@@ -89,7 +90,9 @@ public static class BackupService
                     {
                         var rows = await client.ListRawResourcesAsync(RawResourceKinds.WatchlistItems(alias), ct);
                         var arr = new JsonArray(); foreach (var r in rows) arr.Add(r.DeepClone());
-                        files[$"raw/watchlistItems/{SafeSegment(alias)}.json"] = Encoding.UTF8.GetBytes(new JsonObject { ["alias"] = alias, ["items"] = arr }.ToJsonString(DroverInternal.JsonIndented));
+                        var seg = SafeSegment(alias);
+                        var fileName = seenWlItems.Add(seg) ? seg : $"{seg}-{DeterministicGuid.FromString(alias).ToString("N")[..6]}";
+                        files[$"raw/watchlistItems/{fileName}.json"] = Encoding.UTF8.GetBytes(new JsonObject { ["alias"] = alias, ["items"] = arr }.ToJsonString(DroverInternal.JsonIndented));
                         total += rows.Count;
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException) { manifest.Warnings.Add($"watchlist '{alias}' items: not backed up ({FirstLine(ex.Message)})"); }
@@ -255,7 +258,7 @@ public static class BackupService
                 {
                     var p = body["properties"] as JsonObject;
                     var contentId = TryStr(p?["contentId"]) ?? name; var display = TryStr(p?["displayName"]) ?? contentId;
-                    if (existing.Contains(name)) { results.Add(new("ContentHubSolution", contentId, display, true, "Skipped", "Already installed")); continue; }
+                    if (existing.Contains(name) || existing.Contains(contentId)) { results.Add(new("ContentHubSolution", contentId, display, true, "Skipped", "Already installed")); continue; }
                     await RunAsync(results, "ContentHubSolution", contentId, display, options.DryRun ? "WouldInstall" : "Installed", options.DryRun, () => client.InstallContentHubSolutionAsync(contentId, null, ct));
                 }
                 continue;
@@ -284,7 +287,11 @@ public static class BackupService
                     if (crossWorkspace) name = DeterministicGuid.FromString($"workbook-migrate:{client.Target.WorkspaceResourcePath}:{origName}").ToString();
                     if (!string.IsNullOrWhiteSpace(client.Target.Location)) body["location"] = client.Target.Location;
                 }
-                if (kind == RawResourceKinds.AlertRules && options.DisableRules && body["properties"] is JsonObject rp && rp.ContainsKey("enabled")) rp["enabled"] = false;
+                if (kind == RawResourceKinds.AlertRules && options.DisableRules && body["properties"] is JsonObject rp)
+                {
+                    foreach (var ek in rp.Select(x => x.Key).Where(k => k.Equals("enabled", StringComparison.OrdinalIgnoreCase)).ToList()) rp.Remove(ek);
+                    rp["enabled"] = false;
+                }
                 var exists = existing.Contains(name);
                 if (exists && !options.Overwrite) { results.Add(new(kind, name, display, true, "Skipped", "Exists (pass --overwrite to replace)")); continue; }
                 var action = options.DryRun ? (exists ? "WouldOverwrite" : "WouldCreate") : (exists ? "Overwritten" : "Created");
@@ -318,11 +325,30 @@ public static class BackupService
             Labels = p?["labels"] is JsonArray la ? la.Select(x => x?.ToString()).OfType<string>().ToList() : []
         };
         var wlItemsKey = $"raw/watchlistItems/{SafeSegment(origAlias)}.json";
-        if (files.TryGetValue(wlItemsKey, out var bytes))
+        var wlItemsHashedKey = $"raw/watchlistItems/{SafeSegment(origAlias)}-{DeterministicGuid.FromString(origAlias).ToString("N")[..6]}.json";
+        byte[]? bytes = null;
+        string? matchedKey = null;
+        foreach (var candKey in new[] { wlItemsKey, wlItemsHashedKey })
+        {
+            if (files.TryGetValue(candKey, out var candBytes))
+            {
+                JsonNode? probe;
+                try { probe = JsonNode.Parse(candBytes); }
+                catch (JsonException ex) { throw new InvalidDataException($"Backup entry '{candKey}' is not valid JSON: {ex.Message}", ex); }
+                var docAlias = TryStr((probe as JsonObject)?["alias"]);
+                if (string.IsNullOrEmpty(docAlias) || docAlias.Equals(origAlias, StringComparison.OrdinalIgnoreCase))
+                {
+                    bytes = candBytes;
+                    matchedKey = candKey;
+                    break;
+                }
+            }
+        }
+        if (bytes is not null && matchedKey is not null)
         {
             JsonNode? parsedDoc;
             try { parsedDoc = JsonNode.Parse(bytes); }
-            catch (JsonException ex) { throw new InvalidDataException($"Backup entry '{wlItemsKey}' is not valid JSON: {ex.Message}", ex); }
+            catch (JsonException ex) { throw new InvalidDataException($"Backup entry '{matchedKey}' is not valid JSON: {ex.Message}", ex); }
             if (parsedDoc is JsonObject doc)
             {
                 Rewrite(doc, rewrites);

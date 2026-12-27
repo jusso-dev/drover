@@ -3232,6 +3232,109 @@ public sealed class ServiceHardeningTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => RuleHealthService.BuildAsync(btClient, new RuleHealthOptions { MinClosedForFpRate = -1 }));
     }
 
+    [Fact]
+    public async Task Pass72_DriftMultiDocSafetyKqlExtractRe2BackupAndArmEval()
+    {
+        var tmp = Directory.CreateTempSubdirectory("drover-p72-").FullName;
+        try
+        {
+            // 1. DriftService.CountYamlDocuments counts 2 docs even when first doc omits leading '---', preventing Absorb from clobbering multi-rule files
+            var multiPath = Path.Combine(tmp, "two-rules.yaml");
+            var originalMulti = """
+                id: 11111111-1111-1111-1111-111111111111
+                name: First Rule
+                kind: Scheduled
+                severity: Low
+                enabled: true
+                query: SecurityEvent | take 1
+                ---
+                id: 22222222-2222-2222-2222-222222222222
+                name: Second Rule
+                kind: Scheduled
+                severity: Low
+                enabled: true
+                query: SecurityEvent | take 2
+                """;
+            File.WriteAllText(multiPath, originalMulti);
+            Assert.Equal(2, DriftService.CountYamlDocuments(multiPath));
+
+            var singleLeadingSep = Path.Combine(tmp, "one-rule-leading.yaml");
+            File.WriteAllText(singleLeadingSep, "---\nid: 11111111-1111-1111-1111-111111111111\nname: Only Rule\nquery: SecurityEvent | take 1\n");
+            Assert.Equal(1, DriftService.CountYamlDocuments(singleLeadingSep));
+
+            var driftClient = new InMemorySentinelClient("sub", "rg", "ws");
+            driftClient.AnalyticRules.Add(new AnalyticRuleDefinition { Id = "11111111-1111-1111-1111-111111111111", DisplayName = "First Rule", Kind = "Scheduled", Severity = "High", Enabled = true, Query = "SecurityEvent | take 99" });
+            var multiBundle = new DroverBundle
+            {
+                AnalyticRules =
+                [
+                    new AnalyticRuleDefinition { Id = "11111111-1111-1111-1111-111111111111", DisplayName = "First Rule", Kind = "Scheduled", Severity = "Low", Enabled = true, Query = "SecurityEvent | take 1", SourcePath = multiPath }
+                ]
+            };
+            var driftReport = await DriftService.DetectAsync(multiBundle, driftClient, new DriftOptions { Absorb = true });
+            Assert.Contains(driftReport.Items, i => i.Detail.Contains("file holds several resources", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(originalMulti, File.ReadAllText(multiPath)); // untouched!
+
+            // 2. KustoSchemaValidator checks RE2 compatibility for extract(), extract_all(), and replace_regex()
+            var val = new ContentValidator();
+            var extBad = val.ValidateAnalyticRule(new AnalyticRuleDefinition
+            {
+                DisplayName = "BadExtract", Kind = "Scheduled", Severity = "Medium",
+                Query = "SecurityEvent | extend x = extract('(?<=user=)\\w+', 0, CommandLine)", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+            });
+            Assert.Contains(extBad.Issues, i => i.Code == "DR-KQL-008" && i.Message.Contains("extract()", StringComparison.OrdinalIgnoreCase));
+
+            var repBad = val.ValidateAnalyticRule(new AnalyticRuleDefinition
+            {
+                DisplayName = "BadReplaceRegex", Kind = "Scheduled", Severity = "Medium",
+                Query = @"SecurityEvent | extend x = replace_regex(CommandLine, @'(a+)\1', '$1')", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+            });
+            Assert.Contains(repBad.Issues, i => i.Code == "DR-KQL-008" && i.Message.Contains("replace_regex()", StringComparison.OrdinalIgnoreCase));
+
+            var extAllBad = val.ValidateAnalyticRule(new AnalyticRuleDefinition
+            {
+                DisplayName = "BadExtractAll", Kind = "Scheduled", Severity = "Medium",
+                Query = @"SecurityEvent | extend x = extract_all(@'(?!admin)\w+', CommandLine)", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+            });
+            Assert.Contains(extAllBad.Issues, i => i.Code == "DR-KQL-008" && i.Message.Contains("extract_all()", StringComparison.OrdinalIgnoreCase));
+
+            var extGood = val.ValidateAnalyticRule(new AnalyticRuleDefinition
+            {
+                DisplayName = "GoodExtract", Kind = "Scheduled", Severity = "Medium",
+                Query = "SecurityEvent | extend x = extract('user=([A-Za-z0-9_]+)', 1, CommandLine)", QueryFrequency = "PT1H", QueryPeriod = "PT1H"
+            });
+            Assert.DoesNotContain(extGood.Issues, i => i.Code == "DR-KQL-008");
+
+            // 3. BackupService disambiguates colliding watchlist item aliases and disables alertRules even when 'enabled' property is omitted or PascalCase
+            var bakClient = new InMemorySentinelClient("sub", "rg", "ws");
+            await bakClient.UpsertWatchlistAsync(new WatchlistDefinition { Alias = "team/a", ItemsSearchKey = "User", Items = [new() { ["User"] = "alice" }] });
+            await bakClient.UpsertWatchlistAsync(new WatchlistDefinition { Alias = "team:a", ItemsSearchKey = "User", Items = [new() { ["User"] = "bob" }] });
+            await bakClient.PutRawResourceAsync(RawResourceKinds.AlertRules, "rule-no-enabled", new JsonObject
+            {
+                ["name"] = "rule-no-enabled",
+                ["kind"] = "Scheduled",
+                ["properties"] = new JsonObject { ["displayName"] = "Implicit Enabled", ["Enabled"] = true, ["query"] = "SecurityEvent | take 1" }
+            });
+            var (zipBytes, manifest) = await BackupService.CreateAsync(bakClient, "0.3.0");
+            Assert.Equal(2, manifest.Files.Keys.Count(k => k.StartsWith("raw/watchlistItems/", StringComparison.Ordinal)));
+
+            var restoreTarget = new InMemorySentinelClient("sub", "rg", "ws-restored");
+            var restored = await BackupService.RestoreAsync(zipBytes, restoreTarget, new RestoreOptions { DisableRules = true });
+            Assert.All(restored, r => Assert.True(r.Succeeded));
+            Assert.Equal("alice", (await restoreTarget.ListWatchlistItemsAsync("team/a"))[0]["User"]?.ToString());
+            Assert.Equal("bob", (await restoreTarget.ListWatchlistItemsAsync("team:a"))[0]["User"]?.ToString());
+            var restoredRuleRaw = Assert.Single(await restoreTarget.ListRawResourcesAsync(RawResourceKinds.AlertRules));
+            Assert.False(restoredRuleRaw["properties"]!["enabled"]!.GetValue<bool>());
+            Assert.Null(restoredRuleRaw["properties"]!["Enabled"]);
+
+            // 4. ContentHubService ARM expression evaluator supports trim() and replace()
+            var p = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["rawName"] = "  Contoso_Prod  " };
+            var v = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Assert.Equal("Contoso-Prod", ContentHubService.EvaluateArmString("[replace(trim(parameters('rawName')), '_', '-')]", p, v, "displayName", "tpl-1"));
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
     private sealed class FixedTokenCredential(string token) : Azure.Core.TokenCredential
     {
         public override Azure.Core.AccessToken GetToken(Azure.Core.TokenRequestContext requestContext, CancellationToken cancellationToken) =>

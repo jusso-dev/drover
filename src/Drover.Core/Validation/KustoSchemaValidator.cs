@@ -103,6 +103,7 @@ public static partial class KustoSchemaValidator
             report.Issues.Add(new(ValidationSeverity.Error, ClassifySyntaxCode(d.Message), resourceType, resourceName, $"KQL syntax error (pos {d.Start}): {d.Message}", sourcePath));
 
         var checkRe2 = query.Contains("regex", StringComparison.OrdinalIgnoreCase);
+        var checkFnRe2 = query.Contains("extract", StringComparison.OrdinalIgnoreCase) || query.Contains("replace_regex", StringComparison.OrdinalIgnoreCase);
         if (checkRe2 || (hasSchema && syntaxDiags.Count == 0))
             foreach (var bin in code.Syntax.GetDescendants<BinaryExpression>())
             {
@@ -113,6 +114,19 @@ public static partial class KustoSchemaValidator
                     var (lt, rt) = (bin.Left.ResultType, bin.Right.ResultType);
                     if ((IsNumeric(lt) && rt == ScalarTypes.String) || (lt == ScalarTypes.String && IsNumeric(rt)))
                         report.Issues.Add(new(ValidationSeverity.Error, "DR-KQL-006", resourceType, resourceName, $"KQL type mismatch (pos {bin.TextStart}): cannot compare '{lt?.Name}' and '{rt?.Name}' with '{bin.Operator.Text}'.", sourcePath));
+                }
+            }
+        if (checkFnRe2)
+            foreach (var call in code.Syntax.GetDescendants<FunctionCallExpression>())
+            {
+                var fnName = call.Name.SimpleName;
+                var argIdx = fnName.Equals("extract", StringComparison.OrdinalIgnoreCase) || fnName.Equals("extract_all", StringComparison.OrdinalIgnoreCase) ? 0
+                    : fnName.Equals("replace_regex", StringComparison.OrdinalIgnoreCase) ? 1 : -1;
+                if (argIdx >= 0 && call.ArgumentList.Expressions.Count > argIdx &&
+                    call.ArgumentList.Expressions[argIdx].Element is LiteralExpression { LiteralValue: string fnPat } &&
+                    !string.IsNullOrWhiteSpace(fnPat) && CheckRe2Compatibility(fnPat) is { } fnErr)
+                {
+                    report.Issues.Add(new(ValidationSeverity.Error, "DR-KQL-008", resourceType, resourceName, $"KQL '{fnName}()' regex pattern is incompatible with RE2: {fnErr}", sourcePath));
                 }
             }
 

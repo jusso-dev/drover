@@ -143,7 +143,18 @@ public sealed partial class ContentHubService(ISentinelClient client)
         if (cm.Success && HasMatchingOuterParen(inner, inner.IndexOf('(')))
         {
             if (!TryEvalInner(cm.Groups["arg"].Value, p, v, out var argVal, depth + 1)) return false;
-            result = cm.Groups["fn"].Value.Equals("toLower", StringComparison.OrdinalIgnoreCase) ? argVal.ToLowerInvariant() : argVal.ToUpperInvariant();
+            var fn = cm.Groups["fn"].Value;
+            result = fn.Equals("toLower", StringComparison.OrdinalIgnoreCase) ? argVal.ToLowerInvariant()
+                : fn.Equals("toUpper", StringComparison.OrdinalIgnoreCase) ? argVal.ToUpperInvariant()
+                : argVal.Trim();
+            return true;
+        }
+        if (inner.StartsWith("replace(", StringComparison.OrdinalIgnoreCase) && HasMatchingOuterParen(inner, 7))
+        {
+            var rArgs = SplitArmArguments(inner[8..^1]);
+            if (rArgs.Count != 3 || !TryEvalInner(rArgs[0], p, v, out var srcVal, depth + 1) || !TryEvalInner(rArgs[1], p, v, out var oldVal, depth + 1) || !TryEvalInner(rArgs[2], p, v, out var newVal, depth + 1) || string.IsNullOrEmpty(oldVal))
+                return false;
+            result = srcVal.Replace(oldVal, newVal, StringComparison.Ordinal);
             return true;
         }
         if (inner.StartsWith("concat(", StringComparison.OrdinalIgnoreCase) && HasMatchingOuterParen(inner, 6))
@@ -194,5 +205,5 @@ public sealed partial class ContentHubService(ISentinelClient client)
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*\s*\(")] private static partial Regex ArmFunctionCallRegex();
     [GeneratedRegex(@"^variables\s*\(\s*'(?<name>[^']+)'\s*\)$", RegexOptions.IgnoreCase)] private static partial Regex VariablesCallRegex();
     [GeneratedRegex(@"^parameters\s*\(\s*'(?<name>[^']+)'\s*\)$", RegexOptions.IgnoreCase)] private static partial Regex ParametersCallRegex();
-    [GeneratedRegex(@"^(?<fn>toLower|toUpper)\s*\((?<arg>.+)\)$", RegexOptions.IgnoreCase)] private static partial Regex CaseCallRegex();
+    [GeneratedRegex(@"^(?<fn>toLower|toUpper|trim)\s*\((?<arg>.+)\)$", RegexOptions.IgnoreCase)] private static partial Regex CaseCallRegex();
 }

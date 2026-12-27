@@ -181,7 +181,23 @@ public static class DriftService
 
     private static HuntingQueryDefinition Clone(HuntingQueryDefinition h) => DroverInternal.YamlCamel.Deserialize<HuntingQueryDefinition>(DroverInternal.YamlCamelSerializer.Serialize(h))!;
 
-    private static int CountYamlDocuments(string path) => File.ReadLines(path).Count(l => l.TrimEnd() == "---");
+    internal static int CountYamlDocuments(string path)
+    {
+        try
+        {
+            using var reader = new StreamReader(path);
+            var parser = new YamlDotNet.Core.Parser(reader);
+            var docs = 0;
+            while (parser.MoveNext())
+                if (parser.Current is YamlDotNet.Core.Events.DocumentStart) docs++;
+            return docs;
+        }
+        catch
+        {
+            // Fail safe: treat unreadable/ambiguous YAML as multi-document so Absorb never clobbers it.
+            return 2;
+        }
+    }
     private static bool IsSigmaSource(string path) { var t = File.ReadAllText(path); return (t.StartsWith("logsource:", StringComparison.Ordinal) || t.Contains("\nlogsource:", StringComparison.Ordinal)) && (t.StartsWith("detection:", StringComparison.Ordinal) || t.Contains("\ndetection:", StringComparison.Ordinal)); }
 
     private static async Task AttributeAsync(DriftReport report, ISentinelClient client, int days, CancellationToken ct)

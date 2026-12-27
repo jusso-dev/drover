@@ -61,9 +61,18 @@ public sealed class InMemorySentinelClient : ISentinelClient
     }
     public Task<List<string>> ListWatchlistAliasesAsync(CancellationToken ct = default) { lock (_gate) return Task.FromResult(Watchlists.Select(w => w.Alias).ToList()); }
     public Task<List<WatchlistMetadataInfo>> ListWatchlistsAsync(CancellationToken ct = default) => Snap(Watchlists);
-    public Task UpsertWatchlistAsync(WatchlistDefinition wl, CancellationToken ct = default) =>
-        Write($"Watchlist:{wl.Alias}", Watchlists, x => x.Alias.Equals(wl.Alias, StringComparison.OrdinalIgnoreCase),
-            new WatchlistMetadataInfo { Alias = wl.Alias, DisplayName = wl.DisplayName, Description = wl.Description, Provider = wl.Provider, ItemsSearchKey = wl.ItemsSearchKey, ProvisioningState = "Succeeded", Labels = [.. wl.Labels] });
+    public Task UpsertWatchlistAsync(WatchlistDefinition wl, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            WriteCalls.Add($"Watchlist:{wl.Alias}");
+            Watchlists.RemoveAll(x => x.Alias.Equals(wl.Alias, StringComparison.OrdinalIgnoreCase));
+            Watchlists.Add(new WatchlistMetadataInfo { Alias = wl.Alias, DisplayName = wl.DisplayName, Description = wl.Description, Provider = wl.Provider, ItemsSearchKey = wl.ItemsSearchKey, ProvisioningState = "Succeeded", Labels = [.. wl.Labels] });
+            if (wl.Items.Count > 0)
+                WatchlistItems[wl.Alias] = wl.Items.Select(d => new Dictionary<string, object?>(d, StringComparer.OrdinalIgnoreCase)).ToList();
+        }
+        return Task.CompletedTask;
+    }
     public Task<List<AutomationRuleDefinition>> ListAutomationRulesAsync(CancellationToken ct = default) => Snap(AutomationRules);
     public Task UpsertAutomationRuleAsync(AutomationRuleDefinition r, CancellationToken ct = default) =>
         Write($"AutomationRule:{r.DisplayName}", AutomationRules, x => x.ResolveRuleId().Equals(r.ResolveRuleId(), StringComparison.OrdinalIgnoreCase), r);
