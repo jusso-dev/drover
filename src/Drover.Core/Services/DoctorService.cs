@@ -30,10 +30,10 @@ public static class DoctorService
             findings.Add(new(i.Severity.ToString(), i.Code, i.ResourceType, i.ResourceName, i.Message));
 
         // Rules that still invoke a playbook directly (deprecated; use an automation rule with the alert trigger).
-        foreach (var r in rules.Where(r => r.Kind is "Scheduled" or "NRT"))
+        foreach (var r in rules.Where(r => r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase)))
         {
             List<JsonObject> actions;
-            try { actions = await client.ListArmCollectionAsync($"{client.Target.SecurityInsightsBasePath}/alertRules/{r.ResolveRuleId()}/actions", SiActionsApiVersion, null, ct); }
+            try { actions = await client.ListArmCollectionAsync($"{client.Target.SecurityInsightsBasePath}/alertRules/{Uri.EscapeDataString(r.ResolveRuleId())}/actions", SiActionsApiVersion, null, ct); }
             catch (Exception ex) when (ex is not OperationCanceledException) { findings.Add(new("Warning", "DR-DOC-099", "AnalyticRule", r.DisplayName, $"Could not read rule actions: {First(ex.Message)}")); break; }
             foreach (var a in actions)
                 findings.Add(new("Warning", "DR-DOC-001", "AnalyticRule", r.DisplayName,
@@ -130,7 +130,10 @@ public static class DoctorService
             if (tpl["parameters"] is JsonObject parms)
                 foreach (var (name, def) in parms)
                 {
-                    var known = name is "workspace" or "workspaceName" or "workspace-location" or "location";
+                    var known = name.Equals("workspace", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("workspaceName", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("workspace-location", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("location", StringComparison.OrdinalIgnoreCase);
                     if (!known && def is JsonObject d && d["defaultValue"] is null)
                         findings.Add(new("Error", "DR-INS-004", "ContentHub", display, $"Template parameter '{name}' has no default and Drover cannot supply it; the install would fail with a validation error.", "Install from the portal, or deploy the solution template with that parameter."));
                 }
@@ -165,5 +168,5 @@ public static class DoctorService
     }
 
     private static string Leaf(string? id) => string.IsNullOrWhiteSpace(id) ? "(unknown)" : id.TrimEnd('/').Split('/')[^1];
-    private static string First(string s) => s.Split('\n')[0];
+    private static string First(string s) { var i = s.IndexOfAny(['\r', '\n']); return i < 0 ? s : s[..i]; }
 }

@@ -41,7 +41,8 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
         if (!ContainerNameRegex().IsMatch(container)) throw new ArgumentException($"Invalid blob container name '{container}' (3-63 lowercase letters, digits, hyphens).");
         if (accountOrEndpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
-            var ep = new Uri(accountOrEndpoint);
+            if (!Uri.TryCreate(accountOrEndpoint, UriKind.Absolute, out var ep))
+                throw new ArgumentException($"Invalid blob endpoint URL '{accountOrEndpoint}'.", nameof(accountOrEndpoint));
             if (!string.IsNullOrEmpty(ep.Query) || !string.IsNullOrEmpty(ep.Fragment))
                 throw new ArgumentException("Blob endpoint URL must not include a query string (SAS token) or fragment.", nameof(accountOrEndpoint));
             return new Uri($"{ep.GetLeftPart(UriPartial.Path).TrimEnd('/')}/{container}");
@@ -54,13 +55,16 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
     /// <summary>Splits <c>https://acct.blob.core.windows.net/container/path/to/blob.zip</c> into (container URL, blob name).</summary>
     public static (Uri Container, string BlobName) ParseBlobUrl(string url)
     {
-        var u = new Uri(url);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u))
+            throw new ArgumentException($"Invalid blob URL '{url}'.", nameof(url));
         if (!u.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Blob URL must use https.", nameof(url));
+        if (!string.IsNullOrEmpty(u.Query) || !string.IsNullOrEmpty(u.Fragment))
+            throw new ArgumentException("Blob URLs with query strings (SAS tokens) or fragments are not accepted; Drover authenticates with Entra ID.", nameof(url));
         var segs = u.AbsolutePath.Trim('/').Split('/', 2);
-        if (segs.Length < 2 || string.IsNullOrWhiteSpace(segs[1])) throw new ArgumentException($"Blob URL '{url}' must include a container and blob name.");
-        if (!string.IsNullOrEmpty(u.Query)) throw new ArgumentException("Blob URLs with query strings (SAS tokens) are not accepted; Drover authenticates with Entra ID.");
-        return (new Uri($"{u.Scheme}://{u.Authority}/{segs[0]}"), Uri.UnescapeDataString(segs[1]));
+        if (segs.Length < 2 || string.IsNullOrWhiteSpace(segs[1])) throw new ArgumentException($"Blob URL '{url}' must include a container and blob name.", nameof(url));
+        var blobName = ValidateBlobName(Uri.UnescapeDataString(segs[1]));
+        return (new Uri($"{u.Scheme}://{u.Authority}/{segs[0]}"), blobName);
     }
 
     public string Describe(string name) => $"{_containerUri}/{ValidateBlobName(name)}";
@@ -136,7 +140,9 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
         {
             var uri = new Uri($"{_containerUri}?restype=container&comp=list&prefix={Uri.EscapeDataString(prefix)}{(marker is null ? "" : $"&marker={Uri.EscapeDataString(marker)}")}");
             using var resp = await SendAsync(HttpMethod.Get, uri, ct);
-            var doc = XDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            XDocument doc;
+            try { doc = XDocument.Parse(await resp.Content.ReadAsStringAsync(ct)); }
+            catch (System.Xml.XmlException ex) { throw new InvalidOperationException($"Azure Storage list response for '{_containerUri}' was not valid XML: {ex.Message}", ex); }
             foreach (var b in doc.Descendants("Blob"))
             {
                 var props = b.Element("Properties");

@@ -48,7 +48,7 @@ public static class DependencyIndex
             var u = await client.QueryLogsAsync($"Usage | where TimeGenerated > ago({usageDays}d) | summarize Mb = sum(Quantity), Last = max(TimeGenerated) by DataType", TimeSpan.FromDays(usageDays + 1), ct);
             foreach (var row in u.Rows)
                 if (row.GetValueOrDefault("DataType") is { Length: > 0 } dt)
-                    usage[dt] = (double.TryParse(row.GetValueOrDefault("Mb"), System.Globalization.CultureInfo.InvariantCulture, out var mb) ? mb / usageDays : 0, DateTimeOffset.TryParse(row.GetValueOrDefault("Last"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var l) ? l : null);
+                    usage[dt] = (double.TryParse(row.GetValueOrDefault("Mb"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mb) && double.IsFinite(mb) ? mb / usageDays : 0, DateTimeOffset.TryParse(row.GetValueOrDefault("Last"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var l) ? l : null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { }
         return Build(rules, hunts, parsers, workbooks, tables, usage);
@@ -92,8 +92,9 @@ public static class DependencyIndex
     /// <summary>Extracts KQL from a workbook's serializedData (every "query" string in the item tree).</summary>
     public static IEnumerable<string> WorkbookQueries(string? serializedData)
     {
+        if (string.IsNullOrWhiteSpace(serializedData)) yield break;
         JsonNode? root;
-        try { root = JsonNode.Parse(serializedData ?? "{}"); } catch { yield break; }
+        try { root = JsonNode.Parse(serializedData); } catch { yield break; }
         var stack = new Stack<JsonNode?>(); stack.Push(root);
         while (stack.Count > 0)
             switch (stack.Pop())

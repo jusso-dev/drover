@@ -130,7 +130,7 @@ public static class BackupService
         foreach (var e in zip.Entries)
         {
             if (e.FullName.EndsWith('/')) continue;
-            if (e.FullName.Contains("..", StringComparison.Ordinal) || e.FullName.Contains('\\') || e.FullName.Contains('\0') || e.FullName.StartsWith('/') || Path.IsPathRooted(e.FullName))
+            if (HasUnsafeArchivePath(e.FullName))
                 throw new InvalidDataException($"Backup contains unsafe entry path '{e.FullName}'.");
             if (files.ContainsKey(e.FullName))
                 throw new InvalidDataException($"Backup contains duplicate entry '{e.FullName}'.");
@@ -151,7 +151,9 @@ public static class BackupService
             files[e.FullName] = ms.ToArray();
         }
         if (!files.Remove(ManifestName, out var mBytes)) throw new InvalidDataException($"Not a Drover backup: '{ManifestName}' is missing.");
-        var manifest = JsonSerializer.Deserialize<BackupManifest>(mBytes, DroverInternal.JsonCamel) ?? throw new InvalidDataException("Backup manifest is empty.");
+        BackupManifest manifest;
+        try { manifest = JsonSerializer.Deserialize<BackupManifest>(mBytes, DroverInternal.JsonCamel) ?? throw new InvalidDataException("Backup manifest is empty."); }
+        catch (JsonException ex) { throw new InvalidDataException($"Backup manifest '{ManifestName}' is not valid JSON: {ex.Message}", ex); }
         if (!manifest.ApiVersion.StartsWith("drover-backup/", StringComparison.Ordinal)) throw new InvalidDataException($"Unsupported backup format '{manifest.ApiVersion}'.");
         foreach (var (path, hash) in manifest.Files)
         {
@@ -163,6 +165,15 @@ public static class BackupService
         }
         foreach (var extra in files.Keys.Where(k => !manifest.Files.ContainsKey(k))) throw new InvalidDataException($"Backup contains unlisted file '{extra}'.");
         return (manifest, files);
+    }
+
+    private static bool HasUnsafeArchivePath(string fullName)
+    {
+        if (string.IsNullOrWhiteSpace(fullName) || fullName.Contains('\\') || fullName.Contains('\0') || fullName.StartsWith('/') || Path.IsPathRooted(fullName))
+            return true;
+        foreach (var seg in fullName.Split('/'))
+            if (seg.Length == 0 || seg is "." or "..") return true;
+        return false;
     }
 
     /// <summary>Strips server-owned fields so a GET body can be PUT back.</summary>
@@ -214,10 +225,18 @@ public static class BackupService
             log?.Invoke($"Migrating content from '{manifest.WorkspaceName}' to '{client.Target.WorkspaceName}' (workspace resource ids rewritten).");
         }
 
-        List<(string Name, JsonObject Body)> Load(string kind) =>
-            files.Where(f => f.Key.StartsWith($"raw/{kind}/", StringComparison.Ordinal)).OrderBy(f => f.Key, StringComparer.Ordinal)
-                .Select(f => JsonNode.Parse(f.Value) as JsonObject).OfType<JsonObject>()
-                .Select(o => (TryStr(o["name"]) ?? "", o)).Where(x => x.Item1.Length > 0).ToList();
+        List<(string Name, JsonObject Body)> Load(string kind)
+        {
+            var list = new List<(string Name, JsonObject Body)>();
+            foreach (var f in files.Where(f => f.Key.StartsWith($"raw/{kind}/", StringComparison.Ordinal)).OrderBy(f => f.Key, StringComparer.Ordinal))
+            {
+                JsonNode? node;
+                try { node = JsonNode.Parse(f.Value); }
+                catch (JsonException ex) { throw new InvalidDataException($"Backup entry '{f.Key}' is not valid JSON: {ex.Message}", ex); }
+                if (node is JsonObject o && TryStr(o["name"]) is { Length: > 0 } n) list.Add((n, o));
+            }
+            return list;
+        }
 
         foreach (var kind in RawResourceKinds.All)
         {
@@ -297,18 +316,25 @@ public static class BackupService
             Source = S("source") ?? "Local file", ItemsSearchKey = S("itemsSearchKey") ?? "", DefaultDuration = S("defaultDuration") ?? "P14D",
             Labels = p?["labels"] is JsonArray la ? la.Select(x => x?.ToString()).OfType<string>().ToList() : []
         };
-        if (files.TryGetValue($"raw/watchlistItems/{SafeSegment(origAlias)}.json", out var bytes) && JsonNode.Parse(bytes) is JsonObject doc)
+        var wlItemsKey = $"raw/watchlistItems/{SafeSegment(origAlias)}.json";
+        if (files.TryGetValue(wlItemsKey, out var bytes))
         {
-            Rewrite(doc, rewrites);
-            if (doc["items"] is JsonArray rows)
-                foreach (var r in rows.OfType<JsonObject>())
-                    if ((r["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
-                    {
-                        var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var kv in kvp)
-                            row[kv.Key] = kv.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : kv.Value?.ToJsonString();
-                        wl.Items.Add(row);
-                    }
+            JsonNode? parsedDoc;
+            try { parsedDoc = JsonNode.Parse(bytes); }
+            catch (JsonException ex) { throw new InvalidDataException($"Backup entry '{wlItemsKey}' is not valid JSON: {ex.Message}", ex); }
+            if (parsedDoc is JsonObject doc)
+            {
+                Rewrite(doc, rewrites);
+                if (doc["items"] is JsonArray rows)
+                    foreach (var r in rows.OfType<JsonObject>())
+                        if ((r["properties"] as JsonObject)?["itemsKeyValue"] is JsonObject kvp)
+                        {
+                            var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var kv in kvp)
+                                row[kv.Key] = kv.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : kv.Value?.ToJsonString();
+                            wl.Items.Add(row);
+                        }
+            }
         }
         return wl;
     }
@@ -317,8 +343,9 @@ public static class BackupService
     private static async Task WarnOnUnresolvedReferencesAsync(Dictionary<string, byte[]> files, BackupManifest manifest, ISentinelClient client, List<ItemDeploymentResult> results, IReadOnlyList<KeyValuePair<string, string>> rewrites, CancellationToken ct)
     {
         var playbooks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static JsonNode? TryParseNode(byte[] data) { try { return JsonNode.Parse(data); } catch (JsonException) { return null; } }
         foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/automationRules/", StringComparison.Ordinal)))
-            if (JsonNode.Parse(data)?["properties"]?["actions"] is JsonArray acts)
+            if (TryParseNode(data)?["properties"]?["actions"] is JsonArray acts)
                 foreach (var a in acts.OfType<JsonObject>())
                     if (TryStr(a["actionConfiguration"]?["logicAppResourceId"]) is { Length: > 0 } la)
                         playbooks.Add(ApplyRewrites(la, rewrites));
@@ -336,7 +363,7 @@ public static class BackupService
         }
         foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/alertRules/", StringComparison.Ordinal) || f.Key.StartsWith("raw/savedSearches/", StringComparison.Ordinal)))
         {
-            var q = TryStr(JsonNode.Parse(data)?["properties"]?["query"]);
+            var q = TryStr(TryParseNode(data)?["properties"]?["query"]);
             if (q is not null && (q.Contains($"workspace(\"{manifest.WorkspaceName}\")", StringComparison.OrdinalIgnoreCase) || q.Contains($"workspace('{manifest.WorkspaceName}')", StringComparison.OrdinalIgnoreCase)))
                 results.Add(new("Query", path, path, true, "Warning", $"KQL still references source workspace('{manifest.WorkspaceName}'); review cross-workspace queries."));
         }

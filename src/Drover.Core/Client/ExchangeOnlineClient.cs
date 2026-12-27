@@ -18,19 +18,19 @@ public interface IExchangeOnlineClient
     Task RemoveBlockedSendersAsync(IEnumerable<string> entries, string listType = "Sender", CancellationToken ct = default);
 }
 
-public sealed class ExchangeApiException(HttpStatusCode statusCode, string url, string responseBody)
-    : Exception(FormatMessage(statusCode, url, responseBody))
+public sealed class ExchangeApiException(HttpStatusCode statusCode, string url, string responseBody, string? hint = null)
+    : Exception(FormatMessage(statusCode, url, responseBody, hint))
 {
     public HttpStatusCode StatusCode { get; } = statusCode;
     public string Url { get; } = url;
     public string ResponseBody { get; } = responseBody;
 
-    internal static string FormatMessage(HttpStatusCode statusCode, string url, string responseBody)
+    internal static string FormatMessage(HttpStatusCode statusCode, string url, string responseBody, string? hint = null)
     {
         var summary = TryExtractError(responseBody);
         if (string.IsNullOrWhiteSpace(summary))
             summary = responseBody.Length <= 800 ? responseBody : responseBody[..800] + "...";
-        return $"Exchange Online Admin API returned HTTP {(int)statusCode} ({statusCode}) for {url}: {summary}";
+        return $"Exchange Online Admin API returned HTTP {(int)statusCode} ({statusCode}) for {url}: {summary}{(string.IsNullOrWhiteSpace(hint) ? "" : hint)}";
     }
 
     private static string? TryExtractError(string body)
@@ -298,10 +298,14 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
                 var hint = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
                     ? " Verify the app/identity has Office 365 Exchange Online 'Exchange.ManageAsApp' permission with admin consent and an Exchange RBAC role (e.g. 'Tenant AllowBlockList Manager' or 'Exchange Administrator')."
                     : "";
-                throw new ExchangeApiException(response.StatusCode, url, text + hint);
+                throw new ExchangeApiException(response.StatusCode, url, text, hint);
             }
             if (string.IsNullOrWhiteSpace(text)) return null;
-            return JsonNode.Parse(text) as JsonObject;
+            try { return JsonNode.Parse(text) as JsonObject; }
+            catch (System.Text.Json.JsonException ex)
+            {
+                throw new InvalidOperationException($"Exchange Online Admin API returned invalid JSON for {url}: {ex.Message}", ex);
+            }
         }
     }
 

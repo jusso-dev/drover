@@ -1738,6 +1738,122 @@ public sealed class ServiceHardeningTests
         Assert.Equal(["CustomAuditLog"], TableMigrationService.DataCollectorLogTypes(pbDef));
     }
 
+    [Fact]
+    public async Task Pass44_BlobExchangeBackupOrchestratorDriftDoctorAndDependencyHardening()
+    {
+        // 1. AzureBlobStore.ParseBlobUrl rejects malformed URLs, fragments, and percent-encoded traversal; ListAsync wraps bad XML
+        Assert.Throws<ArgumentException>(() => AzureBlobStore.ParseBlobUrl("not a url"));
+        Assert.Throws<ArgumentException>(() => AzureBlobStore.ParseBlobUrl("https://acct.blob.core.windows.net/c/b.zip#frag"));
+        Assert.Throws<ArgumentException>(() => AzureBlobStore.ParseBlobUrl("https://acct.blob.core.windows.net/c/..%2Fsecret.zip"));
+        Assert.Throws<ArgumentException>(() => AzureBlobStore.BuildContainerUri("https://[::1", "backups"));
+
+        using var badXmlHttp = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<not-xml", Encoding.UTF8, "application/xml") }));
+        using var blobStore = new AzureBlobStore(new Uri("https://acct.blob.core.windows.net/backups"), new StaticAccessTokenProvider("tok"), badXmlHttp);
+        var xmlEx = await Assert.ThrowsAsync<InvalidOperationException>(() => blobStore.ListAsync(""));
+        Assert.Contains("not valid XML", xmlEx.Message);
+
+        // 2. ExchangeOnlineRestClient preserves structured JSON error message alongside 403 hint and wraps invalid 200 JSON
+        using var exo403Http = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)
+        {
+            Content = new StringContent("""{"error":{"code":"AccessDenied","message":"Missing RBAC role"}}""", Encoding.UTF8, "application/json")
+        }));
+        using var exo403 = new ExchangeOnlineRestClient(new ExchangeTenantTarget { TenantId = "contoso.onmicrosoft.com" }, new StaticAccessTokenProvider("tok"), exo403Http, new SentinelClientOptions { MaxRetries = 0 });
+        var exoEx = await Assert.ThrowsAsync<ExchangeApiException>(() => exo403.ListBlockedSendersAsync());
+        Assert.Contains("[AccessDenied] Missing RBAC role", exoEx.Message);
+        Assert.Contains("Exchange.ManageAsApp", exoEx.Message);
+
+        using var exoBadJsonHttp = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>proxy</html>", Encoding.UTF8, "text/html") }));
+        using var exoBadJson = new ExchangeOnlineRestClient(new ExchangeTenantTarget { TenantId = "contoso.onmicrosoft.com" }, new StaticAccessTokenProvider("tok"), exoBadJsonHttp, new SentinelClientOptions { MaxRetries = 0 });
+        var exoJsonEx = await Assert.ThrowsAsync<InvalidOperationException>(() => exoBadJson.ListBlockedSendersAsync());
+        Assert.Contains("invalid JSON", exoJsonEx.Message);
+
+        // 3. BackupService allows legitimate '..' inside a filename segment, still blocks '../' traversal, and wraps corrupt manifest JSON
+        var bkClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        bkClient.Watchlists.Add(new WatchlistMetadataInfo { Alias = "list..v2", DisplayName = "DotDot WL", ItemsSearchKey = "Key" });
+        var (bkZip, _) = await BackupService.CreateAsync(bkClient, "0.3.0");
+        var (bkManifest, bkFiles) = BackupService.Open(bkZip);
+        Assert.Contains("raw/watchlists/list..v2.json", bkFiles.Keys);
+        Assert.Equal("ws-1", bkManifest.WorkspaceName);
+
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var e = zip.CreateEntry("raw/alertRules/../escape.json");
+                using var s = e.Open(); s.Write(Encoding.UTF8.GetBytes("{}"));
+            }
+            Assert.Throws<InvalidDataException>(() => BackupService.Open(ms.ToArray()));
+        }
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var e = zip.CreateEntry(BackupService.ManifestName);
+                using var s = e.Open(); s.Write(Encoding.UTF8.GetBytes("{corrupt"));
+            }
+            var manifestEx = Assert.Throws<InvalidDataException>(() => BackupService.Open(ms.ToArray()));
+            Assert.Contains("not valid JSON", manifestEx.Message);
+        }
+
+        // 4. BundleOrchestrator wraps bad manifest YAML, rejects negative MaxChanges, and disambiguates colliding watchlist filenames on export
+        var dir = Directory.CreateTempSubdirectory("drover-pass44-").FullName;
+        try
+        {
+            var badManifest = Path.Combine(dir, "bad.yaml");
+            await File.WriteAllTextAsync(badManifest, "analyticRules: [unclosed");
+            Assert.Throws<InvalidDataException>(() => new BundleOrchestrator().LoadManifest(badManifest));
+
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                new BundleOrchestrator().DeployBundleAsync(new DroverBundle(), bkClient, new DeployOptions { MaxChanges = -1 }));
+
+            var wlClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+            wlClient.Watchlists.Add(new WatchlistMetadataInfo { Alias = "my list", DisplayName = "My List 1", ItemsSearchKey = "Key" });
+            wlClient.WatchlistItems["my list"] = [new() { ["Key"] = "a" }];
+            wlClient.Watchlists.Add(new WatchlistMetadataInfo { Alias = "my-list", DisplayName = "My List 2", ItemsSearchKey = "Key" });
+            wlClient.WatchlistItems["my-list"] = [new() { ["Key"] = "b" }];
+            var exportDir = Path.Combine(dir, "export");
+            await new BundleOrchestrator().ExportWorkspaceBundleAsync(wlClient, exportDir);
+            Assert.Equal(2, Directory.GetFiles(Path.Combine(exportDir, "watchlists"), "*.csv").Length);
+        }
+        finally { Directory.Delete(dir, true); }
+
+        // 5. DriftService validates AttributionDays and uses dynamic fences for 4-backtick diffs
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            DriftService.DetectAsync(new DroverBundle(), bkClient, new DriftOptions { Attribute = true, AttributionDays = 0 }));
+        var driftMd = DriftService.RenderMarkdown(new DriftReport
+        {
+            WorkspaceName = "ws",
+            Items = [new DriftItem("AnalyticRule", "r1", "F4", DriftKind.Modified, "Changed", null, null, [new FieldDiff("query", "a", "b", "+ ````kql")])]
+        });
+        Assert.Contains("`````diff", driftMd);
+
+        // 6. DoctorService handles lowercase rule kind and case-insensitive ARM workspace parameters
+        var docClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        var lowerRule = new AnalyticRuleDefinition { Id = "11111111-1111-1111-1111-111111111111", DisplayName = "LowerKind", Kind = "scheduled", Severity = "High", Query = "SigninLogs | take 1" };
+        docClient.AnalyticRules.Add(lowerRule);
+        docClient.ArmCollections[$"{docClient.Target.SecurityInsightsBasePath}/alertRules/{lowerRule.ResolveRuleId()}/actions"] =
+        [
+            JsonNode.Parse("""{"properties":{"logicAppResourceId":"/subscriptions/sub-1/resourceGroups/rg-1/providers/Microsoft.Logic/workflows/pb1"}}""")!.AsObject()
+        ];
+        var uni = await DoctorService.CheckUnifiedAsync(docClient);
+        Assert.Contains(uni, f => f.Code == "DR-DOC-001" && f.Subject == "LowerKind");
+
+        docClient.ProductPackages["sol-ci"] = JsonNode.Parse("""
+            {"properties":{"contentId":"sol-ci","displayName":"Case Insensitive Sol","version":"1.0.0","packagedContent":{"parameters":{"WorkspaceName":{"type":"string"},"Location":{"type":"string"}}}}}
+            """)!.AsObject();
+        var inst = await DoctorService.CheckInstallAsync(docClient, "sol-ci");
+        Assert.DoesNotContain(inst, f => f.Code == "DR-INS-004");
+
+        // 7. DependencyIndex guards NaN/Infinity Mb rows and empty workbook serializedData
+        var depClient = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        depClient.Tables.Add(new TableInfo { Name = "SigninLogs", Plan = "Analytics" });
+        depClient.QueryResponder = _ => new KqlQueryResult { Rows = [new() { ["DataType"] = "SigninLogs", ["Mb"] = "NaN", ["Last"] = "2026-12-20T00:00:00Z" }] };
+        var usage = await DependencyIndex.BuildAsync(depClient);
+        var sl = Assert.Single(usage, u => u.Table == "SigninLogs");
+        Assert.Equal(0, sl.MbPerDay);
+        Assert.Empty(DependencyIndex.WorkbookQueries("   "));
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

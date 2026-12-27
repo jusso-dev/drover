@@ -153,6 +153,7 @@ public static partial class Program
             ExchangeApiException exApi => (1, "exchange_api", exApi.Message, new { statusCode = (int)exApi.StatusCode }),
             YamlDotNet.Core.YamlException yaml => (2, "yaml_parse", $"YAML parse error at line {yaml.Start.Line}, column {yaml.Start.Column}: {yaml.InnerException?.Message ?? yaml.Message}", new { line = yaml.Start.Line, column = yaml.Start.Column }),
             System.Text.Json.JsonException json => (2, "json_parse", $"JSON parse error{(json.LineNumber.HasValue ? $" at line {json.LineNumber + 1}" : "")}: {json.Message}", new { line = json.LineNumber + 1 }),
+            InvalidDataException data => (2, "invalid_data", data.Message, data.InnerException is YamlDotNet.Core.YamlException innerYaml ? new { line = innerYaml.Start.Line, column = innerYaml.Start.Column } : null),
             FileNotFoundException fnf => (1, "file_not_found", $"File not found: {fnf.FileName ?? fnf.Message}", null),
             DirectoryNotFoundException dnf => (1, "directory_not_found", $"Directory not found: {dnf.Message}", null),
             ArgumentException arg => (1, "invalid_argument", arg.Message, null),

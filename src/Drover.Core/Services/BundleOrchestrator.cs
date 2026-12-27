@@ -36,8 +36,18 @@ public sealed class BundleOrchestrator
     private readonly ThreatIntelParser _ti = new();
     private readonly ContentValidator _validator = new();
 
-    public DroverManifest LoadManifest(string manifestPath) =>
-        DroverInternal.YamlCamel.Deserialize<DroverManifest>(File.ReadAllText(manifestPath)) ?? throw new InvalidOperationException($"Failed to parse Drover manifest '{manifestPath}'.");
+    public DroverManifest LoadManifest(string manifestPath)
+    {
+        try
+        {
+            return DroverInternal.YamlCamel.Deserialize<DroverManifest>(File.ReadAllText(manifestPath))
+                ?? throw new InvalidDataException($"Failed to parse Drover manifest '{manifestPath}': file is empty.");
+        }
+        catch (Exception ex) when (ex is not InvalidDataException and not IOException and not UnauthorizedAccessException)
+        {
+            throw new InvalidDataException($"Failed to parse Drover manifest '{manifestPath}': {ex.Message}", ex);
+        }
+    }
 
     public DroverBundle LoadBundleFromManifest(string manifestPath)
     {
@@ -169,7 +179,7 @@ public sealed class BundleOrchestrator
             foreach (var wb in wbT.Result) { if (!string.IsNullOrWhiteSpace(wb.Id)) exWbs[wb.Id] = wb; exWbs[wb.ResolveWorkbookId()] = wb; }
             foreach (var pkg in pkgT.Result) installed[pkg.ContentId] = pkg;
             if (exWls.Count == 0) foreach (var al in await client.ListWatchlistAliasesAsync(ct)) exWls[al] = new() { Alias = al };
-            try { templateDrift = await new ContentHubService(client).DetectTemplateDriftAsync(liveRules, ct); } catch { }
+            try { templateDrift = await new ContentHubService(client).DetectTemplateDriftAsync(liveRules, ct); } catch (Exception ex) when (ex is not OperationCanceledException) { }
         }
 
         foreach (var sol in bundle.ContentHubSolutions)
@@ -241,6 +251,8 @@ public sealed class BundleOrchestrator
 
     public async Task<DeploymentSummary> DeployBundleAsync(DroverBundle bundle, ISentinelClient client, DeployOptions options, CancellationToken ct = default)
     {
+        if (options.MaxChanges is < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaxChanges must be a non-negative integer (got {options.MaxChanges.Value}).");
         var summary = new DeploymentSummary { DryRun = options.DryRun, StartedAt = DateTimeOffset.UtcNow };
         var state = !string.IsNullOrWhiteSpace(options.StatePath) ? ReconciliationEngine.LoadState(options.StatePath) : null;
         DeploymentPlan? plan = options.ReviewedPlan; List<AnalyticRuleDefinition>? liveRules = null;
@@ -414,13 +426,15 @@ public sealed class BundleOrchestrator
             await ExportItemsAsync(Path.Combine(outputDirectory, "parsers"), parsers, p => $"{SanitizeFileName(p.FunctionAlias)}-{DeterministicGuid.FromString(p.ResolveSearchId()).ToString("N")[..8]}.yaml", p => DroverInternal.YamlCamelSerializer.Serialize(p), ct);
             await ExportItemsAsync(Path.Combine(outputDirectory, "automation-rules"), autos, a => $"{SanitizeFileName(a.DisplayName)}-{ShortId(a.ResolveRuleId())}.yaml", a => DroverInternal.YamlCamelSerializer.Serialize(a), ct);
             var wlDir = Path.Combine(outputDirectory, "watchlists");
+            var seenWlFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var wl in await client.ListWatchlistsAsync(ct))
             {
                 var items = await client.ListWatchlistItemsAsync(wl.Alias, ct);
                 if (items.Count == 0) continue; // an empty CSV cannot be re-imported; the watchlist is still captured by 'drover backup'
                 var def = new WatchlistDefinition { Alias = wl.Alias, ItemsSearchKey = wl.ItemsSearchKey, Items = items.Select(i => new Dictionary<string, object?>(i.Where(kv => !kv.Key.StartsWith('_')), StringComparer.OrdinalIgnoreCase)).ToList() };
                 Directory.CreateDirectory(wlDir);
-                var file = $"{SanitizeFileName(wl.Alias)}.csv";
+                var stem = SanitizeFileName(wl.Alias);
+                var file = seenWlFiles.Add($"{stem}.csv") ? $"{stem}.csv" : $"{stem}-{DeterministicGuid.FromString(wl.Alias).ToString("N")[..8]}.csv";
                 await File.WriteAllTextAsync(Path.Combine(wlDir, file), SentinelPayloadBuilder.SerializeWatchlistToCsv(def), ct);
                 watchlistSources.Add(new() { Path = $"./watchlists/{file}", Alias = wl.Alias, DisplayName = wl.DisplayName, Description = string.IsNullOrWhiteSpace(wl.Description) ? null : wl.Description, ItemsSearchKey = wl.ItemsSearchKey, Provider = string.IsNullOrWhiteSpace(wl.Provider) ? null : wl.Provider, Labels = wl.Labels });
             }
@@ -431,7 +445,7 @@ public sealed class BundleOrchestrator
         await File.WriteAllTextAsync(manifestPath, DroverInternal.YamlCamelSerializer.Serialize(new DroverManifest
         {
             Name = $"{client.Target.WorkspaceName}-export",
-            Description = $"Exported from Sentinel workspace '{client.Target.WorkspaceName}' on {DateTimeOffset.UtcNow:yyyy-MM-dd}{(options.EnabledOnly ? " (enabled rules only)" : "")}.",
+            Description = $"Exported from Sentinel workspace '{client.Target.WorkspaceName}' on {DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}{(options.EnabledOnly ? " (enabled rules only)" : "")}.",
             Workspace = new() { SubscriptionId = client.Target.SubscriptionId, ResourceGroupName = client.Target.ResourceGroupName, WorkspaceName = client.Target.WorkspaceName, Location = client.Target.Location },
             ContentHub = installed.Select(p => new ContentHubSolutionSpec { ContentId = p.ContentId, DisplayName = p.DisplayName, Version = p.Version }).ToList(),
             AnalyticRules = rules.Count > 0 ? ["./analytic-rules"] : [], HuntingQueries = hunts.Count > 0 ? ["./hunting-queries"] : [],

@@ -22,6 +22,8 @@ public static class DriftService
 {
     public static async Task<DriftReport> DetectAsync(DroverBundle bundle, ISentinelClient client, DriftOptions options, CancellationToken ct = default)
     {
+        if (options.Attribute && options.AttributionDays is < 1 or > 365)
+            throw new ArgumentOutOfRangeException(nameof(options), $"AttributionDays must be between 1 and 365 (got {options.AttributionDays}).");
         var report = new DriftReport { WorkspaceName = client.Target.WorkspaceName };
         var plan = await new BundleOrchestrator().BuildPlanAsync(bundle, client, null, false, false, ct);
         foreach (var w in bundle.LoadWarnings) report.Warnings.Add(w);
@@ -169,7 +171,7 @@ public static class DriftService
     private static HuntingQueryDefinition Clone(HuntingQueryDefinition h) => DroverInternal.YamlCamel.Deserialize<HuntingQueryDefinition>(DroverInternal.YamlCamelSerializer.Serialize(h))!;
 
     private static int CountYamlDocuments(string path) => File.ReadLines(path).Count(l => l.TrimEnd() == "---");
-    private static bool IsSigmaSource(string path) { var t = File.ReadAllText(path); return t.Contains("\nlogsource:", StringComparison.Ordinal) && t.Contains("\ndetection:", StringComparison.Ordinal); }
+    private static bool IsSigmaSource(string path) { var t = File.ReadAllText(path); return (t.StartsWith("logsource:", StringComparison.Ordinal) || t.Contains("\nlogsource:", StringComparison.Ordinal)) && (t.StartsWith("detection:", StringComparison.Ordinal) || t.Contains("\ndetection:", StringComparison.Ordinal)); }
 
     private static async Task AttributeAsync(DriftReport report, ISentinelClient client, int days, CancellationToken ct)
     {
@@ -222,7 +224,7 @@ public static class DriftService
                 {
                     if (!string.IsNullOrWhiteSpace(ch.UnifiedDiff))
                     {
-                        var fence = ch.UnifiedDiff.Contains("```", StringComparison.Ordinal) ? "````" : "```";
+                        var fence = MarkdownFenceFor(ch.UnifiedDiff);
                         sb.AppendLine($"- **{Md(ch.Field)}**:").Append(fence).AppendLine("diff").AppendLine(ch.UnifiedDiff).AppendLine(fence);
                     }
                     else
@@ -233,6 +235,13 @@ public static class DriftService
             sb.AppendLine("</details>");
         }
         return sb.ToString();
+    }
+
+    private static string MarkdownFenceFor(string content)
+    {
+        var maxRun = 2; var cur = 0;
+        foreach (var ch in content) { if (ch == '`') { if (++cur > maxRun) maxRun = cur; } else cur = 0; }
+        return new string('`', maxRun + 1);
     }
 
     private static string Md(string s) => s.Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
