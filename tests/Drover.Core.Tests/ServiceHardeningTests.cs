@@ -2948,6 +2948,68 @@ public sealed class ServiceHardeningTests
         Assert.Contains("artefact", planHelp);
     }
 
+    [Fact]
+    public async Task Pass67_TiValidationRedactionAcrossJUnitMarkdownAdoAndJsonDiffs()
+    {
+        // 1. drover ti add validates --tlp (exit 1) and STIX 2.1 patterns before upload (exit code 2 on invalid input, zero uploads)
+        var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        var badTlpExit = await Drover.Cli.Program.RunTiCoreAsync(client, "add", ["198.51.100.7"], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tlp"] = "TLP:INVALID" }, default);
+        Assert.Equal(1, badTlpExit);
+        Assert.Empty(client.WriteCalls);
+
+        var tmpDir = Directory.CreateTempSubdirectory("drover-pass67-").FullName;
+        try
+        {
+            var badStixFile = Path.Combine(tmpDir, "bad-stix.json");
+            File.WriteAllText(badStixFile, """{"type":"bundle","objects":[{"type":"indicator","pattern":"[url:value = 'http:///missing-host']"}]}""");
+            var badStixExit = await Drover.Cli.Program.RunTiCoreAsync(client, "add", [], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["file"] = badStixFile }, default);
+            Assert.Equal(2, badStixExit);
+            Assert.Empty(client.WriteCalls);
+
+            var sha512 = new string('f', 128);
+            var okExit = await Drover.Cli.Program.RunTiCoreAsync(client, "add", [sha512], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tlp"] = "TLP:AMBER" }, default);
+            Assert.Equal(0, okExit);
+            Assert.Contains("ThreatIntel:1", client.WriteCalls);
+        }
+        finally { Directory.Delete(tmpDir, true); }
+
+        // 2. TLP:RED / TLP:AMBER+STRICT redaction across JUnit XML, ADO logging commands, and Plan Markdown
+        var redInd = new ThreatIntelIndicator { Name = "secret-red.example", RawValue = "secret-red.example", Pattern = "[url:value = 'http:///secret-red.example']", TlpLevel = "TLP:RED", Confidence = 90 };
+        var greenInd = new ThreatIntelIndicator { Name = "public-green.example", RawValue = "public-green.example", Pattern = "[url:value = 'http:///public-green.example']", TlpLevel = "TLP:GREEN", Confidence = 80 };
+        var tiBundle = new DroverBundle { Name = "ti-redaction", ThreatIntelIndicators = [redInd, greenInd] };
+        var tiReport = new ContentValidator().ValidateBundle(tiBundle);
+        Assert.False(tiReport.IsValid);
+
+        var sensitiveTi = Drover.Core.AzureDevOps.AzureDevOpsReporter.CollectSensitiveThreatIntelNames(tiBundle);
+        Assert.Contains("secret-red.example", sensitiveTi);
+        Assert.DoesNotContain("public-green.example", sensitiveTi);
+
+        var junit = Drover.Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(tiBundle, tiReport, redactThreatIntel: true);
+        Assert.DoesNotContain("secret-red.example", junit);
+        Assert.Contains("REDACTED - TLP:RED", junit);
+        Assert.Contains("public-green.example", junit);
+
+        var adoOut = new StringWriter();
+        Drover.Core.AzureDevOps.AzureDevOpsReporter.WriteValidationLoggingCommands(tiReport, adoOut, sensitiveTi);
+        var adoText = adoOut.ToString();
+        Assert.DoesNotContain("secret-red.example", adoText);
+        Assert.Contains("[REDACTED - sensitive TLP]", adoText);
+        Assert.Contains("public-green.example", adoText);
+
+        var planMd = Drover.Core.AzureDevOps.AzureDevOpsReporter.RenderPlanMarkdown(new DeploymentPlan { WorkspaceName = "ws-1", Validation = tiReport }, redactKql: false, sensitiveThreatIntelNames: sensitiveTi);
+        Assert.DoesNotContain("secret-red.example", planMd);
+        Assert.Contains("[REDACTED - sensitive TLP]", planMd);
+        Assert.Contains("public-green.example", planMd);
+
+        // 3. HandleUnhandledException maps InvalidOperationException wrapping YamlException to exit code 2
+        var yamlWrapped = new InvalidOperationException("Failed to parse overlay file 'ov.yaml'", new YamlDotNet.Core.YamlException("bad yaml"));
+        Assert.Equal(2, Drover.Cli.Program.HandleUnhandledException(yamlWrapped, jsonMode: false));
+
+        // 4. DoctorService uses Australian English 'catalogue' for missing Content Hub package
+        var docFindings = await DoctorService.CheckInstallAsync(new InMemorySentinelClient("sub-1", "rg-1", "ws-1"), "missing-pkg");
+        Assert.Contains(docFindings, f => f.Code == "DR-INS-001" && f.Message.Contains("catalogue"));
+    }
+
     private sealed class TrackingTokenProvider(Action onInvalidate) : IAccessTokenProvider
     {
         public Task<string> GetAccessTokenAsync(string scope, CancellationToken ct = default) => Task.FromResult("fake-token");

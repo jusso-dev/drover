@@ -112,7 +112,7 @@ public static class DoctorService
     {
         var findings = new List<DoctorFinding>();
         var pkg = await client.GetContentProductPackageAsync(contentId, ct);
-        if (pkg is null) { findings.Add(new("Error", "DR-INS-001", "ContentHub", contentId, "Not found in the Content Hub catalog for this workspace.", "Check the content id with 'drover hub list --filter <name>'.")); return findings; }
+        if (pkg is null) { findings.Add(new("Error", "DR-INS-001", "ContentHub", contentId, "Not found in the Content Hub catalogue for this workspace.", "Check the content id with 'drover hub list --filter <name>'.")); return findings; }
         var p = pkg["properties"] as JsonObject;
         var display = TryStr(p?["displayName"]) ?? contentId;
 

@@ -87,7 +87,7 @@ Prefer `disable` over `delete` during an incident - it is instantly reversible a
 drover import analytic-rules <file|folder|glob...> --dry-run
 drover import analytic-rules ./rules/new-rule.yaml [--enable|--disable]
 drover import hunting-queries ./hunting/*.yaml
-drover import threat-intel ./threat-intel/**/* --source "SecOps-CTI" --tlp TLP:AMBER --dry-run --json
+drover import threat-intel ./threat-intel/**/* --source "SecOps-CTI" --tlp TLP:AMBER [--redact-ti] --dry-run --json
 drover import watchlists ./watchlists/**/* [--yes] --dry-run --json
 drover import exchange-domains ./exchange/blocked-domains.* --tenant <tenant-id> --protect contoso.com --dry-run --json
 ```
@@ -106,7 +106,7 @@ drover ti revoke 198.51.100.7 --reason "false positive" --json
 drover import threat-intel ./threat-intel/**/* --state .drover-state.json --sync-revocations --dry-run --json
 ```
 
-Defanged input (`hxxp`, `[.]`) is refanged. Bare words are rejected unless `--allow-filenames`.
+Defanged input (`hxxp`, `[.]`) is refanged. Supports IPv4/IPv6, CIDR, domains, URLs, MD5/SHA1/SHA256/SHA512, and email. Bare words are rejected unless `--allow-filenames`. STIX 2.1 validation runs before upload (exit 2 on errors; `--skip-validation` bypasses it only if requested).
 `revoke` re-sends the same STIX id with `revoked: true`, so it revokes exactly what `add` created. `--sync-revocations` with `--state` automatically revokes indicators removed from tracked files.
 
 ### Exchange Online domain blocking (Tenant Allow/Block List)
@@ -129,7 +129,7 @@ drover discover [dir] --add [--manifest drover.yaml] [--dry-run] [--json]  # WRI
 drover init [dir] [--discover] [--dry-run] [--json]                   # scaffold drover.yaml (auto-discovers existing rule subfolders)
 drover validate drover.yaml [--json]
 drover plan drover.yaml [--offline] [--diff] [--redact-kql] [--json]  # diff vs workspace (+ create ~ update ! replace - delete)
-drover apply drover.yaml --dry-run [--diff] [--redact-kql] [--json]
+drover apply drover.yaml --dry-run [--diff] [--redact-ti] [--redact-kql] [--json]
 drover apply drover.yaml [--prune] [--yes]             # destructive Delete/Replace defaults to dry-run (exit 6) unless --yes or --plan-in
 drover export ./snapshot [--json]                      # dump the live workspace to files + drover.yaml
 drover schema export ./schema.json [--json]            # export workspace table/column schema cache

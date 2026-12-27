@@ -142,29 +142,44 @@ public static class AzureDevOpsReporter
     public static string EscapeVsoData(string input) => input.Replace("%", "%AZP25").Replace("\r", "%0D").Replace("\n", "%0A").Replace("##vso[", "##vso%5B", StringComparison.OrdinalIgnoreCase);
     public static string SanitizeLogLine(string input) => input.Replace("\r", " ").Replace("\n", " ").Replace("##vso[", "[vso-escaped:", StringComparison.OrdinalIgnoreCase);
 
-    public static void WriteValidationLoggingCommands(ValidationReport report, TextWriter output)
+    public static HashSet<string> CollectSensitiveThreatIntelNames(DroverBundle bundle)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ti in bundle.ThreatIntelIndicators)
+        {
+            if (!DroverInternal.IsSensitiveTlp(ti.TlpLevel)) continue;
+            if (!string.IsNullOrWhiteSpace(ti.Name)) names.Add(ti.Name);
+            if (!string.IsNullOrWhiteSpace(ti.RawValue)) names.Add(ti.RawValue);
+        }
+        return names;
+    }
+
+    public static void WriteValidationLoggingCommands(ValidationReport report, TextWriter output, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
     {
         int errs = 0, warns = 0;
         foreach (var issue in report.Issues)
         {
             if (issue.Severity == ValidationSeverity.Error) errs++; else if (issue.Severity == ValidationSeverity.Warning) warns++; else continue;
             var src = string.IsNullOrWhiteSpace(issue.SourcePath) ? "" : $";sourcepath={EscapeVsoValue(issue.SourcePath)}";
-            output.WriteLine($"##vso[task.logissue type={(issue.Severity == ValidationSeverity.Error ? "error" : "warning")};code={EscapeVsoValue(issue.Code)}{src}]{EscapeVsoData($"{issue.ResourceType}/{issue.ResourceName}: {issue.Message}")}");
+            var redactTi = sensitiveThreatIntelNames is { Count: > 0 } && issue.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && sensitiveThreatIntelNames.Contains(issue.ResourceName);
+            var resName = redactTi ? "[REDACTED - sensitive TLP]" : issue.ResourceName;
+            var msg = redactTi ? $"[REDACTED sensitive indicator finding ({issue.Code})]" : issue.Message;
+            output.WriteLine($"##vso[task.logissue type={(issue.Severity == ValidationSeverity.Error ? "error" : "warning")};code={EscapeVsoValue(issue.Code)}{src}]{EscapeVsoData($"{issue.ResourceType}/{resName}: {msg}")}");
         }
         output.WriteLine($"##vso[task.setvariable variable=DROVER_ERROR_COUNT;isOutput=true]{errs}");
         output.WriteLine($"##vso[task.setvariable variable=DROVER_WARNING_COUNT;isOutput=true]{warns}");
     }
 
-    public static void WritePlanLoggingCommands(DeploymentPlan plan, TextWriter output, string? summaryMarkdownPath = null, bool redactKql = false)
+    public static void WritePlanLoggingCommands(DeploymentPlan plan, TextWriter output, string? summaryMarkdownPath = null, bool redactKql = false, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
     {
-        WriteValidationLoggingCommands(plan.Validation, output);
+        WriteValidationLoggingCommands(plan.Validation, output, sensitiveThreatIntelNames);
         output.WriteLine($"##vso[task.setvariable variable=DROVER_CREATE_COUNT;isOutput=true]{plan.CreateCount}");
         output.WriteLine($"##vso[task.setvariable variable=DROVER_UPDATE_COUNT;isOutput=true]{plan.UpdateCount}");
         output.WriteLine($"##vso[task.setvariable variable=DROVER_REPLACE_COUNT;isOutput=true]{plan.ReplaceCount}");
         output.WriteLine($"##vso[task.setvariable variable=DROVER_DELETE_COUNT;isOutput=true]{plan.DeleteCount}");
         output.WriteLine($"##vso[task.setvariable variable=DROVER_UPLOAD_COUNT;isOutput=true]{plan.UploadCount}");
         output.WriteLine($"##vso[task.setvariable variable=DROVER_UNCHANGED_COUNT;isOutput=true]{plan.UnchangedCount}");
-        WriteSummary(summaryMarkdownPath, () => RenderPlanMarkdown(plan, redactKql), output);
+        WriteSummary(summaryMarkdownPath, () => RenderPlanMarkdown(plan, redactKql, sensitiveThreatIntelNames), output);
     }
 
     public static void WriteDeploymentLoggingCommands(DeploymentSummary summary, TextWriter output, string? summaryMarkdownPath = null)
@@ -182,7 +197,7 @@ public static class AzureDevOpsReporter
         output.WriteLine($"##vso[task.uploadsummary]{EscapeVsoData(full)}");
     }
 
-    public static string RenderPlanMarkdown(DeploymentPlan plan, bool redactKql = false)
+    public static string RenderPlanMarkdown(DeploymentPlan plan, bool redactKql = false, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
     {
         var sb = new StringBuilder().AppendLine(PrCommentMarker)
             .AppendLine($"## Drover Sentinel Plan ({(plan.OfflineMode ? "Offline" : plan.WorkspaceName)})").AppendLine()
@@ -217,7 +232,13 @@ public static class AzureDevOpsReporter
         if (plan.Validation.Issues.Count > 0)
         {
             sb.AppendLine().AppendLine("### Validation Notes");
-            foreach (var i in plan.Validation.Issues) sb.AppendLine($"- **[{i.Severity}] `{EscapeMd(i.Code)}`** `{EscapeMd(i.ResourceType)}/{EscapeMd(i.ResourceName)}`: {EscapeMd(i.Message)}");
+            foreach (var i in plan.Validation.Issues)
+            {
+                var redactTi = sensitiveThreatIntelNames is { Count: > 0 } && i.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && sensitiveThreatIntelNames.Contains(i.ResourceName);
+                var resName = redactTi ? "[REDACTED - sensitive TLP]" : i.ResourceName;
+                var msg = redactTi ? $"[REDACTED sensitive indicator finding ({i.Code})]" : i.Message;
+                sb.AppendLine($"- **[{i.Severity}] `{EscapeMd(i.Code)}`** `{EscapeMd(i.ResourceType)}/{EscapeMd(resName)}`: {EscapeMd(msg)}");
+            }
         }
         return sb.ToString();
     }
@@ -232,27 +253,33 @@ public static class AzureDevOpsReporter
         return sb.ToString();
     }
 
-    public static string BuildJUnitXml(DroverBundle bundle, ValidationReport report)
+    public static string BuildJUnitXml(DroverBundle bundle, ValidationReport report, bool redactThreatIntel = false)
     {
+        var sensitiveTi = redactThreatIntel ? CollectSensitiveThreatIntelNames(bundle) : null;
         var issuesByKey = report.Issues.GroupBy(i => $"{i.ResourceType}:{i.ResourceName}", StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
         var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var cases = new List<XElement>();
-        void AddCase(string type, string rawName)
+        var redactedSeq = 0;
+        void AddCase(string type, string rawName, string? tlpOverride = null)
         {
             var name = string.IsNullOrWhiteSpace(rawName) ? "(unnamed)" : rawName; var key = $"{type}:{name}";
-            var tc = new XElement("testcase", new XAttribute("classname", $"Drover.{type}"), new XAttribute("name", name));
+            var isRedacted = redactThreatIntel && type.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) &&
+                ((tlpOverride is not null && DroverInternal.IsSensitiveTlp(tlpOverride)) || (sensitiveTi is { Count: > 0 } && sensitiveTi.Contains(name)));
+            var displayName = isRedacted ? $"[REDACTED - {tlpOverride ?? "sensitive TLP"}] #{++redactedSeq}" : name;
+            var tc = new XElement("testcase", new XAttribute("classname", $"Drover.{type}"), new XAttribute("name", displayName));
             if (issuesByKey.TryGetValue(key, out var issues))
             {
                 matched.Add(key);
                 var errs = issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
                 var warns = issues.Where(i => i.Severity == ValidationSeverity.Warning).ToList();
-                if (errs.Count > 0) tc.Add(new XElement("failure", new XAttribute("message", string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"))), string.Join("\n", errs.Select(e => $"[{e.Code}] {e.Message}"))));
-                if (warns.Count > 0) tc.Add(new XElement("system-out", string.Join("\n", warns.Select(w => $"[WARNING {w.Code}] {w.Message}"))));
+                string Fmt(ValidationIssue i) => isRedacted ? $"[{i.Code}] [REDACTED sensitive indicator finding]" : $"[{i.Code}] {i.Message}";
+                if (errs.Count > 0) tc.Add(new XElement("failure", new XAttribute("message", string.Join("; ", errs.Select(Fmt))), string.Join("\n", errs.Select(Fmt))));
+                if (warns.Count > 0) tc.Add(new XElement("system-out", string.Join("\n", warns.Select(w => isRedacted ? $"[WARNING {w.Code}] [REDACTED sensitive indicator finding]" : $"[WARNING {w.Code}] {w.Message}"))));
             }
             cases.Add(tc);
         }
         foreach (var r in bundle.AnalyticRules) AddCase("AnalyticRule", r.DisplayName);
         foreach (var h in bundle.HuntingQueries) AddCase("HuntingQuery", h.DisplayName);
-        foreach (var ti in bundle.ThreatIntelIndicators) AddCase("ThreatIntel", string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name);
+        foreach (var ti in bundle.ThreatIntelIndicators) AddCase("ThreatIntel", string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name, ti.TlpLevel);
         foreach (var wl in bundle.Watchlists) AddCase("Watchlist", wl.Alias);
         foreach (var a in bundle.AutomationRules) AddCase("AutomationRule", a.DisplayName);
         foreach (var wb in bundle.Workbooks) AddCase("Workbook", wb.DisplayName);

@@ -18,7 +18,7 @@ public static partial class Program
     private const string ExchangeUsage = """
         Usage:
           drover exchange plan            <path-or-glob...> [--domain <d1,d2>] [--list-type Sender|Url] [--notes <text>] [--expires-days <N>] [--protect <d1,d2>] [--state <file>] [--prune] [--prune-unmanaged] [--offline] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--ado] [--junit <file>] [--html <file>] [--summary <file>] [--pr-comment] [--json]
-          drover exchange block-domains   <path-or-glob...> [--domain <d1,d2>] [--list-type Sender|Url] [--notes <text>] [--expires-days <N>] [--protect <d1,d2>] [--state <file>] [--prune] [--prune-unmanaged] [--max-changes <N>] [--dry-run] [--force] [--skip-validation] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--ado] [--junit <file>] [--html <file>] [--summary <file>] [--json]
+          drover exchange block-domains   <path-or-glob...> [--domain <d1,d2>] [--list-type Sender|Url] [--notes <text>] [--expires-days <N>] [--protect <d1,d2>] [--state <file>] [--prune] [--prune-unmanaged] [--yes] [--max-changes <N>] [--dry-run] [--force] [--skip-validation] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--ado] [--junit <file>] [--html <file>] [--summary <file>] [--json]
           drover exchange unblock-domains <domain...>       [--file <path-or-glob>] [--list-type Sender|Url] [--dry-run] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--json]
           drover exchange list-blocked    [--filter <wildcard>] [--list-type Sender|Url] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--json]
           (tenant: --tenant / --organization, or EXCHANGE_TENANT_ID / EXCHANGE_ORGANIZATION / AZURE_TENANT_ID)
@@ -175,11 +175,13 @@ public static partial class Program
     private static async Task<int> ExecuteImportWithClientAsync(DroverBundle bundle, ISentinelClient client, string label, Dictionary<string, string> opts, DeployOptions deployOpts, bool json, CancellationToken ct)
     {
         var adoMode = AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines || opts.ContainsKey("ado");
+        var htmlOpts = HtmlOpts(opts, adoMode);
+        var sensitiveTi = htmlOpts.RedactThreatIntel ? AzureDevOpsReporter.CollectSensitiveThreatIntelNames(bundle) : null;
         var report = new ContentValidator().ValidateBundle(bundle);
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit validation report");
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
-            if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+            if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out, sensitiveTi);
             if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
             else
             {
@@ -188,7 +190,7 @@ public static partial class Program
             }
             return 2;
         }
-        if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+        if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out, sensitiveTi);
         if (!deployOpts.DryRun && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
         if (!deployOpts.DryRun && client.Target.IsConfigured && bundle.Watchlists.Count > 0 && !opts.ContainsKey("yes") && !opts.ContainsKey("auto-approve"))
         {

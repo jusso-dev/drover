@@ -228,7 +228,7 @@ public static partial class Program
         var redactKql = HtmlOpts(opts, adoMode).RedactKql;
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, DriftService.BuildJUnitXml(report), json ? null : "JUnit drift report");
         if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, DriftService.RenderMarkdown(report, redactKql), json ? null : "drift summary");
-        if (json) PrintJson(new { workspace = report.WorkspaceName, drift = report.DriftCount, unmanaged = report.UnmanagedCount, inSync = report.InSyncCount, items = report.Items, warnings = report.Warnings });
+        if (json) PrintJson(new { workspace = report.WorkspaceName, drift = report.DriftCount, unmanaged = report.UnmanagedCount, inSync = report.InSyncCount, items = redactKql ? report.Items.Select(i => i with { Changes = RedactChanges(i.Changes, true) }).ToList() : report.Items, warnings = report.Warnings });
         else
         {
             foreach (var i in report.Items.OrderBy(i => i.Kind))

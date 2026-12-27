@@ -52,7 +52,7 @@ public static partial class Program
             Usage:
               drover import analytic-rules   <path-or-glob...> [--enable|--disable] [--skip-existing-enabled] [--dry-run] [--yes] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
               drover import hunting-queries  <path-or-glob...> [--dry-run] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
-              drover import threat-intel     <path-or-glob...> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--feed-name <name>] [--tlp TLP:AMBER] [--confidence 75] [--valid-days 90] [--label <tags>] [--description <text>] [--revoke] [--allow-filenames] [--state <file>] [--sync-revocations] [--dry-run] [--json]
+              drover import threat-intel     <path-or-glob...> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--feed-name <name>] [--tlp TLP:AMBER] [--confidence 75] [--valid-days 90] [--label <tags>] [--description <text>] [--revoke] [--allow-filenames] [--redact-ti] [--state <file>] [--sync-revocations] [--dry-run] [--json]
               drover import watchlists       <path-or-glob...> [--alias <name>] [--search-key <col>] [--display-name <name>] [--description <text>] [--provider <name>] [--label <tags>] [--dry-run] [--yes] [--force] [--json]
               drover import exchange-domains <path-or-glob...> [--domain <d1,d2>] [--tenant <id>] [--protect <d1,d2>] [--dry-run] [--json]
             """,
@@ -154,6 +154,8 @@ public static partial class Program
             YamlDotNet.Core.YamlException yaml => (2, "yaml_parse", $"YAML parse error at line {yaml.Start.Line}, column {yaml.Start.Column}: {yaml.InnerException?.Message ?? yaml.Message}", new { line = yaml.Start.Line, column = yaml.Start.Column }),
             System.Text.Json.JsonException json => (2, "json_parse", $"JSON parse error{(json.LineNumber.HasValue ? $" at line {json.LineNumber + 1}" : "")}: {json.Message}", new { line = json.LineNumber + 1 }),
             InvalidDataException data => (2, "invalid_data", data.Message, data.InnerException is YamlDotNet.Core.YamlException innerYaml ? new { line = innerYaml.Start.Line, column = innerYaml.Start.Column } : null),
+            InvalidOperationException op when op.InnerException is YamlDotNet.Core.YamlException opYaml => (2, "yaml_parse", op.Message, new { line = opYaml.Start.Line, column = opYaml.Start.Column }),
+            InvalidOperationException op when op.InnerException is System.Text.Json.JsonException opJson => (2, "json_parse", op.Message, new { line = opJson.LineNumber + 1 }),
             FileNotFoundException fnf => (1, "file_not_found", $"File not found: {fnf.FileName ?? fnf.Message}", null),
             DirectoryNotFoundException dnf => (1, "directory_not_found", $"Directory not found: {dnf.Message}", null),
             ArgumentException arg => (1, "invalid_argument", arg.Message, null),

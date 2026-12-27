@@ -348,9 +348,11 @@ public static partial class Program
         }
         else report = validator.ValidateBundle(bundle);
 
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit validation report");
-        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderValidationReport(bundle, report, args[0], HtmlOpts(opts, adoMode)), json ? null : "HTML validation report");
-        if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out);
+        var htmlOpts = HtmlOpts(opts, adoMode);
+        var sensitiveTi = htmlOpts.RedactThreatIntel ? AzureDevOpsReporter.CollectSensitiveThreatIntelNames(bundle) : null;
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
+        if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderValidationReport(bundle, report, args[0], htmlOpts), json ? null : "HTML validation report");
+        if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out, sensitiveTi);
         if (json)
         {
             PrintJson(new
@@ -408,15 +410,16 @@ public static partial class Program
         }
 
         var htmlOpts = HtmlOpts(opts, adoMode);
+        var sensitiveTi = htmlOpts.RedactThreatIntel ? AzureDevOpsReporter.CollectSensitiveThreatIntelNames(bundle) : null;
         if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation), json ? null : "JUnit validation report");
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, htmlOpts), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
-        if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath, htmlOpts.RedactKql);
-        else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql));
+        if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath, htmlOpts.RedactKql, sensitiveTi);
+        else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi));
         if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
         {
-            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql), ct: ct);
+            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi), ct: ct);
             if (!json) Console.WriteLine($"Azure DevOps PR: {prRes}");
         }
         if (json)
@@ -429,7 +432,7 @@ public static partial class Program
                 valid = plan.Validation.IsValid,
                 hasDestructiveChanges = plan.HasDestructiveChanges,
                 create = plan.CreateCount, update = plan.UpdateCount, replace = plan.ReplaceCount, delete = plan.DeleteCount, upload = plan.UploadCount, unchanged = plan.UnchangedCount,
-                items = plan.Items.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, sourcePath = i.SourcePath, changes = i.Changes }),
+                items = plan.Items.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, sourcePath = i.SourcePath, changes = RedactChanges(i.Changes, htmlOpts.RedactKql) }),
                 issues = plan.Validation.Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath })
             });
             return plan.Validation.IsValid ? 0 : 2;
@@ -537,12 +540,14 @@ public static partial class Program
         var adoMode = AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines || opts.ContainsKey("ado");
         var json = opts.ContainsKey("json");
         var showDiff = opts.ContainsKey("diff");
-        var redactKql = HtmlOpts(opts, adoMode).RedactKql;
+        var htmlOpts = HtmlOpts(opts, adoMode);
+        var redactKql = htmlOpts.RedactKql;
+        var sensitiveTi = htmlOpts.RedactThreatIntel ? AzureDevOpsReporter.CollectSensitiveThreatIntelNames(bundle) : null;
         var report = new ContentValidator { SchemaCache = opts.TryGetValue("schema", out var sp) ? KustoSchemaValidator.LoadSchemaCache(sp) : null }.ValidateBundle(bundle);
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit validation report");
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
-            if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, outWriter);
+            if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, outWriter, sensitiveTi);
             if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
             else
             {
@@ -551,7 +556,7 @@ public static partial class Program
             }
             return 2;
         }
-        if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, outWriter);
+        if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, outWriter, sensitiveTi);
         var warnings = report.Issues.Where(x => x.Severity == ValidationSeverity.Warning).ToList();
         if (warnings.Count > 0 && !json) { errWriter.WriteLine($"{warnings.Count} warning(s):"); foreach (var i in warnings) errWriter.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"); }
         if (opts.TryGetValue("plan-in", out var pi))
@@ -590,7 +595,7 @@ public static partial class Program
                         deleteCount = preview.DeleteCount,
                         replaceCount = preview.ReplaceCount,
                         message = $"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)). Defaulting to safe dry-run preview; pass --yes to confirm or --plan-in <plan.json>.",
-                        destructiveItems = destructive.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, changes = i.Changes })
+                        destructiveItems = destructive.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, changes = RedactChanges(i.Changes, redactKql) })
                     });
                 }
                 else
@@ -791,9 +796,9 @@ public static partial class Program
 
     private const string TiUsage = """
         Usage:
-          drover ti add    <indicator...> [--file <iocs.txt|csv|stix.json>] [--source <name>] [--tlp TLP:AMBER] [--confidence 80] [--valid-days 30] [--description <text>] [--label <tag>] [--allow-filenames] [--dry-run] [--json]
-          drover ti revoke <indicator...> [--file <path>] [--source <name>] [--reason <text>] [--dry-run] [--json]
-          Indicators: IPv4/IPv6, domains, URLs, MD5/SHA1/SHA256, email. Defanged values (hxxp, [.]) are refanged.
+          drover ti add    <indicator...> [--file <iocs.txt|csv|stix.json>] [--source <name>] [--tlp TLP:AMBER] [--confidence 80] [--valid-days 30] [--description <text>] [--label <tag>] [--allow-filenames] [--skip-validation] [--dry-run] [--json]
+          drover ti revoke <indicator...> [--file <path>] [--source <name>] [--reason <text>] [--skip-validation] [--dry-run] [--json]
+          Indicators: IPv4/IPv6, domains, URLs, MD5/SHA1/SHA256/SHA512, email. Defanged values (hxxp, [.]) are refanged.
         """;
 
     private static async Task<int> RunTiAsync(string[] args, CancellationToken ct)
@@ -801,17 +806,38 @@ public static partial class Program
         if (args.Length == 0) return Err(TiUsage);
         var sub = args[0].ToLowerInvariant(); var values = new List<string>(); var idx = 1;
         while (idx < args.Length && !args[idx].StartsWith("--")) values.Add(args[idx++]);
-        var opts = ParseOptions(args[idx..], ["dry-run", "json", "allow-filenames"], [.. WsOpts, "file", "source", "tlp", "confidence", "valid-days", "description", "label", "reason"]);
+        var opts = ParseOptions(args[idx..], ["dry-run", "json", "allow-filenames", "skip-validation"], [.. WsOpts, "file", "source", "tlp", "confidence", "valid-days", "description", "label", "reason"]);
         if (sub is not ("add" or "revoke")) return Err($"Unknown ti subcommand '{sub}'.\n{TiUsage}");
-        var built = BuildIndicators(sub == "revoke", values, opts, out var err);
-        if (err is not null) return Err(err);
         var dryRun = opts.ContainsKey("dry-run");
         var target = BuildTarget(null, opts);
         if (!dryRun && !target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars), or use --dry-run.");
-        if (dryRun) { PrintIndicators(built, sub, true, opts.ContainsKey("json")); return 0; }
-        using var client = CreateClient(target, opts);
+        using var client = dryRun ? null : CreateClient(target, opts);
+        return await RunTiCoreAsync(client, sub, values, opts, ct);
+    }
+
+    internal static async Task<int> RunTiCoreAsync(ISentinelClient? client, string sub, List<string> values, Dictionary<string, string> opts, CancellationToken ct)
+    {
+        var built = BuildIndicators(sub == "revoke", values, opts, out var err);
+        if (err is not null) return Err(err);
+        var json = opts.ContainsKey("json");
+        if (!opts.ContainsKey("skip-validation"))
+        {
+            var report = new ContentValidator().ValidateBundle(new DroverBundle { ThreatIntelIndicators = built });
+            if (!report.IsValid)
+            {
+                if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
+                else
+                {
+                    Console.Error.WriteLine($"Threat intel validation failed with {report.ErrorCount} error(s):");
+                    foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}");
+                }
+                return 2;
+            }
+        }
+        var dryRun = opts.ContainsKey("dry-run");
+        if (dryRun || client is null) { PrintIndicators(built, sub, true, json); return 0; }
         var count = await client.UploadThreatIntelIndicatorsAsync(built, opts.GetValueOrDefault("source"), ct);
-        PrintIndicators(built, sub, false, opts.ContainsKey("json"), count);
+        PrintIndicators(built, sub, false, json, count);
         return 0;
     }
 
@@ -822,7 +848,9 @@ public static partial class Program
         var days = opts.TryGetValue("valid-days", out var d) ? (int.TryParse(d, NumberStyles.Integer, CultureInfo.InvariantCulture, out var di) && di is > 0 and <= 3650 ? di : -1) : 30;
         if (conf < 0) { error = "--confidence must be an integer 0-100."; return []; }
         if (days < 0) { error = "--valid-days must be an integer 1-3650."; return []; }
-        var pOpts = new ThreatIntelParseOptions { Source = opts.GetValueOrDefault("source") ?? "Drover-IR", TlpLevel = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER", DefaultConfidence = conf, DefaultValidDays = days, DefaultLabels = opts.TryGetValue("label", out var l) ? [.. l.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)] : [] };
+        var tlp = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER";
+        if (SentinelPayloadBuilder.ResolveTlpMarkingRef(tlp) is null) { error = $"Invalid --tlp value '{tlp}'. Expected: TLP:CLEAR, TLP:GREEN, TLP:AMBER, TLP:AMBER+STRICT, or TLP:RED."; return []; }
+        var pOpts = new ThreatIntelParseOptions { Source = opts.GetValueOrDefault("source") ?? "Drover-IR", TlpLevel = tlp, DefaultConfidence = conf, DefaultValidDays = days, DefaultLabels = opts.TryGetValue("label", out var l) ? [.. l.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)] : [] };
         var parser = new ThreatIntelParser(); var list = new List<ThreatIntelIndicator>();
         if (values.Count > 0) list.AddRange(parser.ParseContent(string.Join('\n', values), "Txt", pOpts));
         if (opts.TryGetValue("file", out var file))
@@ -1007,6 +1035,14 @@ public static partial class Program
     }
 
     private static List<WorkspaceTargetConfig> ResolveFleetTargets(DroverManifest m, Dictionary<string, string> opts) => opts.TryGetValue("targets-file", out var p) ? MultiWorkspaceOrchestrator.LoadTargetsFile(p) : m.Targets ?? [];
+    private static List<FieldDiff>? RedactChanges(List<FieldDiff>? changes, bool redactKql)
+    {
+        if (!redactKql || changes is not { Count: > 0 }) return changes;
+        return changes.Select(c => c.Field.Equals("query", StringComparison.OrdinalIgnoreCase)
+            ? new FieldDiff(c.Field, "[REDACTED]", "[REDACTED]", null)
+            : c).ToList();
+    }
+
     private static HtmlReportOptions HtmlOpts(Dictionary<string, string> opts, bool adoMode) => new() { RedactThreatIntel = opts.TryGetValue("redact-ti", out var rt) ? (!bool.TryParse(rt, out var b1) || b1) : adoMode, RedactKql = opts.TryGetValue("redact-kql", out var rk) && (!bool.TryParse(rk, out var b2) || b2) };
     internal static SentinelWorkspaceTarget BuildTarget(ManifestWorkspaceConfig? cfg, Dictionary<string, string> opts) => new()
     {
