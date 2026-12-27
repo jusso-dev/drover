@@ -26,9 +26,7 @@ function Backup-DroverWorkspace {
     foreach ($w in $res.Manifest.Warnings) { Write-Warning $w }
     if ($PSCmdlet.ParameterSetName -eq 'File') {
         $p = Resolve-DroverPath $OutputPath
-        $dir = [System.IO.Path]::GetDirectoryName($p)
-        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-        [System.IO.File]::WriteAllBytes($p, $res.ZipBytes)
+        Write-DroverAtomicBytes -Path $p -Bytes $res.ZipBytes | Out-Null
     }
     else {
         $pfx = if ($Prefix) { "$($Prefix.TrimEnd('/'))/" } else { '' }
@@ -77,6 +75,7 @@ function Set-DroverAnalyticRule {
         [ValidateSet('contenthub', 'custom')][string]$WhereSource,
         [string]$WhereKind,
         [switch]$EnabledOnly,
+        [switch]$DisabledOnly,
         [ValidateSet('High', 'Medium', 'Low', 'Informational')][string]$Severity,
         [string]$QueryFrequency,
         [string]$QueryPeriod,
@@ -89,7 +88,38 @@ function Set-DroverAnalyticRule {
         [switch]$AllMatches
     )
 
-    $hasFilter = $WhereSeverity -or $WhereTactic -or $WhereTechnique -or $WhereSource -or $WhereKind -or $EnabledOnly
+    if ($EnabledOnly -and $DisabledOnly) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Specify either -EnabledOnly or -DisabledOnly, not both.'), 'ConflictingEnabledFilters', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
+    }
+
+    $normFreq = if (-not [string]::IsNullOrWhiteSpace($QueryFrequency)) { ConvertTo-DroverIsoDuration $QueryFrequency $QueryFrequency } else { $null }
+    $normPeriod = if (-not [string]::IsNullOrWhiteSpace($QueryPeriod)) { ConvertTo-DroverIsoDuration $QueryPeriod $QueryPeriod } else { $null }
+    $normSupp = if (-not [string]::IsNullOrWhiteSpace($SuppressionDuration)) { ConvertTo-DroverIsoDuration $SuppressionDuration $SuppressionDuration } else { $null }
+    $dummyTs = [TimeSpan]::Zero
+    if ($normFreq -and -not (TryParse-DroverIsoDuration $normFreq ([ref]$dummyTs))) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryFrequency '$QueryFrequency'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryFrequency))
+    }
+    if ($normPeriod -and -not (TryParse-DroverIsoDuration $normPeriod ([ref]$dummyTs))) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))
+    }
+    if ($normSupp -and -not (TryParse-DroverIsoDuration $normSupp ([ref]$dummyTs))) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -SuppressionDuration '$SuppressionDuration'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $SuppressionDuration))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($AppendQuery) -and -not $AppendQuery.Trim().StartsWith('|')) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("AppendQuery must start with '|' (for example '| where ...'), got '$($AppendQuery.Trim())'."), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))
+    }
+    foreach ($t in $AddTactic) {
+        if (-not $script:DroverValidTactics.Contains($t)) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid MITRE tactic '$t' passed to -AddTactic."), 'InvalidTactic', [System.Management.Automation.ErrorCategory]::InvalidArgument, $t))
+        }
+    }
+
+    $hasEdit = $Severity -or $normFreq -or $normPeriod -or ($null -ne $SuppressionEnabled) -or $normSupp -or ($null -ne $CreateIncident) -or ($AddTactic.Count -gt 0) -or ($RemoveTactic.Count -gt 0) -or (-not [string]::IsNullOrWhiteSpace($AppendQuery))
+    if (-not $hasEdit) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Nothing to change.'), 'NoEdit', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
+    }
+
+    $hasFilter = $WhereSeverity -or $WhereTactic -or $WhereTechnique -or $WhereSource -or $WhereKind -or $EnabledOnly -or $DisabledOnly
     if ($Name.Count -eq 0 -and -not $hasFilter) {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Pass -Name and/or a -Where* filter; refusing to edit every rule.'), 'Unscoped', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
     }
@@ -108,23 +138,20 @@ function Set-DroverAnalyticRule {
         (-not $WhereTactic -or ($_.Tactics -contains $WhereTactic)) -and
         (-not $WhereTechnique -or ($_.Techniques -contains $WhereTechnique)) -and
         (-not $EnabledOnly -or $_.Enabled) -and
+        (-not $DisabledOnly -or -not $_.Enabled) -and
         (-not $WhereSource -or ($WhereSource -eq 'contenthub' -and -not [string]::IsNullOrWhiteSpace($_.AlertRuleTemplateName)) -or ($WhereSource -eq 'custom' -and [string]::IsNullOrWhiteSpace($_.AlertRuleTemplateName)))
     })
-
-    if (-not [string]::IsNullOrWhiteSpace($AppendQuery) -and -not $AppendQuery.Trim().StartsWith('|')) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("AppendQuery must start with '|' (for example '| where ...'), got '$($AppendQuery.Trim())'."), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))
-    }
 
     $dry = -not $PSCmdlet.ShouldProcess("$($targets.Count) analytic rule(s)", 'Update analytic rule properties')
     foreach ($r in $targets) {
         if ($Severity) { $r.Severity = Normalize-DroverSeverity $Severity }
-        if ($QueryFrequency) { $r.QueryFrequency = ConvertTo-DroverIsoDuration $QueryFrequency }
-        if ($QueryPeriod) { $r.QueryPeriod = ConvertTo-DroverIsoDuration $QueryPeriod }
-        if ($null -ne $SuppressionEnabled) { $r.SuppressionEnabled = $SuppressionEnabled.Value }
-        if ($SuppressionDuration) { $r.SuppressionDuration = ConvertTo-DroverIsoDuration $SuppressionDuration }
+        if ($normFreq) { $r.QueryFrequency = $normFreq }
+        if ($normPeriod) { $r.QueryPeriod = $normPeriod }
+        if ($null -ne $SuppressionEnabled) { $r.SuppressionEnabled = [bool]$SuppressionEnabled }
+        if ($normSupp) { $r.SuppressionDuration = $normSupp }
         if ($null -ne $CreateIncident -and $r.IncidentConfiguration) {
-            if ($r.IncidentConfiguration -is [System.Collections.IDictionary]) { $r.IncidentConfiguration['createIncident'] = $CreateIncident.Value }
-            else { $r.IncidentConfiguration.CreateIncident = $CreateIncident.Value }
+            if ($r.IncidentConfiguration -is [System.Collections.IDictionary]) { $r.IncidentConfiguration['createIncident'] = [bool]$CreateIncident }
+            else { $r.IncidentConfiguration.CreateIncident = [bool]$CreateIncident }
         }
         if ($AddTactic.Count -gt 0) { $r.Tactics = @(@($r.Tactics) + $AddTactic | Select-Object -Unique) }
         if ($RemoveTactic.Count -gt 0) { $r.Tactics = @($r.Tactics | Where-Object { $RemoveTactic -notcontains $_ }) }
@@ -216,7 +243,11 @@ function Test-DroverUpstreamContent {
     }
     $verdicts = Invoke-DroverUpstreamCheck -Rules $rules.ToArray() -SchemaCache $schema -Gcc:$Gcc
     if (-not [string]::IsNullOrWhiteSpace($SkipListPath)) {
-        $lines = @($verdicts | Where-Object Blocking | ForEach-Object { "$($_.RuleId)  # $($_.DisplayName)" })
+        $lines = @($verdicts | Where-Object Blocking | ForEach-Object {
+            $safeId = ([string]$_.RuleId -replace '[\r\n]+', ' ').Trim()
+            $safeName = ([string]$_.DisplayName -replace '[\r\n]+', ' ').Trim()
+            "$safeId  # $safeName"
+        })
         Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $SkipListPath) -Content ($lines -join "`n") | Out-Null
     }
     foreach ($v in $verdicts) { Write-Output $v }
@@ -230,7 +261,12 @@ function Test-DroverRuleBacktest {
         [double]$MaxAlertsPerDay = 20,
         [switch]$AllowNoData
     )
-    begin { $rules = [System.Collections.Generic.List[object]]::new() }
+    begin {
+        if ([double]::IsNaN($MaxAlertsPerDay) -or [double]::IsInfinity($MaxAlertsPerDay) -or $MaxAlertsPerDay -lt 0) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-MaxAlertsPerDay must be a finite non-negative number (got $MaxAlertsPerDay)."), 'InvalidMaxAlertsPerDay', [System.Management.Automation.ErrorCategory]::InvalidArgument, $MaxAlertsPerDay))
+        }
+        $rules = [System.Collections.Generic.List[object]]::new()
+    }
     process {
         foreach ($o in $InputObject) {
             if ($o -is [string]) {

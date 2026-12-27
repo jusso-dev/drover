@@ -100,7 +100,7 @@ function Invoke-DroverExchangeHttp {
                         if ($resp.Headers.Contains($msHdr)) {
                             $rawMs = ($resp.Headers.GetValues($msHdr) | Select-Object -First 1)
                             $parsedMs = 0.0
-                            if ([double]::TryParse($rawMs, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedMs)) {
+                            if ([double]::TryParse($rawMs, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedMs) -and -not [double]::IsNaN($parsedMs) -and -not [double]::IsInfinity($parsedMs)) {
                                 $delayMs = [int][Math]::Min(30000, [Math]::Max(0, $parsedMs))
                                 break
                             }
@@ -233,7 +233,7 @@ function Import-DroverExchangeBlockedDomain {
         [Parameter(Position = 0, Mandatory)][string[]]$Path,
         [ValidateSet('Sender', 'Url')][string]$ListType = 'Sender',
         [string]$Notes = 'Managed by Drover',
-        [int]$ExpiresDays = 0,
+        [ValidateRange(0, 3650)][int]$ExpiresDays = 0,
         [string[]]$ProtectedDomains = @(),
         [switch]$SkipValidation
     )

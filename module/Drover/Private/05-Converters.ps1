@@ -627,6 +627,7 @@ function Convert-DroverYaraSource {
                 Query       = $kql
                 Tactics     = $tactics
                 Techniques  = $techs
+                Warnings    = $ruleWarnings.ToArray()
                 SourcePath  = $SourcePath
             })
         }
@@ -654,7 +655,10 @@ function Convert-DroverYaraSource {
                     $expLen = switch ($hashKind) { 'sha256' { 64 } 'sha1' { 40 } 'md5' { 32 } }
                     if ($hVal.Length -ne $expLen -or -not ($hVal -match '^[0-9a-f]+$')) {
                         $ruleWarnings.Add("Skipped invalid YARA meta $hashKind hash '$hVal' (expected $expLen hex characters).")
-                        if ($analyticRules.Count -gt 0 -and $OutputKind -ine 'HuntingQuery') {
+                        if ($OutputKind -ieq 'HuntingQuery' -and $huntingQueries.Count -gt 0) {
+                            $huntingQueries[$huntingQueries.Count - 1].Warnings = $ruleWarnings.ToArray()
+                        }
+                        elseif ($analyticRules.Count -gt 0) {
                             $analyticRules[$analyticRules.Count - 1].Warnings = $ruleWarnings.ToArray()
                         }
                         continue

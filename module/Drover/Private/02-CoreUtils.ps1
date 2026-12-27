@@ -565,23 +565,18 @@ function New-DroverItemDeploymentResult {
 
 function Write-DroverFileEnsuringDir {
     param([string]$Path, [string]$Content)
-    $full = [System.IO.Path]::GetFullPath($Path)
-    $dir = [System.IO.Path]::GetDirectoryName($full)
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-    [System.IO.File]::WriteAllText($full, $Content, [System.Text.UTF8Encoding]::new($false))
-    return $full
+    return (Write-DroverAtomicFile -Path $Path -Content $Content)
 }
 
 function Write-DroverAtomicFile {
     param([string]$Path, [string]$Content)
     $full = [System.IO.Path]::GetFullPath($Path)
     $dir = [System.IO.Path]::GetDirectoryName($full)
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+    if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
-    $tmp = Join-Path $dir (".$([System.IO.Path]::GetFileName($full)).$([Guid]::NewGuid().ToString('N')).tmp")
+    $tmpDir = if ([string]::IsNullOrWhiteSpace($dir)) { '.' } else { $dir }
+    $tmp = Join-Path $tmpDir (".$([System.IO.Path]::GetFileName($full)).$([Guid]::NewGuid().ToString('N')).tmp")
     try {
         [System.IO.File]::WriteAllText($tmp, $Content, [System.Text.UTF8Encoding]::new($false))
         if ($PSVersionTable.PSVersion.Major -ge 6) {
@@ -599,4 +594,49 @@ function Write-DroverAtomicFile {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
         throw
     }
+}
+
+function Write-DroverAtomicBytes {
+    param([string]$Path, [byte[]]$Bytes)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $dir = [System.IO.Path]::GetDirectoryName($full)
+    if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $tmpDir = if ([string]::IsNullOrWhiteSpace($dir)) { '.' } else { $dir }
+    $tmp = Join-Path $tmpDir (".$([System.IO.Path]::GetFileName($full)).$([Guid]::NewGuid().ToString('N')).tmp")
+    try {
+        [System.IO.File]::WriteAllBytes($tmp, $Bytes)
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            [System.IO.File]::Move($tmp, $full, $true)
+        }
+        elseif (Test-Path -LiteralPath $full) {
+            [System.IO.File]::Replace($tmp, $full, $null)
+        }
+        else {
+            [System.IO.File]::Move($tmp, $full)
+        }
+        return $full
+    }
+    catch {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        throw
+    }
+}
+
+function Get-DroverUniqueFilePath {
+    param(
+        [string]$OutDir,
+        [string]$Stem,
+        [string]$Extension,
+        [System.Collections.Generic.HashSet[string]]$UsedNames
+    )
+    $baseStem = if ([string]::IsNullOrWhiteSpace($Stem)) { 'item' } else { $Stem }
+    $candidate = "${baseStem}.${Extension}"
+    $n = 2
+    while (-not $UsedNames.Add($candidate)) {
+        $candidate = "${baseStem}-${n}.${Extension}"
+        $n++
+    }
+    return (Join-Path $OutDir $candidate)
 }

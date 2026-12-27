@@ -158,6 +158,10 @@ function Import-DroverBundle {
         [switch]$SkipExistingEnabled
     )
 
+    if ($null -ne $MaxChanges -and [int]$MaxChanges -lt 0) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-MaxChanges must be zero or positive (got $([int]$MaxChanges))."), 'InvalidMaxChanges', [System.Management.Automation.ErrorCategory]::InvalidArgument, $MaxChanges))
+    }
+
     $resolved = Resolve-DroverPath $ManifestPath
     $manifest = Load-DroverManifest $resolved
     $baseDir  = [System.IO.Path]::GetDirectoryName($resolved)
@@ -176,6 +180,9 @@ function Import-DroverBundle {
 
     if (-not $SkipValidation) {
         $val = Invoke-DroverValidateBundle -Bundle $bundle
+        foreach ($warnIss in ($val.Issues | Where-Object Severity -eq 'Warning')) {
+            Write-Warning "[$($warnIss.Code)] $($warnIss.ResourceType)/$($warnIss.ResourceName): $($warnIss.Message)"
+        }
         if (-not $val.IsValid) {
             foreach ($iss in ($val.Issues | Where-Object Severity -eq 'Error')) {
                 $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("[$($iss.Code)] $($iss.ResourceType)/$($iss.ResourceName): $($iss.Message)"), $iss.Code, [System.Management.Automation.ErrorCategory]::InvalidData, $iss))

@@ -273,9 +273,9 @@ function Invoke-DroverBlobRequest {
     }
     if ($Method -eq 'PUT') { $headers['x-ms-blob-type'] = 'BlockBlob' }
     if ($null -ne $Content) {
-        return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers -Body $Content -ContentType $ContentType
+        return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers -Body $Content -ContentType $ContentType -UseBasicParsing -TimeoutSec 120
     }
-    return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers
+    return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 120
 }
 
 function Select-DroverAnalyticRules {
@@ -519,7 +519,7 @@ function Invoke-DroverBacktest {
     $out = [System.Collections.Generic.List[object]]::new()
     foreach ($r in $Rules) {
         if ([string]::IsNullOrWhiteSpace($r.Query)) {
-            $out.Add([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; Windows = 0; Alerts = 0; AlertsPerDay = 0.0; Verdict = 'skipped'; Note = 'No query' })
+            $out.Add([PSCustomObject]@{ PSTypeName = 'Drover.BacktestResult'; RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; Windows = 0; Alerts = 0; AlertsPerDay = 0.0; HasData = $false; Verdict = 'skipped'; Note = 'No query' })
             continue
         }
         try {

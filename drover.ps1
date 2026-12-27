@@ -26,6 +26,12 @@ $script:DroverBoolFlags = [System.Collections.Generic.HashSet[string]]::new([str
     'attribute', 'enabled-only', 'analytic-rules-only', 'overwrite', 'disable-rules'
 ), [StringComparer]::OrdinalIgnoreCase)
 
+$script:DroverValueFlags = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+    'subscription', 'rg', 'workspace', 'location', 'token', 'cloud',
+    'junit', 'html', 'state', 'plan-out', 'plan-in', 'max-changes',
+    'out', 'storage-account', 'container', 'prefix', 'kinds', 'navigator'
+), [StringComparer]::OrdinalIgnoreCase)
+
 function Parse-CliFlags {
     param([string[]]$ArgsList)
     $pos = [System.Collections.Generic.List[string]]::new()
@@ -51,6 +57,13 @@ function Parse-CliFlags {
                 $name = $a.Substring(2).ToLowerInvariant()
                 if ($script:DroverBoolFlags.Contains($name)) {
                     $flags[$name] = $true
+                }
+                elseif ($script:DroverValueFlags.Contains($name)) {
+                    if ($i + 1 -ge $ArgsList.Count -or ($ArgsList[$i + 1].StartsWith('--') -and $ArgsList[$i + 1].Length -gt 2)) {
+                        throw "Option '--$name' requires a value."
+                    }
+                    $flags[$name] = $ArgsList[$i + 1]
+                    $i++
                 }
                 elseif ($i + 1 -lt $ArgsList.Count -and -not $ArgsList[$i + 1].StartsWith('-')) {
                     $flags[$name] = $ArgsList[$i + 1]
@@ -100,24 +113,31 @@ function Connect-FromCliFlags {
         if ($Flags['location']) { $p['Location'] = $Flags['location'] }
         if (-not [string]::IsNullOrWhiteSpace($cloudRaw)) {
             $p['Cloud'] = switch ($cloudRaw.Trim().ToLowerInvariant()) {
+                'azurepublic'       { 'AzurePublic' }
+                'public'            { 'AzurePublic' }
+                'azurecloud'        { 'AzurePublic' }
                 'azureusgovernment' { 'AzureUSGovernment' }
                 'usgov'             { 'AzureUSGovernment' }
+                'gcc'               { 'AzureUSGovernment' }
+                'gcchigh'           { 'AzureUSGovernment' }
+                'dod'               { 'AzureUSGovernment' }
                 'azurechina'        { 'AzureChina' }
                 'azurechinacloud'   { 'AzureChina' }
                 'china'             { 'AzureChina' }
-                default             { 'AzurePublic' }
+                default             { throw "Unknown cloud '$cloudRaw'. Expected: AzurePublic, AzureUSGovernment, or AzureChina." }
             }
         }
         Connect-DroverSentinel @p | Out-Null
     }
 }
 
-$parsed = Parse-CliFlags $Rest
-$pos = $parsed.Positional
-$f = $parsed.Flags
-$cmdLower = $Command.ToLowerInvariant()
-
+$f = @{}
 try {
+    $parsed = Parse-CliFlags $Rest
+    $pos = $parsed.Positional
+    $f = $parsed.Flags
+    $cmdLower = $Command.ToLowerInvariant()
+
     if ($cmdLower -in 'help', '-h', '--help') {
         Show-DroverPsHelp (if ($pos.Count -gt 0) { $pos[0] } else { '' })
         exit 0
@@ -152,7 +172,7 @@ try {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { 'drover.yaml' }
             $rep = Test-DroverContent -ManifestPath $mp
             if ($f['junit']) { Export-DroverJUnitReport -ManifestPath $mp -OutputPath $f['junit'] | Out-Null }
-            if ($f['html'])  { Export-DroverHtmlReport -ManifestPath $mp -ReportType Validation -OutputPath $f['html'] -RedactThreatIntel:([bool]$f['redact-ti']) | Out-Null }
+            if ($f['html'])  { Export-DroverHtmlReport -ManifestPath $mp -ReportType Validation -OutputPath $f['html'] -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
             if ($f['json'])  { $rep | ConvertTo-Json -Depth 10 } else { Write-Host "Validation: $($rep.ErrorCount) error(s), $($rep.WarningCount) warning(s)" }
             exit $(if ($rep.IsValid) { 0 } else { 2 })
         }
@@ -168,7 +188,7 @@ try {
             if ($f['state'])    { $planParams['StatePath'] = [string]$f['state'] }
             if ($f['plan-out']) { $planParams['PlanOut'] = [string]$f['plan-out'] }
             $plan = Get-DroverPlan @planParams
-            if ($f['html']) { Export-DroverHtmlReport -ManifestPath $mp -OutputPath $f['html'] -Offline:([bool]$f['offline']) -RedactThreatIntel:([bool]$f['redact-ti']) | Out-Null }
+            if ($f['html']) { Export-DroverHtmlReport -ManifestPath $mp -OutputPath $f['html'] -Offline:([bool]$f['offline']) -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
             if ($f['json']) { $plan | ConvertTo-Json -Depth 10 } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) }
             exit $(if ($plan.Validation.IsValid) { 0 } else { 2 })
         }
@@ -176,7 +196,7 @@ try {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { 'drover.yaml' }
             Connect-FromCliFlags $f
             $isDry = [bool]$f['dry-run']
-            $isConfirmed = [bool]$f['yes'] -or [bool]$f['auto-approve']
+            $isConfirmed = [bool]$f['yes'] -or [bool]$f['auto-approve'] -or (-not [string]::IsNullOrWhiteSpace([string]$f['plan-in']))
             if (-not $isDry -and -not $isConfirmed) {
                 $previewParams = @{
                     ManifestPath        = $mp
@@ -217,7 +237,13 @@ try {
             }
             if ($f['state'])       { $applyParams['StatePath'] = [string]$f['state'] }
             if ($f['plan-in'])     { $applyParams['PlanIn'] = [string]$f['plan-in'] }
-            if ($f['max-changes']) { $applyParams['MaxChanges'] = [int]$f['max-changes'] }
+            if ($f.ContainsKey('max-changes')) {
+                $mc = 0
+                if (-not [int]::TryParse([string]$f['max-changes'], [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mc) -or $mc -lt 0) {
+                    throw "Invalid --max-changes value '$($f['max-changes'])'. Expected a non-negative integer."
+                }
+                $applyParams['MaxChanges'] = $mc
+            }
             $sum = Import-DroverBundle @applyParams
             if ($null -eq $sum) {
                 if ($f['json']) { [PSCustomObject]@{ error = 'Bundle validation failed.'; exitCode = 2 } | ConvertTo-Json -Compress }
@@ -295,7 +321,7 @@ try {
     }
 }
 catch {
-    if ($f['json']) {
+    if ($f['json'] -or ($Rest -contains '--json')) {
         [PSCustomObject]@{ error = $_.Exception.Message; exitCode = 1 } | ConvertTo-Json -Compress
     } else {
         [Console]::Error.WriteLine("Error: $($_.Exception.Message)")

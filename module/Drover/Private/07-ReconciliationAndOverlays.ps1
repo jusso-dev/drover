@@ -666,8 +666,8 @@ function Invoke-DroverDeployBundle {
     $state = if ($StatePath) { Load-DroverState $StatePath } else { $null }
     $plan = if ($ReviewedPlan) { $ReviewedPlan } else { Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client -State $state -IncludeOrphans $Prune -SkipExistingEnabled $SkipExistingEnabled }
 
-    if ($null -ne $MaxChanges -and $plan.TotalChangeCount -gt $MaxChanges.Value) {
-        throw "Plan has $($plan.TotalChangeCount) change(s), exceeding -MaxChanges $($MaxChanges.Value)."
+    if ($null -ne $MaxChanges -and $plan.TotalChangeCount -gt [int]$MaxChanges) {
+        throw "Plan has $($plan.TotalChangeCount) change(s), exceeding -MaxChanges $([int]$MaxChanges)."
     }
 
     $opMap = @{}

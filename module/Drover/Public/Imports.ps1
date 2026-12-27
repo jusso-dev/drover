@@ -209,7 +209,9 @@ function Import-DroverHuntingQuery {
         [string[]]$Path,
 
         [Parameter(ParameterSetName = 'Object', Mandatory, ValueFromPipeline)]
-        [object[]]$InputObject
+        [object[]]$InputObject,
+
+        [switch]$SkipValidation
     )
 
     begin { $hunts = [System.Collections.Generic.List[object]]::new() }
@@ -225,6 +227,21 @@ function Import-DroverHuntingQuery {
             if ($null -eq $h -or [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $h @('DisplayName') ''))) {
                 $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('HuntingQuery input object is missing DisplayName.'), 'MalformedHuntingQuery', [System.Management.Automation.ErrorCategory]::InvalidData, $h))
                 continue
+            }
+            if (-not $SkipValidation) {
+                $valRep = New-DroverValidationReport
+                Invoke-DroverValidateHuntingQuery -Hunt $h -Report $valRep
+                foreach ($warnIss in @($valRep.Issues | Where-Object { $_.Severity -eq 'Warning' })) {
+                    Write-Warning "[$($warnIss.Code)] $($h.DisplayName): $($warnIss.Message)"
+                }
+                $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
+                if ($errs.Count -gt 0) {
+                    $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                    $fullMsg = "Cannot import hunting query '$($h.DisplayName)': $reasons."
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'HuntingQueryValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $h))
+                    Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName $false 'Failed' $fullMsg)
+                    continue
+                }
             }
             $hunts.Add($h)
         }
@@ -257,7 +274,7 @@ function Import-DroverThreatIntel {
         [string]$Source = 'Drover',
         [string]$TlpLevel = 'TLP:AMBER',
         [ValidateRange(0, 100)][int]$Confidence = 75,
-        [int]$ValidDays = 90,
+        [ValidateRange(1, 3650)][int]$ValidDays = 90,
         [string[]]$Labels = @(),
         [switch]$SkipValidation
     )

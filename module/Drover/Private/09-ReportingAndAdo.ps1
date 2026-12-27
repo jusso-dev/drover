@@ -57,6 +57,10 @@ function Render-DroverHtmlReport {
             [void]$rowsSb.AppendLine("<tr><td>ThreatIntel</td><td>$(Escape-DroverHtml $disp)</td><td>$(Escape-DroverHtml $ti.TlpLevel)</td><td>$(Escape-DroverHtml $ti.IndicatorKind)</td></tr>")
         }
         foreach ($sol in @($Bundle.ContentHubSolutions)) { [void]$rowsSb.AppendLine("<tr><td>ContentHub</td><td>$(Escape-DroverHtml (Get-DroverCoalesce $sol.DisplayName $sol.ContentId))</td><td>Solution</td><td>$(Escape-DroverHtml $sol.ContentId)</td></tr>") }
+        foreach ($wl in (Get-DroverDictList $Bundle @('Watchlists'))) { [void]$rowsSb.AppendLine("<tr><td>Watchlist</td><td>$(Escape-DroverHtml (Get-DroverCoalesce $wl.DisplayName $wl.Alias))</td><td>Watchlist</td><td>$(Escape-DroverHtml $wl.Alias)</td></tr>") }
+        foreach ($au in (Get-DroverDictList $Bundle @('AutomationRules'))) { [void]$rowsSb.AppendLine("<tr><td>AutomationRule</td><td>$(Escape-DroverHtml $au.DisplayName)</td><td>Order $($au.Order)</td><td>$(Escape-DroverHtml $au.TriggersOn)</td></tr>") }
+        foreach ($wb in (Get-DroverDictList $Bundle @('Workbooks'))) { [void]$rowsSb.AppendLine("<tr><td>Workbook</td><td>$(Escape-DroverHtml $wb.DisplayName)</td><td>Workbook</td><td>$(Escape-DroverHtml $wb.Category)</td></tr>") }
+        foreach ($pr in (Get-DroverDictList $Bundle @('Parsers'))) { [void]$rowsSb.AppendLine("<tr><td>KqlParser</td><td>$(Escape-DroverHtml $pr.FunctionAlias)</td><td>Parser</td><td>$(Escape-DroverHtml $pr.Category)</td></tr>") }
     }
 
     $issuesSb = [System.Text.StringBuilder]::new()
@@ -227,15 +231,15 @@ function Invoke-DroverAdoPrComment {
     $escRepo = [Uri]::EscapeDataString($repo)
     $escPrId = [Uri]::EscapeDataString($prId)
     $baseUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads?api-version=7.1"
-    $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers
+    $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers -TimeoutSec 30
     $existing = $threads.value | Where-Object { $_.comments -and ($_.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) } | Select-Object -First 1
     if ($existing) {
         $cid = $existing.comments[0].id
         $patchUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads/$($existing.id)/comments/${cid}?api-version=7.1"
-        [void](Invoke-RestMethod -Method Patch -Uri $patchUrl -Headers $headers -ContentType 'application/json' -Body (@{ content = $Markdown } | ConvertTo-Json))
+        [void](Invoke-RestMethod -Method Patch -Uri $patchUrl -Headers $headers -ContentType 'application/json' -Body (@{ content = $Markdown } | ConvertTo-Json) -TimeoutSec 30)
         return "Updated Azure DevOps PR #$prId comment thread $($existing.id)."
     }
     $body = @{ comments = @(@{ parentCommentId = 0; content = $Markdown; commentType = 1 }); status = 1 } | ConvertTo-Json -Depth 5
-    $created = Invoke-RestMethod -Method Post -Uri $baseUrl -Headers $headers -ContentType 'application/json' -Body $body
+    $created = Invoke-RestMethod -Method Post -Uri $baseUrl -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 30
     return "Posted Azure DevOps PR #$prId comment thread $($created.id)."
 }

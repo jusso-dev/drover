@@ -1430,4 +1430,117 @@ rule Yara_Count_Op {
             @($ruleRep.Issues | Where-Object { $_.Code -eq 'DR-AR-026' }).Count | Should -Be 1
         }
     }
+
+    It 'Preserves watchlist column order, YARA hunting warnings, collision-safe outputs, automation DR-AU-008, and cmdlet input guards' {
+        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-ps41-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            # 1. Watchlist CSV preserves first-column order for ItemsSearchKey inference & malformed JSON throws clear error
+            $csvPath = Join-Path $tmp 'vip.csv'
+            "ZetaKey,AlphaCol,BetaCol`nval1,a,b`n" | Set-Content -LiteralPath $csvPath
+            $mock = New-DroverMockClient
+            Set-DroverTestClient -Client $mock
+            $wlRes = Import-DroverWatchlist -Path $csvPath -WhatIf
+            $wlRes.Succeeded | Should -BeTrue
+            InModuleScope Drover -Parameters @{ csvPath = $csvPath; tmp = $tmp } {
+                $wl = Load-DroverWatchlistFromFile -Config @{ alias = 'Vip'; itemsSearchKey = '' } -ResolvedPath $csvPath
+                @($wl.Items[0].Keys)[0] | Should -Be 'ZetaKey'
+
+                $badJson = Join-Path $tmp 'bad.json'
+                '{broken' | Set-Content -LiteralPath $badJson
+                { Load-DroverWatchlistFromFile -Config @{ alias = 'Bad' } -ResolvedPath $badJson } | Should -Throw '*Invalid JSON in watchlist file*'
+            }
+
+            # 2. YARA HuntingQuery preserves warnings in both ConvertFrom-YaraRule and Test-DroverContent
+            $warns = $null
+            $hq = ConvertFrom-YaraRule -Source "import `"pe`"`nrule HuntWarnPs { strings: `$a = `"tok`" xor condition: `$a }" -OutputKind HuntingQuery -WarningVariable warns 3>$null
+            @($warns).Count | Should -BeGreaterOrEqual 2
+            $hqVal = $hq | Test-DroverContent
+            @($hqVal.Issues | Where-Object { $_.Code -eq 'DR-CV-001' -and $_.ResourceType -eq 'HuntingQuery' }).Count | Should -BeGreaterOrEqual 2
+
+            # 3. ConvertFrom-SigmaRule rejects invalid duration & avoids filename collisions across pipeline batches
+            { ConvertFrom-SigmaRule -Yaml "title: BadFreq" -QueryFrequency 'not-a-duration' } | Should -Throw '*Invalid -QueryFrequency*'
+            $sigmaIn = Join-Path $tmp 'sigma-in'
+            $outDir = Join-Path $tmp 'sigma-out'
+            New-Item -ItemType Directory -Path $sigmaIn -Force | Out-Null
+            "title: Dup: Rule`nlogsource:`n  category: process_creation`ndetection:`n  sel:`n    CommandLine|contains: 'a'`n  condition: sel`n" | Set-Content -LiteralPath (Join-Path $sigmaIn 'r1.yml')
+            "title: Dup / Rule`nlogsource:`n  category: process_creation`ndetection:`n  sel:`n    CommandLine|contains: 'b'`n  condition: sel`n" | Set-Content -LiteralPath (Join-Path $sigmaIn 'r2.yml')
+            Get-ChildItem -LiteralPath $sigmaIn -Filter '*.yml' | ConvertFrom-SigmaRule -OutputDirectory $outDir | Out-Null
+            (Get-ChildItem -LiteralPath $outDir -Filter '*.yaml').Count | Should -Be 2
+
+            # 3b. drover.ps1 rejects missing value-flag arguments and unknown cloud names cleanly
+            $cliScript = Join-Path $PSScriptRoot '../../drover.ps1'
+            $outMissingVal = & pwsh -NoProfile -NonInteractive -File $cliScript coverage --navigator --json 2>&1
+            $LASTEXITCODE | Should -Be 1
+            ($outMissingVal -join "`n") | Should -Match "Option '--navigator' requires a value"
+            $outBadCloud = & pwsh -NoProfile -NonInteractive -File $cliScript plan (Join-Path $PSScriptRoot '../../examples/drover.yaml') --subscription s --rg r --workspace w --cloud MarsCloud --json 2>&1
+            $LASTEXITCODE | Should -Be 1
+            ($outBadCloud -join "`n") | Should -Match 'Unknown cloud'
+
+            # 4. Set-DroverAnalyticRule validates duration, tactics, conflicting switches, empty edits, and filters -DisabledOnly
+            { Set-DroverAnalyticRule -Name 'r' -QueryFrequency 'bad' } | Should -Throw '*Invalid -QueryFrequency*'
+            { Set-DroverAnalyticRule -Name 'r' -AddTactic 'NotATactic' } | Should -Throw '*Invalid MITRE tactic*'
+            { Set-DroverAnalyticRule -Name 'r' -EnabledOnly -DisabledOnly -Severity High } | Should -Throw '*not both*'
+            { Set-DroverAnalyticRule -Name 'r' } | Should -Throw '*Nothing to change*'
+
+            # 5. Test-DroverRuleBacktest rejects NaN and handles empty-query rules under StrictMode
+            { (New-DroverAnalyticRule -DisplayName 'R1' -Query 'SecurityEvent') | Test-DroverRuleBacktest -MaxAlertsPerDay ([double]::NaN) } | Should -Throw '*finite non-negative*'
+            $bt = (New-DroverAnalyticRule -DisplayName 'EmptyQ' -Query '') | Test-DroverRuleBacktest
+            $bt.Verdict | Should -Be 'skipped'
+            $bt.HasData | Should -BeFalse
+
+            # 6. Import-DroverBundle rejects negative MaxChanges & Exchange rejects negative ExpiresDays
+            { Import-DroverBundle -ManifestPath (Join-Path $PSScriptRoot '../../examples/drover.yaml') -MaxChanges -1 -WhatIf } | Should -Throw '*zero or positive*'
+            { Import-DroverExchangeBlockedDomain -Path $csvPath -ExpiresDays -5 -WhatIf } | Should -Throw
+
+            # 7. Automation rule DR-AU-008 + HTML report completeness + Sigma 2.0 correlation exclusion in discovery
+            InModuleScope Drover -Parameters @{ tmp = $tmp } {
+                $autoRep = New-DroverValidationReport
+                $autoRule = [PSCustomObject]@{
+                    DisplayName = 'BadCondAuto'
+                    Order = 1
+                    TriggersOn = 'Incidents'
+                    TriggersWhen = 'Created'
+                    Actions = @(@{ actionType = 'ModifyProperties' })
+                    Conditions = @(
+                        @{ propertyName = ''; propertyValues = @('x') },
+                        @{ propertyName = 'IncidentSeverity'; propertyValues = @() },
+                        @{ rawJson = '{bad' },
+                        @{ conditionType = 'PropertyChanged'; propertyName = 'IncidentOwner' },
+                        @{ conditionType = 'Boolean'; innerConditions = @() }
+                    )
+                }
+                Invoke-DroverValidateAutomationRule -Rule $autoRule -Report $autoRep
+                @($autoRep.Issues | Where-Object { $_.Code -eq 'DR-AU-008' }).Count | Should -Be 3
+
+                $bundleObj = [PSCustomObject]@{
+                    Name = 'full-html'
+                    AnalyticRules = @()
+                    HuntingQueries = @()
+                    ThreatIntelIndicators = @()
+                    ContentHubSolutions = @()
+                    Watchlists = @([PSCustomObject]@{ Alias = 'WlOne'; DisplayName = 'Watchlist One' })
+                    AutomationRules = @([PSCustomObject]@{ DisplayName = 'Auto One'; Order = 1; TriggersOn = 'Incidents' })
+                    Workbooks = @([PSCustomObject]@{ DisplayName = 'Wb One'; Category = 'sentinel' })
+                    Parsers = @([PSCustomObject]@{ FunctionAlias = 'ParserOne'; Category = 'Parsers' })
+                }
+                $html = Render-DroverHtmlReport -Bundle $bundleObj -Validation (New-DroverValidationReport)
+                $html | Should -Match 'Watchlist One'
+                $html | Should -Match 'Auto One'
+                $html | Should -Match 'Wb One'
+                $html | Should -Match 'ParserOne'
+
+                $discDir = Join-Path $tmp 'disc'
+                New-Item -ItemType Directory -Path $discDir -Force | Out-Null
+                "title: Sigma Corr`ncorrelation:`n  type: event_count`n" | Set-Content -LiteralPath (Join-Path $discDir 'corr.yaml')
+                "name: ML Rule`nkind: MLBehaviorAnalytics`nseverity: High`n" | Set-Content -LiteralPath (Join-Path $discDir 'ml.yaml')
+                $disc = Invoke-DroverRuleDiscovery -RootDirectory $discDir
+                $disc.TotalRules | Should -Be 1
+                $disc.SkippedFiles | Should -Contain 'corr.yaml'
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }

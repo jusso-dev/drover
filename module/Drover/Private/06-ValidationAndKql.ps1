@@ -331,6 +331,33 @@ function Invoke-DroverValidateAnalyticRule {
             Add-DroverValidationIssue $Report 'Warning' 'DR-AR-015' 'AnalyticRule' $name "Invalid MITRE technique ID '$tech'." $p
         }
     }
+    $wProp = $Rule.PSObject.Properties['Warnings']
+    if ($wProp -and $wProp.Value) {
+        foreach ($rw in @($wProp.Value)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$rw)) {
+                Add-DroverValidationIssue $Report 'Warning' 'DR-CV-001' 'AnalyticRule' $name ([string]$rw) $p
+            }
+        }
+    }
+}
+
+function Invoke-DroverValidateHuntingQuery {
+    param([object]$Hunt, [PSCustomObject]$Report, [object]$SchemaCache = $null)
+    $hName = [string](Get-DroverDictValue $Hunt @('DisplayName') '')
+    $disp = if ([string]::IsNullOrWhiteSpace($hName)) { '(unnamed)' } else { $hName }
+    $hSrc = Get-DroverDictValue $Hunt @('SourcePath') $null
+    $hQuery = [string](Get-DroverDictValue $Hunt @('Query') '')
+    if ([string]::IsNullOrWhiteSpace($hName)) { Add-DroverValidationIssue $Report 'Error' 'DR-HQ-001' 'HuntingQuery' '(unnamed)' 'Hunting query displayName is required.' $hSrc }
+    if ([string]::IsNullOrWhiteSpace($hQuery)) { Add-DroverValidationIssue $Report 'Error' 'DR-HQ-002' 'HuntingQuery' $disp 'Hunting query KQL is required.' $hSrc }
+    else { Test-DroverKqlStatic -Query $hQuery -ResourceType 'HuntingQuery' -ResourceName $disp -SourcePath $hSrc -Report $Report -SchemaCache $SchemaCache }
+    $wProp = $Hunt.PSObject.Properties['Warnings']
+    if ($wProp -and $wProp.Value) {
+        foreach ($hw in @($wProp.Value)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$hw)) {
+                Add-DroverValidationIssue $Report 'Warning' 'DR-CV-001' 'HuntingQuery' $disp ([string]$hw) $hSrc
+            }
+        }
+    }
 }
 
 function Invoke-DroverValidateThreatIntel {
@@ -455,6 +482,35 @@ function Invoke-DroverValidateAutomationRule {
     if ($aActions.Count -eq 0) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-003' 'AutomationRule' $aName 'Automation rule must contain at least one action.' $aSrc }
     if (-not [string]::IsNullOrWhiteSpace($aTrigOn) -and $aTrigOn -notin @('Incidents', 'Alerts')) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid triggersOn '$aTrigOn'." $aSrc }
     if (-not [string]::IsNullOrWhiteSpace($aTrigWhen) -and $aTrigWhen -notin @('Created', 'Updated')) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-004' 'AutomationRule' $aName "Invalid triggersWhen '$aTrigWhen'." $aSrc }
+    $aConds = Get-DroverDictList $Rule @('Conditions')
+    for ($ci = 0; $ci -lt $aConds.Count; $ci++) {
+        $cond = $aConds[$ci]
+        $rawJson = [string](Get-DroverDictValue $cond @('RawJson', 'rawJson') '')
+        if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
+            try {
+                $parsedCond = ConvertFrom-DroverJson $rawJson
+                if (-not ($parsedCond -is [System.Collections.IDictionary])) {
+                    Add-DroverValidationIssue $Report 'Error' 'DR-AU-008' 'AutomationRule' $aName "conditions[$ci].rawJson must be a JSON object." $aSrc
+                }
+            }
+            catch {
+                Add-DroverValidationIssue $Report 'Error' 'DR-AU-008' 'AutomationRule' $aName "conditions[$ci].rawJson is not valid JSON: $($_.Exception.Message)" $aSrc
+            }
+            continue
+        }
+        $condProps = Get-DroverDictValue $cond @('conditionProperties')
+        $propSrc = if ($condProps -is [System.Collections.IDictionary]) { $condProps } else { $cond }
+        $condType = [string](Get-DroverDictValue $cond @('ConditionType', 'conditionType') '')
+        if ($condType -ieq 'Boolean' -or $condType -ieq 'PropertyArray' -or $condType -ieq 'PropertyArrayChanged') { continue }
+        $propName = [string](Get-DroverDictValue $propSrc @('PropertyName', 'propertyName') '')
+        $propVals = Get-DroverDictList $propSrc @('PropertyValues', 'propertyValues')
+        if ([string]::IsNullOrWhiteSpace($propName)) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AU-008' 'AutomationRule' $aName "conditions[$ci] is missing required propertyName." $aSrc
+        }
+        elseif (($condType -ine 'PropertyChanged') -and $propVals.Count -eq 0) {
+            Add-DroverValidationIssue $Report 'Error' 'DR-AU-008' 'AutomationRule' $aName "conditions[$ci] ('$propName') requires at least one propertyValues entry." $aSrc
+        }
+    }
 }
 
 function Invoke-DroverValidateWorkbook {
@@ -504,9 +560,7 @@ function Invoke-DroverValidateBundle {
     }
 
     foreach ($h in @($Bundle.HuntingQueries)) {
-        if ([string]::IsNullOrWhiteSpace($h.DisplayName)) { Add-DroverValidationIssue $report 'Error' 'DR-HQ-001' 'HuntingQuery' '(unnamed)' 'Hunting query displayName is required.' $h.SourcePath }
-        if ([string]::IsNullOrWhiteSpace($h.Query)) { Add-DroverValidationIssue $report 'Error' 'DR-HQ-002' 'HuntingQuery' $h.DisplayName 'Hunting query KQL is required.' $h.SourcePath }
-        else { Test-DroverKqlStatic -Query $h.Query -ResourceType 'HuntingQuery' -ResourceName $h.DisplayName -SourcePath $h.SourcePath -Report $report -SchemaCache $SchemaCache }
+        Invoke-DroverValidateHuntingQuery -Hunt $h -Report $report -SchemaCache $SchemaCache
     }
 
     foreach ($ind in @($Bundle.ThreatIntelIndicators)) {

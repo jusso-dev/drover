@@ -282,12 +282,13 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
         'fusion'                            { 'Fusion' }
         'threatintelligence'                { 'ThreatIntelligence' }
         'microsoftsecurityincidentcreation' { 'MicrosoftSecurityIncidentCreation' }
+        'mlbehavioranalytics'               { 'MLBehaviorAnalytics' }
         'alertruletemplate' {
             $fieldErrors.Add("[DR-AR-021] Field 'kind' is 'AlertRuleTemplate' (Sentinel alert rule templates cannot be directly upserted as active alertRules; set 'kind' to 'Scheduled' or 'NRT').")
             $kindStr
         }
         default {
-            $fieldErrors.Add("[DR-AR-021] Field 'kind' has unsupported value '$kindStr' (allowed: Scheduled, NRT, Fusion, ThreatIntelligence, MicrosoftSecurityIncidentCreation).")
+            $fieldErrors.Add("[DR-AR-021] Field 'kind' has unsupported value '$kindStr' (allowed: Scheduled, NRT, Fusion, ThreatIntelligence, MicrosoftSecurityIncidentCreation, MLBehaviorAnalytics).")
             $kindStr
         }
     }
@@ -720,13 +721,18 @@ function Format-DroverCsvCell {
 function Load-DroverWatchlistFromFile {
     param([hashtable]$Config, [string]$ResolvedPath)
     $ext = [System.IO.Path]::GetExtension($ResolvedPath).ToLowerInvariant()
-    $items = [System.Collections.Generic.List[hashtable]]::new()
+    $items = [System.Collections.Generic.List[object]]::new()
     $rawCsv = ''
     $metaFromFile = $null
 
     if ($ext -eq '.json') {
         $text = [System.IO.File]::ReadAllText($ResolvedPath)
-        $parsed = ConvertFrom-DroverJson $text
+        try {
+            $parsed = ConvertFrom-DroverJson $text
+        }
+        catch {
+            throw "Invalid JSON in watchlist file '$ResolvedPath': $($_.Exception.Message)"
+        }
         $rawRows = @()
         if ($parsed -is [System.Collections.IDictionary]) {
             $metaFromFile = $parsed
@@ -950,7 +956,7 @@ function Invoke-DroverRuleDiscovery {
     $ignoredDirs = @('.git', '.github', '.azuredevops', '.vs', '.vscode', '.idea', 'bin', 'obj', 'node_modules')
     $markerKeys = @('severity', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold', 'suppressionDuration', 'suppressionEnabled', 'alertRuleTemplateName', 'eventGroupingSettings', 'eventGroupingAggregationKind', 'incidentConfiguration', 'productFilter')
     $pipelineKeys = @('stages', 'jobs', 'steps', 'pool', 'on', 'pr', 'trigger')
-    $validKinds = @('Scheduled', 'NRT', 'Fusion', 'MicrosoftSecurityIncidentCreation', 'AlertRuleTemplate')
+    $validKinds = @('Scheduled', 'NRT', 'Fusion', 'ThreatIntelligence', 'MicrosoftSecurityIncidentCreation', 'MLBehaviorAnalytics', 'AlertRuleTemplate')
 
     $byFolder = [ordered]@{}
     $skipped = [System.Collections.Generic.List[string]]::new()
@@ -967,8 +973,8 @@ function Invoke-DroverRuleDiscovery {
         if (-not ($doc -is [System.Collections.IDictionary]) -or $doc.Count -eq 0) { $skipped.Add($relPath); continue }
 
         $keys = @($doc.Keys | ForEach-Object { [string]$_ })
-        # Exclude manifests, Sigma, overlays, pipelines, automation rules, parsers
-        if (@($keys | Where-Object { $_ -ieq 'apiVersion' -or $_ -ieq 'detection' -or $_ -ieq 'logsource' -or $_ -ieq 'rules' -or $_ -ieq 'triggersOn' -or $_ -ieq 'functionAlias' }).Count -gt 0) { $skipped.Add($relPath); continue }
+        # Exclude manifests, Sigma (including 2.0 correlation), overlays, pipelines, automation rules, parsers
+        if (@($keys | Where-Object { $_ -ieq 'apiVersion' -or $_ -ieq 'detection' -or $_ -ieq 'logsource' -or $_ -ieq 'correlation' -or $_ -ieq 'rules' -or $_ -ieq 'triggersOn' -or $_ -ieq 'functionAlias' }).Count -gt 0) { $skipped.Add($relPath); continue }
         if (@($keys | Where-Object { $pipelineKeys -contains $_ }).Count -ge 2) { $skipped.Add($relPath); continue }
 
         $kind = [string](Get-DroverDictValue $doc @('kind') '')

@@ -25,19 +25,29 @@ function ConvertFrom-SigmaRule {
     )
 
     begin {
+        $normFreq = ConvertTo-DroverIsoDuration $QueryFrequency 'PT1H'
+        $normPeriod = ConvertTo-DroverIsoDuration $QueryPeriod 'PT1H'
+        $dummyTs = [TimeSpan]::Zero
+        if (-not (TryParse-DroverIsoDuration $normFreq ([ref]$dummyTs))) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryFrequency '$QueryFrequency'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryFrequency))
+        }
+        if (-not (TryParse-DroverIsoDuration $normPeriod ([ref]$dummyTs))) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))
+        }
         $cmYaml = if (-not [string]::IsNullOrWhiteSpace($MappingFile)) { [System.IO.File]::ReadAllText((Resolve-DroverPath $MappingFile)) } else { $null }
+        $usedNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     }
 
     process {
         $rules = [System.Collections.Generic.List[object]]::new()
         if ($PSCmdlet.ParameterSetName -eq 'Yaml') {
-            foreach ($r in (Convert-DroverSigmaYaml -YamlText $Yaml -Profile $Profile -CustomMappingYaml $cmYaml -Enabled (-not $Disabled) -QueryFrequency $QueryFrequency -QueryPeriod $QueryPeriod -NamePrefix $NamePrefix)) {
+            foreach ($r in (Convert-DroverSigmaYaml -YamlText $Yaml -Profile $Profile -CustomMappingYaml $cmYaml -Enabled (-not $Disabled) -QueryFrequency $normFreq -QueryPeriod $normPeriod -NamePrefix $NamePrefix)) {
                 $rules.Add($r)
             }
         }
         else {
             foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml'))) {
-                foreach ($r in (Convert-DroverSigmaYaml -YamlText ([System.IO.File]::ReadAllText($f)) -Profile $Profile -CustomMappingYaml $cmYaml -Enabled (-not $Disabled) -QueryFrequency $QueryFrequency -QueryPeriod $QueryPeriod -NamePrefix $NamePrefix -SourcePath $f)) {
+                foreach ($r in (Convert-DroverSigmaYaml -YamlText ([System.IO.File]::ReadAllText($f)) -Profile $Profile -CustomMappingYaml $cmYaml -Enabled (-not $Disabled) -QueryFrequency $normFreq -QueryPeriod $normPeriod -NamePrefix $NamePrefix -SourcePath $f)) {
                     $rules.Add($r)
                 }
             }
@@ -50,10 +60,12 @@ function ConvertFrom-SigmaRule {
                 if ([string]::IsNullOrWhiteSpace($safe)) { $safe = Resolve-DroverRuleId $r }
                 if ($OutputFormat -ieq 'ArmJson') {
                     $content = (Build-DroverAnalyticRulePayload $r) | ConvertTo-Json -Depth 30
-                    Write-DroverFileEnsuringDir -Path (Join-Path $outDir "$safe.json") -Content $content | Out-Null
+                    $outPath = Get-DroverUniqueFilePath -OutDir $outDir -Stem $safe -Extension 'json' -UsedNames $usedNames
+                    Write-DroverFileEnsuringDir -Path $outPath -Content $content | Out-Null
                 }
                 else {
-                    Write-DroverFileEnsuringDir -Path (Join-Path $outDir "$safe.yaml") -Content (ConvertTo-DroverYaml $r) | Out-Null
+                    $outPath = Get-DroverUniqueFilePath -OutDir $outDir -Stem $safe -Extension 'yaml' -UsedNames $usedNames
+                    Write-DroverFileEnsuringDir -Path $outPath -Content (ConvertTo-DroverYaml $r) | Out-Null
                 }
             }
         }
@@ -91,14 +103,27 @@ function ConvertFrom-YaraRule {
         [string]$OutputDirectory
     )
 
+    begin {
+        $normFreq = ConvertTo-DroverIsoDuration $QueryFrequency 'PT1H'
+        $normPeriod = ConvertTo-DroverIsoDuration $QueryPeriod 'PT1H'
+        $dummyTs = [TimeSpan]::Zero
+        if (-not (TryParse-DroverIsoDuration $normFreq ([ref]$dummyTs))) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryFrequency '$QueryFrequency'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryFrequency))
+        }
+        if (-not (TryParse-DroverIsoDuration $normPeriod ([ref]$dummyTs))) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))
+        }
+        $usedNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    }
+
     process {
         $results = [System.Collections.Generic.List[object]]::new()
         if ($PSCmdlet.ParameterSetName -eq 'Source') {
-            $results.Add((Convert-DroverYaraSource -Source $Source -TargetMode $TargetMode -OutputKind $OutputKind -ExtractThreatIntel:$IncludeExtractedThreatIntel -Enabled (-not $Disabled) -QueryFrequency $QueryFrequency -QueryPeriod $QueryPeriod -NamePrefix $NamePrefix))
+            $results.Add((Convert-DroverYaraSource -Source $Source -TargetMode $TargetMode -OutputKind $OutputKind -ExtractThreatIntel:$IncludeExtractedThreatIntel -Enabled (-not $Disabled) -QueryFrequency $normFreq -QueryPeriod $normPeriod -NamePrefix $NamePrefix))
         }
         else {
             foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yar', '.yara'))) {
-                $results.Add((Convert-DroverYaraSource -Source ([System.IO.File]::ReadAllText($f)) -TargetMode $TargetMode -OutputKind $OutputKind -ExtractThreatIntel:$IncludeExtractedThreatIntel -Enabled (-not $Disabled) -QueryFrequency $QueryFrequency -QueryPeriod $QueryPeriod -NamePrefix $NamePrefix -SourcePath $f))
+                $results.Add((Convert-DroverYaraSource -Source ([System.IO.File]::ReadAllText($f)) -TargetMode $TargetMode -OutputKind $OutputKind -ExtractThreatIntel:$IncludeExtractedThreatIntel -Enabled (-not $Disabled) -QueryFrequency $normFreq -QueryPeriod $normPeriod -NamePrefix $NamePrefix -SourcePath $f))
             }
         }
 
@@ -107,11 +132,15 @@ function ConvertFrom-YaraRule {
             foreach ($res in $results) {
                 foreach ($r in $res.AnalyticRules) {
                     $safe = ($r.DisplayName.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
-                    Write-DroverFileEnsuringDir -Path (Join-Path $outDir "$safe.yaml") -Content (ConvertTo-DroverYaml $r) | Out-Null
+                    if ([string]::IsNullOrWhiteSpace($safe)) { $safe = Resolve-DroverRuleId $r }
+                    $outPath = Get-DroverUniqueFilePath -OutDir $outDir -Stem $safe -Extension 'yaml' -UsedNames $usedNames
+                    Write-DroverFileEnsuringDir -Path $outPath -Content (ConvertTo-DroverYaml $r) | Out-Null
                 }
                 foreach ($h in $res.HuntingQueries) {
                     $safe = ($h.DisplayName.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
-                    Write-DroverFileEnsuringDir -Path (Join-Path $outDir "$safe.yaml") -Content (ConvertTo-DroverYaml $h) | Out-Null
+                    if ([string]::IsNullOrWhiteSpace($safe)) { $safe = Resolve-DroverSearchId $h 'hunt' }
+                    $outPath = Get-DroverUniqueFilePath -OutDir $outDir -Stem $safe -Extension 'yaml' -UsedNames $usedNames
+                    Write-DroverFileEnsuringDir -Path $outPath -Content (ConvertTo-DroverYaml $h) | Out-Null
                 }
                 if ($res.ExtractedIndicators -and $res.ExtractedIndicators.Count -gt 0) {
                     $tiPayload = Build-DroverThreatIntelUploadPayload -Indicators $res.ExtractedIndicators -SourceSystem 'Drover-YARA'
@@ -124,6 +153,11 @@ function ConvertFrom-YaraRule {
             foreach ($a in $res.AnalyticRules) {
                 if ($a.PSObject.Properties['Warnings'] -and $a.Warnings) {
                     foreach ($w in @($a.Warnings)) { Write-Warning "$($a.DisplayName): $w" }
+                }
+            }
+            foreach ($h in $res.HuntingQueries) {
+                if ($h.PSObject.Properties['Warnings'] -and $h.Warnings) {
+                    foreach ($w in @($h.Warnings)) { Write-Warning "$($h.DisplayName): $w" }
                 }
             }
             if ($IncludeExtractedThreatIntel) { Write-Output $res }
