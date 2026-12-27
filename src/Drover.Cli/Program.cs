@@ -93,7 +93,20 @@ public static partial class Program
     }
     private static void WriteFile(string path, string content, string? label = null)
     {
-        var full = Path.GetFullPath(path); Directory.CreateDirectory(Path.GetDirectoryName(full)!); File.WriteAllText(full, content);
+        var full = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var tmp = Path.Combine(string.IsNullOrEmpty(dir) ? "." : dir, $".{Path.GetFileName(full)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tmp, content);
+            File.Move(tmp, full, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
         if (label is not null) Console.WriteLine($"Wrote {label} -> {full}");
     }
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Drover.Core.Client;
 using Drover.Core.Loaders;
@@ -36,8 +37,16 @@ public static partial class Program
             case "create":
             {
                 var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars).");
+                int? keepCount = null;
+                if (opts.TryGetValue("keep", out var keepRaw))
+                {
+                    if (!int.TryParse(keepRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedKeep) || parsedKeep < 1)
+                        return Err("--keep must be a positive integer.");
+                    keepCount = parsedKeep;
+                }
                 var store = CreateBlobStore(opts, target, out var storeErr);
                 if (storeErr is not null) return Err(storeErr);
+                using var storeLease = store as IDisposable;
                 if (store is null && !opts.ContainsKey("out")) return Err($"Provide --out <file.zip> or --storage-account/--container.\n{BackupUsage}");
                 using var client = CreateClient(target, opts);
                 if (!json) Console.WriteLine($"Backing up workspace '{target.WorkspaceName}'...");
@@ -48,12 +57,8 @@ public static partial class Program
                 {
                     var name = BackupService.BlobName(target, opts.GetValueOrDefault("prefix"), manifest.CreatedAt);
                     await store.UploadAsync(name, zip, "application/zip", ct); written.Add(store.Describe(name));
-                    if (opts.TryGetValue("keep", out var keepRaw))
-                    {
-                        if (!int.TryParse(keepRaw, out var keep) || keep < 1) return Err("--keep must be a positive integer.");
+                    if (keepCount is { } keep)
                         pruned = await BackupService.PruneAsync(store, BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")), keep, false, ct);
-                    }
-                    (store as IDisposable)?.Dispose();
                 }
                 if (json) PrintJson(new { workspace = target.WorkspaceName, sizeBytes = zip.Length, sha256 = BackupService.Sha256(zip), counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
                 else
@@ -69,10 +74,10 @@ public static partial class Program
                 var target = BuildTarget(null, opts);
                 var store = CreateBlobStore(opts, target, out var storeErr);
                 if (storeErr is not null) return Err(storeErr);
+                using var storeLease = store as IDisposable;
                 if (store is null) return Err("'drover backup list' needs --storage-account and --container.");
                 var prefix = target.IsConfigured ? BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")) : (opts.GetValueOrDefault("prefix") ?? "");
                 var items = (await store.ListAsync(prefix, ct)).Where(b => b.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)).OrderByDescending(b => b.Name, StringComparer.Ordinal).ToList();
-                (store as IDisposable)?.Dispose();
                 if (json) { PrintJson(items.Select(i => new { name = i.Name, sizeBytes = i.Size, lastModified = i.LastModified })); return 0; }
                 foreach (var i in items) Console.WriteLine($"  {i.LastModified:yyyy-MM-dd HH:mm}  {i.Size,12:N0}  {i.Name}");
                 Console.WriteLine($"{items.Count} backup(s) under '{prefix}'.");
@@ -90,7 +95,11 @@ public static partial class Program
                     else { Console.WriteLine($"VALID backup of '{m.WorkspaceName}' taken {m.CreatedAt:u} by drover {m.DroverVersion}: {m.Files.Count} files, all SHA-256 hashes match."); foreach (var (k, v) in m.Counts) Console.WriteLine($"  {k,-16} {v}"); }
                     return 0;
                 }
-                catch (InvalidDataException ex) { if (json) PrintJson(new { valid = false, error = ex.Message }); return Err($"INVALID: {ex.Message}", 2); }
+                catch (InvalidDataException ex)
+                {
+                    if (json) { PrintJson(new { valid = false, error = ex.Message, exitCode = 2 }); return 2; }
+                    return Err($"INVALID: {ex.Message}", 2);
+                }
             }
             default: return Err($"Unknown backup subcommand '{sub}'.\n{BackupUsage}");
         }
@@ -133,7 +142,7 @@ public static partial class Program
         if (string.Equals(ReconciliationEngine.BuildWorkspaceKey(source), ReconciliationEngine.BuildWorkspaceKey(dest), StringComparison.Ordinal)) return Err("Source and target workspace are the same.");
         using var src = CreateClient(source, opts);
         var (zip, _) = await BackupService.CreateAsync(src, DroverVersion, null, ct);
-        var snapshot = opts.GetValueOrDefault("out") ?? Path.Combine("drover-backups", $"migrate-{source.WorkspaceName}-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.zip");
+        var snapshot = opts.GetValueOrDefault("out") ?? Path.Combine("drover-backups", $"migrate-{source.WorkspaceName}-{DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.zip");
         WriteBytes(snapshot, zip);
         if (!opts.ContainsKey("json")) Console.WriteLine($"Source snapshot -> {Path.GetFullPath(snapshot)}");
         using var dst = CreateClient(dest, opts);
@@ -482,7 +491,7 @@ public static partial class Program
                 foreach (var t in (await client!.ListContentTemplatesAsync(pkg is "*" or "" ? null : pkg, ct)).Where(t => t.ContentKind.Equals("AnalyticsRule", StringComparison.OrdinalIgnoreCase)))
                 {
                     try { if (ContentHubService.ExtractRuleFromMainTemplate(t, new() { ContentId = t.PackageId }, client.Target) is { } r) { r.SourcePath = $"contenthub:{t.PackageId}/{t.ContentId}@{t.Version}"; rules.Add(r); } }
-                    catch (InvalidOperationException ex) { warnings.Add($"{t.DisplayName}: {ex.Message}"); }
+                    catch (Exception ex) when (ex is InvalidOperationException or JsonException) { warnings.Add($"{t.DisplayName}: {ex.Message}"); }
                 }
             }
             else
@@ -526,7 +535,15 @@ public static partial class Program
 
     // ---------------- helpers ----------------
     private static string Trunc(string s, int n) => s.Length <= n ? s : s[..(n - 1)] + "…";
-    private static void WriteBytes(string path, byte[] data) { var full = Path.GetFullPath(path); Directory.CreateDirectory(Path.GetDirectoryName(full)!); File.WriteAllBytes(full, data); }
+    private static void WriteBytes(string path, byte[] data)
+    {
+        var full = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+        var tmp = Path.Combine(dir ?? ".", $".{Path.GetFileName(full)}.{Guid.NewGuid():N}.tmp");
+        try { File.WriteAllBytes(tmp, data); File.Move(tmp, full, overwrite: true); }
+        catch { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } throw; }
+    }
 
     /// <summary>Like ParseOptions, but collects every <c>--rewrite</c> occurrence.</summary>
     private static Dictionary<string, string> ParseOptionsMulti(string[] args, string[] flags, string[] values, out List<string> rewrites)
@@ -534,8 +551,13 @@ public static partial class Program
         rewrites = []; var rest = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
-            if (args[i].StartsWith("--rewrite=", StringComparison.Ordinal)) { rewrites.Add(args[i]["--rewrite=".Length..]); continue; }
-            if (args[i] == "--rewrite") { if (i + 1 >= args.Length) throw new ArgumentException("Option '--rewrite' requires a value."); rewrites.Add(args[++i]); continue; }
+            if (args[i].StartsWith("--rewrite=", StringComparison.OrdinalIgnoreCase)) { rewrites.Add(args[i]["--rewrite=".Length..]); continue; }
+            if (args[i].Equals("--rewrite", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) throw new ArgumentException("Option '--rewrite' requires a value.");
+                rewrites.Add(args[++i]);
+                continue;
+            }
             rest.Add(args[i]);
         }
         return ParseOptions([.. rest], flags, values);

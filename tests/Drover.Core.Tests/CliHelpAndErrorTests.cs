@@ -381,4 +381,50 @@ public sealed class CliHelpAndErrorTests
         }
         finally { Directory.Delete(dir, true); }
     }
+
+    [Fact]
+    public void BackupVerifyInvalidJsonPurityBacktestNaNKeepFailFastAndCatalogOptionChecks()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-cli-pass31-").FullName;
+        try
+        {
+            // 1. backup verify on a corrupt/missing-manifest zip with --json emits a SINGLE valid JSON object (not two!)
+            var badZip = Path.Combine(dir, "bad.zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(badZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("raw/alertRules/x.json");
+                using var w = new StreamWriter(entry.Open());
+                w.Write("{}");
+            }
+            var (rcVerify, outVerify, _) = RunCliProcess(["backup", "verify", badZip, "--json"]);
+            Assert.Equal(2, rcVerify);
+            using (var doc = JsonDocument.Parse(outVerify))
+            {
+                Assert.False(doc.RootElement.GetProperty("valid").GetBoolean());
+                Assert.Equal(2, doc.RootElement.GetProperty("exitCode").GetInt32());
+            }
+
+            // 2. backtest --max-per-day NaN rejected with clean JSON error
+            var (rcNan, outNan, _) = RunCliProcess(["backtest", ExamplesManifest, "--max-per-day", "NaN", "--subscription", "s", "--rg", "r", "--workspace", "w", "--json"]);
+            Assert.Equal(1, rcNan);
+            using (var doc = JsonDocument.Parse(outNan))
+                Assert.Contains("finite", doc.RootElement.GetProperty("error").GetString(), StringComparison.OrdinalIgnoreCase);
+
+            // 3. backup create --keep 0 fails fast before any Sentinel API call
+            var (rcKeep, outKeep, _) = RunCliProcess(["backup", "create", "--keep", "0", "--out", Path.Combine(dir, "out.zip"), "--subscription", "s", "--rg", "r", "--workspace", "w", "--json"]);
+            Assert.Equal(1, rcKeep);
+            using (var doc = JsonDocument.Parse(outKeep))
+                Assert.Contains("--keep", doc.RootElement.GetProperty("error").GetString(), StringComparison.OrdinalIgnoreCase);
+
+            // 4. migrate-tables catalog and tuning catalog list validate flags cleanly
+            var (rcMig, _, errMig) = RunCliProcess(["migrate-tables", "catalog", "--bogus"]);
+            Assert.Equal(1, rcMig);
+            Assert.Contains("Unknown option '--bogus'", errMig);
+
+            var (rcTun, _, errTun) = RunCliProcess(["tuning", "catalog", "list", "--bogus"]);
+            Assert.Equal(1, rcTun);
+            Assert.Contains("Unknown option '--bogus'", errTun);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

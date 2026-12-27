@@ -114,14 +114,15 @@ public static partial class Program
 
     private static string RenderSourcesMarkdown(SourceHealthReport r, List<SourceHealthEntry> shown)
     {
+        static string Md(string? s) => (s ?? "").Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
         var sb = new System.Text.StringBuilder($"## Log source health: `{r.WorkspaceName}`\n\n| Source | New | MB/day | Last data | Lag p95 (min) | Empty columns | Enabled rules | Flags |\n|---|---|---:|---|---:|---:|---:|---|\n");
-        foreach (var s in shown) sb.AppendLine(FormattableString.Invariant($"| {s.Table} | {(s.IsNew ? "yes" : "")} | {s.MbPerDay:0.###} | {s.LastSeen:u} | {s.LagP95Minutes} | {(s.ColumnsSampled is null ? "" : $"{s.EmptyColumns.Count}/{s.ColumnsSampled}")} | {s.EnabledRules.Count} | {string.Join(", ", s.Flags)} |"));
+        foreach (var s in shown) sb.AppendLine(FormattableString.Invariant($"| {Md(s.Table)} | {(s.IsNew ? "yes" : "")} | {s.MbPerDay:0.###} | {s.LastSeen:u} | {s.LagP95Minutes} | {(s.ColumnsSampled is null ? "" : $"{s.EmptyColumns.Count}/{s.ColumnsSampled}")} | {s.EnabledRules.Count} | {Md(string.Join(", ", s.Flags))} |"));
         if (r.Connectors.Any(c => c.Flags.Count > 0))
         {
             sb.AppendLine().AppendLine("| Connector | Status | Destination | Flags |").AppendLine("|---|---|---|---|");
-            foreach (var c in r.Connectors.Where(c => c.Flags.Count > 0)) sb.AppendLine($"| {c.Name} | {c.Status} | {c.DestinationTable} | {string.Join(", ", c.Flags)} |");
+            foreach (var c in r.Connectors.Where(c => c.Flags.Count > 0)) sb.AppendLine($"| {Md(c.Name)} | {Md(c.Status)} | {Md(c.DestinationTable)} | {Md(string.Join(", ", c.Flags))} |");
         }
-        foreach (var w in r.Warnings) sb.AppendLine().Append("> warning: ").AppendLine(w);
+        foreach (var w in r.Warnings) sb.AppendLine().Append("> warning: ").AppendLine(Md(w));
         return sb.ToString();
     }
 
@@ -164,10 +165,11 @@ public static partial class Program
     // ---------------- migrate-tables ----------------
     private static async Task<int> RunMigrateTablesAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length > 0 && args[0] == "catalog")
+        if (args.Length > 0 && args[0].Equals("catalog", StringComparison.OrdinalIgnoreCase))
         {
+            var catOpts = ParseOptions(args[1..], ["json"], []);
             var cat = TableMigrationService.LoadBuiltInCatalog();
-            if (args.Contains("--json")) PrintJson(cat.Migrations); else foreach (var m in cat.Migrations) Console.WriteLine($"  {m.From} -> {m.To}  [{m.Rewrite}] retired {m.Retired}  {m.Source}");
+            if (catOpts.ContainsKey("json")) PrintJson(cat.Migrations); else foreach (var m in cat.Migrations) Console.WriteLine($"  {m.From} -> {m.To}  [{m.Rewrite}] retired {m.Retired}  {m.Source}");
             return 0;
         }
         var catalogs = new List<string>(); var rest = new List<string>();
@@ -222,7 +224,7 @@ public static partial class Program
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
         var o = new BacktestOptions { RequireData = !opts.ContainsKey("allow-no-data") };
         if (opts.TryGetValue("days", out var d)) { if (!int.TryParse(d, out var dd) || dd is < 1 or > 30) return Err("--days must be 1-30."); o.Days = dd; }
-        if (opts.TryGetValue("max-per-day", out var m)) { if (!double.TryParse(m, System.Globalization.CultureInfo.InvariantCulture, out var mm) || mm < 0) return Err("--max-per-day must be a non-negative number."); o.MaxAlertsPerDay = mm; }
+        if (opts.TryGetValue("max-per-day", out var m)) { if (!double.TryParse(m, System.Globalization.CultureInfo.InvariantCulture, out var mm) || !double.IsFinite(mm) || mm < 0) return Err("--max-per-day must be a non-negative finite number."); o.MaxAlertsPerDay = mm; }
         if (opts.TryGetValue("max-windows", out var w)) { if (!int.TryParse(w, out var ww) || ww is < 1 or > 500) return Err("--max-windows must be 1-500."); o.MaxWindowsPerRule = ww; }
         using var client = CreateClient(target, opts);
         var rules = await LoadRulesForBacktestAsync(client, source, ct);
@@ -329,9 +331,12 @@ public static partial class Program
         switch (args[1])
         {
             case "list":
-                if (args.Contains("--json")) PrintJson(catalog.Entries);
+            {
+                var listOpts = ParseOptions(args[2..], ["json"], []);
+                if (listOpts.ContainsKey("json")) PrintJson(catalog.Entries);
                 else foreach (var e in catalog.Entries) Console.WriteLine($"  {e.Id,-38} {e.Rule}\n      {e.Summary.Trim()}\n      source: {e.Source} (checked against v{e.CheckedVersion})");
                 return 0;
+            }
             case "export":
             {
                 var ids = new List<string>(); var i = 2;
@@ -396,7 +401,7 @@ public static partial class Program
             var file = Path.Combine(intoFull, $"{BundleOrchestrator.SafeFileName(r.DisplayName)}-{ShortId(r.ResolveRuleId())}.yaml");
             if (File.Exists(file)) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Skipped", $"{file} exists")); continue; }
             if (DriftService.WithoutOverlay(r, bundle.Overlays, null, out var kept) is not { } vendor) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Skipped", kept)); continue; }
-            if (!opts.ContainsKey("dry-run")) { Directory.CreateDirectory(intoFull); await File.WriteAllTextAsync(file, DriftService.SerializeRuleForRepo(vendor), ct); }
+            if (!opts.ContainsKey("dry-run")) WriteFile(file, DriftService.SerializeRuleForRepo(vendor));
             results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, opts.ContainsKey("dry-run") ? "WouldAdopt" : "Adopted", Path.GetRelativePath(baseDir, file)));
         }
         static bool IsSameOrSubPath(string candidate, string root)

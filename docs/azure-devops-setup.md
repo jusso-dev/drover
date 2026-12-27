@@ -204,6 +204,7 @@ stages:
 | `manifestPath` | `drover.yaml` | Used when `rulesPath` is empty. Runs `drover plan`. |
 | `azureServiceConnection` | `''` | Read-only connection for a live diff. Empty = offline validation, no Azure access. |
 | `subscriptionId` / `resourceGroupName` / `workspaceName` | `''` | Workspace to diff against. |
+| `cloud` | `''` | Optional sovereign cloud (`AzureCloud`, `AzureUSGovernment`, `AzureChinaCloud`). |
 | `skipExistingEnabled` | `false` | Report rules already enabled in Sentinel as skipped. |
 | `postPrComment` | `true` | Post/update one plan comment on Azure Repos PRs. |
 | `extraArgs` | `''` | Extra `drover` flags, e.g. `--redact-kql`. |
@@ -215,12 +216,14 @@ stages:
 |---|---|---|
 | `environmentName` | `sentinel-production` | Environment the deployment job targets (put an Approvals check on it). |
 | `azureServiceConnection`, `subscriptionId`, `resourceGroupName`, `workspaceName` | required | Write connection and target workspace. |
+| `cloud` | `''` | Optional sovereign cloud (`AzureCloud`, `AzureUSGovernment`, `AzureChinaCloud`). |
 | `rulesPath` / `manifestPath` | `''` / `drover.yaml` | Same as above; runs `drover import analytic-rules` or `drover apply`. |
 | `enableRules` | `keep` | `rulesPath` only: keep the files' `enabled` value or force `true`/`false`. |
 | `skipExistingEnabled` | `false` | Don't touch rules already enabled in Sentinel. |
 | `checkRbac` | `true` | Check the connection's permissions before writing (exit 3 if missing). |
 | `dryRun` | `false` | Show what would change without writing. |
 | `prune` | `false` | `manifestPath` only: delete managed content removed from the repo. |
+| `confirmDestructive` | `false` | Pass `--yes` to confirm destructive `Delete`/`Replace` changes (default `false` previews safely and exits `6`). |
 | `extraArgs` | `''` | Extra flags, e.g. `--max-changes 50`. |
 | `vmImage`, `droverVersion`, `droverSourcePath` | as above | |
 
