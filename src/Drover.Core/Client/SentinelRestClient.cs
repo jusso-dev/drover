@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using Drover.Core.Converters.Sigma;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
+using Drover.Core.Services;
 using Polly;
 using Polly.Retry;
 
@@ -162,14 +163,16 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 
     // --- Analytic Rules ---
     public async Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) =>
-        (await GetPagedArrayAsync(SiUrl("alertRules", preview: true), ct)).OfType<JsonObject>().Select(ParseAnalyticRuleFromArm).OfType<AnalyticRuleDefinition>().ToList();
+        DeployedNames.MarkLive((await GetPagedArrayAsync(SiUrl("alertRules", preview: true), ct)).OfType<JsonObject>().Select(ParseAnalyticRuleFromArm).OfType<AnalyticRuleDefinition>().ToList(), Target);
+
+    private async Task<bool> ExistsAsync(string url, CancellationToken ct) => await TryGetJsonObjectAsync(url, ct) is not null;
 
     public static AnalyticRuleDefinition? ParseAnalyticRuleFromArm(JsonObject obj) =>
         obj["properties"] is JsonObject ? ContentLoaders.ParseAnalyticRuleJsonObject(obj, null, defaultEnabled: false, null, null) : null;
 
     public async Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default)
     {
-        var ruleId = rule.ResolveRuleId();
+        var ruleId = await DeployedNames.ResolveForWriteAsync(rule, Target, name => ExistsAsync(SiUrl($"alertRules/{Uri.EscapeDataString(name)}", preview: true), ct));
         var escapedId = Uri.EscapeDataString(ruleId);
         var desiredKind = string.IsNullOrWhiteSpace(rule.Kind) ? "Scheduled" : rule.Kind;
         var isNrt = desiredKind.Equals("NRT", StringComparison.OrdinalIgnoreCase);
@@ -238,6 +241,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     public Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"alertRules/{Uri.EscapeDataString(ruleId)}", preview: true), ct);
 
     // --- Saved Searches ---
+    private string SavedSearchUrl(string name) => WsUrl($"savedSearches/{Uri.EscapeDataString(name)}");
     internal async Task<(List<HuntingQueryDefinition> Hunts, List<KqlParserDefinition> Parsers)> ListSavedSearchesSplitAsync(CancellationToken ct = default)
     {
         var hunts = new List<HuntingQueryDefinition>(); var parsers = new List<KqlParserDefinition>();
@@ -257,14 +261,14 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
                 parsers.Add(new() { Id = Str(obj, "name") ?? "", DisplayName = Str(p, "displayName") ?? alias, FunctionAlias = alias, FunctionParameters = Str(p, "functionParameters"), Category = cat.Length > 0 ? cat : "Parsers", Description = desc, Query = Str(p, "query") ?? "" });
             }
         }
-        return (hunts, parsers);
+        return (DeployedNames.MarkLive(hunts, Target), DeployedNames.MarkLive(parsers, Target));
     }
 
     public async Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => (await ListSavedSearchesSplitAsync(ct)).Hunts;
-    public Task UpsertHuntingQueryAsync(HuntingQueryDefinition h, CancellationToken ct = default) => SendJsonAsync(HttpMethod.Put, WsUrl($"savedSearches/{Uri.EscapeDataString(h.ResolveSearchId())}"), SentinelPayloadBuilder.BuildHuntingQueryPayload(h), ct);
+    public async Task UpsertHuntingQueryAsync(HuntingQueryDefinition h, CancellationToken ct = default) => await SendJsonAsync(HttpMethod.Put, SavedSearchUrl(await DeployedNames.ResolveForWriteAsync(h, Target, name => ExistsAsync(SavedSearchUrl(name), ct))), SentinelPayloadBuilder.BuildHuntingQueryPayload(h), ct);
     public Task DeleteSavedSearchAsync(string searchId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(WsUrl($"savedSearches/{Uri.EscapeDataString(searchId)}"), ct);
     public async Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => (await ListSavedSearchesSplitAsync(ct)).Parsers;
-    public Task UpsertParserAsync(KqlParserDefinition p, CancellationToken ct = default) => SendJsonAsync(HttpMethod.Put, WsUrl($"savedSearches/{Uri.EscapeDataString(p.ResolveSearchId())}"), SentinelPayloadBuilder.BuildKqlParserPayload(p), ct);
+    public async Task UpsertParserAsync(KqlParserDefinition p, CancellationToken ct = default) => await SendJsonAsync(HttpMethod.Put, SavedSearchUrl(await DeployedNames.ResolveForWriteAsync(p, Target, name => ExistsAsync(SavedSearchUrl(name), ct))), SentinelPayloadBuilder.BuildKqlParserPayload(p), ct);
 
     // --- Threat Intelligence ---
     public async Task<string> ResolveWorkspaceIdAsync(CancellationToken ct = default)
@@ -421,7 +425,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
                 }
             rules.Add(rule);
         }
-        return rules;
+        return DeployedNames.MarkLive(rules, Target);
     }
 
     /// <summary>Models Property / PropertyChanged conditions; anything else is kept verbatim so a round trip never widens the rule.</summary>
@@ -435,7 +439,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 
     public async Task UpsertAutomationRuleAsync(AutomationRuleDefinition rule, CancellationToken ct = default)
     {
-        var url = SiUrl($"automationRules/{Uri.EscapeDataString(rule.ResolveRuleId())}");
+        var url = SiUrl($"automationRules/{Uri.EscapeDataString(await DeployedNames.ResolveForWriteAsync(rule, Target, name => ExistsAsync(SiUrl($"automationRules/{Uri.EscapeDataString(name)}"), ct)))}");
         await SendJsonAsync(HttpMethod.Put, url, SentinelPayloadBuilder.MergeExistingArmResource(await TryGetJsonObjectAsync(url, ct), SentinelPayloadBuilder.BuildAutomationRulePayload(rule)), ct);
     }
 
@@ -452,12 +456,12 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             if (obj["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (v is JsonValue jv && jv.TryGetValue<string>(out var tv)) wb.Tags[k] = tv; else if (v is not null) wb.Tags[k] = v.ToJsonString();
             wbs.Add(wb);
         }
-        return wbs;
+        return DeployedNames.MarkLive(wbs, Target);
     }
 
     public async Task UpsertWorkbookAsync(WorkbookDefinition wb, CancellationToken ct = default)
     {
-        var url = WbUrl($"/{Uri.EscapeDataString(wb.ResolveWorkbookId())}");
+        var url = WbUrl($"/{Uri.EscapeDataString(await DeployedNames.ResolveForWriteAsync(wb, Target, name => ExistsAsync(WbUrl($"/{Uri.EscapeDataString(name)}"), ct)))}");
         await SendJsonAsync(HttpMethod.Put, url, SentinelPayloadBuilder.MergeExistingArmResource(await TryGetJsonObjectAsync(url, ct), SentinelPayloadBuilder.BuildWorkbookPayload(wb, Target)), ct);
     }
 

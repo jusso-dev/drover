@@ -1,6 +1,6 @@
 namespace Drover.Core.Models;
 
-public sealed class HuntingQueryDefinition
+public sealed class HuntingQueryDefinition : Services.IDeployable
 {
     private List<string>? _warnings;
     public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public string Description { get; set; } = "";
@@ -9,15 +9,21 @@ public sealed class HuntingQueryDefinition
     public string Version { get; set; } = "1.0.0"; public string? Author { get; set; } public Dictionary<string, string> Tags { get; set; } = []; public string? SourcePath { get; set; }
     public List<string> Warnings { get => _warnings ??= []; set => _warnings = value; }
     internal bool HasWarnings => _warnings is { Count: > 0 };
-    public string ResolveSearchId() => !string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-hunt-{DeterministicGuid.FromString($"hunting:{DisplayName}"):N}";
+    public string ResolveSearchId() => Deployed?.Name ?? (!string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-hunt-{DeterministicGuid.FromString($"hunting:{DisplayName}"):N}");
+    internal Services.DeployedName? Deployed;
+    Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
+    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForSavedSearch(Id, DisplayName, "drover-hunt-", "hunting", "hunt");
 }
 
-public sealed class KqlParserDefinition
+public sealed class KqlParserDefinition : Services.IDeployable
 {
     public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public string FunctionAlias { get; set; } = "";
     public string? FunctionParameters { get; set; } public string Category { get; set; } = "ASIM Parsers";
     public string Description { get; set; } = ""; public string Query { get; set; } = ""; public string Version { get; set; } = "1.0.0"; public string? SourcePath { get; set; }
-    public string ResolveSearchId() => !string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-parser-{DeterministicGuid.FromString($"parser:{FunctionAlias}"):N}";
+    public string ResolveSearchId() => Deployed?.Name ?? (!string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-parser-{DeterministicGuid.FromString($"parser:{FunctionAlias}"):N}");
+    internal Services.DeployedName? Deployed;
+    Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
+    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForSavedSearch(Id, FunctionAlias, "drover-parser-", "parser", "parser");
 }
 
 public sealed class ThreatIntelIndicator
@@ -62,13 +68,16 @@ public sealed class WatchlistDefinition
     public List<Dictionary<string, object?>> Items { get; set; } = []; public string? SourcePath { get; set; }
 }
 
-public sealed class AutomationRuleDefinition
+public sealed class AutomationRuleDefinition : Services.IDeployable
 {
     public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public int Order { get; set; } = 1; public bool Enabled { get; set; } = true;
     public string TriggersOn { get; set; } = "Incidents"; public string TriggersWhen { get; set; } = "Created"; public DateTimeOffset? ExpirationTimeUtc { get; set; }
     public List<AutomationRuleCondition> Conditions { get; set; } = []; public List<AutomationRuleAction> Actions { get; set; } = [];
     public string? Etag { get; set; } public string? SourcePath { get; set; }
-    public string ResolveRuleId() => AnalyticRuleDefinition.IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var p) ? p.ToString() : DeterministicGuid.FromString($"automation-rule:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString();
+    public string ResolveRuleId() => Deployed?.Name ?? (AnalyticRuleDefinition.IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var p) ? p.ToString() : DeterministicGuid.FromString($"automation-rule:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString());
+    internal Services.DeployedName? Deployed;
+    Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
+    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "automation-rule", "analytic");
 }
 
 public sealed class AutomationRuleCondition
@@ -90,12 +99,15 @@ public sealed class AutomationRuleAction
     public string? TenantId { get; set; } public string? TaskTitle { get; set; } public string? TaskDescription { get; set; }
 }
 
-public sealed class WorkbookDefinition
+public sealed class WorkbookDefinition : Services.IDeployable
 {
     public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public string Category { get; set; } = "sentinel";
     public string Location { get; set; } = ""; public string SerializedData { get; set; } = "{}"; public string Version { get; set; } = "Notebook/1.0";
     public Dictionary<string, string> Tags { get; set; } = []; public string? Etag { get; set; } public string? SourcePath { get; set; }
-    public string ResolveWorkbookId() => AnalyticRuleDefinition.IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var p) ? p.ToString() : DeterministicGuid.FromString($"workbook:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString();
+    public string ResolveWorkbookId() => Deployed?.Name ?? (AnalyticRuleDefinition.IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var p) ? p.ToString() : DeterministicGuid.FromString($"workbook:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString());
+    internal Services.DeployedName? Deployed;
+    Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
+    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "workbook", "workbook");
 }
 
 public sealed class ContentHubSolutionSpec

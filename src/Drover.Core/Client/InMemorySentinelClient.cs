@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Drover.Core.Loaders;
 using Drover.Core.Models;
+using Drover.Core.Services;
 
 namespace Drover.Core.Client;
 
@@ -22,6 +23,14 @@ public sealed class InMemorySentinelClient : ISentinelClient
         Target = new() { SubscriptionId = subscriptionId, ResourceGroupName = resourceGroupName, WorkspaceName = workspaceName, Location = "australiaeast" };
 
     private Task<List<T>> Snap<T>(List<T> list) { lock (_gate) return Task.FromResult(list.ToList()); }
+    private Task<List<T>> SnapLive<T>(List<T> list) where T : IDeployable { lock (_gate) return Task.FromResult(DeployedNames.MarkLive(list.ToList(), Target)); }
+    private async Task WriteLive<T>(string call, List<T> list, T item, string? failCheck = null) where T : IDeployable
+    {
+        bool Exists(string name) { lock (_gate) return list.Any(x => Named(x, name)); }
+        var target = await DeployedNames.ResolveForWriteAsync(item, Target, name => Task.FromResult(Exists(name)));
+        await Write(call, list, x => Named(x, target), item, failCheck);
+    }
+    private static bool Named(IDeployable item, string name) => DeployedNames.LiveName(item).Equals(name, StringComparison.OrdinalIgnoreCase);
     private Task Write<T>(string call, List<T> list, Predicate<T> match, T item, string? failCheck = null)
     {
         lock (_gate)
@@ -39,20 +48,20 @@ public sealed class InMemorySentinelClient : ISentinelClient
     public Task<RbacPreflightResult> CheckRbacPermissionsAsync(CancellationToken ct = default) =>
         Task.FromResult(RbacResult ?? new RbacPreflightResult { WorkspaceName = Target.WorkspaceName });
 
-    public Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) => Snap(AnalyticRules);
+    public Task<List<AnalyticRuleDefinition>> ListAnalyticRulesAsync(CancellationToken ct = default) => SnapLive(AnalyticRules);
     public Task UpsertAnalyticRuleAsync(AnalyticRuleDefinition rule, CancellationToken ct = default) =>
-        Write($"AnalyticRule:{rule.DisplayName}", AnalyticRules, r => r.ResolveRuleId().Equals(rule.ResolveRuleId(), StringComparison.OrdinalIgnoreCase), rule, rule.DisplayName);
+        WriteLive($"AnalyticRule:{rule.DisplayName}", AnalyticRules, rule, rule.DisplayName);
     public Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default)
     {
-        lock (_gate) { WriteCalls.Add($"DeleteAnalyticRule:{ruleId}"); AnalyticRules.RemoveAll(r => r.ResolveRuleId().Equals(ruleId, StringComparison.OrdinalIgnoreCase)); }
+        lock (_gate) { WriteCalls.Add($"DeleteAnalyticRule:{ruleId}"); AnalyticRules.RemoveAll(r => Named(r, ruleId)); }
         return Task.CompletedTask;
     }
-    public Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => Snap(HuntingQueries);
+    public Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => SnapLive(HuntingQueries);
     public Task UpsertHuntingQueryAsync(HuntingQueryDefinition h, CancellationToken ct = default) =>
-        Write($"HuntingQuery:{h.DisplayName}", HuntingQueries, x => x.ResolveSearchId().Equals(h.ResolveSearchId(), StringComparison.OrdinalIgnoreCase), h);
-    public Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => Snap(Parsers);
+        WriteLive($"HuntingQuery:{h.DisplayName}", HuntingQueries, h);
+    public Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => SnapLive(Parsers);
     public Task UpsertParserAsync(KqlParserDefinition p, CancellationToken ct = default) =>
-        Write($"KqlParser:{p.FunctionAlias}", Parsers, x => x.ResolveSearchId().Equals(p.ResolveSearchId(), StringComparison.OrdinalIgnoreCase), p);
+        WriteLive($"KqlParser:{p.FunctionAlias}", Parsers, p);
     public Task<int> UploadThreatIntelIndicatorsAsync(IEnumerable<ThreatIntelIndicator> indicators, string? sourceSystem = null, CancellationToken ct = default)
     {
         var count = indicators.Count();
@@ -73,12 +82,12 @@ public sealed class InMemorySentinelClient : ISentinelClient
         }
         return Task.CompletedTask;
     }
-    public Task<List<AutomationRuleDefinition>> ListAutomationRulesAsync(CancellationToken ct = default) => Snap(AutomationRules);
+    public Task<List<AutomationRuleDefinition>> ListAutomationRulesAsync(CancellationToken ct = default) => SnapLive(AutomationRules);
     public Task UpsertAutomationRuleAsync(AutomationRuleDefinition r, CancellationToken ct = default) =>
-        Write($"AutomationRule:{r.DisplayName}", AutomationRules, x => x.ResolveRuleId().Equals(r.ResolveRuleId(), StringComparison.OrdinalIgnoreCase), r);
-    public Task<List<WorkbookDefinition>> ListWorkbooksAsync(CancellationToken ct = default) => Snap(Workbooks);
+        WriteLive($"AutomationRule:{r.DisplayName}", AutomationRules, r);
+    public Task<List<WorkbookDefinition>> ListWorkbooksAsync(CancellationToken ct = default) => SnapLive(Workbooks);
     public Task UpsertWorkbookAsync(WorkbookDefinition wb, CancellationToken ct = default) =>
-        Write($"Workbook:{wb.DisplayName}", Workbooks, x => x.ResolveWorkbookId().Equals(wb.ResolveWorkbookId(), StringComparison.OrdinalIgnoreCase), wb);
+        WriteLive($"Workbook:{wb.DisplayName}", Workbooks, wb);
     public Task<List<ContentHubPackageInfo>> ListContentHubCatalogAsync(string? filter = null, CancellationToken ct = default) => Snap(InstalledPackages);
     public Task<List<ContentHubPackageInfo>> ListInstalledContentHubPackagesAsync(CancellationToken ct = default) => Snap(InstalledPackages);
     public Task<List<ContentTemplateInfo>> ListContentTemplatesAsync(string? packageId = null, CancellationToken ct = default) { lock (_gate) return Task.FromResult(Templates.Where(t => packageId is null || t.PackageId.Equals(packageId, StringComparison.OrdinalIgnoreCase)).ToList()); }
@@ -116,19 +125,19 @@ public sealed class InMemorySentinelClient : ISentinelClient
     {
         lock (_gate)
         {
-            static JsonObject Named(JsonObject o, string name) { o["name"] = name; return o; }
+            static JsonObject WithName(JsonObject o, string name) { o["name"] = name; return o; }
             List<JsonObject> list = kind switch
             {
-                RawResourceKinds.AlertRules => AnalyticRules.Select(r => { var p = SentinelPayloadBuilder.BuildAnalyticRulePayload(r); if (r.Etag is not null) p["etag"] = r.Etag; return Named(p, r.ResolveRuleId()); }).ToList(),
-                RawResourceKinds.AutomationRules => AutomationRules.Select(a => Named(SentinelPayloadBuilder.BuildAutomationRulePayload(a), a.ResolveRuleId())).ToList(),
-                RawResourceKinds.SavedSearches => [.. HuntingQueries.Select(h => Named(SentinelPayloadBuilder.BuildHuntingQueryPayload(h), h.ResolveSearchId())), .. Parsers.Select(p => Named(SentinelPayloadBuilder.BuildKqlParserPayload(p), p.ResolveSearchId()))],
-                RawResourceKinds.Watchlists => Watchlists.Select(w => Named(SentinelPayloadBuilder.BuildWatchlistPayload(new WatchlistDefinition { Alias = w.Alias, DisplayName = w.DisplayName, Description = w.Description, Provider = w.Provider, ItemsSearchKey = w.ItemsSearchKey, Labels = w.Labels }), w.Alias)).Select(o => { ((JsonObject)o["properties"]!)["watchlistAlias"] = o["name"]!.GetValue<string>(); return o; }).ToList(),
-                RawResourceKinds.Workbooks => Workbooks.Select(wb => Named(SentinelPayloadBuilder.BuildWorkbookPayload(wb, Target), wb.ResolveWorkbookId())).ToList(),
+                RawResourceKinds.AlertRules => AnalyticRules.Select(r => { var p = SentinelPayloadBuilder.BuildAnalyticRulePayload(r); if (r.Etag is not null) p["etag"] = r.Etag; return WithName(p, DeployedNames.LiveName(r)); }).ToList(),
+                RawResourceKinds.AutomationRules => AutomationRules.Select(a => WithName(SentinelPayloadBuilder.BuildAutomationRulePayload(a), DeployedNames.LiveName(a))).ToList(),
+                RawResourceKinds.SavedSearches => [.. HuntingQueries.Select(h => WithName(SentinelPayloadBuilder.BuildHuntingQueryPayload(h), DeployedNames.LiveName(h))), .. Parsers.Select(p => WithName(SentinelPayloadBuilder.BuildKqlParserPayload(p), DeployedNames.LiveName(p)))],
+                RawResourceKinds.Watchlists => Watchlists.Select(w => WithName(SentinelPayloadBuilder.BuildWatchlistPayload(new WatchlistDefinition { Alias = w.Alias, DisplayName = w.DisplayName, Description = w.Description, Provider = w.Provider, ItemsSearchKey = w.ItemsSearchKey, Labels = w.Labels }), w.Alias)).Select(o => { ((JsonObject)o["properties"]!)["watchlistAlias"] = o["name"]!.GetValue<string>(); return o; }).ToList(),
+                RawResourceKinds.Workbooks => Workbooks.Select(wb => WithName(SentinelPayloadBuilder.BuildWorkbookPayload(wb, Target), DeployedNames.LiveName(wb))).ToList(),
                 _ when kind.StartsWith(RawResourceKinds.WatchlistItemsPrefix, StringComparison.Ordinal) =>
-                    (WatchlistItems.TryGetValue(kind[RawResourceKinds.WatchlistItemsPrefix.Length..], out var items) ? items : []).Select((d, i) => Named(SentinelPayloadBuilder.BuildWatchlistItemPayload(d), DeterministicGuid.FromString($"{kind}:{i}").ToString())).ToList(),
+                    (WatchlistItems.TryGetValue(kind[RawResourceKinds.WatchlistItemsPrefix.Length..], out var items) ? items : []).Select((d, i) => WithName(SentinelPayloadBuilder.BuildWatchlistItemPayload(d), DeterministicGuid.FromString($"{kind}:{i}").ToString())).ToList(),
                 _ => []
             };
-            if (RawResources.TryGetValue(kind, out var extra)) foreach (var (name, body) in extra) { list.RemoveAll(o => string.Equals(o["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase)); list.Add(Named((JsonObject)body.DeepClone(), name)); }
+            if (RawResources.TryGetValue(kind, out var extra)) foreach (var (name, body) in extra) { list.RemoveAll(o => string.Equals(o["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase)); list.Add(WithName((JsonObject)body.DeepClone(), name)); }
             return Task.FromResult(list);
         }
     }
@@ -143,7 +152,7 @@ public sealed class InMemorySentinelClient : ISentinelClient
             {
                 case RawResourceKinds.AlertRules:
                     var rule = ContentLoaders.ParseAnalyticRuleJsonObject(body); rule.Id = name; rule.Etag = null;
-                    AnalyticRules.RemoveAll(r => r.ResolveRuleId().Equals(name, StringComparison.OrdinalIgnoreCase)); AnalyticRules.Add(rule); return Task.CompletedTask;
+                    AnalyticRules.RemoveAll(r => Named(r, name)); AnalyticRules.Add(rule); return Task.CompletedTask;
                 case RawResourceKinds.Watchlists:
                     Watchlists.RemoveAll(w => w.Alias.Equals(name, StringComparison.OrdinalIgnoreCase));
                     Watchlists.Add(new() { Alias = name, DisplayName = props?["displayName"]?.GetValue<string>() ?? name, ItemsSearchKey = props?["itemsSearchKey"]?.GetValue<string>() ?? "", ProvisioningState = "Succeeded" });

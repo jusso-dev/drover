@@ -80,7 +80,7 @@ public static class OverlayService
     {
         key = null;
         if (file?.Rules is null) return null;
-        foreach (var k in new[] { rule.AlertRuleTemplateName, rule.Id, rule.ResolveRuleId(), rule.DisplayName })
+        foreach (var k in new[] { rule.AlertRuleTemplateName, rule.Id }.Concat(rule.KnownIds()).Append(rule.DisplayName))
             if (!string.IsNullOrWhiteSpace(k) && file.Rules.TryGetValue(k, out var o)) { key = k; return o ?? new RuleOverlay(); }
         return null;
     }
@@ -90,7 +90,7 @@ public static class OverlayService
         var keys = new List<string>();
         if (file?.Rules is null) return keys;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var k in new[] { rule.AlertRuleTemplateName, rule.Id, rule.ResolveRuleId(), rule.DisplayName })
+        foreach (var k in new[] { rule.AlertRuleTemplateName, rule.Id }.Concat(rule.KnownIds()).Append(rule.DisplayName))
             if (!string.IsNullOrWhiteSpace(k) && seen.Add(k) && file.Rules.ContainsKey(k)) keys.Add(k);
         return keys;
     }

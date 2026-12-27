@@ -139,7 +139,7 @@ public sealed class BundleOrchestrator
         {
             if (!File.Exists(sl)) { bundle.LoadWarnings.Add($"Skip list not found: {sl}"); continue; }
             var skip = Drover.Core.Validation.UpstreamContentChecker.LoadSkipList(sl);
-            foreach (var r in bundle.AnalyticRules.Where(r => skip.Contains(r.ResolveRuleId()) || skip.Contains(r.AlertRuleTemplateName ?? "")).ToList())
+            foreach (var r in bundle.AnalyticRules.Where(r => r.KnownIds().Any(skip.Contains) || skip.Contains(r.AlertRuleTemplateName ?? "")).ToList())
             { bundle.AnalyticRules.Remove(r); bundle.LoadWarnings.Add($"Skipped '{r.DisplayName}' ({r.ResolveRuleId()}): listed in {Path.GetFileName(sl)}."); }
         }
         if (overlay is not null) ApplyWorkspaceOverlay(bundle, overlay);
@@ -151,7 +151,7 @@ public sealed class BundleOrchestrator
         if (overlay.ExcludeRules.Count > 0)
         {
             var exSet = new HashSet<string>(overlay.ExcludeRules, StringComparer.OrdinalIgnoreCase);
-            bundle.AnalyticRules.RemoveAll(r => exSet.Contains(r.ResolveRuleId()) || overlay.ExcludeRules.Any(ex => r.DisplayName.Contains(ex, StringComparison.OrdinalIgnoreCase)));
+            bundle.AnalyticRules.RemoveAll(r => r.KnownIds().Any(exSet.Contains) || overlay.ExcludeRules.Any(ex => r.DisplayName.Contains(ex, StringComparison.OrdinalIgnoreCase)));
         }
         foreach (var r in bundle.AnalyticRules)
         {
@@ -187,6 +187,14 @@ public sealed class BundleOrchestrator
             var ssT = client is SentinelRestClient rc ? rc.ListSavedSearchesSplitAsync(ct) : FetchSavedSearchesSeparateAsync(client, ct);
             await Task.WhenAll(rulesT, ssT, autoT, wlT, wbT, pkgT);
             liveRules = rulesT.Result;
+            var duplicates = new List<DuplicateDeployment>();
+            DeployedNames.Adopt(bundle.AnalyticRules, DeployedNames.MarkLive(liveRules, client.Target), client.Target, "AnalyticRule", r => r.DisplayName, r => r.SourcePath, duplicates);
+            DeployedNames.Adopt(bundle.HuntingQueries, DeployedNames.MarkLive(ssT.Result.Hunts, client.Target), client.Target, "HuntingQuery", h => h.DisplayName, h => h.SourcePath, duplicates);
+            DeployedNames.Adopt(bundle.Parsers, DeployedNames.MarkLive(ssT.Result.Parsers, client.Target), client.Target, "KqlParser", p => p.FunctionAlias, p => p.SourcePath, duplicates);
+            DeployedNames.Adopt(bundle.AutomationRules, DeployedNames.MarkLive(autoT.Result, client.Target), client.Target, "AutomationRule", a => a.DisplayName, a => a.SourcePath, duplicates);
+            DeployedNames.Adopt(bundle.Workbooks, DeployedNames.MarkLive(wbT.Result, client.Target), client.Target, "Workbook", w => w.DisplayName, w => w.SourcePath, duplicates);
+            foreach (var d in duplicates)
+                plan.Validation.Issues.Add(new(ValidationSeverity.Warning, "DR-ID-001", d.ResourceType, d.DisplayName, $"Two copies are live: '{d.Current}' and '{d.Legacy}', the ID older PowerShell releases used. Drover manages the first; delete the second if you no longer need it.", d.SourcePath));
             foreach (var r in liveRules) { if (!string.IsNullOrWhiteSpace(r.Id)) exRules[r.Id] = r; exRules[r.ResolveRuleId()] = r; }
             foreach (var h in ssT.Result.Hunts) { if (!string.IsNullOrWhiteSpace(h.Id)) exHunts[h.Id] = h; exHunts[h.ResolveSearchId()] = h; }
             foreach (var p in ssT.Result.Parsers) { if (!string.IsNullOrWhiteSpace(p.Id)) exParsers[p.Id] = p; exParsers[p.ResolveSearchId()] = p; }
@@ -197,6 +205,7 @@ public sealed class BundleOrchestrator
             if (exWls.Count == 0) foreach (var al in await client.ListWatchlistAliasesAsync(ct)) exWls[al] = new() { Alias = al };
             try { templateDrift = await new ContentHubService(client).DetectTemplateDriftAsync(liveRules, ct); } catch (Exception ex) when (ex is not OperationCanceledException) { }
         }
+        else DeployedNames.Clear(bundle);
 
         foreach (var sol in bundle.ContentHubSolutions)
         {
@@ -234,7 +243,7 @@ public sealed class BundleOrchestrator
 
         if (state is { Resources.Count: > 0 })
         {
-            var desiredKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var desiredPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var desiredKeys = new HashSet<string>(DeployedNames.StateKeys(bundle), StringComparer.OrdinalIgnoreCase); var desiredPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var e in EnumerateTracked(bundle)) { desiredKeys.Add($"{e.ResourceType}:{e.ResourceId}"); if (!string.IsNullOrWhiteSpace(e.SourcePath)) desiredPaths.Add($"{e.ResourceType}:{e.SourcePath}"); }
             var seenOrphans = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var t in state.Resources)
@@ -274,6 +283,7 @@ public sealed class BundleOrchestrator
         DeploymentPlan? plan = options.ReviewedPlan; List<AnalyticRuleDefinition>? liveRules = null;
         if (plan is null && (!options.Force || options.Prune || options.MaxChanges.HasValue || options.SkipExistingEnabledAnalyticRules))
             (plan, liveRules) = await BuildPlanInternalAsync(bundle, client, state, options.Prune, options.SkipExistingEnabledAnalyticRules, ct);
+        else await DeployedNames.AdoptAsync(bundle, client, ct);
 
         HashSet<string>? enabledIds = null, enabledNames = null;
         if (options.SkipExistingEnabledAnalyticRules && bundle.AnalyticRules.Count > 0 && client.Target.IsConfigured)

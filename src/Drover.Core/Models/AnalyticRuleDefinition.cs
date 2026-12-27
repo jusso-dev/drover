@@ -1,6 +1,6 @@
 namespace Drover.Core.Models;
 
-public sealed class AnalyticRuleDefinition
+public sealed class AnalyticRuleDefinition : Services.IDeployable
 {
     private List<string>? _tactics, _techniques, _subTechniques, _sevFilter, _dnFilter, _dnExFilter, _warnings;
     private List<EntityMappingDefinition>? _entityMappings;
@@ -33,7 +33,17 @@ public sealed class AnalyticRuleDefinition
     internal bool HasCustomDetails => _customDetails is { Count: > 0 }; internal bool HasIncidentConfig => _incidentConfig is not null; internal bool HasWarnings => _warnings is { Count: > 0 };
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    public string ResolveRuleId() => IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var parsed) ? parsed.ToString() : DeterministicGuid.FromString($"analytic-rule:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString();
+    public string ResolveRuleId() => Deployed?.Name ?? (IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var parsed) ? parsed.ToString() : DeterministicGuid.FromString($"analytic-rule:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString());
+    /// <summary>Every ID an overlay or skip list may use for this rule, including those older PowerShell releases derived from its name.</summary>
+    internal IEnumerable<string> KnownIds()
+    {
+        var byId = Services.DeployedNames.ForGuidNamed(Id, DisplayName, "analytic-rule", "analytic");
+        var byName = Services.DeployedNames.ForGuidNamed(null, DisplayName, "analytic-rule", "analytic");
+        return new[] { Deployed?.Name, byId.Current, byId.Legacy, byName.Current, byName.Legacy }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+    }
+    internal Services.DeployedName? Deployed;
+    Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
+    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "analytic-rule", "analytic");
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     internal static bool IsCanonicalLowerGuid(string? s)
