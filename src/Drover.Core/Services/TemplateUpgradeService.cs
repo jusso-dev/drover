@@ -120,19 +120,27 @@ public static class TemplateUpgradeService
         var cut = s.IndexOfAny(['-', '+']);
         if (cut >= 0) s = s[..cut];
         if (Version.TryParse(s, out var p)) return p;
-        return int.TryParse(s, out var major) && major >= 0 ? new Version(major, 0) : new Version(0, 0);
+        return int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var major) && major >= 0 ? new Version(major, 0) : new Version(0, 0);
     }
 
     public static RuleOverlayFile LoadOverlays(string path) => OverlayService.LoadFiles([path]);
 
-    public static SolutionsLock LoadLock(string path) => File.Exists(path) ? DroverInternal.YamlCamel.Deserialize<SolutionsLock>(File.ReadAllText(path)) ?? new() : new();
-    public static void SaveLock(string path, SolutionsLock l) { DroverInternal.EnsureParentDir(path); File.WriteAllText(Path.GetFullPath(path), "# Drover solutions.lock: approved Content Hub versions. 'drover templates lock' rewrites this file.\n" + DroverInternal.YamlCamelSerializer.Serialize(l)); }
+    public static SolutionsLock LoadLock(string path)
+    {
+        if (!File.Exists(path)) return new();
+        try { return DroverInternal.YamlCamel.Deserialize<SolutionsLock>(File.ReadAllText(path)) ?? new(); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { throw new InvalidDataException($"Failed to parse Drover solutions lock file '{path}': {ex.Message}", ex); }
+    }
+    public static void SaveLock(string path, SolutionsLock l) =>
+        DroverInternal.AtomicWriteAllText(Path.GetFullPath(path), "# Drover solutions.lock: approved Content Hub versions. 'drover templates lock' rewrites this file.\n" + DroverInternal.YamlCamelSerializer.Serialize(l));
 
     /// <summary>Snapshot of what is deployed now: installed solution versions and the template version each template-based rule runs.</summary>
     public static async Task<SolutionsLock> BuildLockAsync(ISentinelClient client, CancellationToken ct = default)
     {
         var l = new SolutionsLock();
-        foreach (var p in await client.ListInstalledContentHubPackagesAsync(ct)) if (!string.IsNullOrWhiteSpace(p.ContentId)) l.Solutions[p.ContentId] = p.Version;
+        foreach (var p in await client.ListInstalledContentHubPackagesAsync(ct))
+            if (!string.IsNullOrWhiteSpace(p.ContentId))
+                l.Solutions[p.ContentId] = !string.IsNullOrWhiteSpace(p.InstalledVersion) ? p.InstalledVersion! : p.Version;
         foreach (var r in await client.ListAnalyticRulesAsync(ct))
             if (!string.IsNullOrWhiteSpace(r.AlertRuleTemplateName) && !string.IsNullOrWhiteSpace(r.TemplateVersion))
                 l.Templates[r.AlertRuleTemplateName] = l.Templates.TryGetValue(r.AlertRuleTemplateName, out var cur) && ParseVersion(cur) > ParseVersion(r.TemplateVersion) ? cur : r.TemplateVersion;

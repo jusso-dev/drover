@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -29,12 +30,13 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
 
         var results = new List<ThreatIntelIndicator>();
         string? nextCursor = null;
+        var seenCursors = new HashSet<string>(StringComparer.Ordinal);
         var limit = Math.Max(1, config.MaxObjects);
 
         for (var pages = 0; pages < 100 && results.Count < limit; pages++)
         {
             var qs = new List<string>(3);
-            if (config.AddedAfter.HasValue) qs.Add($"added_after={Uri.EscapeDataString(config.AddedAfter.Value.UtcDateTime.ToString("O"))}");
+            if (config.AddedAfter.HasValue) qs.Add($"added_after={Uri.EscapeDataString(config.AddedAfter.Value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))}");
             if (!string.IsNullOrWhiteSpace(nextCursor)) qs.Add($"next={Uri.EscapeDataString(nextCursor)}");
             qs.Add("match[type]=indicator");
             var url = $"{baseUri}?{string.Join("&", qs)}";
@@ -47,8 +49,10 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
             using var doc = JsonDocument.Parse(body);
             results.AddRange(ThreatIntelParser.ParseStixRoot(doc.RootElement, options));
             var hasMore = doc.RootElement.TryGetProperty("more", out var mp) && mp.ValueKind == JsonValueKind.True;
-            nextCursor = doc.RootElement.TryGetProperty("next", out var np) ? np.GetString() : null;
-            if (!hasMore || string.IsNullOrWhiteSpace(nextCursor)) break;
+            nextCursor = doc.RootElement.TryGetProperty("next", out var np)
+                ? (np.ValueKind == JsonValueKind.String ? np.GetString() : np.ValueKind == JsonValueKind.Number ? np.GetRawText() : null)
+                : null;
+            if (!hasMore || string.IsNullOrWhiteSpace(nextCursor) || !seenCursors.Add(nextCursor)) break;
         }
 
         var deduped = ThreatIntelParser.Deduplicate(results);
@@ -90,7 +94,11 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
     {
         if (!string.IsNullOrWhiteSpace(config.ApiKeyEnv) && Environment.GetEnvironmentVariable(config.ApiKeyEnv) is { Length: > 0 } apiKey)
         {
+            if (apiKey.IndexOfAny(['\r', '\n']) >= 0)
+                throw new InvalidOperationException($"TAXII credential in environment variable '{config.ApiKeyEnv}' must not contain CR/LF characters.");
             var header = string.IsNullOrWhiteSpace(config.ApiKeyHeader) ? "Authorization" : config.ApiKeyHeader;
+            if (header.IndexOfAny(['\r', '\n']) >= 0)
+                throw new ArgumentException($"Invalid TAXII apiKeyHeader '{header}'.", nameof(config));
             if (header.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
             {
                 if (apiKey.Contains(' '))

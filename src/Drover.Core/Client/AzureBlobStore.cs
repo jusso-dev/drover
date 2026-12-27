@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.RegularExpressions;
@@ -62,8 +63,18 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
         return (new Uri($"{u.Scheme}://{u.Authority}/{segs[0]}"), Uri.UnescapeDataString(segs[1]));
     }
 
-    public string Describe(string name) => $"{_containerUri}/{name}";
-    private Uri BlobUri(string name) => new($"{_containerUri}/{string.Join('/', name.Split('/').Select(Uri.EscapeDataString))}");
+    public string Describe(string name) => $"{_containerUri}/{ValidateBlobName(name)}";
+    private Uri BlobUri(string name) => new($"{_containerUri}/{string.Join('/', ValidateBlobName(name).Split('/').Select(Uri.EscapeDataString))}");
+
+    private static string ValidateBlobName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Contains('\0') || name.Contains('\\') || name.Contains('?') || name.Contains('#') || name.StartsWith('/') || name.EndsWith('/'))
+            throw new ArgumentException($"Invalid blob name '{name}'.", nameof(name));
+        foreach (var seg in name.Split('/'))
+            if (seg.Length == 0 || seg is "." or "..")
+                throw new ArgumentException($"Invalid blob name '{name}' (contains empty or traversal path segment).", nameof(name));
+        return name;
+    }
 
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, Uri uri, CancellationToken ct, Action<HttpRequestMessage>? configure = null, bool allowNotFound = false)
     {
@@ -72,7 +83,7 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
         {
             using var req = new HttpRequestMessage(method, uri);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await _tokens.GetAccessTokenAsync(_scope, ct));
-            req.Headers.Add("x-ms-version", ApiVersion); req.Headers.Add("x-ms-date", DateTimeOffset.UtcNow.ToString("R"));
+            req.Headers.Add("x-ms-version", ApiVersion); req.Headers.Add("x-ms-date", DateTimeOffset.UtcNow.ToString("R", CultureInfo.InvariantCulture));
             configure?.Invoke(req);
             HttpResponseMessage resp;
             try { resp = await _http.SendAsync(req, ct); }
@@ -117,8 +128,11 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
 
     public async Task<List<BlobItemInfo>> ListAsync(string prefix, CancellationToken ct = default)
     {
-        var result = new List<BlobItemInfo>(); string? marker = null;
-        do
+        const int maxPages = 200;
+        var result = new List<BlobItemInfo>();
+        string? marker = null;
+        var seenMarkers = new HashSet<string>(StringComparer.Ordinal);
+        for (var page = 0; page < maxPages; page++)
         {
             var uri = new Uri($"{_containerUri}?restype=container&comp=list&prefix={Uri.EscapeDataString(prefix)}{(marker is null ? "" : $"&marker={Uri.EscapeDataString(marker)}")}");
             using var resp = await SendAsync(HttpMethod.Get, uri, ct);
@@ -126,11 +140,14 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
             foreach (var b in doc.Descendants("Blob"))
             {
                 var props = b.Element("Properties");
-                result.Add(new(b.Element("Name")?.Value ?? "", long.TryParse(props?.Element("Content-Length")?.Value, out var len) ? len : 0,
-                    DateTimeOffset.TryParse(props?.Element("Last-Modified")?.Value, out var lm) ? lm : null));
+                result.Add(new(b.Element("Name")?.Value ?? "",
+                    long.TryParse(props?.Element("Content-Length")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var len) ? len : 0,
+                    DateTimeOffset.TryParse(props?.Element("Last-Modified")?.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var lm) ? lm : null));
             }
-            marker = doc.Root?.Element("NextMarker")?.Value is { Length: > 0 } nm ? nm : null;
-        } while (marker is not null);
+            var nextMarker = doc.Root?.Element("NextMarker")?.Value is { Length: > 0 } nm ? nm : null;
+            if (nextMarker is null || !seenMarkers.Add(nextMarker)) break;
+            marker = nextMarker;
+        }
         return result;
     }
 
@@ -159,7 +176,21 @@ public sealed class LocalDirectoryBlobStore(string root) : IBlobStore
         return full;
     }
     public string Describe(string name) => PathOf(name);
-    public async Task UploadAsync(string name, byte[] content, string contentType, CancellationToken ct = default) { var p = PathOf(name); Directory.CreateDirectory(Path.GetDirectoryName(p)!); await File.WriteAllBytesAsync(p, content, ct); }
+    public async Task UploadAsync(string name, byte[] content, string contentType, CancellationToken ct = default)
+    {
+        var p = PathOf(name);
+        Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+        var tmp = $"{p}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await File.WriteAllBytesAsync(tmp, content, ct);
+            File.Move(tmp, p, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) try { File.Delete(tmp); } catch { }
+        }
+    }
     public Task<byte[]> DownloadAsync(string name, CancellationToken ct = default) => File.ReadAllBytesAsync(PathOf(name), ct);
     public Task<List<BlobItemInfo>> ListAsync(string prefix, CancellationToken ct = default)
     {

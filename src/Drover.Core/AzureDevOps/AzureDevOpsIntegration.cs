@@ -51,6 +51,10 @@ public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = n
     public async Task<(string Token, DateTimeOffset ExpiresOn)> GetAccessTokenWithExpiryAsync(string scope, CancellationToken ct = default)
     {
         if (!_env.CanUseOidcFederation) throw new InvalidOperationException("Azure DevOps OIDC Workload Identity Federation variables are incomplete. Expected SYSTEM_OIDCREQUESTURI, SYSTEM_ACCESSTOKEN, AZURESUBSCRIPTION_SERVICE_CONNECTION_ID (or AZURE_SERVICE_CONNECTION_ID), AZURE_TENANT_ID, and AZURE_CLIENT_ID.");
+        if (!Uri.TryCreate(_env.OidcRequestUri!.Trim(), UriKind.Absolute, out var parsedOidc) ||
+            (!parsedOidc.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+             !(parsedOidc.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && parsedOidc.IsLoopback)))
+            throw new InvalidOperationException($"Azure DevOps OIDC request URI must use https (got '{_env.OidcRequestUri}').");
         var oidcUrl = $"{_env.OidcRequestUri}{(_env.OidcRequestUri!.Contains('?') ? "&" : "?")}api-version=7.1&serviceConnectionId={Uri.EscapeDataString(_env.ServiceConnectionId!)}";
         using var oidcResp = await SendWithRetryAsync(_http, () =>
         {
@@ -153,7 +157,7 @@ public static class AzureDevOpsReporter
     private static void WriteSummary(string? path, Func<string> render, TextWriter output)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
-        var full = Path.GetFullPath(path); DroverInternal.EnsureParentDir(full); File.WriteAllText(full, render());
+        var full = Path.GetFullPath(path); DroverInternal.AtomicWriteAllText(full, render());
         output.WriteLine($"##vso[task.uploadsummary]{EscapeVsoData(full)}");
     }
 
@@ -199,7 +203,7 @@ public static class AzureDevOpsReporter
     {
         var sb = new StringBuilder().AppendLine(PrCommentMarker)
             .AppendLine($"## Drover Sentinel Deployment ({(summary.DryRun ? "Dry Run" : "Live")})").AppendLine()
-            .AppendLine($"- **Succeeded**: `{summary.SucceededCount}` | **Failed**: `{summary.FailedCount}` | **Duration**: `{(summary.CompletedAt - summary.StartedAt).TotalSeconds:F2}s`").AppendLine()
+            .AppendLine(FormattableString.Invariant($"- **Succeeded**: `{summary.SucceededCount}` | **Failed**: `{summary.FailedCount}` | **Duration**: `{(summary.CompletedAt - summary.StartedAt).TotalSeconds:F2}s`")).AppendLine()
             .AppendLine("| Status | Resource Type | Name | Action | Message |").AppendLine("| :--- | :--- | :--- | :--- | :--- |");
         foreach (var r in summary.Results) sb.AppendLine($"| {(r.Succeeded ? "OK" : "FAILED")} | {r.ResourceType} | {EscapeMd(r.DisplayName)} | {r.Action} | {EscapeMd(r.Message ?? "")} |");
         return sb.ToString();
@@ -240,6 +244,10 @@ public static class AzureDevOpsReporter
     public static async Task<string> PostOrUpdatePullRequestCommentAsync(AzureDevOpsEnvironment env, string markdownContent, HttpClient? httpClient = null, CancellationToken ct = default)
     {
         if (!env.CanCommentOnPullRequest) throw new InvalidOperationException("Azure DevOps PR context is incomplete. Ensure SYSTEM_COLLECTIONURI, SYSTEM_TEAMPROJECT, BUILD_REPOSITORY_ID, SYSTEM_PULLREQUEST_PULLREQUESTID, and SYSTEM_ACCESSTOKEN are set.");
+        if (!Uri.TryCreate(env.CollectionUri!.Trim(), UriKind.Absolute, out var parsedCol) ||
+            (!parsedCol.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+             !(parsedCol.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && parsedCol.IsLoopback)))
+            throw new InvalidOperationException($"Azure DevOps collection URI must use https (got '{env.CollectionUri}').");
         var owns = httpClient is null; var http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         try
         {
@@ -248,11 +256,12 @@ public static class AzureDevOpsReporter
             if (getResp.IsSuccessStatusCode && JsonNode.Parse(await getResp.Content.ReadAsStringAsync(ct))?["value"] is JsonArray threads)
                 foreach (var thread in threads.OfType<JsonObject>())
                 {
-                    if (thread["id"]?.GetValue<int>() is not { } tid || thread["comments"] is not JsonArray comments) continue;
-                    var match = comments.OfType<JsonObject>().FirstOrDefault(c => (c["content"]?.GetValue<string>() ?? "").Contains(PrCommentMarker, StringComparison.Ordinal));
+                    if (thread["id"] is not JsonValue tidVal || !tidVal.TryGetValue<int>(out var tid) || thread["comments"] is not JsonArray comments) continue;
+                    var match = comments.OfType<JsonObject>().FirstOrDefault(c => (c["content"] is JsonValue cv && cv.TryGetValue<string>(out var cs) ? cs : "").Contains(PrCommentMarker, StringComparison.Ordinal));
                     if (match is null) continue;
+                    var cid = match["id"] is JsonValue cidVal && cidVal.TryGetValue<int>(out var parsedCid) ? parsedCid : 1;
                     var patchBody = new JsonObject { ["content"] = markdownContent }.ToJsonString();
-                    using var patchResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Patch, $"{prBase}/{tid}/comments/{match["id"]?.GetValue<int>() ?? 1}?api-version=7.1", env.AccessToken!, patchBody), ct);
+                    using var patchResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Patch, $"{prBase}/{tid}/comments/{cid}?api-version=7.1", env.AccessToken!, patchBody), ct);
                     patchResp.EnsureSuccessStatusCode();
                     return $"Updated PR thread #{tid}";
                 }

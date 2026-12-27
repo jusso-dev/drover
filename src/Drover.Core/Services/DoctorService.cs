@@ -37,7 +37,7 @@ public static class DoctorService
             catch (Exception ex) when (ex is not OperationCanceledException) { findings.Add(new("Warning", "DR-DOC-099", "AnalyticRule", r.DisplayName, $"Could not read rule actions: {First(ex.Message)}")); break; }
             foreach (var a in actions)
                 findings.Add(new("Warning", "DR-DOC-001", "AnalyticRule", r.DisplayName,
-                    $"Invokes playbook '{Leaf((a["properties"] as JsonObject)?["logicAppResourceId"]?.GetValue<string>())}' directly from the analytics rule. Direct invocation is deprecated.",
+                    $"Invokes playbook '{Leaf(TryStr((a["properties"] as JsonObject)?["logicAppResourceId"]))}' directly from the analytics rule. Direct invocation is deprecated.",
                     "Create an automation rule (trigger: When alert is created, condition: this analytics rule, action: run the playbook), then remove the rule action."));
         }
 
@@ -71,7 +71,7 @@ public static class DoctorService
                             $"Sentinel trigger is named '{sentinelTriggers[0].Key}', not '{expected}'. Playbooks whose trigger was localised (for example 'Incident_dans_Microsoft_Sentinel') do not appear in the automation-rule picker.",
                             $"Rename the trigger key to '{expected}' in the Logic App code view (no other change needed)."));
             }
-            if (wf["properties"]?["state"]?.GetValue<string>() is { } state && !state.Equals("Enabled", StringComparison.OrdinalIgnoreCase))
+            if (TryStr(wf["properties"]?["state"]) is { } state && !state.Equals("Enabled", StringComparison.OrdinalIgnoreCase))
                 findings.Add(new("Error", "DR-DOC-013", "Playbook", name, $"Logic App state is '{state}'; automation rule(s) {users} will fail to run it.", "Enable the Logic App."));
 
             var rg = ResourceGroupScope(id);
@@ -102,7 +102,7 @@ public static class DoctorService
         try
         {
             var assignments = await client.ListArmCollectionAsync($"{rgScope}/providers/Microsoft.Authorization/roleAssignments", AuthApiVersion, "&$filter=atScope()", ct);
-            return assignments.Any(a => (a["properties"]?["roleDefinitionId"]?.GetValue<string>() ?? "").EndsWith(AutomationContributorRoleId, StringComparison.OrdinalIgnoreCase));
+            return assignments.Any(a => (TryStr(a["properties"]?["roleDefinitionId"]) ?? "").EndsWith(AutomationContributorRoleId, StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
     }
@@ -114,11 +114,11 @@ public static class DoctorService
         var pkg = await client.GetContentProductPackageAsync(contentId, ct);
         if (pkg is null) { findings.Add(new("Error", "DR-INS-001", "ContentHub", contentId, "Not found in the Content Hub catalog for this workspace.", "Check the content id with 'drover hub list --filter <name>'.")); return findings; }
         var p = pkg["properties"] as JsonObject;
-        var display = p?["displayName"]?.GetValue<string>() ?? contentId;
+        var display = TryStr(p?["displayName"]) ?? contentId;
 
-        var installed = (await client.ListInstalledContentHubPackagesAsync(ct)).FirstOrDefault(i => i.ContentId.Equals(p?["contentId"]?.GetValue<string>() ?? contentId, StringComparison.OrdinalIgnoreCase));
+        var installed = (await client.ListInstalledContentHubPackagesAsync(ct)).FirstOrDefault(i => i.ContentId.Equals(TryStr(p?["contentId"]) ?? contentId, StringComparison.OrdinalIgnoreCase));
         if (installed is not null)
-            findings.Add(new("Info", "DR-INS-002", "ContentHub", display, $"Already installed at v{installed.Version} (catalog v{p?["version"]?.GetValue<string>()}). Reinstalling creates duplicate content items by design.",
+            findings.Add(new("Info", "DR-INS-002", "ContentHub", display, $"Already installed at v{installed.Version} (catalogue v{TryStr(p?["version"])}). Reinstalling creates duplicate content items by design.",
                 "Use 'drover templates outdated/upgrade' to update rules instead of reinstalling."));
 
         var rbac = await client.CheckRbacPermissionsAsync(ct);
@@ -139,19 +139,22 @@ public static class DoctorService
 
             // Parsers / functions already present under a different saved-search id collide with the solution's.
             var aliases = (await client.ListParsersAsync(ct)).Select(x => x.FunctionAlias).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var fn in Descend(tpl).Where(o => o["functionAlias"] is JsonValue).Select(o => o["functionAlias"]!.GetValue<string>()).Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach (var fn in Descend(tpl).Select(o => TryStr(o["functionAlias"])).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).Distinct(StringComparer.OrdinalIgnoreCase))
                 if (aliases.Contains(fn))
                     findings.Add(new("Warning", "DR-INS-006", "ContentHub", display, $"Function '{fn}' already exists in the workspace. If it was created outside this solution the install can fail or create a second copy.", "Remove or rename the existing function, or confirm it came from this solution."));
         }
-        else findings.Add(new("Info", "DR-INS-007", "ContentHub", display, "Catalog entry has no packagedContent; Drover installs it through the legacy content-template path."));
+        else findings.Add(new("Info", "DR-INS-007", "ContentHub", display, "Catalogue entry has no packagedContent; Drover installs it through the legacy content-template path."));
         if (findings.All(f => f.Severity != "Error")) findings.Add(new("Info", "DR-INS-000", "ContentHub", display, "No blocking problems found."));
         return findings;
     }
 
-    private static IEnumerable<JsonObject> Descend(JsonNode? n)
+    private static string? TryStr(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+    private static IEnumerable<JsonObject> Descend(JsonNode? n, int depth = 0)
     {
-        if (n is JsonObject o) { yield return o; foreach (var (_, v) in o) foreach (var x in Descend(v)) yield return x; }
-        else if (n is JsonArray a) foreach (var v in a) foreach (var x in Descend(v)) yield return x;
+        if (depth > 64) yield break;
+        if (n is JsonObject o) { yield return o; foreach (var (_, v) in o) foreach (var x in Descend(v, depth + 1)) yield return x; }
+        else if (n is JsonArray a) foreach (var v in a) foreach (var x in Descend(v, depth + 1)) yield return x;
     }
 
     internal static string? ResourceGroupScope(string resourceId)

@@ -932,6 +932,95 @@ public sealed class ServiceHardeningTests
         Assert.Contains("exit 6", runPs1);
     }
 
+    [Fact]
+    public async Task BlobTaxiiAdoLockAndDoctor_GuardPaginationCyclesHttpsTraversalAndCorruptInputs()
+    {
+        // 1. AzureBlobStore rejects blob traversal/query names and breaks on cyclic NextMarker
+        var listCalls = 0;
+        using var blobHttp = new HttpClient(new StubHttpHandler(_ =>
+        {
+            listCalls++;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "<EnumerationResults><Blobs><Blob><Name>snap.zip</Name><Properties><Content-Length>12</Content-Length><Last-Modified>Sat, 27 Dec 2026 00:00:00 GMT</Last-Modified></Properties></Blob></Blobs><NextMarker>loop-marker</NextMarker></EnumerationResults>",
+                    Encoding.UTF8, "application/xml")
+            };
+        }));
+        using var blobStore = new AzureBlobStore(new Uri("https://stacct123.blob.core.windows.net/backups"), new StaticAccessTokenProvider("tok"), blobHttp);
+        await Assert.ThrowsAsync<ArgumentException>(() => blobStore.DownloadAsync("../secret.zip"));
+        await Assert.ThrowsAsync<ArgumentException>(() => blobStore.DownloadAsync("snap.zip?sig=evil"));
+        var blobs = await blobStore.ListAsync("");
+        Assert.Equal(2, listCalls); // First page records "loop-marker", second page repeats "loop-marker" and breaks
+        Assert.Equal(2, blobs.Count);
+
+        // 2. TaxiiClient breaks on cyclic cursor and handles numeric 'next' cursor
+        var taxiiCalls = 0;
+        using var taxiiHttp = new HttpClient(new StubHttpHandler(_ =>
+        {
+            taxiiCalls++;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"more":true,"next":42,"objects":[{"type":"indicator","pattern":"[ipv4-addr:value = '198.51.100.77']"}]}""",
+                    Encoding.UTF8, "application/json")
+            };
+        }));
+        using var taxii = new Drover.Core.Loaders.TaxiiClient(taxiiHttp, maxRetries: 0);
+        var inds = await taxii.PullCollectionAsync(new ThreatIntelSourceConfig { CollectionUrl = "https://taxii.example/collections/1" }, new ThreatIntelParseOptions());
+        Assert.Equal(2, taxiiCalls);
+        Assert.Single(inds);
+
+        // 3. AzureDevOps OIDC and PR comment reject remote http:// URIs before sending SYSTEM_ACCESSTOKEN
+        using var oidc = new Drover.Core.AzureDevOps.AzureDevOpsOidcTokenProvider(new Drover.Core.AzureDevOps.AzureDevOpsEnvironment
+        {
+            OidcRequestUri = "http://evil.example/oidc", AccessToken = "sys-tok", ServiceConnectionId = "sc", TenantId = "tid", ClientId = "cid"
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => oidc.GetAccessTokenAsync("https://management.azure.com/.default"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Drover.Core.AzureDevOps.AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(new Drover.Core.AzureDevOps.AzureDevOpsEnvironment
+        {
+            CollectionUri = "http://evil.example/org", TeamProject = "proj", RepositoryId = "repo", PullRequestId = "1", AccessToken = "sys-tok"
+        }, "summary"));
+
+        // 4. TemplateUpgradeService.LoadLock wraps corrupt lock YAML with path context and SaveLock writes atomically
+        var dir = Directory.CreateTempSubdirectory("drover-lock-hard-").FullName;
+        try
+        {
+            var lockPath = Path.Combine(dir, "solutions.lock");
+            TemplateUpgradeService.SaveLock(lockPath, new SolutionsLock { Solutions = { ["sol1"] = "1.0.0" } });
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+            Assert.Equal("1.0.0", TemplateUpgradeService.LoadLock(lockPath).Solutions["sol1"]);
+
+            var badLock = Path.Combine(dir, "bad.lock");
+            File.WriteAllText(badLock, "solutions: [unterminated\n");
+            var ex = Assert.Throws<InvalidDataException>(() => TemplateUpgradeService.LoadLock(badLock));
+            Assert.Contains("bad.lock", ex.Message);
+        }
+        finally { Directory.Delete(dir, true); }
+
+        // 5. DoctorService handles non-string functionAlias and deeply nested packagedContent without throwing
+        var client = new InMemorySentinelClient("sub-1", "rg-1", "ws-1");
+        JsonObject deep = new() { ["functionAlias"] = 12345 };
+        for (var i = 0; i < 80; i++) deep = new JsonObject { ["child"] = deep };
+        client.RawResources["contentProductPackages"] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["sol.deep"] = new JsonObject
+            {
+                ["name"] = "sol.deep",
+                ["properties"] = new JsonObject
+                {
+                    ["contentId"] = "sol.deep",
+                    ["displayName"] = "Deep Solution",
+                    ["version"] = "1.0.0",
+                    ["packagedContent"] = deep
+                }
+            }
+        };
+        var findings = await DoctorService.CheckInstallAsync(client, "sol.deep");
+        Assert.NotEmpty(findings);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
