@@ -46,6 +46,12 @@ public sealed class CliHelpAndErrorTests
     [InlineData("--keep removes older backups from blob storage", "backup", "create", "--out", "snap.zip", "--keep", "3")]
     [InlineData("'drover templates upgrade' does not use --out", "templates", "upgrade", "--out", "x")]
     [InlineData("does not take rule names", "templates", "lock", "brute")]
+    [InlineData("got --defender-portal and --asim", "lint", "drover.yaml", "--defender-portal", "--asim")]
+    [InlineData("--strict-tables only works with --upstream", "lint", "drover.yaml", "--defender-portal", "--strict-tables")]
+    [InlineData("--upstream does not read 'drover.yaml'", "lint", "drover.yaml", "--upstream", "rules/*.yaml")]
+    [InlineData("Unknown --fail-on flag(s): stael", "sources", "health", "--fail-on", "stael,parse-failure")]
+    [InlineData("Unknown --flag 'noisey'", "rules", "health", "--flag", "noisey")]
+    [InlineData("--enable-rules only works with --deploy-rules", "hub", "install", "some.solution", "--enable-rules")]
     public void Subcommands_RefuseWhatTheyWouldIgnore(string expected, params string[] args)
     {
         var (code, _, stdErr) = RunCliProcess([.. args, "--subscription", "s", "--rg", "r", "--workspace", "w", "--token", "fake"],
@@ -398,6 +404,9 @@ public sealed class CliHelpAndErrorTests
             Assert.True(File.Exists(schemaOut));
 
             Assert.Equal(0, await Drover.Cli.Program.HubCoreAsync(client, "list", null, new(StringComparer.OrdinalIgnoreCase) { ["json"] = "true" }, default));
+
+            Assert.Empty(Drover.Cli.Program.LoadExchangeUnblockEntries(dir, ["evil.example"], new(StringComparer.OrdinalIgnoreCase) { ["file"] = "missing.txt" }, out var unblockError));
+            Assert.Contains("No files matched --file 'missing.txt'", unblockError);
 
             Assert.Equal(0, await Drover.Cli.Program.HubCoreAsync(client, "install", "azuresentinel.new-solution", new(StringComparer.OrdinalIgnoreCase) { ["dry-run"] = "true", ["json"] = "true" }, default));
             Assert.Empty(client.WriteCalls);

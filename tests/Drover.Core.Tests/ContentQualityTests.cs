@@ -673,6 +673,9 @@ public sealed class ContentQualityTests
         // CLI exit code: silent-connector is in the default fail-on set.
         Assert.Equal(2, Drover.Cli.Program.SourcesHealthOutput(rep, new() { ["json"] = "true" }));
         Assert.Equal(0, Drover.Cli.Program.SourcesHealthOutput(rep, new() { ["json"] = "true", ["fail-on"] = "parse-failure" }));
+        Assert.Null(Drover.Cli.Program.UnknownFailOnFlag(new() { ["fail-on"] = "Stale, connector-failing" }));
+        Assert.Null(Drover.Cli.Program.UnknownFailOnFlag(new() { ["fail-on"] = "none" }));
+        Assert.Contains("stael", Drover.Cli.Program.UnknownFailOnFlag(new() { ["fail-on"] = "stale,stael" }));
     }
 
     [Fact]
@@ -789,6 +792,12 @@ public sealed class ContentQualityTests
             Assert.Equal("Low", promoted.Severity);
             Assert.Equal(c.AnalyticRules[0].ResolveRuleId(), promoted.ResolveRuleId());
             Assert.Equal("High", c.AnalyticRules[0].Severity); // source untouched
+
+            // A rule file that cannot be backtested is reported, not dropped
+            File.WriteAllText(Path.Combine(dir, "retired.yaml"), "id: 04384937-e927-4595-8f3c-89ff58ed231f\nname: Retired\ndescription: This analytic rule is retired.\nversion: 3.0.0\n");
+            var skipped = new List<string>();
+            Assert.Empty(await Drover.Cli.Program.LoadRulesForBacktestAsync(c, Path.Combine(dir, "retired.yaml"), default, skipped.Add));
+            Assert.Contains("retired.yaml", Assert.Single(skipped));
         }
         finally { Directory.Delete(dir, true); }
     }

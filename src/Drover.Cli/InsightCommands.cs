@@ -77,8 +77,18 @@ public static partial class Program
         if (opts.TryGetValue("new-since", out var ns)) { if (!int.TryParse(ns, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n) || n is < 1 or > 89) return Err("--new-since must be 1-89 days."); o.NewSinceDays = n; }
         if (opts.TryGetValue("days", out var ds)) { if (!int.TryParse(ds, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var d) || d is < 2 or > 90) return Err("--days must be 2-90."); o.LookbackDays = d; }
         if (o.LookbackDays <= o.NewSinceDays) return Err($"--days ({o.LookbackDays}) must be greater than --new-since ({o.NewSinceDays}); otherwise every table looks new.");
+        if (UnknownFailOnFlag(opts) is { } unknown) return Err(unknown);
         using var client = CreateClient(target, opts);
         return SourcesHealthOutput(await SourceHealthService.BuildAsync(client, o, null, ct), opts);
+    }
+
+    /// <summary>A misspelt flag would otherwise never match, and the check could never fail. 'none' turns failing off.</summary>
+    internal static string? UnknownFailOnFlag(Dictionary<string, string> opts)
+    {
+        var flags = (opts.GetValueOrDefault("fail-on") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (flags is [var only] && only.Equals("none", StringComparison.OrdinalIgnoreCase)) return null;
+        var bad = flags.Where(f => !SourceHealthService.AllFlags.Contains(f, StringComparer.OrdinalIgnoreCase)).ToList();
+        return bad.Count == 0 ? null : $"Unknown --fail-on flag(s): {string.Join(", ", bad)}. Expected 'none' or any of: {string.Join(", ", SourceHealthService.AllFlags)}.";
     }
 
     internal static int SourcesHealthOutput(SourceHealthReport report, Dictionary<string, string> opts)
@@ -229,25 +239,30 @@ public static partial class Program
         if (opts.TryGetValue("max-per-day", out var m)) { if (!double.TryParse(m, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mm) || !double.IsFinite(mm) || mm < 0) return Err("--max-per-day must be a non-negative finite number."); o.MaxAlertsPerDay = mm; }
         if (opts.TryGetValue("max-windows", out var w)) { if (!int.TryParse(w, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var ww) || ww is < 1 or > 500) return Err("--max-windows must be 1-500."); o.MaxWindowsPerRule = ww; }
         using var client = CreateClient(target, opts);
-        var rules = await LoadRulesForBacktestAsync(client, source, ct);
+        var skipped = new List<string>();
+        var rules = await LoadRulesForBacktestAsync(client, source, ct, skipped.Add);
+        foreach (var s in skipped) Console.Error.WriteLine($"  warning: not backtested: {s}");
         if (rules.Count == 0) return Err($"No analytic rules found in '{source}'.");
-        return BacktestOutput(await BacktestService.RunAsync(client, rules, o, null, ct), opts.ContainsKey("json"), o);
+        return BacktestOutput(await BacktestService.RunAsync(client, rules, o, null, ct), opts.ContainsKey("json"), o, skipped);
     }
 
-    internal static async Task<List<AnalyticRuleDefinition>> LoadRulesForBacktestAsync(ISentinelClient client, string source, CancellationToken ct)
+    internal static async Task<List<AnalyticRuleDefinition>> LoadRulesForBacktestAsync(ISentinelClient client, string source, CancellationToken ct, Action<string>? onSkipped = null)
     {
         if (source.StartsWith("contenthub:", StringComparison.OrdinalIgnoreCase))
             return await new ContentHubService(client).ExtractAnalyticRulesFromTemplatesAsync(new() { ContentId = source["contenthub:".Length..], DeployAnalyticRuleTemplates = true }, ct);
         if (source.EndsWith("drover.yaml", StringComparison.OrdinalIgnoreCase) || source.EndsWith(".manifest.yaml", StringComparison.OrdinalIgnoreCase))
-            return new BundleOrchestrator().LoadBundleFromManifest(source).AnalyticRules;
-        var warn = new List<string>();
-        return BundleOrchestrator.ResolveFiles(Directory.GetCurrentDirectory(), source, ".yaml", ".yml", ".json").SelectMany(f => Drover.Core.Loaders.ContentLoaders.LoadDeployableAnalyticRules(f, warn.Add)).ToList();
+        {
+            var bundle = new BundleOrchestrator().LoadBundleFromManifest(source);
+            foreach (var w in bundle.LoadWarnings) onSkipped?.Invoke(w);
+            return bundle.AnalyticRules;
+        }
+        return BundleOrchestrator.ResolveFiles(Directory.GetCurrentDirectory(), source, ".yaml", ".yml", ".json").SelectMany(f => Drover.Core.Loaders.ContentLoaders.LoadDeployableAnalyticRules(f, onSkipped ?? (_ => { }))).ToList();
     }
 
-    internal static int BacktestOutput(List<BacktestResult> results, bool json, BacktestOptions o)
+    internal static int BacktestOutput(List<BacktestResult> results, bool json, BacktestOptions o, List<string>? warnings = null)
     {
         var bad = results.Where(r => r.Verdict is BacktestService.VerdictNoisy or BacktestService.VerdictNoData or BacktestService.VerdictError).ToList();
-        if (json) PrintJson(new { o.Days, o.MaxAlertsPerDay, held = bad.Count, results });
+        if (json) PrintJson(new { o.Days, o.MaxAlertsPerDay, held = bad.Count, warnings = warnings ?? [], results });
         else
         {
             foreach (var r in results.OrderByDescending(r => r.AlertsPerDay))
@@ -472,7 +487,13 @@ public static partial class Program
             return 4;
         }
         var rules = sel.Rules.Select(r => DroverInternalClone(r)).ToList();
-        if (opts.TryGetValue("overlays", out var ov)) foreach (var a in OverlayService.Apply(rules, OverlayService.LoadFiles([ov])).Where(a => a.Problem is not null && a.RuleId != "")) Console.Error.WriteLine($"  overlay '{a.OverlayKey}': {a.Problem}");
+        var overlayNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (opts.TryGetValue("overlays", out var ov))
+            foreach (var a in OverlayService.Apply(rules, OverlayService.LoadFiles([ov])).Where(a => a.Problem is not null && a.RuleId != ""))
+            {
+                Console.Error.WriteLine($"  overlay '{a.OverlayKey}': {a.Problem}");
+                overlayNotes[a.RuleId] = $"overlay '{a.OverlayKey}' was not fully applied: {a.Problem}";
+            }
         if (opts.ContainsKey("disabled")) foreach (var r in rules) r.Enabled = false;
         WorkspaceSchemaCache? schema = null;
         try { schema = await dst.ExportWorkspaceSchemaAsync(ct); if (schema.Tables.Count == 0) schema = null; } catch (Exception ex) when (ex is not OperationCanceledException) { }
@@ -484,7 +505,7 @@ public static partial class Program
         {
             var v = verdicts[r.ResolveRuleId()];
             if (v.Blocking) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Blocked", string.Join("; ", v.Issues.Where(x => x.Severity == ValidationSeverity.Error).Select(x => x.Message)))); continue; }
-            var note = v.Issues.FirstOrDefault()?.Message;
+            var note = FirstNonEmpty(string.Join("; ", new[] { overlayNotes.GetValueOrDefault(r.ResolveRuleId()), v.Issues.FirstOrDefault()?.Message }.Where(m => m is not null)));
             if (opts.ContainsKey("dry-run")) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "WouldPromote", note)); continue; }
             try { await dst.UpsertAnalyticRuleAsync(r, ct); results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Promoted", note)); }
             catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Failed", ex.Message.Split('\n')[0])); }

@@ -1028,7 +1028,7 @@ public static partial class Program
         }
         if (sub == "install" && args.Length >= 2)
         {
-            var opts = ParseOptions(args[2..], ["deploy-rules", "enable-rules", "dry-run", "json"], [.. WsOpts, "version"]); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
+            var opts = ParseOptions(args[2..], ["deploy-rules", "enable-rules", "dry-run", "json"], [.. WsOpts, "version"]); if (opts.ContainsKey("enable-rules") && !opts.ContainsKey("deploy-rules")) return Err("--enable-rules only works with --deploy-rules: without it, no rules are created."); var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
             using var client = CreateClient(target, opts);
             return await HubCoreAsync(client, "install", args[1], opts, ct);
         }
@@ -1041,7 +1041,7 @@ public static partial class Program
         if (sub == "list")
         {
             var packages = opts.ContainsKey("installed")
-                ? await client.ListInstalledContentHubPackagesAsync(ct)
+                ? (await client.ListInstalledContentHubPackagesAsync(ct)).Where(p => !opts.TryGetValue("filter", out var f) || p.DisplayName.Contains(f, StringComparison.OrdinalIgnoreCase) || p.ContentId.Contains(f, StringComparison.OrdinalIgnoreCase)).ToList()
                 : await client.ListContentHubCatalogAsync(opts.GetValueOrDefault("filter"), ct);
             if (json)
                 PrintJson(new { workspace = client.Target.WorkspaceName, installedOnly = opts.ContainsKey("installed"), count = packages.Count, packages = packages.Select(p => new { contentId = p.ContentId, displayName = p.DisplayName, version = p.Version, isInstalled = p.IsInstalled, installedVersion = p.InstalledVersion }) });

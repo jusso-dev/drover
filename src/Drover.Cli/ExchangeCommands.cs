@@ -239,6 +239,7 @@ public static partial class Program
         if (sub is "list-blocked" or "list")
         {
             var opts = ParseOptions(optArgs, ["json"], [.. ExOpts, "filter", "list-type"]);
+            if (specs.Count > 0) return Err($"'drover exchange list-blocked' does not take names. Use --filter \"{specs[0]}\".");
             var target = BuildExchangeTarget(null, opts);
             if (!target.IsConfigured) return Err("Provide --tenant <tenant-id-or-domain> (or set EXCHANGE_TENANT_ID / AZURE_TENANT_ID).");
             using var client = CreateExchangeClient(target, opts);
@@ -376,8 +377,11 @@ public static partial class Program
         if (opts.TryGetValue("file", out var fileSpec))
         {
             foreach (var spec in fileSpec.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                foreach (var f in BundleOrchestrator.ResolveFiles(baseDir, spec, ExchangeFileExts))
-                    raw.AddRange(ExchangeDomainLoader.LoadFile(f, parseOpts));
+            {
+                var files = BundleOrchestrator.ResolveFiles(baseDir, spec, ExchangeFileExts);
+                if (files.Count == 0) { error = $"No files matched --file '{spec}', so nothing was unblocked."; return []; }
+                foreach (var f in files) raw.AddRange(ExchangeDomainLoader.LoadFile(f, parseOpts));
+            }
         }
         foreach (var e in raw) e.Remove = true;
         var deduped = ExchangeDomainLoader.Deduplicate(raw);

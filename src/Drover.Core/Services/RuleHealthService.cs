@@ -24,6 +24,7 @@ public static class RuleHealthService
 {
     public const string FlagAutoDisabled = "auto-disabled", FlagFailing = "failing", FlagNeverFired = "never-fired", FlagNoisy = "noisy",
         FlagHighFp = "high-false-positive", FlagBlind = "no-data", FlagMissingTable = "missing-table", FlagMissingDependency = "missing-dependency";
+    public static readonly IReadOnlyList<string> AllFlags = [FlagAutoDisabled, FlagFailing, FlagNeverFired, FlagNoisy, FlagHighFp, FlagBlind, FlagMissingTable, FlagMissingDependency];
 
     internal static string HealthQuery(int days) => $$"""
         SentinelHealth

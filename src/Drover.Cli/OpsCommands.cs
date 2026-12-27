@@ -255,6 +255,7 @@ public static partial class Program
     {
         var o = new RuleHealthOptions { CheckDataDependencies = !opts.ContainsKey("no-deps") };
         if (opts.TryGetValue("days", out var d)) { if (!int.TryParse(d, NumberStyles.Integer, CultureInfo.InvariantCulture, out var days) || days is < 1 or > 365) return Err("--days must be 1-365."); o.LookbackDays = days; }
+        if (opts.TryGetValue("flag", out var wanted) && !RuleHealthService.AllFlags.Contains(wanted, StringComparer.OrdinalIgnoreCase)) return Err($"Unknown --flag '{wanted}'. Expected one of: {string.Join(", ", RuleHealthService.AllFlags)}.");
         var report = await RuleHealthService.BuildAsync(client, o, ct);
         var rows = report.Rules.AsEnumerable();
         if (opts.TryGetValue("flag", out var flag)) rows = rows.Where(r => r.Flags.Contains(flag, StringComparer.OrdinalIgnoreCase));
@@ -463,6 +464,7 @@ public static partial class Program
     {
         var manifestPath = args.Length > 0 && !args[0].StartsWith("--") ? args[0] : null;
         var opts = ParseOptions(args[(manifestPath is null ? 0 : 1)..], ["json", "defender-portal", "asim", "gcc", "strict-tables"], [.. WsOpts, "junit", "upstream", "schema", "skip-list", "asim-line", "stub-params"]);
+        if (FindLintConflict(manifestPath, opts) is { } conflict) return Err(conflict);
         if (opts.TryGetValue("asim-line", out var parserName))
         {
             if (!opts.TryGetValue("stub-params", out var sp)) return Err("--asim-line needs --stub-params (the functionParameters of the Im_<Schema>Custom stub).");
@@ -479,6 +481,18 @@ public static partial class Program
             using var client = CreateClient(target, opts); rules = await client.ListAnalyticRulesAsync(ct); autos = await client.ListAutomationRulesAsync(ct);
         }
         return PrintLintReport(DefenderReadinessChecker.Check(rules, autos), bundle, opts, $"Defender portal readiness across {rules.Count} analytic and {autos.Count} automation rule(s)");
+    }
+
+    /// <summary>Only one check runs at a time. Running the first and dropping the rest would report a clean result for checks that never ran.</summary>
+    private static string? FindLintConflict(string? manifestPath, Dictionary<string, string> opts)
+    {
+        var modes = new[] { "defender-portal", "upstream", "asim", "asim-line" }.Where(opts.ContainsKey).ToList();
+        if (modes.Count > 1) return $"Run one lint check at a time: got {string.Join(" and ", modes.Select(m => $"--{m}"))}.";
+        if (modes.Count == 0) return null;
+        if (manifestPath is not null && modes[0] is "upstream" or "asim-line") return $"--{modes[0]} does not read '{manifestPath}'. Leave it out.";
+        foreach (var (option, mode) in new[] { ("schema", "upstream"), ("gcc", "upstream"), ("strict-tables", "upstream"), ("skip-list", "upstream"), ("stub-params", "asim-line") })
+            if (opts.ContainsKey(option) && modes[0] != mode) return $"--{option} only works with --{mode}.";
+        return null;
     }
 
     private static int PrintLintReport(ValidationReport report, DroverBundle bundle, Dictionary<string, string> opts, string scope)

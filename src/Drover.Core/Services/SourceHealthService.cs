@@ -55,6 +55,8 @@ public static class SourceHealthService
     public const string FlagNew = "new", FlagStale = "stale", FlagGappy = "gappy", FlagVolumeDrop = "volume-drop", FlagVolumeSpike = "volume-spike", FlagLatency = "latency",
         FlagFutureTimestamps = "future-timestamps", FlagEmptyColumns = "empty-columns", FlagParseFailure = "parse-failure", FlagRuleReadsEmptyColumn = "rule-reads-empty-column",
         FlagNoDetections = "no-detections", FlagWrongPlan = "rules-on-non-analytics-plan", FlagSilentConnector = "silent-connector", FlagConnectorFailing = "connector-failing";
+    public static readonly IReadOnlyList<string> AllFlags = [FlagNew, FlagStale, FlagGappy, FlagVolumeDrop, FlagVolumeSpike, FlagLatency, FlagFutureTimestamps, FlagEmptyColumns, FlagParseFailure,
+        FlagRuleReadsEmptyColumn, FlagNoDetections, FlagWrongPlan, FlagSilentConnector, FlagConnectorFailing];
 
     private static readonly HashSet<string> SystemColumns = new(StringComparer.OrdinalIgnoreCase)
         { "TenantId", "SourceSystem", "MG", "ManagementGroupName", "Computer", "RawData", "Type", "TimeGenerated", "Time_t" };
