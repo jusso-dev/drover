@@ -247,8 +247,8 @@ public static class ReconciliationEngine
         if (!string.Equals(cur.DisplayName, des.DisplayName, StringComparison.Ordinal)) Mark(ref changed, "displayName", Preview(cur.DisplayName), Preview(des.DisplayName));
         if (!string.Equals(cur.Category, des.Category, StringComparison.OrdinalIgnoreCase)) Mark(ref changed, "category", cur.Category, des.Category);
         if (!string.Equals(cur.Version, des.Version, StringComparison.OrdinalIgnoreCase)) Mark(ref changed, "version", cur.Version, des.Version);
-        if (!ReferenceEquals(cur.SerializedData, des.SerializedData) && !string.Equals(cur.SerializedData, des.SerializedData, StringComparison.Ordinal) && !string.Equals(NormalizeJsonString(cur.SerializedData), NormalizeJsonString(des.SerializedData), StringComparison.Ordinal))
-            Mark(ref changed, "serializedData", $"{cur.SerializedData.Length} chars", $"{des.SerializedData.Length} chars", BuildUnifiedDiff(cur.SerializedData, des.SerializedData, 1, 24));
+        if (!ReferenceEquals(cur.SerializedData, des.SerializedData) && !string.Equals(cur.SerializedData, des.SerializedData, StringComparison.Ordinal) && !string.Equals(NormalizeJsonString(cur.SerializedData ?? ""), NormalizeJsonString(des.SerializedData ?? ""), StringComparison.Ordinal))
+            Mark(ref changed, "serializedData", $"{(cur.SerializedData ?? "").Length} chars", $"{(des.SerializedData ?? "").Length} chars", BuildUnifiedDiff(cur.SerializedData, des.SerializedData, 1, 24));
         if ((cur.Tags.Count > 0 || des.Tags.Count > 0) && !DictEqual(cur.Tags, des.Tags, true)) Mark(ref changed, "tags", FormatDict(cur.Tags, true), FormatDict(des.Tags, true));
         return changed is null ? InSyncResult : new(PlanOperation.Update, $"Changed: {string.Join(", ", changed.Select(c => c.Field))}", changed);
     }
@@ -389,12 +389,13 @@ public static class ReconciliationEngine
     private static string NormalizeJsonString(string raw) { if (string.IsNullOrWhiteSpace(raw)) return "{}"; try { return CanonicalizeNode(JsonNode.Parse(raw)); } catch { return raw.Trim(); } }
     public static string CanonicalizeNode(JsonNode? node) { var sb = new StringBuilder(128); AppendCanonical(sb, node); return sb.ToString(); }
 
-    private static void AppendCanonical(StringBuilder sb, JsonNode? node)
+    private static void AppendCanonical(StringBuilder sb, JsonNode? node, int depth = 0)
     {
+        if (depth > 64) { sb.Append("\"[max-depth]\""); return; }
         if (node is null) { sb.Append("null"); return; }
         if (node is JsonValue v) { sb.Append(v.TryGetValue<string>(out var s) ? JsonSerializer.Serialize(s.Replace("\r\n", "\n").Trim(), CompactJson) : v.ToJsonString(CompactJson)); return; }
-        if (node is JsonArray arr) { sb.Append('['); for (var i = 0; i < arr.Count; i++) { if (i > 0) sb.Append(','); AppendCanonical(sb, arr[i]); } sb.Append(']'); return; }
-        if (node is JsonObject obj) { sb.Append('{'); var first = true; foreach (var (k, val) in obj.Where(kv => kv.Value is not null).OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)) { if (!first) sb.Append(','); first = false; sb.Append(JsonSerializer.Serialize(k, CompactJson)).Append(':'); AppendCanonical(sb, val); } sb.Append('}'); return; }
+        if (node is JsonArray arr) { sb.Append('['); for (var i = 0; i < arr.Count; i++) { if (i > 0) sb.Append(','); AppendCanonical(sb, arr[i], depth + 1); } sb.Append(']'); return; }
+        if (node is JsonObject obj) { sb.Append('{'); var first = true; foreach (var (k, val) in obj.Where(kv => kv.Value is not null).OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)) { if (!first) sb.Append(','); first = false; sb.Append(JsonSerializer.Serialize(k, CompactJson)).Append(':'); AppendCanonical(sb, val, depth + 1); } sb.Append('}'); return; }
         sb.Append(node.ToJsonString(CompactJson));
     }
 

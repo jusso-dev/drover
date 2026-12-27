@@ -1392,6 +1392,81 @@ public sealed class ServiceHardeningTests
         Assert.Contains("badge--warn", fleetHtml);
     }
 
+    [Fact]
+    public void LoadTargetsListWorkbookNonStringTagsWatchlistJsonErrorsAndRuleDiscoveryKinds()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-pass35-").FullName;
+        try
+        {
+            // 1. MultiWorkspaceOrchestrator.LoadTargetsFile supports top-level YAML sequence (previously threw YamlException)
+            var listTargetsPath = Path.Combine(dir, "targets-list.yaml");
+            File.WriteAllText(listTargetsPath, """
+                - name: dev
+                  subscriptionId: sub-1
+                  resourceGroupName: rg-1
+                  workspaceName: ws-dev
+                - name: prod
+                  subscriptionId: sub-2
+                  resourceGroupName: rg-2
+                  workspaceName: ws-prod
+                """);
+            var loadedTargets = MultiWorkspaceOrchestrator.LoadTargetsFile(listTargetsPath);
+            Assert.Equal(2, loadedTargets.Count);
+            Assert.Equal("ws-dev", loadedTargets[0].WorkspaceName);
+            Assert.Equal("ws-prod", loadedTargets[1].WorkspaceName);
+
+            // 2. LoadWorkbook handles numeric/boolean ARM tags and properties without throwing
+            var wbPath = Path.Combine(dir, "wb.json");
+            File.WriteAllText(wbPath, """
+                {
+                  "name": "wb-1",
+                  "location": "australiaeast",
+                  "tags": { "hidden-title": "Ops", "hidden-rank": 100, "active": true },
+                  "properties": {
+                    "displayName": "Ops Workbook",
+                    "version": 1,
+                    "serializedData": "{\"version\":\"Notebook/1.0\",\"items\":[]}"
+                  }
+                }
+                """);
+            var wb = ContentLoaders.LoadWorkbook(wbPath);
+            Assert.Equal("Ops Workbook", wb.DisplayName);
+            Assert.Equal("1", wb.Version);
+            Assert.Equal("100", wb.Tags["hidden-rank"]);
+            Assert.Equal("true", wb.Tags["active"]);
+
+            // 3. LoadWatchlist gives a clear InvalidOperationException on non-array JSON object without 'items'
+            var badWlPath = Path.Combine(dir, "bad-wl.json");
+            File.WriteAllText(badWlPath, """{"notItems": 42}""");
+            var wlEx = Assert.Throws<InvalidOperationException>(() => ContentLoaders.LoadWatchlist(new WatchlistSourceConfig { Alias = "TestWl" }, badWlPath));
+            Assert.Contains("'items' array", wlEx.Message);
+
+            // 4. NormalizeDuration guards week overflow cleanly
+            Assert.Equal("999999999w", ContentLoaders.NormalizeDuration("999999999w", "PT1H"));
+
+            // 5. RuleDiscoveryService recognises ThreatIntelligence / MLBehaviorAnalytics rules and ignores Sigma 2.0 correlation files
+            var tiRulePath = Path.Combine(dir, "ti-rule.yaml");
+            File.WriteAllText(tiRulePath, """
+                displayName: TI Match Rule
+                kind: ThreatIntelligence
+                severity: Medium
+                enabled: true
+                """);
+            Assert.True(RuleDiscoveryService.TryLoadAnalyticRuleYaml(tiRulePath, out var tiRule, out _));
+            Assert.Equal("ThreatIntelligence", tiRule!.Kind);
+
+            var sigmaCorrPath = Path.Combine(dir, "corr.yaml");
+            File.WriteAllText(sigmaCorrPath, """
+                title: Correlation Rule
+                correlation:
+                  type: event_count
+                  rules: [base-rule]
+                """);
+            Assert.False(RuleDiscoveryService.TryLoadAnalyticRuleYaml(sigmaCorrPath, out _, out _));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

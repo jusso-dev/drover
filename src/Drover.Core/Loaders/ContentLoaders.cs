@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -225,7 +226,7 @@ public static partial class ContentLoaders
             else if (key.Equals("queryFrequency", StringComparison.OrdinalIgnoreCase)) r.QueryFrequency = NormalizeDuration(rest.ToString(), "PT1H");
             else if (key.Equals("queryPeriod", StringComparison.OrdinalIgnoreCase)) r.QueryPeriod = NormalizeDuration(rest.ToString(), "PT1H");
             else if (key.Equals("triggerOperator", StringComparison.OrdinalIgnoreCase)) r.TriggerOperator = NormalizeTriggerOp(rest.ToString());
-            else if (key.Equals("triggerThreshold", StringComparison.OrdinalIgnoreCase)) { if (int.TryParse(rest, out var tt)) r.TriggerThreshold = tt; }
+            else if (key.Equals("triggerThreshold", StringComparison.OrdinalIgnoreCase)) { if (int.TryParse(rest, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tt)) r.TriggerThreshold = tt; }
             else if (key.Equals("suppressionDuration", StringComparison.OrdinalIgnoreCase)) r.SuppressionDuration = NormalizeDuration(rest.ToString(), "PT5H");
             else if (key.Equals("suppressionEnabled", StringComparison.OrdinalIgnoreCase)) { if (bool.TryParse(rest, out var sb2)) r.SuppressionEnabled = sb2; }
             else if (key.Equals("alertRuleTemplateName", StringComparison.OrdinalIgnoreCase)) r.AlertRuleTemplateName = rest.ToString();
@@ -253,11 +254,12 @@ public static partial class ContentLoaders
         return results;
     }
 
-    private static void ExtractArmRules(JsonArray resources, string? sourcePath, Dictionary<string, JsonNode?> armParams, Dictionary<string, JsonNode?> armVars, List<AnalyticRuleDefinition> results)
+    private static void ExtractArmRules(JsonArray resources, string? sourcePath, Dictionary<string, JsonNode?> armParams, Dictionary<string, JsonNode?> armVars, List<AnalyticRuleDefinition> results, int depth = 0)
     {
+        if (depth >= 16) return;
         foreach (var res in resources.OfType<JsonObject>())
         {
-            var type = res["type"]?.GetValue<string>() ?? "";
+            var type = GetJsonStr(res["type"], armParams, armVars) ?? "";
             if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase))
                 results.Add(ParseAnalyticRuleJsonObject(res, sourcePath, true, armParams, armVars));
             else if (type.Contains("contentTemplates", StringComparison.OrdinalIgnoreCase) &&
@@ -266,7 +268,7 @@ public static partial class ContentLoaders
                 var (ip, iv) = ExtractArmTemplateContext(mt);
                 var mp = new Dictionary<string, JsonNode?>(armParams, StringComparer.OrdinalIgnoreCase); foreach (var (k, v) in ip) mp[k] = v;
                 var mv = new Dictionary<string, JsonNode?>(armVars, StringComparer.OrdinalIgnoreCase); foreach (var (k, v) in iv) mv[k] = v;
-                ExtractArmRules(inner, sourcePath, mp, mv, results);
+                ExtractArmRules(inner, sourcePath, mp, mv, results, depth + 1);
             }
         }
     }
@@ -354,7 +356,7 @@ public static partial class ContentLoaders
             var results = new List<HuntingQueryDefinition>();
             foreach (var res in resources.OfType<JsonObject>())
             {
-                if (!(res["type"]?.GetValue<string>() ?? "").Contains("savedSearches", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject props) continue;
+                if (!(GetJsonStr(res["type"], p, v) ?? "").Contains("savedSearches", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject props) continue;
                 var cat = GetJsonStr(props["category"], p, v) ?? "";
                 if (!cat.Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase)) continue;
                 var hunt = new HuntingQueryDefinition { Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], p, v)) ?? "", DisplayName = GetJsonStr(props["displayName"], p, v) ?? Path.GetFileNameWithoutExtension(sourcePath ?? "HuntingQuery"), Category = cat, Query = GetJsonStr(props["query"], p, v) ?? "", SourcePath = sourcePath };
@@ -483,9 +485,9 @@ public static partial class ContentLoaders
                     wl.Items.Add(d);
                 }
             }
-            else if (JsonSerializer.Deserialize<List<Dictionary<string, object?>>>(content) is { } rows)
+            else
             {
-                foreach (var r in rows) wl.Items.Add(new(r, StringComparer.OrdinalIgnoreCase));
+                throw new InvalidOperationException($"Watchlist JSON '{resolvedPath}' must be a JSON array of objects or an object containing an 'items' array.");
             }
         }
         else
@@ -680,11 +682,11 @@ public static partial class ContentLoaders
         if (node["properties"] is JsonObject props && props["serializedData"] is { } sdNode)
         {
             var serializedData = sdNode is JsonValue sv && sv.TryGetValue<string>(out var sdStr) ? sdStr : sdNode.ToJsonString();
-            var wb = new WorkbookDefinition { Id = node["name"]?.GetValue<string>() ?? "", DisplayName = props["displayName"]?.GetValue<string>() ?? Path.GetFileNameWithoutExtension(filePath), Category = props["category"]?.GetValue<string>() ?? "sentinel", Location = node["location"]?.GetValue<string>() ?? "", Version = props["version"]?.GetValue<string>() ?? "Notebook/1.0", SerializedData = serializedData, SourcePath = filePath };
-            if (node["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (v?.GetValue<string>() is { } s) wb.Tags[k] = s;
+            var wb = new WorkbookDefinition { Id = GetJsonStr(node["name"], null, null) ?? "", DisplayName = GetJsonStr(props["displayName"], null, null) ?? Path.GetFileNameWithoutExtension(filePath), Category = GetJsonStr(props["category"], null, null) ?? "sentinel", Location = GetJsonStr(node["location"], null, null) ?? "", Version = GetJsonStr(props["version"], null, null) ?? "Notebook/1.0", SerializedData = serializedData, SourcePath = filePath };
+            if (node["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (GetJsonStr(v, null, null) is { } s) wb.Tags[k] = s;
             return wb;
         }
-        return new() { DisplayName = node["displayName"]?.GetValue<string>() ?? Path.GetFileNameWithoutExtension(filePath), Category = "sentinel", SerializedData = content, SourcePath = filePath };
+        return new() { DisplayName = GetJsonStr(node["displayName"], null, null) ?? Path.GetFileNameWithoutExtension(filePath), Category = "sentinel", SerializedData = content, SourcePath = filePath };
     }
 
     public static KqlParserDefinition LoadParser(string filePath)
@@ -715,7 +717,7 @@ public static partial class ContentLoaders
             foreach (var c in digits) if (!char.IsAsciiDigit(c)) { allDigits = false; break; }
             if (allDigits)
             {
-                if (u == 'w' && int.TryParse(digits, out var weeks)) return $"P{weeks * 7}D";
+                if (u == 'w' && long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var weeks) && weeks <= 1_000_000) return $"P{weeks * 7}D";
                 if (u != 'w') return u switch { 's' => $"PT{digits}S", 'm' => $"PT{digits}M", 'h' => $"PT{digits}H", _ => $"P{digits}D" };
             }
         }
@@ -748,7 +750,7 @@ public static partial class ContentLoaders
 
     private static string? GetStr(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) ? v?.ToString() : null;
     private static bool GetBool(Dictionary<string, object?> d, string k, bool def) => d.TryGetValue(k, out var v) && v is not null && bool.TryParse(v.ToString(), out var b) ? b : def;
-    private static int GetInt(Dictionary<string, object?> d, string k, int def) => d.TryGetValue(k, out var v) && v is not null && int.TryParse(v.ToString(), out var n) ? n : def;
+    private static int GetInt(Dictionary<string, object?> d, string k, int def) => d.TryGetValue(k, out var v) && v is not null && int.TryParse(v.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : def;
     private static List<string> GetStrList(Dictionary<string, object?> d, string k)
     {
         if (!d.TryGetValue(k, out var v) || v is null) return [];
@@ -789,11 +791,11 @@ public static partial class ContentLoaders
     }
 
     private static string? GetJsonStr(JsonNode? node, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
-        ResolveArmNode(node, p, v) is not JsonValue val ? null : val.TryGetValue<string>(out var s) ? s : val.TryGetValue<bool>(out var b) ? (b ? "true" : "false") : val.TryGetValue<int>(out var i) ? i.ToString() : val.TryGetValue<long>(out var l) ? l.ToString() : val.ToString();
+        ResolveArmNode(node, p, v) is not JsonValue val ? null : val.TryGetValue<string>(out var s) ? s : val.TryGetValue<bool>(out var b) ? (b ? "true" : "false") : val.TryGetValue<int>(out var i) ? i.ToString(CultureInfo.InvariantCulture) : val.TryGetValue<long>(out var l) ? l.ToString(CultureInfo.InvariantCulture) : val.ToString();
     private static bool GetJsonBool(JsonNode? node, bool def, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
         ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<bool>(out var b) ? b : val.TryGetValue<string>(out var s) && bool.TryParse(s.Trim(), out b) ? b : def) : def;
     private static int GetJsonInt(JsonNode? node, int def, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
-        ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<int>(out var i) ? i : val.TryGetValue<long>(out var l) ? (int)l : val.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), out var pi) ? pi : def) : def;
+        ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<int>(out var i) ? i : val.TryGetValue<long>(out var l) ? (int)l : val.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pi) ? pi : def) : def;
 
     internal static string? ExtractArmResourceLeafName(string? rawName)
     {

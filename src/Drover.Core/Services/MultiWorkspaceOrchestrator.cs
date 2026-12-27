@@ -21,7 +21,13 @@ public sealed class MultiWorkspaceOrchestrator
     public static List<WorkspaceTargetConfig> LoadTargetsFile(string targetsFilePath)
     {
         var yaml = File.ReadAllText(targetsFilePath);
-        return DroverInternal.YamlCamel.Deserialize<TargetsFileDocument>(yaml) is { Targets.Count: > 0 } doc ? doc.Targets : DroverInternal.YamlCamel.Deserialize<List<WorkspaceTargetConfig>>(yaml) ?? [];
+        try
+        {
+            if (DroverInternal.YamlCamel.Deserialize<TargetsFileDocument>(yaml) is { Targets.Count: > 0 } doc)
+                return doc.Targets;
+        }
+        catch (YamlDotNet.Core.YamlException) { }
+        return DroverInternal.YamlCamel.Deserialize<List<WorkspaceTargetConfig>>(yaml) ?? [];
     }
 
     public async Task<List<WorkspaceRolloutOutcome>> ExecuteFleetAsync(DroverManifest manifest, string baseDir, List<WorkspaceTargetConfig> targets, Func<SentinelWorkspaceTarget, ISentinelClient> clientFactory, bool planOnly, DeployOptions deployOptions, string? canaryWorkspace = null, bool checkRbac = false, CancellationToken ct = default)
@@ -119,7 +125,8 @@ public sealed class MultiWorkspaceOrchestrator
     private static bool IsCanaryTarget(WorkspaceTargetConfig cfg, string? canary) => !string.IsNullOrWhiteSpace(canary) ? cfg.WorkspaceName.Equals(canary, StringComparison.OrdinalIgnoreCase) || cfg.Name.Equals(canary, StringComparison.OrdinalIgnoreCase) : cfg.Canary;
     internal static string DeriveWorkspaceStatePath(string basePath, WorkspaceTargetConfig cfg, bool disambiguate)
     {
-        var safeWs = new string(cfg.WorkspaceName.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());
+        var safeWs = new string((cfg.WorkspaceName ?? "").Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');
+        if (safeWs.Length == 0) safeWs = "workspace";
         var suffix = disambiguate ? $"{safeWs}-{DeterministicGuid.FromString($"{cfg.SubscriptionId}/{cfg.ResourceGroupName}/{cfg.WorkspaceName}".ToLowerInvariant()).ToString("N")[..8]}" : safeWs;
         return Path.Combine(Path.GetDirectoryName(basePath) ?? ".", $"{Path.GetFileNameWithoutExtension(basePath)}.{suffix}{(string.IsNullOrWhiteSpace(Path.GetExtension(basePath)) ? ".json" : Path.GetExtension(basePath))}");
     }

@@ -42,7 +42,7 @@ public static class RuleDiscoveryService
 
     private static readonly HashSet<string> AnalyticRuleKinds = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Scheduled", "NRT", "Fusion", "MicrosoftSecurityIncidentCreation", "AlertRuleTemplate"
+        "Scheduled", "NRT", "Fusion", "ThreatIntelligence", "MicrosoftSecurityIncidentCreation", "MLBehaviorAnalytics", "AlertRuleTemplate"
     };
 
     private static readonly HashSet<string> PipelineKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -217,6 +217,7 @@ public static class RuleDiscoveryService
         // Exclude known non-analytic-rule YAML formats explicitly.
         if (dict.TryGetValue("apiVersion", out var av) && av?.ToString()?.StartsWith("drover", StringComparison.OrdinalIgnoreCase) == true) return false;
         if (dict.ContainsKey("logsource") && dict.ContainsKey("detection")) return false; // Sigma rule
+        if (dict.ContainsKey("correlation") && !dict.ContainsKey("query")) return false; // Sigma 2.0 correlation rule
         if (dict.ContainsKey("triggeringLogic") || (dict.ContainsKey("triggersOn") && dict.ContainsKey("actions"))) return false; // Automation rule
         if (dict.ContainsKey("functionAlias")) return false; // KQL parser
         if (dict.ContainsKey("rules") && !dict.ContainsKey("query") && !dict.ContainsKey("kind")) return false; // Overlay file
@@ -230,7 +231,9 @@ public static class RuleDiscoveryService
 
         // Retired / placeholder Scheduled or NRT stubs have no KQL query: skip cleanly with a reason.
         var isQuerylessKind = string.Equals(kindRaw, "Fusion", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(kindRaw, "MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase);
+            || string.Equals(kindRaw, "MicrosoftSecurityIncidentCreation", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(kindRaw, "ThreatIntelligence", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(kindRaw, "MLBehaviorAnalytics", StringComparison.OrdinalIgnoreCase);
         if (!isQuerylessKind && !hasQuery)
         {
             skipReason = "no KQL query (retired or placeholder rule)";
