@@ -110,7 +110,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)] public HuntingQueryDefinition[] InputObject { get; set; } = [];
     [Parameter] public SwitchParameter SkipValidation { get; set; }
     private readonly List<HuntingQueryDefinition> _hunts = [];
-    private readonly HashSet<string> _names = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _names = new(StringComparer.OrdinalIgnoreCase), _unused = new(StringComparer.OrdinalIgnoreCase);
     private readonly ContentValidator _validator = new();
     protected override void ProcessRecord()
     {
@@ -126,7 +126,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
             {
                 try
                 {
-                    var hs = ContentLoaders.LoadDeployableHuntingQueries(f, WriteWarning, null, name => _names.Add(name));
+                    var hs = ContentLoaders.LoadDeployableHuntingQueries(f, WriteWarning, null, name => _unused.Add(name));
                     WriteVerbose($"Loaded {hs.Count} hunting query(s) from '{f}'.");
                     loaded.AddRange(hs);
                 }
@@ -160,7 +160,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
         }
     }
     protected override void EndProcessing() { WriteHostInfo($"Importing {_hunts.Count} hunting query(s)."); foreach (var h in _hunts) { var id = h.ResolveSearchId();
-        if (h.FromPackage && _names.Contains(h.DisplayName)) { WriteObject(new ItemDeploymentResult("HuntingQuery", id, h.DisplayName, true, "Skipped", "The hunting query has its own file here, so its copy in the package was left out.")); continue; }
+        if (h.FromPackage && (_names.Contains(h.DisplayName) || _unused.Contains(h.DisplayName))) { WriteObject(new ItemDeploymentResult("HuntingQuery", id, h.DisplayName, true, "Skipped", "The hunting query has its own file here, so its copy in the package was left out.")); continue; }
         ExecuteUpsert("HuntingQuery", id, h.DisplayName, $"{h.DisplayName} ({id})", "Upsert Sentinel Hunting Query", "UpsertHuntingQueryFailed", h, async () => { await DroverSession.RequireClient().UpsertHuntingQueryAsync(h, CancellationToken); return "Upserted"; }); } }
 }
 

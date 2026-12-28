@@ -2689,6 +2689,20 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
         }
     }
 
+    It 'Prunes nothing when a YAML file in a folder is empty' {
+        InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'emptied/r')).Parent.FullName } {
+            param($Dir)
+            [System.IO.File]::WriteAllText("$Dir/r/b.yaml", "name: B`nseverity: Low`nquery: T`n")
+            foreach ($text in '', "# nothing`n", "- a`n") {
+                [System.IO.File]::WriteAllText("$Dir/r/a.yaml", $text)
+                $bundle = Load-DroverBundle -Manifest @{ analyticRules = @('./r'); huntingQueries = @('./r') } -BaseDir $Dir
+                @($bundle.AnalyticRules).Count | Should -Be 1 -Because $text
+                @($bundle.UnresolvedContent | Sort-Object) -join ',' | Should -Be 'AnalyticRule,HuntingQuery' -Because $text
+                @($bundle.LoadWarnings | Where-Object { $_ -like "*a.yaml' is empty or a list.*" }).Count | Should -Be 2 -Because $text
+            }
+        }
+    }
+
     It 'Reads JSON as what it is, and imports a rule once' {
         $kinds = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/json-kinds.json') -Raw
         InModuleScope Drover -Parameters @{ Kinds = $kinds; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'kinds')).FullName } {

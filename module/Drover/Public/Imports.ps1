@@ -231,14 +231,14 @@ function Import-DroverHuntingQuery {
         [switch]$SkipValidation
     )
 
-    begin { $hunts = [System.Collections.Generic.List[object]]::new(); $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase) }
+    begin { $hunts = [System.Collections.Generic.List[object]]::new(); $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); $unusedNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase) }
     process {
         $missing = [System.Collections.Generic.List[object]]::new()
         $items = if ($PSCmdlet.ParameterSetName -eq 'Object') { $InputObject } else {
             $loaded = [System.Collections.Generic.List[object]]::new()
             foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.kql', '.yaml', '.yml', '.json') -What 'hunting query' -ResourceType 'HuntingQuery' -Failures $missing)) {
                 try {
-                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w } -OnUnused { param($name) [void]$names.Add($name) })) { $loaded.Add($h) }
+                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w } -OnUnused { param($name) [void]$unusedNames.Add($name) })) { $loaded.Add($h) }
                 }
                 catch {
                     $fullMsg = "Cannot import hunting query from '$f': $($_.Exception.Message)"
@@ -275,7 +275,7 @@ function Import-DroverHuntingQuery {
     }
     end {
         foreach ($h in $hunts) {
-            if ($h.PSObject.Properties['FromPackage'] -and $names.Contains([string]$h.DisplayName)) {
+            if ($h.PSObject.Properties['FromPackage'] -and ($names.Contains([string]$h.DisplayName) -or $unusedNames.Contains([string]$h.DisplayName))) {
                 Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName $true 'Skipped' 'The hunting query has its own file here, so its copy in the package was left out.')
                 continue
             }

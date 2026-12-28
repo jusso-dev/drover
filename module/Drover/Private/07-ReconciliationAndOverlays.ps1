@@ -758,6 +758,20 @@ function Remove-DroverPackageCopies {
     if ($n -gt 0) { $Warnings.Add("$n item(s) in solution packages were left out, because their own files are here as well.") }
 }
 
+function Test-DroverEmptyYaml {
+    <#
+    Whether a YAML file is empty, holds only comments or is a list. It is more likely damaged than meant that way, also in a folder, and
+    what it held before may still be deployed. So this reports it, and nothing of its type is pruned.
+    #>
+    param([string]$BaseDir, [string]$Path, [string]$Type, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
+    if ($Path -notmatch '\.ya?ml$') { return $false }
+    $docs = ConvertFrom-DroverYamlDocuments -Yaml ([System.IO.File]::ReadAllText($Path))
+    if (@($docs | Where-Object { $_ -is [System.Collections.IDictionary] -and $_.Count -gt 0 }).Count -gt 0) { return $false }
+    $Warnings.Add("'$(Get-DroverRelativePath $BaseDir $Path)' is empty or a list. Deployed content of this type is not pruned until the file is corrected or removed.")
+    [void]$Unresolved.Add($Type)
+    return $true
+}
+
 function Add-DroverNothingFound {
     <# A folder can hold other files as well. A file that is named itself and holds nothing is more likely a mistake, so nothing is pruned. #>
     param([string]$BaseDir, [string]$Spec, [System.Collections.Generic.List[string]]$Files, [string]$What, [string]$Type, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
@@ -901,7 +915,7 @@ function Load-DroverBundle {
             if ($nothingIn.Contains("rules:$f")) { $without.Add($f) }
             if ($seenRuleFiles.Add($f)) {
                 $before = $rules.Count
-                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file); [void]$nothingIn.Add("rules:$file") })) { $rules.Add($r) }
+                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptyYaml @find -Path $file -Type 'AnalyticRule')) { $without.Add($file); [void]$nothingIn.Add("rules:$file") } })) { $rules.Add($r) }
                 if ($rules.Count -eq $before) { $unusedIds.Add([string](Get-DroverFileRuleId $f)) }
             }
         }
@@ -952,7 +966,7 @@ function Load-DroverBundle {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'huntingQueries' -Spec $p -Types 'HuntingQuery' -Extensions '.yaml', '.yml', '.json', '.kql')) {
             if ($nothingIn.Contains("hunts:$f")) { $without.Add($f) }
             if (-not $seenHuntFiles.Add($f)) { continue }
-            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file); [void]$nothingIn.Add("hunts:$file") } -OnUnused { param($name) $unusedNames.Add($name) })) { $hunts.Add($h) }
+            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptyYaml @find -Path $file -Type 'HuntingQuery')) { $without.Add($file); [void]$nothingIn.Add("hunts:$file") } } -OnUnused { param($name) $unusedNames.Add($name) })) { $hunts.Add($h) }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'hunting queries' -Type 'HuntingQuery'
     }

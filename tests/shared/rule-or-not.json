@@ -231,5 +231,14 @@
     "file": "rules/a.yaml",
     "content": {},
     "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "name": "A",
+      "query": "T",
+      "functionQuery": "T"
+    },
+    "rule": false
   }
 ]

@@ -168,6 +168,22 @@ public sealed class SavedSearchTests : IDisposable
         Assert.Empty(bundle.AnalyticRules); Assert.Equal(["AnalyticRule"], bundle.UnresolvedContent);
     }
 
+    /// <summary>A merge can leave a file empty. The PowerShell module does the same.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("# nothing\n")]
+    [InlineData("- a\n")]
+    public void AnEmptyYamlFileInAFolder_KeepsPruningOff(string text)
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "r"));
+        File.WriteAllText(Path.Combine(_dir, "r", "a.yaml"), text); File.WriteAllText(Path.Combine(_dir, "r", "b.yaml"), "name: B\nseverity: Low\nquery: T\n");
+        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: [./r]\nhuntingQueries: [./r]\n");
+        var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+        Assert.Equal("B", Assert.Single(bundle.AnalyticRules).DisplayName);
+        Assert.Equal(["AnalyticRule", "HuntingQuery"], bundle.UnresolvedContent.Order());
+        Assert.Contains(bundle.LoadWarnings, w => w.Contains("a.yaml' is empty or a list."));
+    }
+
     /// <summary>The PowerShell module gives the same answers. JSON is YAML too, so the content is written the same way for both.</summary>
     [Fact]
     public void ARuleIsToldFromAHuntingQuery()

@@ -35,7 +35,10 @@ public static partial class ContentLoaders
         if (!Has("query", "kind", "severity") && (Has("analyticRules", "contentHub", "watchlists", "rules") || PipelineKeys.Count(doc.ContainsKey) >= 2)) return true;
         return !IsRuleContent(doc.ContainsKey, k => GetStr(doc, k), GetStr(doc, "kind"), null, filePath);
     }
-    private static readonly string[] OtherWords = ["hunting", "functionAlias", "functionName", "parserName", "logsource", "triggersOn", "triggersWhen", "drover/"];
+    /// <summary>Whether a YAML file is empty, holds only comments or is a list. It is more likely damaged than meant that way.</summary>
+    internal static bool IsEmptyYaml(string filePath) =>
+        !Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase) && !Path.GetExtension(filePath).Equals(".kql", StringComparison.OrdinalIgnoreCase) && DroverInternal.ParseYamlMap(File.ReadAllText(filePath)).Count == 0;
+    private static readonly string[] OtherWords = ["hunting", "functionAlias", "functionName", "functionQuery", "parserName", "parserQuery", "logsource", "triggersOn", "triggersWhen", "drover/"];
     private static readonly string[] PipelineKeys = ["stages", "jobs", "steps", "pool", "on", "pr", "trigger"];
     private static readonly string[] RuleKeys = ["query", "kind", "severity", "queryFrequency", "queryPeriod", "triggerOperator", "triggerThreshold", "productFilter", "alertRuleTemplateName", "entityMappings", "incidentConfiguration", "suppressionDuration", "suppressionEnabled", "eventGroupingSettings", "eventGroupingAggregationKind", "displayName", "name"];
     [System.Text.RegularExpressions.GeneratedRegex(@"(?mi)^query\s*:")] private static partial System.Text.RegularExpressions.Regex QueryLine();
