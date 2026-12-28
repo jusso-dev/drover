@@ -285,7 +285,8 @@ function Import-DroverThreatIntel {
         [ValidateRange(0, 100)][int]$Confidence = 75,
         [ValidateRange(1, 3650)][int]$ValidDays = 90,
         [string[]]$Labels = @(),
-        [switch]$SkipValidation
+        [switch]$SkipValidation,
+        [switch]$RedactThreatIntel
     )
 
     begin { $inds = [System.Collections.Generic.List[object]]::new() }
@@ -326,7 +327,9 @@ function Import-DroverThreatIntel {
                 $errs = @($rep.Issues | Where-Object { $_.Severity -eq 'Error' })
                 if ($errs.Count -gt 0) {
                     $indName = [string](Get-DroverDictValue $ind @('Name', 'RawValue') '(unnamed)')
-                    $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                    $hide = $RedactThreatIntel -and (Test-DroverSensitiveTlp ([string](Get-DroverDictValue $ind @('TlpLevel') '')))
+                    if ($hide) { $indName = '[REDACTED]' }
+                    $reasons = ($errs | ForEach-Object { if ($hide) { "[$($_.Code)]" } else { "[$($_.Code)] $($_.Message.TrimEnd('.'))" } }) -join '; '
                     $fullMsg = "Cannot import threat indicator '$indName': $reasons."
                     $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ThreatIntelValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $ind))))
                     Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' '' $indName $false 'Failed' $fullMsg)

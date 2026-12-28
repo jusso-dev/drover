@@ -508,7 +508,7 @@ public static partial class Program
     private static int PrintLintReport(ValidationReport report, DroverBundle bundle, Dictionary<string, string> opts, string scope)
     {
         var json = opts.ContainsKey("json");
-        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit lint report");
+        if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(new() { Name = bundle.Name, AnalyticRules = bundle.AnalyticRules, AutomationRules = bundle.AutomationRules, HuntingQueries = bundle.HuntingQueries, Parsers = bundle.Parsers }, report), json ? null : "JUnit lint report");
         if (json) PrintJson(new { errors = report.ErrorCount, warnings = report.WarningCount, issues = report.Issues, loadWarnings = bundle.ReadingWarnings() });
         else
         {

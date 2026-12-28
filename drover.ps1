@@ -33,7 +33,7 @@ $script:DroverValueFlags = [System.Collections.Generic.HashSet[string]]::new([st
 ), [StringComparer]::OrdinalIgnoreCase)
 
 # Private to the module: see Protect-DroverLogText
-$script:ProtectText, $script:InPipeline, $script:HideIndicators = & (Get-Module Drover) { ${function:Protect-DroverLogText}, (Test-DroverInPipeline), ${function:Hide-DroverThreatIntelIssues} }
+$script:ProtectText, $script:InPipeline = & (Get-Module Drover) { ${function:Protect-DroverLogText}, (Test-DroverInPipeline) }
 function Write-DroverJson { process { & $script:ProtectText ([string]$_) -Json } }
 function Write-DroverText { end { if ($script:InPipeline) { $input | Out-String -Stream | ForEach-Object { & $script:ProtectText $_ } } else { $input } } }
 function Write-DroverStdErr { param([string]$Text) [Console]::Error.WriteLine((& $script:ProtectText $Text)) }
@@ -92,7 +92,7 @@ $script:DroverCommandFlags = @{
     discover = 'add', 'dry-run'
     validate = 'schema', 'junit', 'html', 'redact-ti', 'redact-kql'
     plan     = 'offline', 'diff', 'redact-ti', 'redact-kql', 'prune', 'state', 'skip-existing-enabled', 'plan-out', 'html'
-    apply    = 'dry-run', 'yes', 'auto-approve', 'force', 'prune', 'state', 'plan-in', 'max-changes', 'skip-existing-enabled', 'skip-validation', 'sync-revocations', 'force-target'
+    apply    = 'dry-run', 'yes', 'auto-approve', 'force', 'prune', 'state', 'plan-in', 'max-changes', 'skip-existing-enabled', 'skip-validation', 'sync-revocations', 'force-target', 'redact-ti'
     export   = 'enabled-only', 'analytic-rules-only', 'force'
     backup   = 'out', 'storage-account', 'container', 'prefix', 'keep', 'dry-run'
     restore  = 'kinds', 'overwrite', 'disable-rules', 'dry-run'
@@ -126,7 +126,7 @@ function Show-DroverPsHelp {
         'discover' { Write-Output 'Usage: ./drover.ps1 discover [dir] [--add] [--dry-run] [--json]' }
         'validate' { Write-Output 'Usage: ./drover.ps1 validate [drover.yaml] [--schema <file.json>] [--junit <file>] [--html <file>] [--redact-ti] [--redact-kql] [--json]' }
         'plan'     { Write-Output 'Usage: ./drover.ps1 plan [drover.yaml] [--offline] [--diff] [--redact-kql] [--prune] [--state <file>] [--skip-existing-enabled] [--plan-out <file>] [--html <file>] [--redact-ti] [--cloud <cloud>] [--json]' }
-        'apply'    { Write-Output 'Usage: ./drover.ps1 apply [drover.yaml] [--dry-run] [--yes] [--force] [--prune] [--state <file>] [--plan-in <file>] [--max-changes <n>] [--skip-existing-enabled] [--skip-validation] [--force-target] [--cloud <cloud>] [--json]' }
+        'apply'    { Write-Output 'Usage: ./drover.ps1 apply [drover.yaml] [--dry-run] [--yes] [--force] [--prune] [--state <file>] [--plan-in <file>] [--max-changes <n>] [--redact-ti] [--skip-existing-enabled] [--skip-validation] [--force-target] [--cloud <cloud>] [--json]' }
         'export'   { Write-Output 'Usage: ./drover.ps1 export <out-dir> [--enabled-only] [--analytic-rules-only] [--force] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'drift'    { Write-Output 'Usage: ./drover.ps1 drift [drover.yaml] [--unmanaged] [--absorb] [--attribute] [--json]' }
         'backup'   { Write-Output 'Usage: ./drover.ps1 backup create --out <file.zip> [--storage-account <acct> --container <name> --prefix <path> --keep <n>] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
@@ -214,12 +214,11 @@ try {
         }
         'validate' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { 'drover.yaml' }
-            $valParams = @{ ManifestPath = $mp }
+            $valParams = @{ ManifestPath = $mp; RedactThreatIntel = [bool]$f['redact-ti'] }
             if ($f['schema']) { $valParams['SchemaPath'] = [string]$f['schema'] }
             $rep = Test-DroverContent @valParams
             if ($f['junit']) { Export-DroverJUnitReport -ManifestPath $mp -OutputPath $f['junit'] -RedactThreatIntel:([bool]$f['redact-ti']) | Out-Null }
             if ($f['html'])  { Export-DroverHtmlReport -ManifestPath $mp -ReportType Validation -OutputPath $f['html'] -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
-            if ($f['redact-ti']) { $rep.Issues = @(& $script:HideIndicators @($rep.Issues) $true) }
             if ($f['json'])  { $rep | ConvertTo-Json -Depth 10 | Write-DroverJson } else { Write-Host "Validation: $($rep.ErrorCount) error(s), $($rep.WarningCount) warning(s)" }
             exit $(if ($rep.IsValid) { 0 } else { 2 })
         }
@@ -234,10 +233,10 @@ try {
             }
             if ($f['state'])    { $planParams['StatePath'] = [string]$f['state'] }
             if ($f['plan-out']) { $planParams['PlanOut'] = [string]$f['plan-out'] }
+            if ($f['redact-ti']) { $planParams['RedactThreatIntel'] = $true }
             $plan = Get-DroverPlan @planParams
             if ($f['html']) { Export-DroverHtmlReport -ManifestPath $mp -OutputPath $f['html'] -Offline:([bool]$f['offline']) -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
-            if ($f['redact-ti']) { $plan.Validation.Issues = @(& $script:HideIndicators @($plan.Validation.Issues) $true) }
-            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) -RedactKql:([bool]$f['redact-kql']) -RedactThreatIntel:([bool]$f['redact-ti']) }
+            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) -RedactKql:([bool]$f['redact-kql']) }
             exit $(if ($plan.Validation.IsValid) { 0 } else { 2 })
         }
         'apply' {
@@ -282,6 +281,7 @@ try {
                 SkipValidation      = [bool]$f['skip-validation']
                 SyncRevocations     = [bool]$f['sync-revocations']
                 ForceTarget         = [bool]$f['force-target']
+                RedactThreatIntel   = [bool]$f['redact-ti']
             }
             if ($f['state'])       { $applyParams['StatePath'] = [string]$f['state'] }
             if ($f['plan-in'])     { $applyParams['PlanIn'] = [string]$f['plan-in'] }

@@ -87,11 +87,15 @@ public static partial class Program
         var deduped = ThreatIntelParser.Deduplicate(raw);
         if (!allowFilenames)
         {
-            foreach (var fn in deduped.Where(i => i.IndicatorKind == "filename").ToList())
+            // A pipeline redacts unless told otherwise, and what looks like a file name may be a mistyped indicator
+            var hide = HtmlOpts(opts, opts.ContainsKey("ado") || PipelineOutput.IsPipeline()).RedactThreatIntel;
+            var names = deduped.Where(i => i.IndicatorKind == "filename").ToList();
+            foreach (var fn in names)
             {
-                Console.Error.WriteLine($"  warning: '{fn.RawValue}' is not an IP/domain/URL/hash/email - ignored (pass --allow-filenames to keep file-name indicators).");
+                if (!hide) Console.Error.WriteLine($"  warning: '{fn.RawValue}' is not an IP/domain/URL/hash/email - ignored (pass --allow-filenames to keep file-name indicators).");
                 deduped.Remove(fn);
             }
+            if (hide && names.Count > 0) Console.Error.WriteLine($"  warning: {names.Count} value(s) are not an IP/domain/URL/hash/email - ignored (pass --allow-filenames to keep file-name indicators).");
         }
         foreach (var ind in deduped)
         {

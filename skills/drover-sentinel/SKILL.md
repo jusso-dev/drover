@@ -133,7 +133,7 @@ drover discover [dir] [--manifest drover.yaml] [--json]               # read-onl
 drover discover [dir] --add [--manifest drover.yaml] [--dry-run] [--json]  # WRITES drover.yaml: adds uncovered rule subfolders
 drover init [dir] [--discover] [--dry-run] [--json]                   # scaffold drover.yaml (auto-discovers existing rule subfolders)
 drover validate drover.yaml [--json]
-drover plan drover.yaml [--offline] [--diff] [--redact-kql] [--json]  # diff vs workspace (+ create ~ update ! replace - delete)
+drover plan drover.yaml [--offline] [--diff] [--redact-ti] [--redact-kql] [--json]  # diff vs workspace (+ create ~ update ! replace - delete)
 drover apply drover.yaml --dry-run [--diff] [--redact-ti] [--redact-kql] [--json]
 drover apply drover.yaml [--prune] [--yes]             # destructive Delete/Replace defaults to dry-run (exit 6) unless --yes or --plan-in
 drover export ./snapshot [--force] [--json]            # dump the live workspace to files + drover.yaml; stops if that drover.yaml was edited by hand (--force replaces it)

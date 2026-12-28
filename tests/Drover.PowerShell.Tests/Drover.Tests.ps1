@@ -3702,7 +3702,8 @@ rule YaraCommentSafety {
             $txt = Parse-DroverThreatIntel -Content "203.0.113.7:8080`n[2001:db8::2]:443`nnot an indicator`n999.1.1.1" -Format 'Txt' -Warnings $notes
             @($txt | ForEach-Object { $_.RawValue }) | Should -Be @('203.0.113.7', '2001:db8::2')
             $notes.Count | Should -Be 1
-            $notes[0] | Should -Match "Skipped 2 .*'not an indicator'"
+            $notes[0] | Should -Match 'Skipped 2 .*: line 3, 4\.$'
+            $notes[0] | Should -Not -Match 'not an indicator'
         }
     }
 
@@ -5620,7 +5621,7 @@ a"
     It 'Shows no indicator when threat intelligence is redacted' {
         $dir = Join-Path $TestDrive 'redact'
         [void][System.IO.Directory]::CreateDirectory($dir)
-        [System.IO.File]::WriteAllText((Join-Path $dir 'feed.csv'), "indicator,type,tlp,confidence`nsecret-one.example,domain,TLP:RED,80`nsecret-two.example,domain,TLP:RED,500`n")
+        [System.IO.File]::WriteAllText((Join-Path $dir 'feed.csv'), "indicator,type,tlp,confidence`nsecret-one.example,domain,TLP:RED,80`nsecret-two.example,domain,RED,500`npublic.example,domain,TLP:GREEN,500`n")
         $manifest = Join-Path $dir 'drover.yaml'
         [System.IO.File]::WriteAllText($manifest, "name: demo`nthreatIntel:`n  - path: ./feed.csv`n")
         $plan = Get-DroverPlan -ManifestPath $manifest -Offline
@@ -5637,7 +5638,16 @@ a"
         @($errs).Count | Should -BeGreaterThan 0
         "$errs $said" | Should -Not -Match 'secret-'
 
+        $feed = Join-Path $dir 'feed.csv'
+        $errs = $null
+        $out = @(Import-DroverThreatIntel -Path $feed -RedactThreatIntel -WhatIf -ErrorAction SilentlyContinue -ErrorVariable errs)
+        "$errs $($out | Out-String -Width 400)" | Should -Not -Match 'secret-'
+        "$errs" | Should -Match 'public.example' -Because 'only sensitive indicators are hidden'
+
+        $saved = Join-Path $dir 'plan.json'
         $cli = Join-Path $script:RepoRoot 'drover.ps1'
+        (& $cli plan $manifest --offline --redact-ti --plan-out $saved *>&1 | Out-String -Width 400) | Should -Match 'public.example'
+        [System.IO.File]::ReadAllText($saved) | Should -Not -Match 'secret-'
         foreach ($cliArgs in @('validate', $manifest, '--redact-ti', '--json'), @('plan', $manifest, '--offline', '--redact-ti', '--json'), @('plan', $manifest, '--offline', '--redact-ti')) {
             (& $cli @cliArgs *>&1 | Out-String -Width 400) | Should -Not -Match 'secret-' -Because ($cliArgs -join ' ')
         }

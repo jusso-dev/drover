@@ -103,7 +103,7 @@ public sealed class ThreatIntelParser
             foreach (var i in parsed)
                 if (i.IndicatorKind == Unrecognised) { i.IndicatorKind = "filename"; if (options.Warn is not null) (unknown ??= []).Add(i.RawValue); }
             if (unknown is null) return parsed;
-            WarnSkipped(unknown, "row", options);
+            WarnSkipped(unknown.Count, "row", options);
             var names = unknown.ToHashSet(StringComparer.Ordinal);
             return parsed.Where(i => i.IndicatorKind != "filename" || !names.Contains(i.RawValue)).ToList();
         }
@@ -119,8 +119,9 @@ public sealed class ThreatIntelParser
     /// <summary>Marks a CSV value that is none of the kinds Drover knows, until the caller decides what to do with it.</summary>
     private const string Unrecognised = "unrecognised";
 
-    private static void WarnSkipped(List<string> skipped, string what, ThreatIntelParseOptions options) =>
-        options.Warn!($"Skipped {skipped.Count} threat intelligence {what}(s) from '{options.Source}' that are not an IP, CIDR, domain, URL, hash, email or file name: {string.Join(", ", skipped.Take(3).Select(x => $"'{(x.Length > 60 ? x[..60] + "..." : x)}'"))}{(skipped.Count > 3 ? ", ..." : "")}");
+    /// <summary>Says which lines were skipped, not what is on them: they may be indicators that must not reach a log.</summary>
+    private static void WarnSkipped(int count, string what, ThreatIntelParseOptions options, List<int>? lines = null) =>
+        options.Warn!($"Skipped {count} threat intelligence {what}(s) from '{options.Source}' that are not an IP, CIDR, domain, URL, hash, email or file name{(lines is null ? "" : $": line {string.Join(", ", lines.Take(10))}{(lines.Count > 10 ? ", ..." : "")}")}.");
 
     /// <summary>
     /// Whether a file without indicators is a feed that has been emptied, rather than something Drover could not read, such as an
@@ -720,22 +721,23 @@ public sealed class ThreatIntelParser
 
     private static List<ThreatIntelIndicator> ParsePlainText(string content, ThreatIntelParseOptions options)
     {
-        var results = new List<ThreatIntelIndicator>(); var skipped = new List<string>(); var now = DateTimeOffset.UtcNow; var until = now.AddDays(options.DefaultValidDays); var span = content.AsSpan();
+        var results = new List<ThreatIntelIndicator>(); var skipped = new List<int>(); var number = 0; var now = DateTimeOffset.UtcNow; var until = now.AddDays(options.DefaultValidDays); var span = content.AsSpan();
         for (var i = 0; i < span.Length;)
         {
+            number++;
             var start = i; while (i < span.Length && span[i] is not ('\r' or '\n')) i++;
             var line = span[start..i].Trim(); if (i < span.Length && span[i] == '\r') i++; if (i < span.Length && span[i] == '\n') i++;
             if (line.IsEmpty || line[0] == '#' || line.StartsWith("//")) continue;
             string? comment = null; var ci = line.IndexOf(" #", StringComparison.Ordinal); if (ci > 0) { comment = line[(ci + 2)..].Trim().ToString(); line = line[..ci].Trim(); }
             if (line.IsEmpty) continue;
             var refanged = StripPort(RefangSpan(line)); var (kind, pattern) = InferStixPatternRefanged(refanged, default, out _);
-            if (kind == "filename" && options.Warn is not null && !LooksLikeFileName(refanged)) { skipped.Add(refanged); continue; }
+            if (kind == "filename" && options.Warn is not null && !LooksLikeFileName(refanged)) { skipped.Add(number); continue; }
             var ind = new ThreatIntelIndicator(now, until) { IndicatorKind = kind, RawValue = refanged, Pattern = pattern, Name = refanged, Description = comment ?? $"Imported {kind} indicator from {options.Source}", Confidence = options.DefaultConfidence, Source = options.Source, FeedName = options.FeedName, TlpLevel = options.TlpLevel };
             if (options.DefaultLabels.Count > 0) ind.Labels = [.. options.DefaultLabels];
             results.Add(ind);
         }
         if (skipped.Count > 0)
-            WarnSkipped(skipped, "line", options);
+            WarnSkipped(skipped.Count, "line", options, skipped);
         return results;
     }
 

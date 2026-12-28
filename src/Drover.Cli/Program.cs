@@ -885,7 +885,7 @@ public static partial class Program
         // Several workspaces share most findings, so each is given once
         var findings = AzureDevOpsReporter.Redact(new() { Issues = [.. outcomes.Where(o => o.Plan is not null).SelectMany(o => o.Plan!.Validation.Issues).Distinct()] }, sensitiveTi);
         if (json)
-            PrintJson(new { bundleName = manifest.Name, planOnly, warnings, issues = findings.Issues, confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, errorMessage = o.ErrorMessage }) });
+            PrintJson(new { bundleName = manifest.Name, planOnly, warnings, issues = findings.Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath }), confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, errorMessage = o.ErrorMessage }) });
         else
             foreach (var o in outcomes)
             {

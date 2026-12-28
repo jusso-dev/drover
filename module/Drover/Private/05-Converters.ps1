@@ -1437,7 +1437,8 @@ function Parse-DroverThreatIntel {
 
     $rawList = [System.Collections.Generic.List[object]]::new()
     $now = [DateTimeOffset]::UtcNow
-    $skipped = [System.Collections.Generic.List[string]]::new()
+    $skipped = [System.Collections.Generic.List[int]]::new()
+    $number = 0
 
     if ($effFmt -ieq 'Csv') {
         $normCsv = $Content -replace "`r`n", "`n" -replace "`r", "`n"
@@ -1453,7 +1454,7 @@ function Parse-DroverThreatIntel {
             if ([string]::IsNullOrWhiteSpace($val)) { continue }
             $typeHint = [string](Get-DroverDictValue $r @('type', 'indicator_type', 'kind') '')
             $resolved = Resolve-DroverIndicatorPattern -RawValue $val -Hint $typeHint -AllowFilenames $AllowFilenames -KnownFilenames $KnownFilenames
-            if (-not $resolved) { $skipped.Add($val.Trim()); continue }
+            if (-not $resolved) { $skipped.Add(0); continue }
             $rawConf = [string](Get-DroverDictValue $r @('confidence') '')
             $parsedConf = 0
             $conf = if (-not [string]::IsNullOrWhiteSpace($rawConf) -and [int]::TryParse($rawConf.Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedConf)) { $parsedConf } else { $Confidence }
@@ -1615,11 +1616,12 @@ function Parse-DroverThreatIntel {
     }
     else {
         foreach ($line in (($Content -replace "`r`n", "`n" -replace "`r", "`n").Split("`n"))) {
+            $number++
             $stripped = ($line -replace '\s+#.*$', '').Trim()
             if ([string]::IsNullOrWhiteSpace($stripped) -or $stripped.StartsWith('#') -or $stripped.StartsWith('//')) { continue }
             $comment = if ($line -match '\s#(.*)$') { $Matches[1].Trim() } else { '' }
             $resolved = Resolve-DroverIndicatorPattern -RawValue (Remove-DroverIndicatorPort (Convert-DroverRefangIndicator $stripped)) -AllowFilenames $AllowFilenames -KnownFilenames $KnownFilenames
-            if (-not $resolved) { $skipped.Add($stripped); continue }
+            if (-not $resolved) { $skipped.Add($number); continue }
             $rawList.Add([PSCustomObject]@{
                 PSTypeName    = 'Drover.ThreatIntelIndicator'
                 StixId        = "indicator--$((Get-DroverDeterministicGuid "stix:$($resolved.Pattern)").ToString('D'))"
@@ -1642,8 +1644,9 @@ function Parse-DroverThreatIntel {
     }
 
     if ($skipped.Count -gt 0) {
-        $shown = @($skipped | Select-Object -First 3 -Wait | ForEach-Object { "'$(if ($_.Length -gt 60) { $_.Substring(0, 60) + '...' } else { $_ })'" }) -join ', '
-        $note = "Skipped $($skipped.Count) threat intelligence $(if ($effFmt -ieq 'Csv') { 'row' } else { 'line' })(s) from '$Source' that are not an IP, CIDR, domain, URL, hash$(if ($KnownFilenames) { ', email or file name' } else { ' or email' }): $shown$(if ($skipped.Count -gt 3) { ', ...' })"
+        # Says which lines were skipped, not what is on them: they may be indicators that must not reach a log
+        $where = if ($effFmt -ieq 'Csv') { '' } else { ": line $(@($skipped | Select-Object -First 10 -Wait) -join ', ')$(if ($skipped.Count -gt 10) { ', ...' })" }
+        $note = "Skipped $($skipped.Count) threat intelligence $(if ($effFmt -ieq 'Csv') { 'row' } else { 'line' })(s) from '$Source' that are not an IP, CIDR, domain, URL, hash$(if ($KnownFilenames) { ', email or file name' } else { ' or email' })$where."
         if ($null -ne $Warnings) { $Warnings.Add($note) } else { Write-DroverWarning $note }
     }
 

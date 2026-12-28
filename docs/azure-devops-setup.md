@@ -299,7 +299,7 @@ To run Drover automatically on every Pull Request and post/update a single drift
 ### Security Boundary for `SYSTEM_ACCESSTOKEN`
 
 `azure-pipelines/templates/drover-validate-plan.yml` isolates PR evaluation from Azure Repos write tokens:
-- **`Validate and plan`** reads the PR's content but never receives `SYSTEM_ACCESSTOKEN`. In pipeline mode (`--ado`) the HTML report redacts TLP:RED/AMBER indicators by default.
+- **`Validate and plan`** reads the PR's content but never receives `SYSTEM_ACCESSTOKEN`. In pipeline mode (`--ado`) the log, the reports, the summary and a saved plan hide every indicator that is not TLP:GREEN or TLP:CLEAR by default.
 - **`Post plan as PR comment`** is the only step that receives `SYSTEM_ACCESSTOKEN`, and only runs `drover pr-comment <summary.md>` on the generated Markdown file. The token is passed as an environment variable and never printed.
 - **Rule text cannot run pipeline commands.** Azure Pipelines acts on any log line that holds `##vso[...]`. In a pipeline, the CLI, the task, `drover.ps1` and the PowerShell module's own messages and tables print that text from rule names as `##vso%5B...`, so it does nothing. Text your own script prints from the objects Drover returns, for example with `Format-List` or `Write-Host`, is not changed.
 

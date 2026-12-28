@@ -138,6 +138,8 @@ public sealed class ThreatIntelParserTests
         var parsed = new ThreatIntelParser().ParseContent(text, "txt", new ThreatIntelParseOptions { Warn = warnings.Add });
         Assert.Equal(["203.0.113.7", "2001:db8::2", "invoice.exe"], parsed.Select(i => i.RawValue));
         Assert.Contains("Skipped 2 ", Assert.Single(warnings));
+        Assert.EndsWith(": line 4, 5.", warnings[0]);
+        Assert.DoesNotContain("not an indicator", warnings[0]);
 
         // Without a listener nothing is dropped, so 'drover ti add' can still name each rejected value
         Assert.Equal(5, new ThreatIntelParser().ParseContent(text, "txt").Count);

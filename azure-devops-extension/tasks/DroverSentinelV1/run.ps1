@@ -140,6 +140,7 @@ switch ($command.ToLowerInvariant()) {
         $planParams = @{ ManifestPath = $manifestPath; Offline = $isOffline; Prune = $prune; SkipExistingEnabled = $skipExisting }
         if ($statePath) { $planParams['StatePath'] = $statePath }
         if ($planOut) { $planParams['PlanOut'] = $planOut }
+        if ($redactThreatIntel) { $planParams['RedactThreatIntel'] = $true }
         $plan = Get-DroverPlan @planParams
         # Publish-DroverAdoSummary reports the findings
         $plan | Show-DroverPlan -ShowDiff -NoFindings
@@ -190,7 +191,7 @@ switch ($command.ToLowerInvariant()) {
     'import-ti' {
         $specs = @(($env:INPUT_THREATINTELPATH ? $env:INPUT_THREATINTELPATH : $manifestPath) -split '[\r\n,]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         if ($specs.Count -eq 0) { throw "Input 'threatIntelPath' is required when command is 'import-ti'." }
-        $tiParams = @{ Path = $specs; WhatIf = $dryRun }
+        $tiParams = @{ Path = $specs; WhatIf = $dryRun; RedactThreatIntel = $redactThreatIntel }
         if ($env:INPUT_TISOURCE) { $tiParams['Source'] = $env:INPUT_TISOURCE }
         if ($env:INPUT_TITLP) { $tiParams['TlpLevel'] = $env:INPUT_TITLP }
         if ($env:INPUT_TICONFIDENCE) { $tiParams['Confidence'] = ConvertTo-DroverSafeInt -Raw $env:INPUT_TICONFIDENCE -Name 'tiConfidence' -Min 0 -Max 100 }

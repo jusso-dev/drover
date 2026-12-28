@@ -65,7 +65,8 @@ function Test-DroverContent {
         [Parameter(Position = 0, ParameterSetName = 'Manifest', Mandatory)][string]$ManifestPath,
         [Parameter(ParameterSetName = 'Object', Mandatory, ValueFromPipeline)][object[]]$InputObject,
         [string]$SchemaPath,
-        [switch]$TestQuery
+        [switch]$TestQuery,
+        [switch]$RedactThreatIntel
     )
 
     begin {
@@ -132,7 +133,9 @@ function Test-DroverContent {
         }
         $schema = if (-not [string]::IsNullOrWhiteSpace($SchemaPath)) { Import-DroverSchemaFile $SchemaPath } else { $null }
         $client = if ($TestQuery) { Get-DroverRequiredClient } else { $null }
-        Write-Output (Invoke-DroverValidateBundle -Bundle $bundle -SchemaCache $schema -LiveClient $client -TestQuery:$TestQuery)
+        $report = Invoke-DroverValidateBundle -Bundle $bundle -SchemaCache $schema -LiveClient $client -TestQuery:$TestQuery
+        if ($RedactThreatIntel) { $report.Issues = @(Hide-DroverThreatIntelIssues @($report.Issues) $true $bundle) }
+        Write-Output $report
     }
 }
 
@@ -144,13 +147,15 @@ function Get-DroverPlan {
         [string]$StatePath,
         [switch]$Prune,
         [switch]$SkipExistingEnabled,
-        [string]$PlanOut
+        [string]$PlanOut,
+        [switch]$RedactThreatIntel
     )
     $client = if ($Offline) { $null } else { $script:DroverSession.Client }
     $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath) $(if ($client) { $client.Target })
     $state  = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Load-DroverState (Resolve-DroverPath $StatePath) } else { $null }
     if ($Prune -and -not $state) { Write-DroverWarning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
     $plan   = Build-DroverDeploymentPlan -Bundle $bundle -Client $client -State $state -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
+    if ($RedactThreatIntel) { $plan.Validation.Issues = @(Hide-DroverThreatIntelIssues @($plan.Validation.Issues) $true $bundle) }
     if (-not [string]::IsNullOrWhiteSpace($PlanOut)) {
         Save-DroverSignedPlan -Plan $plan -BundleName $bundle.Name -WorkspaceKey (Build-DroverWorkspaceKey $(if ($client) { $client.Target } else { $null })) -OutputPath (Resolve-DroverPath $PlanOut) -Content $bundle
     }
@@ -201,7 +206,7 @@ function Import-DroverBundle {
 
     if (-not $SkipValidation) {
         $val = Invoke-DroverValidateBundle -Bundle $bundle
-        $shown = @(Hide-DroverThreatIntelIssues @($val.Issues) $RedactThreatIntel)
+        $shown = @(Hide-DroverThreatIntelIssues @($val.Issues) $RedactThreatIntel $bundle)
         foreach ($warnIss in ($shown | Where-Object Severity -eq 'Warning')) {
             Write-DroverWarning "[$($warnIss.Code)] $($warnIss.ResourceType)/$($warnIss.ResourceName): $($warnIss.Message)"
         }

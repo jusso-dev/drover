@@ -316,9 +316,10 @@
     {
       "name": "redactThreatIntel",
       "type": "boolean",
-      "label": "Redact TLP:RED/AMBER Threat Intel in HTML Reports",
+      "label": "Redact TLP:RED/AMBER Threat Intel",
       "defaultValue": true,
-      "required": false
+      "required": false,
+      "helpMarkDown": "Hides indicators that are not TLP:GREEN or TLP:CLEAR in the log, the reports, the summary, the pull request comment and a saved plan."
     },
     {
       "name": "postPrComment",

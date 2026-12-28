@@ -99,9 +99,13 @@ internal static class DroverInternal
         return best;
     }
 
-    public static bool IsSensitiveTlp(string? tlp) =>
-        string.IsNullOrWhiteSpace(tlp) || tlp.Equals("TLP:RED", StringComparison.OrdinalIgnoreCase) ||
-        tlp.Equals("TLP:AMBER", StringComparison.OrdinalIgnoreCase) || tlp.Equals("TLP:AMBER+STRICT", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Everything but the public levels, with or without 'TLP:'. A level Drover does not know may be a mistyped RED.</summary>
+    public static bool IsSensitiveTlp(string? tlp)
+    {
+        var level = (tlp ?? "").Trim();
+        if (level.StartsWith("TLP", StringComparison.OrdinalIgnoreCase)) level = level[3..].TrimStart(':', ' ', '-', '_');
+        return level.ToUpperInvariant() is not ("GREEN" or "CLEAR" or "WHITE");
+    }
 
     public static void EnsureParentDir(string path) { if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } d) Directory.CreateDirectory(d); }
 

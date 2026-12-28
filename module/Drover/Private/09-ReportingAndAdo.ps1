@@ -70,11 +70,21 @@ function Limit-DroverPrComment {
     return "$kept`n`n**This is not the whole plan.** It is too long for one comment, so the rest was left out. Run Drover's plan command with differences shown to see all of it.`n"
 }
 
+function Test-DroverSensitiveTlp {
+    <# Everything but the public levels, with or without 'TLP:'. A level Drover does not know may be a mistyped RED. #>
+    param([string]$Level)
+    return $Level -notmatch '^\s*(TLP[:\s_-]*)?(GREEN|CLEAR|WHITE)\s*$'
+}
+
 function Hide-DroverThreatIntelIssues {
-    <# The findings without the values of indicators, for everything that is printed or saved as it is #>
-    param([object[]]$Issues, [bool]$Redact)
+    <#
+    The findings without the values of sensitive indicators, for everything that is printed or saved as it is. -Bundle tells which
+    indicators are sensitive. Without it, all are taken to be.
+    #>
+    param([object[]]$Issues, [bool]$Redact, [object]$Bundle = $null)
+    $names = if ($Redact -and $Bundle) { Get-DroverSensitiveThreatIntelNames $Bundle } else { $null }
     foreach ($i in @($Issues | Where-Object { $_ })) {
-        if ($Redact -and $i.ResourceType -ieq 'ThreatIntel') { $i = $i.PSObject.Copy(); $i.ResourceName = '[REDACTED]'; $i.Message = "[REDACTED indicator finding ($($i.Code))]" }
+        if ($Redact -and $i.ResourceType -ieq 'ThreatIntel' -and ($null -eq $names -or $names.Contains([string]$i.ResourceName))) { $i = $i.PSObject.Copy(); $i.ResourceName = '[REDACTED]'; $i.Message = "[REDACTED indicator finding ($($i.Code))]" }
         $i
     }
 }
@@ -82,17 +92,17 @@ function Hide-DroverThreatIntelIssues {
 function Get-DroverSensitiveThreatIntelNames {
     param([PSCustomObject]$Bundle)
     $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    if ($null -eq $Bundle) { return $set }
+    if ($null -eq $Bundle) { return , $set }
     foreach ($ti in (Get-DroverDictList $Bundle @('ThreatIntelIndicators'))) {
         $tlp = [string](Get-DroverDictValue $ti @('TlpLevel') '')
-        if ($tlp -match 'RED|AMBER') {
+        if (Test-DroverSensitiveTlp $tlp) {
             foreach ($prop in @('Name', 'RawValue', 'Pattern')) {
                 $v = [string](Get-DroverDictValue $ti @($prop) '')
                 if (-not [string]::IsNullOrWhiteSpace($v)) { [void]$set.Add($v) }
             }
         }
     }
-    return $set
+    return , $set
 }
 
 function Render-DroverHtmlReport {
@@ -131,7 +141,7 @@ function Render-DroverHtmlReport {
         foreach ($r in @($Bundle.AnalyticRules)) { [void]$rowsSb.AppendLine("<tr><td>AnalyticRule</td><td>$(Escape-DroverHtml $r.DisplayName)</td><td>$(Escape-DroverHtml $r.Severity)</td><td>$(Escape-DroverHtml $r.Kind)</td></tr>") }
         foreach ($h in @($Bundle.HuntingQueries)) { [void]$rowsSb.AppendLine("<tr><td>HuntingQuery</td><td>$(Escape-DroverHtml $h.DisplayName)</td><td>Hunt</td><td>SavedSearch</td></tr>") }
         foreach ($ti in @($Bundle.ThreatIntelIndicators)) {
-            $isSensitive = $RedactThreatIntel -and ($ti.TlpLevel -match 'RED|AMBER')
+            $isSensitive = $RedactThreatIntel -and (Test-DroverSensitiveTlp $ti.TlpLevel)
             $disp = if ($isSensitive) { "[REDACTED $($ti.TlpLevel)]" } else { $ti.RawValue }
             [void]$rowsSb.AppendLine("<tr><td>ThreatIntel</td><td>$(Escape-DroverHtml $disp)</td><td>$(Escape-DroverHtml $ti.TlpLevel)</td><td>$(Escape-DroverHtml $ti.IndicatorKind)</td></tr>")
         }
