@@ -143,5 +143,26 @@
     "sent": {
       "alertDisplayNameFormat": "A"
     }
+  },
+  {
+    "name": "list of one rule",
+    "file": "c.json",
+    "yaml": "[{\"id\": \"s\", \"displayName\": \"Flat\", \"severity\": \"Low\", \"query\": \"U\"}]",
+    "ignored": [],
+    "sent": null
+  },
+  {
+    "name": "one flat rule",
+    "file": "c.json",
+    "yaml": "{\"id\": \"s\", \"displayName\": \"Flat\", \"severity\": \"Low\", \"query\": \"U\"}",
+    "ignored": [],
+    "sent": null
+  },
+  {
+    "name": "names that differ in case",
+    "file": "c.json",
+    "yaml": "{\"kind\": \"Scheduled\", \"name\": \"r\", \"properties\": {\"displayName\": \"N\", \"customDetails\": {\"User\": \"A\", \"user\": \"B\"}, \"severity\": \"Low\", \"query\": \"U\"}}",
+    "ignored": [],
+    "sent": null
   }
 ]

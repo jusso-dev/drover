@@ -262,19 +262,38 @@ public static partial class ContentLoaders
         return true;
     }
 
-    /// <summary>ARM reads names in any case.</summary>
-    private static readonly JsonNodeOptions AnyCase = new() { PropertyNameCaseInsensitive = true };
+    /// <summary>Reads JSON whose names can be in any case, as ARM does. The last of two names that differ only in case counts, as in the PowerShell module.</summary>
+    private static JsonNode? ParseAnyCase(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return Copy(doc.RootElement);
+        static JsonNode? Copy(JsonElement e) => e.ValueKind switch
+        {
+            JsonValueKind.Object => new JsonObject(e.EnumerateObject().GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(g => KeyValuePair.Create(g.Key, Copy(g.Last().Value))), new JsonNodeOptions { PropertyNameCaseInsensitive = true }),
+            JsonValueKind.Array => new JsonArray([.. e.EnumerateArray().Select(Copy)]),
+            JsonValueKind.Null => null,
+            _ => JsonValue.Create(e.Clone())
+        };
+    }
+
+    /// <summary>Whether a JSON object without resources is a rule, and not a workbook or a file of parameters. The PowerShell module looks for the same names.</summary>
+    private static bool IsRule(JsonObject o)
+    {
+        var props = o["properties"] as JsonObject ?? o;
+        return RuleSettings.Any(props.ContainsKey);
+    }
+    private static readonly string[] RuleSettings = ["query", "severity", "queryFrequency", "queryPeriod", "triggerOperator", "productFilter", "alertRuleTemplateName"];
 
     public static List<AnalyticRuleDefinition> ParseAnalyticRuleJson(string json, string? sourcePath = null)
     {
         var results = new List<AnalyticRuleDefinition>();
         JsonNode? node;
-        try { node = JsonNode.Parse(json, AnyCase); }
+        try { node = ParseAnyCase(json); }
         catch (JsonException ex)
         {
             throw new InvalidDataException($"Invalid analytic rule JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
         }
-        if (node is JsonArray arr) foreach (var item in arr.OfType<JsonObject>()) results.Add(ParseAnalyticRuleJsonObject(item, sourcePath));
+        if (node is JsonArray arr) foreach (var item in arr.OfType<JsonObject>().Where(IsRule)) results.Add(ParseAnalyticRuleJsonObject(item, sourcePath));
         else if (node is JsonObject obj)
         {
             if (obj["resources"] is JsonArray)
@@ -282,7 +301,7 @@ public static partial class ContentLoaders
                 foreach (var (res, type, p, v) in ArmResources(obj))
                     if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase) && !type.EndsWith("/actions", StringComparison.OrdinalIgnoreCase)) results.Add(ParseAnalyticRuleJsonObject(res, sourcePath, true, p, v));
             }
-            else results.Add(ParseAnalyticRuleJsonObject(obj, sourcePath));
+            else if (IsRule(obj)) results.Add(ParseAnalyticRuleJsonObject(obj, sourcePath));
         }
         return results;
     }
@@ -415,15 +434,17 @@ public static partial class ContentLoaders
     public static List<HuntingQueryDefinition> ParseHuntingQueryJson(string json, string? sourcePath = null)
     {
         JsonNode? node;
-        try { node = JsonNode.Parse(json); }
+        try { node = ParseAnyCase(json); }
         catch (JsonException ex)
         {
             throw new InvalidDataException($"Invalid hunting query JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
         }
-        if (node is JsonObject obj && obj["resources"] is JsonArray)
+        if (node is JsonObject obj && (obj["resources"] is JsonArray || obj["properties"] is JsonObject))
         {
             var results = new List<HuntingQueryDefinition>();
-            foreach (var (res, type, p, v) in ArmResources(obj))
+            // Without resources, the file is one saved search as the API gives it
+            var found = obj["resources"] is JsonArray ? ArmResources(obj) : [(obj, GetJsonStr(obj["type"], null, null) ?? "savedSearches", [], [])];
+            foreach (var (res, type, p, v) in found)
             {
                 if (!type.Contains("savedSearches", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject props) continue;
                 var cat = GetJsonStr(props["category"], p, v) ?? "";
@@ -434,6 +455,7 @@ public static partial class ContentLoaders
             }
             return results;
         }
+        if (node is JsonObject own && !own.ContainsKey("query") && !own.ContainsKey("displayName")) return [];
         HuntingQueryDefinition single;
         try
         {

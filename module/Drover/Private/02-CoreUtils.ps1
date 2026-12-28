@@ -397,7 +397,7 @@ function Get-DroverFolderFiles {
     #>
     param([string]$Path, [bool]$Recurse, [string[]]$Extensions = @())
     $dotHides = [System.IO.Path]::DirectorySeparatorChar -eq '/'
-    foreach ($f in (Get-ChildItem -LiteralPath $Path -File -Force -Recurse:$Recurse -ErrorAction SilentlyContinue | Sort-Object FullName)) {
+    foreach ($f in (Get-ChildItem -LiteralPath $Path -File -Force:$dotHides -Recurse:$Recurse -ErrorAction SilentlyContinue | Sort-Object FullName)) {
         if ($Extensions.Count -gt 0 -and $Extensions -notcontains $f.Extension) { continue }
         if ($f.Name.StartsWith('._')) { continue }
         if ($dotHides -and (Get-DroverRelativePath $Path $f.FullName) -match '(^|/)\.[^/]*/') { continue }

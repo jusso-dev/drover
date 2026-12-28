@@ -84,6 +84,16 @@ public sealed class SavedSearchTests : IDisposable
         var file = Load("./c/other.json");
         Assert.Equal(["AnalyticRule", "HuntingQuery"], file.UnresolvedContent.Order());
         Assert.Equal(2, file.LoadWarnings.Count(w => w.Contains("not pruned until the file is corrected")));
+        // JSON that is something else, such as a workbook, is no rule either
+        foreach (var other in new[] { """{"kind":"shared","properties":{"displayName":"W","serializedData":"{}"}}""", """{"parameters":{"a":{"value":1}}}""", "[]" })
+        {
+            File.WriteAllText(Path.Combine(_dir, "c", "other.json"), other);
+            if (other != "[]") Assert.Equal(["AnalyticRule", "HuntingQuery"], Load("./c/other.json").UnresolvedContent.Order());
+            else Assert.Empty(ContentLoaders.ParseAnalyticRuleJson(other));
+        }
+        File.WriteAllText(Path.Combine(_dir, "c", "other.json"), """{"Category":"x","PROPERTIES":{"Category":"Hunting Queries","DisplayName":"H","Query":"T"}}""");
+        Assert.Equal("H", Assert.Single(ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, "c", "other.json"))).DisplayName);
+        File.WriteAllText(Path.Combine(_dir, "c", "other.json"), """{"resources":[]}""");
         var folder = Load("./c");
         Assert.Empty(folder.UnresolvedContent);
         Assert.Contains("1 file(s) in './c' hold no hunting queries, for example 'other.json'.", folder.LoadWarnings);

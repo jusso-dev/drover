@@ -140,6 +140,7 @@ public static class RuleDiscoveryService
             if (string.Equals(folderFull, manifestDir, StringComparison.OrdinalIgnoreCase)) return false;
             foreach (var f in Directory.EnumerateFiles(folderFull, "*", RecurseOpts))
             {
+                if (Path.GetFileName(f).StartsWith("._", StringComparison.Ordinal)) continue; // macOS adds these on some drives
                 var ext = Path.GetExtension(f);
                 if (!ext.Equals(".yaml", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".yml", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".json", StringComparison.OrdinalIgnoreCase)) continue;
                 var rel = Path.GetRelativePath(folderFull, f);
@@ -267,6 +268,7 @@ public static class RuleDiscoveryService
     {
         foreach (var f in Directory.EnumerateFiles(fullRoot, "*", RecurseOpts))
         {
+            if (Path.GetFileName(f).StartsWith("._", StringComparison.Ordinal)) continue;
             var ext = Path.GetExtension(f);
             if (!ext.Equals(".yaml", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".yml", StringComparison.OrdinalIgnoreCase)) continue;
             var rel = Path.GetRelativePath(fullRoot, f);

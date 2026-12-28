@@ -540,11 +540,14 @@ function Load-DroverAnalyticRulesFromFile {
             throw
         }
 
-        if ($doc -is [System.Collections.IList]) {
-            # A list of rules, with or without 'properties' around the settings
-            foreach ($one in $doc) {
+        if ($doc -is [System.Collections.IList] -or ($doc -is [System.Collections.IDictionary] -and $doc['resources'] -isnot [System.Collections.IEnumerable])) {
+            # One rule or a list of them, with or without 'properties' around the settings
+            foreach ($one in @($doc)) {
                 if ($one -isnot [System.Collections.IDictionary]) { continue }
-                if ((Get-DroverDictValue $one @('properties')) -isnot [System.Collections.IDictionary]) { $one = @{ name = [string](Get-DroverDictValue $one @('id', 'name') ''); kind = [string](Get-DroverDictValue $one @('kind') 'Scheduled'); properties = $one } }
+                $props = Get-DroverDictValue $one @('properties')
+                if ($props -isnot [System.Collections.IDictionary]) { $props = $one; $one = @{ name = [string](Get-DroverDictValue $one @('id', 'name') ''); kind = [string](Get-DroverDictValue $one @('kind') 'Scheduled'); properties = $props } }
+                # Workbooks and files of parameters are not rules. The CLI looks for the same names.
+                if (@($props.Keys | Where-Object { $_ -in 'query', 'severity', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'productFilter', 'alertRuleTemplateName' }).Count -eq 0) { continue }
                 $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true
                 if ($r) { $out.Add($r) }
             }
@@ -576,8 +579,6 @@ function Load-DroverAnalyticRulesFromFile {
                 }
                 return ,$out.ToArray()
             }
-            $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $doc -SourcePath $full -DefaultEnabled $true
-            if ($r) { $out.Add($r) }
         }
 
         if ($out.Count -eq 0 -and $OnError) {
@@ -1383,7 +1384,7 @@ function Invoke-DroverRuleDiscoveryAndAdd {
         $path = $fld.FolderPath
         if (@($addedDirs | Where-Object { $path.StartsWith("$_$sep", [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) { continue }
         $onlyRules = $path -ine $manifestDir -and @(Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Extension -in '.yaml', '.yml', '.json' -and -not $ruleFiles.Contains($_.FullName) -and $_.FullName.Substring($path.Length) -notmatch '[\\/](?:\.[^\\/]+|bin|obj|node_modules)[\\/]' }).Count -eq 0
+            Where-Object { -not $_.Name.StartsWith('._') -and $_.Extension -in '.yaml', '.yml', '.json' -and -not $ruleFiles.Contains($_.FullName) -and $_.FullName.Substring($path.Length) -notmatch '[\\/](?:\.[^\\/]+|bin|obj|node_modules)[\\/]' }).Count -eq 0
         if ($onlyRules) { if ($known.Add((& $normalise $fld.RelativeFolder))) { $entries.Add($fld.RelativeFolder); $addedDirs.Add($path) } }
         else {
             foreach ($r in @($fld.Rules | Where-Object { -not $_.AlreadyCovered })) {

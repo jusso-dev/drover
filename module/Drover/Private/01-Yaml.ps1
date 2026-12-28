@@ -896,7 +896,10 @@ function Format-DroverYamlScalar {
         # A block cannot show where indentation starts when the text itself starts with a space
         if ($s -match '^\s') { return '"' + $s.Replace('\', '\\').Replace('"', '\"').Replace("`r`n", '\n').Replace("`r", '\n').Replace("`n", '\n').Replace("`t", '\t') + '"' }
         $pad = ' ' * ($Indent + 2)
-        $lines = ($s -replace "`r`n", "`n" -replace "`r", "`n").TrimEnd("`n").Split("`n")
+        $text = $s -replace "`r`n", "`n" -replace "`r", "`n"
+        # "|+" keeps every line break at the end. The last one comes from whoever writes this value.
+        if ($text.EndsWith("`n`n")) { return "|+`n" + (($text.Substring(0, $text.Length - 1).Split("`n") | ForEach-Object { if ($_.Length -eq 0) { '' } else { "$pad$_" } }) -join "`n") }
+        $lines = $text.TrimEnd("`n").Split("`n")
         # "|-" when the text does not end in a newline, because "|" would add one
         return $(if ($s.EndsWith("`n")) { "|`n" } else { "|-`n" }) + (($lines | ForEach-Object { if ($_.Length -eq 0) { '' } else { "$pad$_" } }) -join "`n")
     }

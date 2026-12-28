@@ -2562,6 +2562,13 @@ rule YaraCommentSafety {
             $yaml.TrimEnd() | Should -BeExactly "query: `"a\u2028b\u0085c\u0007 \`"q\`" \\\n d`"`nafter: 1"
             (ConvertFrom-DroverYaml $yaml)['query'] | Should -BeExactly $text
 
+            foreach ($end in "T`n", "T`n`n", "T`n`n`n") {
+                foreach ($after in $true, $false) {
+                    $yaml = ConvertTo-DroverYaml $(if ($after) { [ordered]@{ query = $end; after = 1 } } else { [ordered]@{ query = $end } })
+                    (ConvertFrom-DroverYaml $yaml)['query'] | Should -BeExactly $end -Because $yaml
+                }
+            }
+
             foreach ($f in '.net-rule.yaml', 'plain.yaml', '._plain.yaml', '.git/x.yaml', 'sub/.dot.yml', 'note.txt') { Write-DroverFileEnsuringDir -Path (Join-Path $Dir $f) -Content 'x' | Out-Null }
             foreach ($spec in $Dir, "$Dir/**/*.y*ml") {
                 $files = Resolve-DroverFiles -BaseDir $Dir -Patterns @($spec) -Extensions '.yaml', '.yml'
@@ -2599,6 +2606,14 @@ rule YaraCommentSafety {
             $file = & $load './c/other.json'
             @($file.UnresolvedContent | Sort-Object) -join ',' | Should -Be 'AnalyticRule,HuntingQuery'
             @($file.LoadWarnings | Where-Object { $_ -like '*not pruned until the file is corrected*' }).Count | Should -Be 2
+            foreach ($other in '{"kind":"shared","properties":{"displayName":"W","serializedData":"{}"}}', '{"parameters":{"a":{"value":1}}}') {
+                [System.IO.File]::WriteAllText("$Dir/c/other.json", $other)
+                @((& $load './c/other.json').UnresolvedContent | Sort-Object) -join ',' | Should -Be 'AnalyticRule,HuntingQuery' -Because $other
+            }
+            [System.IO.File]::WriteAllText("$Dir/c/other.json", '{"resources":[]}')
+            # A file two entries lead to is read once
+            $twice = Load-DroverBundle -Manifest @{ huntingQueries = @('./c/a.yaml', './c/*.yaml') } -BaseDir $Dir
+            @($twice.HuntingQueries).Count | Should -Be 2
             $folder = & $load './c'
             @($folder.UnresolvedContent).Count | Should -Be 0
             $folder.LoadWarnings | Should -Contain "1 file(s) in './c' hold no hunting queries, for example 'other.json'."
