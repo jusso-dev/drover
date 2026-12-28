@@ -359,7 +359,7 @@ public static class ReconciliationEngine
         static bool Empty(AlertDetailsOverrideDefinition? x) => x is null || (string.IsNullOrWhiteSpace(x.AlertDisplayNameFormat) && string.IsNullOrWhiteSpace(x.AlertDescriptionFormat) && string.IsNullOrWhiteSpace(x.AlertTacticsColumnName) && string.IsNullOrWhiteSpace(x.AlertSeverityColumnName));
         if (Empty(a) && Empty(b)) return true;
         if (Empty(a) || Empty(b)) return false;
-        return string.Equals(a!.AlertDisplayNameFormat ?? "", b!.AlertDisplayNameFormat ?? "", StringComparison.Ordinal) && string.Equals(a.AlertDescriptionFormat ?? "", b.AlertDescriptionFormat ?? "", StringComparison.Ordinal) && string.Equals(a.AlertTacticsColumnName ?? "", b.AlertTacticsColumnName ?? "", StringComparison.Ordinal) && string.Equals(a.AlertSeverityColumnName ?? "", b.AlertSeverityColumnName ?? "", StringComparison.Ordinal);
+        return string.Equals(a!.AlertDisplayNameFormat ?? "", b!.AlertDisplayNameFormat ?? "", StringComparison.Ordinal) && NormEqual(a.AlertDescriptionFormat, b.AlertDescriptionFormat) && string.Equals(a.AlertTacticsColumnName ?? "", b.AlertTacticsColumnName ?? "", StringComparison.Ordinal) && string.Equals(a.AlertSeverityColumnName ?? "", b.AlertSeverityColumnName ?? "", StringComparison.Ordinal);
     }
 
     private static bool IncidentConfigEqual(IncidentConfigurationDefinition a, IncidentConfigurationDefinition b)

@@ -1,0 +1,107 @@
+[
+  {
+    "name": "flat hunting query",
+    "json": {
+      "displayName": "H",
+      "category": "Hunting Queries",
+      "query": "T"
+    },
+    "rules": "",
+    "hunts": "H"
+  },
+  {
+    "name": "saved search as the API gives it",
+    "json": {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "name": "h",
+      "properties": {
+        "displayName": "H",
+        "category": "Hunting Queries",
+        "query": "T"
+      }
+    },
+    "rules": "",
+    "hunts": "H"
+  },
+  {
+    "name": "parser",
+    "json": {
+      "displayName": "P",
+      "functionAlias": "P",
+      "query": "T"
+    },
+    "rules": "",
+    "hunts": "P"
+  },
+  {
+    "name": "list of both",
+    "json": [
+      {
+        "displayName": "R",
+        "severity": "Low",
+        "query": "T"
+      },
+      {
+        "displayName": "H",
+        "category": "Hunting Queries",
+        "query": "T"
+      },
+      {
+        "name": "r2",
+        "kind": "Scheduled",
+        "properties": {
+          "displayName": "R2",
+          "severity": "Low",
+          "query": "T"
+        }
+      },
+      {
+        "name": "h2",
+        "properties": {
+          "displayName": "H2",
+          "category": "Hunting Queries",
+          "query": "T"
+        }
+      }
+    ],
+    "rules": "R//,R2//",
+    "hunts": "H,H2"
+  },
+  {
+    "name": "names in another case",
+    "json": {
+      "Resources": [
+        {
+          "Type": "Microsoft.SecurityInsights/alertRules",
+          "Name": "r",
+          "Kind": "Scheduled",
+          "Properties": {
+            "DisplayName": "R",
+            "Query": "T"
+          }
+        }
+      ]
+    },
+    "rules": "R//",
+    "hunts": ""
+  },
+  {
+    "name": "techniques and version",
+    "json": {
+      "displayName": "R",
+      "severity": "Low",
+      "query": "T",
+      "relevantTechniques": [
+        "T1110"
+      ],
+      "techniques": [
+        "T1078",
+        "T1110"
+      ],
+      "alertRuleTemplateName": "x",
+      "version": "1.2.0"
+    },
+    "rules": "R/T1110+T1078/1.2.0",
+    "hunts": "R"
+  }
+]

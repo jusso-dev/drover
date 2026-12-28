@@ -134,6 +134,9 @@ function ConvertFrom-DroverArmAnalyticRule {
     $evGrp = Get-DroverDictValue $props @('eventGroupingSettings')
     $aggKind = [string](Get-DroverCoalesce (Get-DroverDictValue $evGrp @('aggregationKind')) (Get-DroverDictValue $props @('eventGroupingAggregationKind') 'SingleAlert'))
     $incCfg = Get-DroverDictValue $props @('incidentConfiguration')
+    # A live rule keeps settings that are newer than this version of Drover
+    $details = Get-DroverDictValue $props @('alertDetailsOverride')
+    if ($SourcePath) { $details = ConvertTo-DroverAlertDetails $details }
 
     $rule = New-DroverAnalyticRuleObject `
         -Id $armId.Id `
@@ -151,18 +154,18 @@ function ConvertFrom-DroverArmAnalyticRule {
         -SuppressionDuration (ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $props @('suppressionDuration') 'PT5H')) 'PT5H') `
         -EventGroupingAggregationKind $aggKind `
         -Tactics (ConvertTo-DroverStringList (Get-DroverDictValue $props @('tactics'))) `
-        -Techniques (ConvertTo-DroverStringList (Get-DroverDictValue $props @('techniques', 'relevantTechniques'))) `
+        -Techniques @((ConvertTo-DroverStringList (Get-DroverDictValue $props @('relevantTechniques'))) + (ConvertTo-DroverStringList (Get-DroverDictValue $props @('techniques'))) | Select-Object -Unique) `
         -SubTechniques (ConvertTo-DroverStringList (Get-DroverDictValue $props @('subTechniques'))) `
         -EntityMappings (Get-DroverDictList $props @('entityMappings')) `
         -CustomDetails $(if ($props['customDetails'] -is [System.Collections.IDictionary]) { $props['customDetails'] } else { @{} }) `
-        -AlertDetailsOverride (ConvertTo-DroverAlertDetails (Get-DroverDictValue $props @('alertDetailsOverride'))) `
+        -AlertDetailsOverride $details `
         -IncidentConfiguration $incCfg `
         -ProductFilter ([string](Get-DroverDictValue $props @('productFilter') $null)) `
         -SeveritiesFilter (ConvertTo-DroverStringList (Get-DroverDictValue $props @('severitiesFilter'))) `
         -DisplayNamesFilter (ConvertTo-DroverStringList (Get-DroverDictValue $props @('displayNamesFilter'))) `
         -DisplayNamesExcludeFilter (ConvertTo-DroverStringList (Get-DroverDictValue $props @('displayNamesExcludeFilter'))) `
         -AlertRuleTemplateName ([string](Get-DroverDictValue $props @('alertRuleTemplateName') $null)) `
-        -TemplateVersion ([string](Get-DroverDictValue $props @('templateVersion') $null)) `
+        -TemplateVersion ([string](Get-DroverDictValue $props @('templateVersion', 'version') $null)) `
         -SourceFormat 'ArmJson' `
         -SourcePath $SourcePath
     # A live rule can have settings that are newer than this version of Drover, and those are no mistake
@@ -540,12 +543,14 @@ function Load-DroverAnalyticRulesFromFile {
             throw
         }
 
-        if ($doc -is [System.Collections.IList] -or ($doc -is [System.Collections.IDictionary] -and $doc['resources'] -isnot [System.Collections.IEnumerable])) {
+        if ($doc -is [System.Collections.IList] -or ($doc -is [System.Collections.IDictionary] -and (Get-DroverDictValue $doc @('resources')) -isnot [System.Collections.IEnumerable])) {
             # One rule or a list of them, with or without 'properties' around the settings
             foreach ($one in @($doc)) {
                 if ($one -isnot [System.Collections.IDictionary]) { continue }
                 $props = Get-DroverDictValue $one @('properties')
                 if ($props -isnot [System.Collections.IDictionary]) { $props = $one; $one = @{ name = [string](Get-DroverDictValue $one @('id', 'name') ''); kind = [string](Get-DroverDictValue $one @('kind') 'Scheduled'); properties = $props } }
+                # Hunting queries and parsers have a query too, but as a rule they would raise alerts
+                if ((Get-DroverDictValue $props @('functionAlias')) -or [string](Get-DroverDictValue $props @('category') '') -ieq 'Hunting Queries' -or [string](Get-DroverDictValue $one @('type') '') -like '*savedSearches*') { continue }
                 # Workbooks and files of parameters are not rules. The CLI looks for the same names.
                 if (@($props.Keys | Where-Object { $_ -in 'query', 'severity', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'productFilter', 'alertRuleTemplateName' }).Count -eq 0) { continue }
                 $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true
@@ -561,7 +566,7 @@ function Load-DroverAnalyticRulesFromFile {
             return ,$out.ToArray()
         }
 
-        if ($doc['resources'] -is [System.Collections.IEnumerable]) {
+        if ((Get-DroverDictValue $doc @('resources')) -is [System.Collections.IEnumerable]) {
             $found = Get-DroverArmResources $doc
             foreach ($f in $found) {
                 # Solution packages call them AlertRuleTemplates
@@ -570,8 +575,8 @@ function Load-DroverAnalyticRulesFromFile {
                 if ($r) { $out.Add($r) }
             }
         }
-        elseif ($doc['properties'] -is [System.Collections.IDictionary]) {
-            $props = $doc['properties']
+        elseif ((Get-DroverDictValue $doc @('properties')) -is [System.Collections.IDictionary]) {
+            $props = Get-DroverDictValue $doc @('properties')
             if ($null -ne (Get-DroverDictValue $props @('serializedData'))) {
                 if (-not $OnError -and $OnNothing) { & $OnNothing $full }
                 if ($OnError) {
@@ -602,6 +607,7 @@ function Load-DroverAnalyticRulesFromFile {
         }
 
         if ($null -eq $docs -or $docs.Count -eq 0) {
+            if (-not $OnError -and $OnNothing) { & $OnNothing $full }
             if ($OnError) {
                 & $OnError 'EmptyAnalyticRuleYaml' $fileName '[DR-YAML-002] YAML file is empty or contains only comments (no key/value properties found).' $full
             }
@@ -741,15 +747,17 @@ function Load-DroverHuntingQueriesFromFile {
 
     if ($ext -eq '.json') {
         $doc = ConvertFrom-DroverJson $text
-        $found = if ($doc['resources']) { Get-DroverArmResources $doc } else { , @(foreach ($one in @($doc)) { if ($one -is [System.Collections.IDictionary]) { @{ Resource = $one; Type = [string](Get-DroverDictValue $one @('type') ''); Parameters = @{}; Variables = @{} } } }) }
+        $isList = $doc -is [System.Collections.IList]
+        $found = if (-not $isList -and (Get-DroverDictValue $doc @('resources'))) { Get-DroverArmResources $doc } else { , @(foreach ($one in @($doc)) { if ($one -is [System.Collections.IDictionary]) { @{ Resource = $one; Type = [string](Get-DroverDictValue $one @('type') ''); Parameters = @{}; Variables = @{} } } }) }
         foreach ($f in $found) {
             if ($f.Type -and $f.Type -notlike '*savedSearches') { continue }
             $res = $f.Resource; $params = $f.Parameters; $vars = $f.Variables
             $resolved = Resolve-DroverArmValue -Value $res -Parameters $params -Variables $vars
             $p = Get-DroverDictValue $resolved @('properties')
             if (-not ($p -is [System.Collections.IDictionary])) {
-                # Drover's own layout as JSON
-                if (-not $doc.Contains('resources') -and (Get-DroverDictValue $doc @('query', 'displayName'))) { $out.Add((New-DroverHuntFromDocument $doc $full)) }
+                # Drover's own layout as JSON. A list can hold rules as well, so only what says it is a hunting query is taken from one
+                if ($isList -and [string](Get-DroverDictValue $res @('category') '') -ine 'Hunting Queries') { continue }
+                if ((-not $res.Contains('type') -or $isList) -and (Get-DroverDictValue $res @('query', 'displayName'))) { $out.Add((New-DroverHuntFromDocument $res $full)) }
                 continue
             }
             # Templates can hold other saved searches as well, with another category or none
@@ -794,6 +802,10 @@ function Load-DroverHuntingQueriesFromFile {
     }
     else {
         $doc = ConvertFrom-DroverYaml $text
+        if ($doc -isnot [System.Collections.IDictionary] -or $doc.Count -eq 0) {
+            if ($OnNothing) { & $OnNothing $full }
+            return , @()
+        }
         $q = [string](Get-DroverDictValue $doc @('query') '')
         # Without a query this is a retired or placeholder file, unless 'query' is misspelt, which validation reports
         if (-not [string]::IsNullOrWhiteSpace($q) -or @(Get-DroverContentKeyProblems 'HuntingQuery' $full).Count -gt 0) {

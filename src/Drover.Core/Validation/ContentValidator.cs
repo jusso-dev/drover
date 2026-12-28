@@ -80,12 +80,15 @@ public sealed partial class ContentValidator
                 Add(report, ValidationSeverity.Warning, "DR-AR-010", "AnalyticRule", rule.DisplayName, $"Duplicate analytic rule displayName '{rule.DisplayName}'.", rule.SourcePath);
         }
 
-        var seenHuntNames = new HashSet<string>(bundle.HuntingQueries.Count, StringComparer.OrdinalIgnoreCase);
+        var seenHuntNames = new HashSet<string>(bundle.HuntingQueries.Count, StringComparer.OrdinalIgnoreCase); var seenHuntIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var h in bundle.HuntingQueries)
         {
             ValidateHuntingQueryCore(h, report, schema);
             // A solution has its queries as files and in its package, under different IDs
-            if (!string.IsNullOrWhiteSpace(h.DisplayName) && !seenHuntNames.Add(h.DisplayName))
+            var sameName = !string.IsNullOrWhiteSpace(h.DisplayName) && !seenHuntNames.Add(h.DisplayName);
+            if (!seenHuntIds.Add(h.ResolveSearchId()))
+                Add(report, ValidationSeverity.Warning, "DR-HQ-004", "HuntingQuery", h.DisplayName, $"Another hunting query has the same ID '{h.ResolveSearchId()}', so only one of them stays deployed. Without an id, it comes from the name.", h.SourcePath);
+            else if (sameName)
                 Add(report, ValidationSeverity.Warning, "DR-HQ-004", "HuntingQuery", h.DisplayName, $"Duplicate hunting query displayName '{h.DisplayName}'. Each one is deployed.", h.SourcePath);
         }
         foreach (var ind in bundle.ThreatIntelIndicators) ValidateThreatIntel(ind, report);

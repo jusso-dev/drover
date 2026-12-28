@@ -166,9 +166,19 @@ function Import-DroverAnalyticRule {
             }
         }
 
+        $read = @{}
         foreach ($rule in $collected) {
-            $id = Resolve-DroverImportId $rule 'AnalyticRule'
+            $own = Resolve-DroverRuleId $rule
             $srcPath = [string](Get-DroverDictValue $rule @('SourcePath') '')
+            if ($read.ContainsKey($own)) {
+                # A solution has its rules as files and, switched off, in its package
+                $note = "Another rule with the same ID was read first$(if ($read[$own]) { ", from '$($read[$own])'" }), so this one was left out."
+                Write-DroverWarning "$($rule.DisplayName): $note"
+                Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $own $rule.DisplayName $true 'Skipped' $note ([timespan]::Zero) $srcPath)
+                continue
+            }
+            $read[$own] = $srcPath
+            $id = Resolve-DroverImportId $rule 'AnalyticRule'
             if ($SkipExistingEnabled -and ($enabledIds.Contains($id) -or ($rule.DisplayName -and $enabledNames.Contains($rule.DisplayName.Trim())))) {
                 Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'Skipped' 'Already enabled in workspace' ([timespan]::Zero) $srcPath)
                 continue
@@ -216,7 +226,7 @@ function Import-DroverHuntingQuery {
         [switch]$SkipValidation
     )
 
-    begin { $hunts = [System.Collections.Generic.List[object]]::new() }
+    begin { $hunts = [System.Collections.Generic.List[object]]::new(); $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase) }
     process {
         $missing = [System.Collections.Generic.List[object]]::new()
         $items = if ($PSCmdlet.ParameterSetName -eq 'Object') { $InputObject } else {
@@ -254,6 +264,7 @@ function Import-DroverHuntingQuery {
                     continue
                 }
             }
+            if (-not $names.Add([string]$h.DisplayName)) { Write-DroverWarning "[DR-HQ-004] $($h.DisplayName): Another hunting query with this name is being imported as well." }
             $hunts.Add($h)
         }
     }

@@ -280,8 +280,15 @@ public static partial class ContentLoaders
     private static bool IsRule(JsonObject o)
     {
         var props = o["properties"] as JsonObject ?? o;
-        return RuleSettings.Any(props.ContainsKey);
+        return RuleSettings.Any(props.ContainsKey) && !IsSavedSearch(o);
     }
+    /// <summary>Hunting queries and parsers have a query too, but as a rule they would raise alerts.</summary>
+    private static bool IsSavedSearch(JsonObject o)
+    {
+        var props = o["properties"] as JsonObject ?? o;
+        return props.ContainsKey("functionAlias") || HuntingCategory(props) || (GetJsonStr(o["type"], null, null) ?? "").Contains("savedSearches", StringComparison.OrdinalIgnoreCase);
+    }
+    private static bool HuntingCategory(JsonObject props) => (GetJsonStr(props["category"], null, null) ?? "").Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase);
     private static readonly string[] RuleSettings = ["query", "severity", "queryFrequency", "queryPeriod", "triggerOperator", "productFilter", "alertRuleTemplateName"];
 
     public static List<AnalyticRuleDefinition> ParseAnalyticRuleJson(string json, string? sourcePath = null)
@@ -455,6 +462,8 @@ public static partial class ContentLoaders
             }
             return results;
         }
+        // A list can hold rules as well, so only what says it is a hunting query is taken from one
+        if (node is JsonArray list) return [.. list.OfType<JsonObject>().Where(o => HuntingCategory(o["properties"] as JsonObject ?? o)).SelectMany(o => ParseHuntingQueryJson(o.ToJsonString(), sourcePath))];
         if (node is JsonObject own && !own.ContainsKey("query") && !own.ContainsKey("displayName")) return [];
         HuntingQueryDefinition single;
         try

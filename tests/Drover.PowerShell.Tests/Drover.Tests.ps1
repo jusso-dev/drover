@@ -2617,7 +2617,43 @@ rule YaraCommentSafety {
             $folder = & $load './c'
             @($folder.UnresolvedContent).Count | Should -Be 0
             $folder.LoadWarnings | Should -Contain "1 file(s) in './c' hold no hunting queries, for example 'other.json'."
-            @((Invoke-DroverValidateBundle -Bundle $folder).Issues | Where-Object Code -eq 'DR-HQ-004').Count | Should -Be 1
+            @((Invoke-DroverValidateBundle -Bundle $folder).Issues | Where-Object Code -eq 'DR-HQ-004').Message | Should -BeLike '*only one of them stays deployed*'
+            [System.IO.File]::WriteAllText("$Dir/c/b.yaml", "id: own`nname: Same`nquery: U`n")
+            @((Invoke-DroverValidateBundle -Bundle (& $load './c')).Issues | Where-Object Code -eq 'DR-HQ-004').Message | Should -BeLike '*Each one is deployed*'
+            # Also when another entry led to the file before, and for an empty YAML file
+            [System.IO.File]::WriteAllText("$Dir/c/empty.yaml", "# nothing`n")
+            foreach ($name in 'other.json', 'empty.yaml') {
+                $both = Load-DroverBundle -Manifest @{ analyticRules = @('./c', "./c/$name"); huntingQueries = @('./c', "./c/$name") } -BaseDir $Dir
+                @($both.UnresolvedContent | Sort-Object) -join ',' | Should -Be 'AnalyticRule,HuntingQuery' -Because $name
+            }
+        }
+    }
+
+    It 'Reads JSON as what it is, and imports a rule once' {
+        $kinds = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/json-kinds.json') -Raw
+        InModuleScope Drover -Parameters @{ Kinds = $kinds; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'kinds')).FullName } {
+            param($Kinds, $Dir)
+            foreach ($c in (ConvertFrom-DroverJson $Kinds)) {
+                [System.IO.File]::WriteAllText("$Dir/kind.json", (ConvertTo-Json -InputObject $c['json'] -Depth 10))
+                $rules = Load-DroverAnalyticRulesFromFile "$Dir/kind.json"
+                @($rules | ForEach-Object { "$($_.DisplayName)/$($_.Techniques -join '+')/$($_.TemplateVersion)" }) -join ',' | Should -BeExactly $c['rules'] -Because $c['name']
+                $hunts = Load-DroverHuntingQueriesFromFile "$Dir/kind.json"
+                @($hunts | ForEach-Object { $_.DisplayName }) -join ',' | Should -BeExactly $c['hunts'] -Because $c['name']
+            }
+            $rule = { param($Eol) New-DroverAnalyticRuleObject -DisplayName 'R' -Query "T$Eol| take 1" -Description "a${Eol}b" -AlertDetailsOverride @{ alertDescriptionFormat = "a${Eol}b" } }
+            (Compare-DroverAnalyticRule -Current (& $rule "`r`n") -Desired (& $rule "`n")).Operation | Should -Be 'Unchanged'
+            # A live rule keeps settings this version does not know
+            (ConvertFrom-DroverArmAnalyticRule -ArmObject @{ name = 'r'; properties = @{ displayName = 'R'; alertDetailsOverride = @{ newer = 1 } } }).AlertDetailsOverride['newer'] | Should -Be 1
+
+            # The package of a solution has the same rule, switched off
+            $id = '11111111-1111-1111-1111-111111111111'
+            New-Item -ItemType Directory -Path "$Dir/x/Analytic Rules", "$Dir/x/Package" | Out-Null
+            [System.IO.File]::WriteAllText("$Dir/x/Analytic Rules/a.yaml", "id: $id`nname: R`nseverity: Low`nquery: T`n")
+            [System.IO.File]::WriteAllText("$Dir/x/Package/mainTemplate.json", "{`"resources`":[{`"type`":`"Microsoft.SecurityInsights/AlertRuleTemplates`",`"name`":`"$id`",`"kind`":`"Scheduled`",`"properties`":{`"displayName`":`"R`",`"enabled`":false,`"query`":`"T`"}}]}")
+            $mock = New-DroverMockClient -WorkspaceName 'ws-once'; Set-DroverTestClient $mock
+            $said = @(Import-DroverAnalyticRule -Path "$Dir/x" -WarningAction SilentlyContinue)
+            ($said | ForEach-Object { $_.Action }) -join ',' | Should -Be 'Upserted,Skipped'
+            "$($mock.AnalyticRules.Count)|$($mock.AnalyticRules[0].Enabled)" | Should -Be '1|True'
         }
     }
 

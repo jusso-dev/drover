@@ -396,8 +396,8 @@ function Compare-DroverAnalyticRule {
     $dName = (Get-DroverCoalesce $Desired.DisplayName '').Trim()
     if ($cName -cne $dName) { Add-Diff 'displayName' $cName $dName }
 
-    $cDesc = (Get-DroverCoalesce $Current.Description '').Trim()
-    $dDesc = (Get-DroverCoalesce $Desired.Description '').Trim()
+    $cDesc = (Get-DroverCoalesce $Current.Description '').Replace("`r`n", "`n").Trim()
+    $dDesc = (Get-DroverCoalesce $Desired.Description '').Replace("`r`n", "`n").Trim()
     if ($cDesc -cne $dDesc) { Add-Diff 'description' $cDesc $dDesc }
 
     if ([bool]$Current.Enabled -ne [bool]$Desired.Enabled) { Add-Diff 'enabled' ([string][bool]$Current.Enabled) ([string][bool]$Desired.Enabled) }
@@ -872,12 +872,15 @@ function Load-DroverBundle {
         }
     }
 
+    # Two entries can lead to the same file, which is only read once
+    $nothingIn = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $seenRuleFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('analyticRules')))) {
         $without = [System.Collections.Generic.List[string]]::new()
         foreach ($f in (Find-DroverManifestFiles @find -Section 'analyticRules' -Spec $p -Types 'AnalyticRule' -Extensions '.yaml', '.yml', '.json')) {
+            if ($nothingIn.Contains("rules:$f")) { $without.Add($f) }
             if ($seenRuleFiles.Add($f)) {
-                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file) })) { $rules.Add($r) }
+                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file); [void]$nothingIn.Add("rules:$file") })) { $rules.Add($r) }
             }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'analytic rules' -Type 'AnalyticRule'
@@ -925,8 +928,9 @@ function Load-DroverBundle {
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('huntingQueries')))) {
         $without = [System.Collections.Generic.List[string]]::new()
         foreach ($f in (Find-DroverManifestFiles @find -Section 'huntingQueries' -Spec $p -Types 'HuntingQuery' -Extensions '.yaml', '.yml', '.json', '.kql')) {
+            if ($nothingIn.Contains("hunts:$f")) { $without.Add($f) }
             if (-not $seenHuntFiles.Add($f)) { continue }
-            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file) })) { $hunts.Add($h) }
+            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file); [void]$nothingIn.Add("hunts:$file") })) { $hunts.Add($h) }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'hunting queries' -Type 'HuntingQuery'
     }

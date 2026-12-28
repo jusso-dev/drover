@@ -27,6 +27,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
     [Parameter] public SwitchParameter Enable { get; set; } [Parameter] public SwitchParameter Disable { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; }
     [Parameter] public SwitchParameter Recurse { get; set; } = new SwitchParameter(true);
     private readonly List<AnalyticRuleDefinition> _rules = [];
+    private readonly Dictionary<string, string?> _read = new(StringComparer.OrdinalIgnoreCase);
     private readonly ContentValidator _validator = new();
     private int _failed;
 
@@ -53,6 +54,14 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
                 continue;
             }
             foreach (var ignored in val.Issues.Where(i => i.Code == "DR-LD-003")) WriteWarning($"{r.DisplayName}: {ignored.Message}");
+            if (!_read.TryAdd(r.ResolveRuleId(), r.SourcePath))
+            {
+                // A solution has its rules as files and, switched off, in its package
+                var note = $"Another rule with the same ID was read first{(_read[r.ResolveRuleId()] is { Length: > 0 } from ? $", from '{from}'" : "")}, so this one was left out.";
+                WriteWarning($"{r.DisplayName}: {note}");
+                WriteObject(new ItemDeploymentResult("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Skipped", note));
+                continue;
+            }
             if (Enable.IsPresent) r.Enabled = true; else if (Disable.IsPresent) r.Enabled = false;
             _rules.Add(r);
         }
@@ -102,6 +111,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)] public HuntingQueryDefinition[] InputObject { get; set; } = [];
     [Parameter] public SwitchParameter SkipValidation { get; set; }
     private readonly List<HuntingQueryDefinition> _hunts = [];
+    private readonly HashSet<string> _names = new(StringComparer.OrdinalIgnoreCase);
     private readonly ContentValidator _validator = new();
     protected override void ProcessRecord()
     {
@@ -146,6 +156,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
                     continue;
                 }
             }
+            if (!_names.Add(h.DisplayName)) WriteWarning($"[DR-HQ-004] {h.DisplayName}: Another hunting query with this name is being imported as well.");
             _hunts.Add(h);
         }
     }

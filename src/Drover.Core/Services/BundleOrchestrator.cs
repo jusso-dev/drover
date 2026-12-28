@@ -134,6 +134,8 @@ public sealed class BundleOrchestrator
             }
             return files;
         }
+        // Two entries can lead to the same file, which is only read once
+        var nothingIn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // A folder can hold other files as well. A file that is named itself and holds nothing is more likely a mistake.
         void Nothing(string spec, List<string> files, string what, string type)
         {
@@ -150,8 +152,11 @@ public sealed class BundleOrchestrator
         {
             var without = new List<string>();
             foreach (var f in Find("analyticRules", p, ["AnalyticRule"], ".yaml", ".yml", ".json"))
+            {
                 if (seenAnalyticRuleFiles.Add(Path.GetFullPath(f)))
-                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add, without.Add));
+                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"AnalyticRule:{Path.GetFullPath(x)}")));
+                if (nothingIn.Contains($"AnalyticRule:{Path.GetFullPath(f)}")) without.Add(f);
+            }
             Nothing(p, without, "analytic rules", "AnalyticRule");
         }
         foreach (var src in manifest.Sigma)
@@ -169,8 +174,11 @@ public sealed class BundleOrchestrator
         {
             var without = new List<string>();
             foreach (var f in Find("huntingQueries", p, ["HuntingQuery"], ".yaml", ".yml", ".json", ".kql"))
+            {
                 if (seenHuntingFiles.Add(Path.GetFullPath(f)))
-                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, without.Add));
+                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"HuntingQuery:{Path.GetFullPath(x)}")));
+                if (nothingIn.Contains($"HuntingQuery:{Path.GetFullPath(f)}")) without.Add(f);
+            }
             Nothing(p, without, "hunting queries", "HuntingQuery");
         }
         foreach (var src in manifest.ThreatIntel)

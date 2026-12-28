@@ -1544,11 +1544,14 @@ function Invoke-DroverValidateBundle {
         if ($r.DisplayName -and -not $seenNames.Add($r.DisplayName)) { Add-DroverValidationIssue $report 'Warning' 'DR-AR-010' 'AnalyticRule' $r.DisplayName "Duplicate analytic rule displayName '$($r.DisplayName)'." $r.SourcePath }
     }
 
-    $seenHuntNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $seenHuntNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); $seenHuntIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($h in @($Bundle.HuntingQueries)) {
         Invoke-DroverValidateHuntingQuery -Hunt $h -Report $report -SchemaCache $SchemaCache
         # A solution has its queries as files and in its package, under different IDs
-        if ($h.DisplayName -and -not $seenHuntNames.Add($h.DisplayName)) { Add-DroverValidationIssue $report 'Warning' 'DR-HQ-004' 'HuntingQuery' $h.DisplayName "Duplicate hunting query displayName '$($h.DisplayName)'. Each one is deployed." (Get-DroverDictValue $h @('SourcePath')) }
+        $sameName = $h.DisplayName -and -not $seenHuntNames.Add($h.DisplayName)
+        $huntId = Resolve-DroverSearchId $h 'hunt'
+        if (-not $seenHuntIds.Add($huntId)) { Add-DroverValidationIssue $report 'Warning' 'DR-HQ-004' 'HuntingQuery' $h.DisplayName "Another hunting query has the same ID '$huntId', so only one of them stays deployed. Without an id, it comes from the name." (Get-DroverDictValue $h @('SourcePath')) }
+        elseif ($sameName) { Add-DroverValidationIssue $report 'Warning' 'DR-HQ-004' 'HuntingQuery' $h.DisplayName "Duplicate hunting query displayName '$($h.DisplayName)'. Each one is deployed." (Get-DroverDictValue $h @('SourcePath')) }
     }
 
     foreach ($ind in @($Bundle.ThreatIntelIndicators)) {

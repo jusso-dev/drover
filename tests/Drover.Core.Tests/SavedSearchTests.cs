@@ -74,6 +74,25 @@ public sealed class SavedSearchTests : IDisposable
         Assert.Contains(Problems("users:string", "SigninLogs | where UserPrincipalName has user"), m => m.Contains("'user'"));
     }
 
+    /// <summary>The PowerShell module reads the same files. A query that hunts or parses must not become a rule that raises alerts.</summary>
+    [Fact]
+    public void JsonIsReadAsWhatItIs()
+    {
+        foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "json-kinds.json"))))!.AsArray())
+        {
+            var file = Path.Combine(_dir, "kind.json"); File.WriteAllText(file, c!["json"]!.ToJsonString());
+            Assert.Equal(((string)c["name"]!, (string)c["rules"]!), ((string)c["name"]!, string.Join(",", ContentLoaders.LoadAnalyticRules(file).Select(r => $"{r.DisplayName}/{string.Join("+", r.Techniques)}/{r.TemplateVersion}"))));
+            Assert.Equal(((string)c["name"]!, (string)c["hunts"]!), ((string)c["name"]!, string.Join(",", ContentLoaders.LoadHuntingQueries(file).Select(h => h.DisplayName))));
+        }
+    }
+
+    [Fact]
+    public void LineEndings_AreNoChange()
+    {
+        AnalyticRuleDefinition Rule(string eol) => new() { DisplayName = "R", Query = $"T{eol}| take 1", Description = $"a{eol}b", AlertDetailsOverride = new() { AlertDescriptionFormat = $"a{eol}b" } };
+        Assert.Equal(PlanOperation.Unchanged, ReconciliationEngine.DiffAnalyticRule(Rule("\r\n"), Rule("\n")).Operation);
+    }
+
     [Fact]
     public void AFileWithoutRules_KeepsPruningOff_OnlyWhenItIsNamedItself()
     {
@@ -97,7 +116,12 @@ public sealed class SavedSearchTests : IDisposable
         var folder = Load("./c");
         Assert.Empty(folder.UnresolvedContent);
         Assert.Contains("1 file(s) in './c' hold no hunting queries, for example 'other.json'.", folder.LoadWarnings);
-        Assert.Single(new ContentValidator().ValidateBundle(folder).Issues, i => i.Code == "DR-HQ-004");
+        Assert.Contains("only one of them stays deployed", Assert.Single(new ContentValidator().ValidateBundle(folder).Issues, i => i.Code == "DR-HQ-004").Message);
+        File.WriteAllText(Path.Combine(_dir, "c", "b.yaml"), "id: own\nname: Same\nquery: U\n");
+        Assert.Contains("Each one is deployed", Assert.Single(new ContentValidator().ValidateBundle(Load("./c")).Issues, i => i.Code == "DR-HQ-004").Message);
+        // Also when another entry led to the file before
+        File.WriteAllText(Path.Combine(_dir, "drover.yaml"), "analyticRules: [./c, ./c/other.json]\nhuntingQueries: [./c, ./c/other.json]\n");
+        Assert.Equal(["AnalyticRule", "HuntingQuery"], new BundleOrchestrator().LoadBundleFromManifest(Path.Combine(_dir, "drover.yaml")).UnresolvedContent.Order());
     }
 
     /// <summary>The PowerShell module finds the same files.</summary>
