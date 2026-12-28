@@ -126,6 +126,7 @@ function ConvertFrom-DroverArmAnalyticRule {
 
     $armId = Get-DroverArmId ([string](Get-DroverDictValue $resolved @('name') ''))
     $kind = [string](Get-DroverDictValue $resolved @('kind') 'Scheduled')
+    if ($kind -ieq 'NearRealTime') { $kind = 'NRT' }
     $displayName = [string](Get-DroverDictValue $props @('displayName', 'name') '')
     $enabledVal = Get-DroverDictValue $props @('enabled')
     # An ARM expression that could not be resolved is not a value to refuse
@@ -645,7 +646,7 @@ function Load-DroverAnalyticRulesFromFile {
             return ,$out.ToArray()
         }
 
-        $notRules = 0
+        $notRules = 0; $left = [System.Collections.Generic.List[string]]::new()
         foreach ($doc in $docs) {
             if (-not ($doc -is [System.Collections.IDictionary]) -or $doc.Count -eq 0) {
                 $notRules++
@@ -659,11 +660,13 @@ function Load-DroverAnalyticRulesFromFile {
             if (-not $OnError -and $OnNothing) {
                 $other = Get-DroverNonAnalyticYamlDiagnostic -Doc $doc -FilePath $full
                 if ($other) { $notRules++ }
-                if ($other -and $other.Code -eq 'DR-YAML-016') { continue }
+                if ($other -and $other.Code -eq 'DR-YAML-016') { $left.Add([string](Get-DroverDictValue $doc @('displayName', 'name') '(unnamed)')); continue }
             }
             $r = ConvertFrom-DroverYamlAnalyticRuleDoc -Doc $doc -FilePath $full -OnWarning $OnWarning -OnError $OnError
             if ($null -ne $r) { $out.Add($r) }
         }
+        # Next to rules in the same file, a hunting query would go unnoticed
+        if ($out.Count -gt 0 -and $OnWarning) { foreach ($name in $left) { & $OnWarning "Skipped '$name' in '$full': it is a hunting query, by its category, its kind or its folder. To make it a rule, give it a rule's kind, such as Scheduled." } }
         if ($out.Count -eq 0 -and $notRules -gt 0 -and -not $OnError -and $OnNothing) { & $OnNothing $full }
     }
     else {

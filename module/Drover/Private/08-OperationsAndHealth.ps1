@@ -933,7 +933,11 @@ function Get-DroverTemplateRule {
     foreach ($res in (Get-DroverDictList $main @('resources'))) {
         if ([string](Get-DroverDictValue $res @('type') '') -notlike '*alertRule*' -or -not ($res -is [System.Collections.IDictionary])) { continue }
         $rule = ConvertFrom-DroverArmAnalyticRule -ArmObject $res -DefaultEnabled $false -Parameters $parameters -Variables $variables
-        if ($rule) { return $rule }
+        if ($rule) {
+            # Sentinel is only sent the settings it has, as with rules from files
+            $rule.AlertDetailsOverride = ConvertTo-DroverAlertDetails $rule.AlertDetailsOverride
+            return $rule
+        }
     }
     return $null
 }

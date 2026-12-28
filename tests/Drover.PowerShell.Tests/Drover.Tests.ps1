@@ -2671,6 +2671,24 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Sends only known alert settings from a template, reads the long name of NRT, and names a hunting query next to rules' {
+        InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'mixed')).FullName } {
+            param($Dir)
+            $target = (New-DroverMockClient -WorkspaceName 'ws-t').Target
+            $template = [PSCustomObject]@{ ContentId = 't'; PackageId = 'p'; Version = '1.0.0'; MainTemplate = @{ resources = @(@{ type = 'x/AlertRuleTemplates'; name = 'r'; kind = 'Scheduled'; properties = @{ displayName = 'R'; query = 'T'; alertDetailsOverride = @{ alertTactics = 'x'; alertDisplayNameFormat = 'A' } } }) } }
+            @((Get-DroverTemplateRule -Template $template -Target $target).AlertDetailsOverride.Keys) -join ',' | Should -Be 'alertDisplayNameFormat'
+            (ConvertFrom-DroverArmAnalyticRule -ArmObject @{ name = 'r'; kind = 'NearRealTime'; properties = @{ displayName = 'R'; query = 'T' } }).Kind | Should -BeExactly 'NRT'
+
+            [System.IO.File]::WriteAllText("$Dir/two.yaml", "name: R`
+severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Replace("`
+", "`n"))
+            $said = [System.Collections.Generic.List[string]]::new()
+            $rules = Load-DroverAnalyticRulesFromFile "$Dir/two.yaml" -OnWarning { param($w) $said.Add($w) }
+            $rules.Count | Should -Be 1
+            $said -join ';' | Should -BeLike "Skipped 'H' in '*two.yaml': it is a hunting query*"
+        }
+    }
+
     It 'Reads JSON as what it is, and imports a rule once' {
         $kinds = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/json-kinds.json') -Raw
         InModuleScope Drover -Parameters @{ Kinds = $kinds; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'kinds')).FullName } {
