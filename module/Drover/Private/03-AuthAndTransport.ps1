@@ -290,7 +290,7 @@ function Invoke-DroverHttp {
                 else {
                     foreach ($msHdr in @('x-ms-retry-after-ms', 'retry-after-ms')) {
                         if ($resp.Headers.Contains($msHdr)) {
-                            $rawMs = ($resp.Headers.GetValues($msHdr) | Select-Object -First 1)
+                            $rawMs = ($resp.Headers.GetValues($msHdr) | Select-Object -First 1 -Wait)
                             $parsedMs = 0.0
                             if ([double]::TryParse($rawMs, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedMs) -and -not [double]::IsNaN($parsedMs) -and -not [double]::IsInfinity($parsedMs)) {
                                 $delayMs = [int][Math]::Min(30000, [Math]::Max(0, $parsedMs))
@@ -352,7 +352,7 @@ function Invoke-DroverHttp {
 
             # LRO handling for 202 / Azure-AsyncOperation
             if ($null -ne $StatusMeta) { $StatusMeta['Code'] = $code }
-            $asyncOp = if ($resp.Headers.Contains('Azure-AsyncOperation')) { ($resp.Headers.GetValues('Azure-AsyncOperation') | Select-Object -First 1) } else { $null }
+            $asyncOp = if ($resp.Headers.Contains('Azure-AsyncOperation')) { ($resp.Headers.GetValues('Azure-AsyncOperation') | Select-Object -First 1 -Wait) } else { $null }
             $locHdr  = if ($code -eq 202 -and $resp.Headers.Location) { $resp.Headers.Location.ToString() } else { $null }
             if ($null -ne $StatusMeta) {
                 if ($asyncOp) { $StatusMeta['NextPollUrl'] = $asyncOp }
@@ -409,7 +409,7 @@ function Invoke-DroverHttp {
                         if ($null -eq $why) { $why = Get-DroverDictValue (Get-DroverDictValue $pollRes @('properties')) @('error') }
                         # The useful part is usually the innermost detail
                         $reasons = @(); $node = $why
-                        while ($node -is [System.Collections.IDictionary]) { $reasons += "[$(Get-DroverDictValue $node @('code') '')] $(Get-DroverDictValue $node @('message') '')"; $node = @(Get-DroverDictList $node @('details') | ForEach-Object { $_ }) | Select-Object -First 1 }
+                        while ($node -is [System.Collections.IDictionary]) { $reasons += "[$(Get-DroverDictValue $node @('code') '')] $(Get-DroverDictValue $node @('message') '')"; $node = @(Get-DroverDictList $node @('details') | ForEach-Object { $_ }) | Select-Object -First 1 -Wait }
                         throw "LRO operation $pollUrl ended with status '$st'$(if ($reasons.Count -gt 0) { ": $($reasons -join ' > ')" })."
                     }
                 }
@@ -446,10 +446,10 @@ function Invoke-DroverArmPagedList {
         if ($pages -ge 1000) { throw "The list at '$Url' has more than 1000 pages, so it could not be read in full. Nothing was done with the part that was read." }
         $pages++
         $page = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $next
-        if ($page -and $page.ContainsKey('value') -and $page['value']) {
+        if ($page -and $page.Contains('value') -and $page['value']) {
             foreach ($item in $page['value']) { $all.Add($item) }
         }
-        $next = if ($page -and $page.ContainsKey('nextLink')) { [string]$page['nextLink'] } else { $null }
+        $next = if ($page -and $page.Contains('nextLink')) { [string]$page['nextLink'] } else { $null }
     }
     return ,$all.ToArray()
 }
@@ -1376,7 +1376,7 @@ function Invoke-DroverClient {
                 $uploaded += [Math]::Max(0, $slice.Count - $errArr.Count)
             }
             if ($rejected.Count -gt 0) {
-                $sample = ($rejected | Select-Object -First 5) -join '; '
+                $sample = ($rejected | Select-Object -First 5 -Wait) -join '; '
                 throw "Threat intelligence upload rejected $($rejected.Count) indicator(s) ($uploaded succeeded): $sample"
             }
             return $uploaded

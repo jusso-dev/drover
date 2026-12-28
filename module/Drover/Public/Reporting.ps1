@@ -56,7 +56,7 @@ function Publish-DroverAdoSummary {
         [switch]$RedactThreatIntel
     )
     process {
-        $tn = ($InputObject.PSObject.TypeNames | Select-Object -First 1)
+        $tn = ($InputObject.PSObject.TypeNames | Select-Object -First 1 -Wait)
         $md = if ($tn -eq 'Drover.DeploymentPlan') { Render-DroverPlanMarkdown -Plan $InputObject -RedactKql:$RedactKql -RedactThreatIntel:$RedactThreatIntel }
               elseif ($tn -eq 'Drover.DeploymentSummary') { Render-DroverDeploymentMarkdown $InputObject -RedactThreatIntel:$RedactThreatIntel }
               else { (@("## Drover Validation ($($InputObject.ErrorCount) error(s), $($InputObject.WarningCount) warning(s))", '') + @(Get-DroverIssueMarkdown @($InputObject.Issues) $RedactThreatIntel)) -join "`n" }
@@ -105,7 +105,7 @@ function Publish-DroverAdoPrComment {
         $content = if ($PSCmdlet.ParameterSetName -eq 'Markdown') {
             $Markdown
         } else {
-            $tn = ($InputObject.PSObject.TypeNames | Select-Object -First 1)
+            $tn = ($InputObject.PSObject.TypeNames | Select-Object -First 1 -Wait)
             if ($tn -eq 'Drover.DeploymentSummary') { Render-DroverDeploymentMarkdown $InputObject -RedactThreatIntel:$RedactThreatIntel }
             else { Render-DroverPlanMarkdown -Plan $InputObject -RedactKql:$RedactKql -RedactThreatIntel:$RedactThreatIntel }
         }

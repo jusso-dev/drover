@@ -340,9 +340,9 @@ function Invoke-DroverAdoPrComment {
     $escPrId = [Uri]::EscapeDataString($prId)
     $baseUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads?api-version=7.1"
     $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers -TimeoutSec 30
-    $existing = $threads.value | Where-Object { $_.comments -and ($_.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) } | Select-Object -First 1
+    $existing = $threads.value | Where-Object { $_.comments -and ($_.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) } | Select-Object -First 1 -Wait
     if ($existing) {
-        $markerComment = @($existing.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) | Select-Object -First 1
+        $markerComment = @($existing.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) | Select-Object -First 1 -Wait
         $cid = if ($markerComment -and $markerComment.id) { $markerComment.id } else { $existing.comments[0].id }
         $patchUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads/$($existing.id)/comments/${cid}?api-version=7.1"
         [void](Invoke-RestMethod -Method Patch -Uri $patchUrl -Headers $headers -ContentType 'application/json; charset=utf-8' -Body (@{ content = $Markdown } | ConvertTo-Json) -TimeoutSec 30)

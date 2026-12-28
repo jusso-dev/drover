@@ -353,7 +353,7 @@ function Read-DroverKqlScalar {
             $a = $list[$n]; $b = $list[$n + 1]
             if ($a -ge $b) { continue }
             $target = $null
-            if ($a + 1 -lt $b -and $k[$a] -eq 'i' -and $v[$a + 1] -eq '=' -and ($a + 2 -ge $b -or $v[$a + 2] -notin '=', '~')) { $target = $binding.Params | Where-Object { $_.Name -ceq $v[$a] } | Select-Object -First 1; $a += 2 }
+            if ($a + 1 -lt $b -and $k[$a] -eq 'i' -and $v[$a + 1] -eq '=' -and ($a + 2 -ge $b -or $v[$a + 2] -notin '=', '~')) { $target = $binding.Params | Where-Object { $_.Name -ceq $v[$a] } | Select-Object -First 1 -Wait; $a += 2 }
             else {
                 # T | invoke f(a) passes T as the first parameter
                 $pos = $n / 2 + $(if ($PipedArgument) { 1 } else { 0 })
@@ -1176,7 +1176,7 @@ function Invoke-DroverValidateWatchlist {
             if ($hasBlankCol) {
                 Add-DroverValidationIssue $Report 'Error' 'DR-WL-010' 'Watchlist' $wlAlias 'Watchlist contains an empty or blank column header.' $wlSrc
             }
-            $matchedKey = $firstKeys | Where-Object { $_ -ieq $wlKey } | Select-Object -First 1
+            $matchedKey = $firstKeys | Where-Object { $_ -ieq $wlKey } | Select-Object -First 1 -Wait
             if (-not $matchedKey) {
                 Add-DroverValidationIssue $Report 'Error' 'DR-WL-003' 'Watchlist' $wlAlias "itemsSearchKey '$wlKey' does not exist in watchlist columns ($($firstKeys -join ', '))." $wlSrc
             }

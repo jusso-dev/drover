@@ -98,7 +98,7 @@ function Invoke-DroverExchangeHttp {
                 else {
                     foreach ($msHdr in @('x-ms-retry-after-ms', 'retry-after-ms')) {
                         if ($resp.Headers.Contains($msHdr)) {
-                            $rawMs = ($resp.Headers.GetValues($msHdr) | Select-Object -First 1)
+                            $rawMs = ($resp.Headers.GetValues($msHdr) | Select-Object -First 1 -Wait)
                             $parsedMs = 0.0
                             if ([double]::TryParse($rawMs, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedMs) -and -not [double]::IsNaN($parsedMs) -and -not [double]::IsInfinity($parsedMs)) {
                                 $delayMs = [int][Math]::Min(30000, [Math]::Max(0, $parsedMs))
@@ -412,7 +412,7 @@ function Import-DroverExchangeBlockedDomain {
         $valid.Add($e)
     }
 
-    $sample = { param($list) "$(@($list | Select-Object -First 5) -join ', ')$(if ($list.Count -gt 5) { ', ...' })" }
+    $sample = { param($list) "$(@($list | Select-Object -First 5 -Wait) -join ', ')$(if ($list.Count -gt 5) { ', ...' })" }
     if ($removals.Count -gt 0) { Write-Warning "$($removals.Count) entry/entries marked for removal were not blocked: $(& $sample $removals). To unblock them, use Remove-DroverExchangeBlockedDomain." }
     if ($expired.Count -gt 0) { Write-Warning "$($expired.Count) expired entry/entries were not blocked: $(& $sample $expired)." }
 

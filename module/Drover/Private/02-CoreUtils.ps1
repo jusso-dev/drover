@@ -136,7 +136,8 @@ function ConvertTo-DroverPs5Hashtable {
     param([object]$Value)
     if ($null -eq $Value) { return $null }
     if ($Value -is [System.Collections.IDictionary]) {
-        $ht = @{}
+        # Order matters: a watchlist's columns come from its first row
+        $ht = [ordered]@{}
         foreach ($k in $Value.Keys) {
             $ht[$k] = ConvertTo-DroverPs5Hashtable $Value[$k]
         }
@@ -697,7 +698,8 @@ function Write-DroverAtomicFile {
             [System.IO.File]::Move($tmp, $full, $true)
         }
         elseif (Test-Path -LiteralPath $full) {
-            [System.IO.File]::Replace($tmp, $full, $null)
+            # Windows PowerShell passes a plain $null as an empty path, which Replace refuses
+            [System.IO.File]::Replace($tmp, $full, [NullString]::Value)
         }
         else {
             [System.IO.File]::Move($tmp, $full)
@@ -725,7 +727,8 @@ function Write-DroverAtomicBytes {
             [System.IO.File]::Move($tmp, $full, $true)
         }
         elseif (Test-Path -LiteralPath $full) {
-            [System.IO.File]::Replace($tmp, $full, $null)
+            # Windows PowerShell passes a plain $null as an empty path, which Replace refuses
+            [System.IO.File]::Replace($tmp, $full, [NullString]::Value)
         }
         else {
             [System.IO.File]::Move($tmp, $full)

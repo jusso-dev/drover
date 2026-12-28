@@ -256,16 +256,16 @@ function Invoke-DroverDriftDetect {
             }
             $repoRule = $bundleById[$ridKey]
             $gitRules = Load-DroverAnalyticRulesFromFile -FilePath $it.SourcePath
-            $gitRule = $gitRules | Where-Object { (Get-DroverRuleKeys $_) -contains $it.ResourceId } | Select-Object -First 1
-            if (-not $gitRule) { $gitRule = $gitRules | Select-Object -First 1 }
+            $gitRule = $gitRules | Where-Object { (Get-DroverRuleKeys $_) -contains $it.ResourceId } | Select-Object -First 1 -Wait
+            if (-not $gitRule) { $gitRule = $gitRules | Select-Object -First 1 -Wait }
             if (-not $gitRule) { $warnings.Add("Rule '$($lr.DisplayName)': skipped absorb because '$($it.SourcePath)' holds no rule."); continue }
             $toWrite = $lr.PSObject.Copy()
             $overlay = $null
             if ($Bundle.Overlays) {
                 # Look the overlay up by the rule as Git has it first, so a portal rename does not lose it
-                $keysOf = { param($Rule) if ($Rule) { (Get-DroverRuleKeys $Rule) + @($Rule.DisplayName) | Where-Object { $_ -and $Bundle.Overlays.Contains($_) } | Select-Object -First 1 } }
+                $keysOf = { param($Rule) if ($Rule) { (Get-DroverRuleKeys $Rule) + @($Rule.DisplayName) | Where-Object { $_ -and $Bundle.Overlays.Contains($_) } | Select-Object -First 1 -Wait } }
                 $liveKey = & $keysOf $lr
-                $ovKey = @((& $keysOf $(if ($repoRule) { $repoRule } else { $gitRule })), $liveKey) | Where-Object { $_ } | Select-Object -First 1
+                $ovKey = @((& $keysOf $(if ($repoRule) { $repoRule } else { $gitRule })), $liveKey) | Where-Object { $_ } | Select-Object -First 1 -Wait
                 if ($ovKey) {
                     $overlay = $Bundle.Overlays[$ovKey]
                     if (-not $liveKey) { $warnings.Add("Rule '$($lr.DisplayName)': renamed in the portal, and overlay key '$ovKey' no longer matches it, so the next deployment would not tune it. Key the overlay by rule ID or the new name.") }
@@ -418,7 +418,7 @@ function ConvertTo-DroverRestoreWatchlist {
     param([System.Collections.IDictionary]$Body, [object[]]$RowDocs, [hashtable]$Rewrites)
     $origProps = Get-DroverDictValue $Body @('properties')
     $origAlias = [string](Get-DroverDictValue $origProps @('watchlistAlias') (Get-DroverDictValue $Body @('name') ''))
-    $doc = $RowDocs | Where-Object { [string](Get-DroverDictValue $_ @('alias') '') -ieq $origAlias } | Select-Object -First 1
+    $doc = $RowDocs | Where-Object { [string](Get-DroverDictValue $_ @('alias') '') -ieq $origAlias } | Select-Object -First 1 -Wait
     if ($null -eq $doc) { throw "The backup has no rows for watchlist '$origAlias' (see the warnings in its manifest), so it was not restored." }
 
     $props = Get-DroverDictValue (Update-DroverRestoreText $Body $Rewrites) @('properties')
@@ -582,7 +582,7 @@ function Invoke-DroverBackupRestore {
     $backupWarnings = Get-DroverDictList $manifest @('warnings')
     foreach ($kind in $restoreOrder) {
         $paths = @(& $entriesFor $kind)
-        $gap = Get-DroverBackupGaps -Warnings $backupWarnings -Kind $kind | Select-Object -First 1
+        $gap = Get-DroverBackupGaps -Warnings $backupWarnings -Kind $kind | Select-Object -First 1 -Wait
         if ($gap) { $results.Add((New-DroverItemDeploymentResult $kind '*' $kind $false 'Failed' "The backup could not read this content when it was taken, so there is nothing to restore. $gap")) }
         if ($paths.Count -eq 0) { continue }
         $existingNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -793,8 +793,8 @@ function Invoke-DroverTemplateRuleDeployment {
         try {
             $rule = Get-DroverTemplateRule -Template $t -Target $Client.Target
             if (-not $rule) { continue }
-            $mine = $live | Where-Object { (Resolve-DroverRuleId $_) -ieq $id } | Select-Object -First 1
-            $other = $live | Where-Object { $_.AlertRuleTemplateName -ieq $t.ContentId } | Select-Object -First 1
+            $mine = $live | Where-Object { (Resolve-DroverRuleId $_) -ieq $id } | Select-Object -First 1 -Wait
+            $other = $live | Where-Object { $_.AlertRuleTemplateName -ieq $t.ContentId } | Select-Object -First 1 -Wait
             if (-not $mine -and $other) {
                 New-DroverItemDeploymentResult 'ContentHubAnalyticRule' (Resolve-DroverRuleId $other) $other.DisplayName $true 'Skipped' "Already deployed from template '$($t.ContentId)'"
                 continue
@@ -958,7 +958,7 @@ function Build-DroverNavigatorLayer {
             $entry = [ordered]@{ techniqueID = $_.TechniqueId; score = $_.EnabledCount; enabled = $true }
             # Grey marks a technique that only disabled rules cover
             if ($_.EnabledCount -eq 0) { $entry['color'] = '#d9d9d9' }
-            $entry['comment'] = "$($_.EnabledCount) enabled, $($_.RuleCount - $_.EnabledCount) disabled: $(@($names | Select-Object -First 20) -join '; ')$(if ($names.Count -gt 20) { '; ...' })"
+            $entry['comment'] = "$($_.EnabledCount) enabled, $($_.RuleCount - $_.EnabledCount) disabled: $(@($names | Select-Object -First 20 -Wait) -join '; ')$(if ($names.Count -gt 20) { '; ...' })"
             $entry
         })
         sorting      = 3
@@ -1247,7 +1247,7 @@ function Invoke-DroverSourceHealth {
         $safe = "['$($e.Table -replace '[''\[\]\\\r\n]', '')']"
         # The window runs past now, because the API would otherwise hide rows dated in the future
         $stats = & $query "$($e.Table) stats" @{ From = $at.AddDays(-2); To = $at.AddDays(1); Kql = "$safe`n| where TimeGenerated > ago(1d)`n| extend _lagSec = datetime_diff('second', ingestion_time(), TimeGenerated)`n| summarize Rows = count(), LagP50 = percentile(_lagSec, 50), LagP95 = percentile(_lagSec, 95), FutureRows = countif(TimeGenerated > now() + 5m), LastRow = max(TimeGenerated), LastNonFutureRow = maxif(TimeGenerated, TimeGenerated <= now() + 5m)" }
-        $s = @($stats | Where-Object { $_ }) | Select-Object -First 1
+        $s = @($stats | Where-Object { $_ }) | Select-Object -First 1 -Wait
         if ($s) {
             $e.DeepChecked = $true
             $e.RowsLast24h = [long](ConvertTo-DroverNumber (Get-DroverDictValue $s @('Rows')))
@@ -1685,7 +1685,7 @@ function Invoke-DroverBacktest {
             $kql = if ($nrt) { "$body`n| summarize _n = count() by _m = bin(TimeGenerated, 1m)`n| summarize Minutes = count(), Rows = sum(_n)" } else { "$body`n| count" }
             try { $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $kql; From = $to - $period; To = $to } }
             catch { $failure = ($_.Exception.Message -split "`n")[0]; break }
-            $row = @($res.Rows) | Select-Object -First 1
+            $row = @($res.Rows) | Select-Object -First 1 -Wait
             $windows++
             if ($nrt) {
                 $n = ConvertTo-DroverCount (Get-DroverDictValue $row @('Rows'))

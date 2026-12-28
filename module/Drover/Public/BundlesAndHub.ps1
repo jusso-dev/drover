@@ -71,7 +71,7 @@ function Test-DroverContent {
         if ($PSCmdlet.ParameterSetName -ne 'Object') { return }
         foreach ($item in $InputObject) {
             if ($null -eq $item) { continue }
-            $tn = ($item.PSObject.TypeNames | Select-Object -First 1)
+            $tn = ($item.PSObject.TypeNames | Select-Object -First 1 -Wait)
             switch ($tn) {
                 'Drover.AnalyticRule'         { $rules.Add($item) }
                 'Drover.HuntingQuery'         { $hunts.Add($item) }

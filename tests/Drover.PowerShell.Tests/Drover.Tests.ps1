@@ -73,7 +73,7 @@ Describe 'Drover PowerShell Module' {
 
     It 'Pipes Sigma rules into Test-DroverContent for validation' {
         $sigmaFile = Join-Path $script:ExamplesDir 'sigma/encoded-powershell.yaml'
-        $rules = ConvertFrom-SigmaRule -Path $sigmaFile -Profile DefenderXDR -NamePrefix '[Sigma] '
+        $rules = @(ConvertFrom-SigmaRule -Path $sigmaFile -Profile DefenderXDR -NamePrefix '[Sigma] ')
         $rules.Count | Should -Be 1
         $rules[0].Query | Should -Match 'DeviceProcessEvents'
 
@@ -207,8 +207,8 @@ Describe 'Drover Mock Sentinel Client Harness' {
         $errs = $null
         $results = @($r1, $r2, $r3) | Import-DroverAnalyticRule -ErrorVariable errs -ErrorAction SilentlyContinue
         $results.Count | Should -Be 3
-        ($results | Where-Object Succeeded).Count | Should -Be 2
-        ($results | Where-Object { -not $_.Succeeded }).Count | Should -Be 1
+        @($results | Where-Object Succeeded).Count | Should -Be 2
+        @($results | Where-Object { -not $_.Succeeded }).Count | Should -Be 1
         $errs.Count | Should -Be 1
         $errs[0].FullyQualifiedErrorId | Should -Match 'UpsertAnalyticRuleFailed'
 
@@ -231,6 +231,26 @@ Describe 'Drover Mock Sentinel Client Harness' {
         $badObjErrs[0].FullyQualifiedErrorId | Should -Match 'UnsupportedContentType'
     }
 
+    It 'Leaves -ErrorVariable empty when nothing went wrong' {
+        # Windows PowerShell records Select-Object's early stop as an error unless -Wait is given
+        $errs = $null
+        New-DroverAnalyticRule -DisplayName 'Fine' -Query 'SecurityEvent | take 1' | Test-DroverContent -ErrorVariable errs | Out-Null
+        @($errs).Count | Should -Be 0
+        $source = Get-ChildItem -Path (Join-Path $script:RepoRoot 'module/Drover') -Recurse -Include '*.ps1', '*.psm1'
+        @($source | Select-String -Pattern 'Select-Object[^|]*-First \d+\b(?! -Wait)').Count | Should -Be 0
+    }
+
+    It 'Reads a CSV watchlist header that has a line break in a quoted name' {
+        $csv = Join-Path $TestDrive 'quoted-header.csv'
+        [System.IO.File]::WriteAllText($csv, "`nHost,`"Owner`nteam`"`nsrv1,blue`nsrv2,red`n")
+        InModuleScope Drover -Parameters @{ csv = $csv } {
+            $list = Load-DroverWatchlistFromFile @{ alias = 'hosts'; displayName = 'Hosts'; itemsSearchKey = 'Host' } $csv
+            $list.Items.Count | Should -Be 2
+            @($list.Items[0].Keys) | Should -Be @('Host', "Owner`nteam")
+            $list.Items[1]['Host'] | Should -Be 'srv2'
+        }
+    }
+
     It 'Refuses mismatched manifest workspace unless -ForceTarget is specified' {
         $fake = New-DroverMockClient -SubscriptionId 'sub-connected' -ResourceGroupName 'rg-connected' -WorkspaceName 'ws-connected'
         Set-DroverTestClient -Client $fake
@@ -245,7 +265,7 @@ workspace:
   subscriptionId: sub-other
   resourceGroupName: rg-other
   workspaceName: ws-other
-"@ | Set-Content -Path $manifestPath -Encoding utf8NoBOM
+"@ | Set-Content -Path $manifestPath -Encoding ascii
 
         try {
             { Import-DroverBundle -ManifestPath $manifestPath -WhatIf } | Should -Throw '*Target mismatch*'
@@ -259,7 +279,7 @@ workspace:
         }
     }
 
-    It 'Isolates DroverSession per PowerShell Runspace safely under parallel execution' {
+    It 'Isolates DroverSession per PowerShell Runspace safely under parallel execution' -Skip:($PSVersionTable.PSVersion.Major -lt 7) {
         $manifestPath = $script:ModuleManifest
         $workspaces = @('ws-alpha', 'ws-beta', 'ws-gamma')
         $observed = $workspaces | ForEach-Object -ThrottleLimit 3 -Parallel {
@@ -300,7 +320,7 @@ query: |
   DeviceProcessEvents | where FolderPath contains "/artex-exec-"
 version: 1.0.0
 kind: Scheduled
-"@ | Set-Content -Path $yamlPath -Encoding utf8NoBOM
+"@ | Set-Content -Path $yamlPath -Encoding ascii
 
         $armPath = Join-Path $tempDir 'artex.json'
         @'
@@ -347,7 +367,7 @@ kind: Scheduled
     }
   ]
 }
-'@ | Set-Content -Path $armPath -Encoding utf8NoBOM
+'@ | Set-Content -Path $armPath -Encoding ascii
 
         $multiKqlPath = Join-Path $tempDir 'multi-hunt.kql'
         @"
@@ -359,7 +379,7 @@ SigninLogs | take 1
 
 // Example: Second block
 AuditLogs | take 1
-"@ | Set-Content -Path $multiKqlPath -Encoding utf8NoBOM
+"@ | Set-Content -Path $multiKqlPath -Encoding ascii
 
         try {
             # Recursive glob import via PowerShell
@@ -388,7 +408,7 @@ AuditLogs | take 1
 
             $huntMultiRes = Import-DroverHuntingQuery -Path $multiKqlPath
             $huntMultiRes.Count | Should -Be 2
-            ($huntMultiRes | Where-Object Succeeded).Count | Should -Be 2
+            @($huntMultiRes | Where-Object Succeeded).Count | Should -Be 2
         }
         finally {
             if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
@@ -442,14 +462,14 @@ AuditLogs | take 1
             Test-Path $zipPath | Should -BeTrue
             $bm.Counts['alertRules'] | Should -Be 1
 
-            $restoreDry = Restore-DroverWorkspace -Path $zipPath -Overwrite -WhatIf
+            $restoreDry = @(Restore-DroverWorkspace -Path $zipPath -Overwrite -WhatIf)
             $restoreDry.Count | Should -BeGreaterThan 0
             $restoreDry[0].Action | Should -Be 'WouldRestore'
 
             $cov = Export-DroverCoverage
             ($cov | Where-Object TechniqueId -eq 'T1078').RuleCount | Should -Be 1
 
-            $fp = Get-DroverFalsePositiveFix
+            $fp = @(Get-DroverFalsePositiveFix)
             $fp.Count | Should -BeGreaterThan 0
 
             $cliOut = & (Join-Path $script:RepoRoot 'drover.ps1') validate (Join-Path $script:ExamplesDir 'drover.yaml') --json
@@ -492,7 +512,7 @@ entityMappings:
             # 1. Directory path searches all nested child directories recursively (.yaml and .yml) and ignores .git
             $dirRes = Import-DroverAnalyticRule -Path $tempDir
             $dirRes.Count | Should -Be 3
-            ($dirRes | Where-Object Succeeded).Count | Should -Be 3
+            @($dirRes | Where-Object Succeeded).Count | Should -Be 3
             ($fake.AnalyticRules | ForEach-Object { $_.DisplayName }) | Should -Contain 'Top Level Rule'
             ($fake.AnalyticRules | ForEach-Object { $_.DisplayName }) | Should -Contain 'Deep Child Rule'
             ($fake.AnalyticRules | ForEach-Object { $_.DisplayName }) | Should -Contain 'Sibling YML Rule'
@@ -509,7 +529,7 @@ entityMappings:
 
             # 3. Opt-out -Recurse:$false restricts to top-level directory only
             $fake.AnalyticRules.Clear()
-            $topRes = Import-DroverAnalyticRule -Path $tempDir -Recurse:$false
+            $topRes = @(Import-DroverAnalyticRule -Path $tempDir -Recurse:$false)
             $topRes.Count | Should -Be 1
             $fake.AnalyticRules[0].DisplayName | Should -Be 'Top Level Rule'
 
@@ -517,12 +537,12 @@ entityMappings:
             $fake.AnalyticRules.Clear()
             $pipeDirRes = Get-Item -LiteralPath $tempDir | Import-DroverAnalyticRule
             $pipeDirRes.Count | Should -Be 3
-            ($pipeDirRes | Where-Object Succeeded).Count | Should -Be 3
+            @($pipeDirRes | Where-Object Succeeded).Count | Should -Be 3
 
             $fake.AnalyticRules.Clear()
             $pipeMixedRes = Get-ChildItem -LiteralPath $tempDir | Import-DroverAnalyticRule
             $pipeMixedRes.Count | Should -Be 3
-            ($pipeMixedRes | Where-Object Succeeded).Count | Should -Be 3
+            @($pipeMixedRes | Where-Object Succeeded).Count | Should -Be 3
         }
         finally {
             if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
@@ -755,6 +775,7 @@ entityMappings:
         Set-Content -LiteralPath (Join-Path $dir 'drover.yaml') -Value "version: 1`nname: b`nthreatIntel:`n  - path: feed.csv`n    source: feed"
         $task = {
             param([hashtable]$Inputs)
+            $ErrorActionPreference = 'Continue' # Windows PowerShell stops on a program's error output otherwise
             $old = @{}
             $all = @{ INPUT_MANIFESTPATH = (Join-Path $dir 'drover.yaml'); INPUT_JUNITREPORTPATH = (Join-Path $dir 'junit.xml'); INPUT_HTMLREPORTPATH = (Join-Path $dir 'r.html'); AGENT_TEMPDIRECTORY = $dir; BUILD_SOURCESDIRECTORY = $script:RepoRoot }
             foreach ($k in $Inputs.Keys) { $all["INPUT_$($k.ToUpperInvariant())"] = $Inputs[$k] }
@@ -1562,12 +1583,14 @@ rule Yara_Count_Op {
 
             # 3b. drover.ps1 rejects missing value-flag arguments and unknown cloud names cleanly
             $cliScript = Join-Path $PSScriptRoot '../../drover.ps1'
-            $outMissingVal = & pwsh -NoProfile -NonInteractive -File $cliScript coverage --navigator --json 2>&1
+            $shell = if ($PSVersionTable.PSVersion.Major -ge 6) { 'pwsh' } else { 'powershell' }
+            # Windows PowerShell stops on a program's error output unless told to continue
+            $outMissingVal = & { $ErrorActionPreference = 'Continue'; & $shell -NoProfile -NonInteractive -File $cliScript coverage --navigator --json 2>&1 }
             $LASTEXITCODE | Should -Be 1
-            ($outMissingVal -join "`n") | Should -Match "Option '--navigator' requires a value"
-            $outBadCloud = & pwsh -NoProfile -NonInteractive -File $cliScript plan (Join-Path $PSScriptRoot '../../examples/drover.yaml') --subscription s --rg r --workspace w --cloud MarsCloud --json 2>&1
+            (($outMissingVal -join "`n") | ConvertFrom-Json).error | Should -Match "Option '--navigator' requires a value"
+            $outBadCloud = & { $ErrorActionPreference = 'Continue'; & $shell -NoProfile -NonInteractive -File $cliScript plan (Join-Path $PSScriptRoot '../../examples/drover.yaml') --subscription s --rg r --workspace w --cloud MarsCloud --json 2>&1 }
             $LASTEXITCODE | Should -Be 1
-            ($outBadCloud -join "`n") | Should -Match 'Unknown cloud'
+            (($outBadCloud -join "`n") | ConvertFrom-Json).error | Should -Match 'Unknown cloud'
 
             # 4. Set-DroverAnalyticRule validates duration, tactics, conflicting switches, empty edits, and filters -DisabledOnly
             { Set-DroverAnalyticRule -Name 'r' -QueryFrequency 'bad' } | Should -Throw '*Invalid -QueryFrequency*'
@@ -1674,7 +1697,7 @@ rule Yara_Count_Op {
                 $bk = Invoke-DroverBackupCreate -Client $m
                 ($bk.Manifest.Files.Keys -contains 'raw/watchlists/list..v2.json') | Should -BeTrue
                 $restore = @(Invoke-DroverBackupRestore -ZipBytes $bk.ZipBytes -Client $m -DryRun $true -Overwrite $true -Kinds @('watchlists'))
-                ($restore | Where-Object { $_.ResourceId -eq 'list..v2' -and $_.Action -eq 'WouldRestore' }).Count | Should -Be 1
+                @($restore | Where-Object { $_.ResourceId -eq 'list..v2' -and $_.Action -eq 'WouldRestore' }).Count | Should -Be 1
 
                 # Path traversal with '..' segment is still rejected
                 $msTrav = [System.IO.MemoryStream]::new()

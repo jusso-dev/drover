@@ -208,6 +208,18 @@ jobs:
           $null = Get-Command Connect-DroverFromAzContext -ErrorAction Stop
           Write-Host 'Windows PowerShell 5.1 E2E PASSED!'
 
+      - name: Run the full Pester suite in Windows PowerShell 5.1 (Desktop)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser -SkipPublisherCheck
+          Import-Module Pester -MinimumVersion 5.5.0 -Force
+          $cfg = New-PesterConfiguration
+          $cfg.Run.Path = './tests/Drover.PowerShell.Tests'
+          $cfg.Run.Exit = $true
+          $cfg.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $cfg
+
       - name: Test ZIP Install, Connect-DroverFromAzContext & Pester in Windows PowerShell 7 (Core)
         shell: pwsh
         run: |

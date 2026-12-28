@@ -1193,7 +1193,7 @@ function Parse-DroverThreatIntel {
         $columns = @((@($normCsv.Trim([char]0xFEFF, ' ', "`n").Split("`n"))[0]).Split(',') | ForEach-Object { $_.Trim().Trim('"') })
         if (@($columns | Where-Object { $valueColumns -contains $_ }).Count -eq 0 -and ($rows.Count -gt 0 -or $columns.Count -eq 1) -and $normCsv.Trim()) {
             # An empty result here would look like a feed that was cleared
-            throw "Threat intelligence CSV has no indicator column. Expected a comma-separated header with one of: $($valueColumns -join ', '). Found: $(@($columns | Select-Object -First 8) -join ', ')."
+            throw "Threat intelligence CSV has no indicator column. Expected a comma-separated header with one of: $($valueColumns -join ', '). Found: $(@($columns | Select-Object -First 8 -Wait) -join ', ')."
         }
         foreach ($r in $rows) {
             $val = [string](Get-DroverDictValue $r $valueColumns '')
@@ -1386,7 +1386,7 @@ function Parse-DroverThreatIntel {
     }
 
     if ($effFmt -notin 'Csv', 'Stix', 'Misp' -and $skipped.Count -gt 0) {
-        $shown = @($skipped | Select-Object -First 3 | ForEach-Object { "'$(if ($_.Length -gt 60) { $_.Substring(0, 60) + '...' } else { $_ })'" }) -join ', '
+        $shown = @($skipped | Select-Object -First 3 -Wait | ForEach-Object { "'$(if ($_.Length -gt 60) { $_.Substring(0, 60) + '...' } else { $_ })'" }) -join ', '
         $note = "Skipped $($skipped.Count) threat intelligence line(s) from '$Source' that are not an IP, CIDR, domain, URL, hash or email: $shown$(if ($skipped.Count -gt 3) { ', ...' })"
         if ($null -ne $Warnings) { $Warnings.Add($note) } else { Write-Warning $note }
     }

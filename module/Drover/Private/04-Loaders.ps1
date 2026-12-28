@@ -801,7 +801,15 @@ function Load-DroverWatchlistFromFile {
     else {
         $rawCsv = [System.IO.File]::ReadAllText($ResolvedPath)
         # Read the header first: Import-Csv stops on a repeated column name and invents one for a blank
-        $cells = @($rawCsv | ConvertFrom-Csv -Header (0..499) | Select-Object -First 1 | ForEach-Object { $_.PSObject.Properties } | Where-Object { $null -ne $_.Value } | ForEach-Object { ([string]$_.Value).Trim().Trim([char]0xFEFF) })
+        # Only the first record is needed, which can span lines when a name is quoted
+        $reader = [System.IO.StringReader]::new($rawCsv); $head = [System.Text.StringBuilder]::new(); $quotes = 0; $seen = $false
+        while ($null -ne ($line = $reader.ReadLine())) {
+            [void]$head.Append($line).Append("`n")
+            $quotes += $line.Split('"').Count - 1
+            if ($line.Trim()) { $seen = $true }
+            if ($seen -and $quotes % 2 -eq 0) { break }
+        }
+        $cells = @($head.ToString() | ConvertFrom-Csv -Header (0..499) | Select-Object -First 1 -Wait | ForEach-Object { $_.PSObject.Properties } | Where-Object { $null -ne $_.Value } | ForEach-Object { ([string]$_.Value).Trim().Trim([char]0xFEFF) })
         $names = [System.Collections.Generic.List[string]]::new()
         $repeated = @($cells | Where-Object { $_ } | Group-Object | Where-Object Count -gt 1 | ForEach-Object { $_.Name })
         if (@($cells | Where-Object { -not $_ }).Count -gt 0 -and @($cells | Where-Object { $_ }).Count -gt 0) { $headerIssue = 'Watchlist header contains an empty column name (check for trailing commas or blank header cells).' }

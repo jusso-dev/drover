@@ -502,7 +502,7 @@ function Assert-DroverWorkspaceUnchanged {
         if ($what) { "$type '$(Get-DroverDictValue $item @('DisplayName') '')' $what" }
     })
     if ($changed.Count -gt 0) {
-        throw "The workspace has changed since this plan was reviewed, so nothing was deployed: $(@($changed | Select-Object -First 10) -join '; ')$(if ($changed.Count -gt 10) { "; and $($changed.Count - 10) more" }). Create a new plan and have it reviewed."
+        throw "The workspace has changed since this plan was reviewed, so nothing was deployed: $(@($changed | Select-Object -First 10 -Wait) -join '; ')$(if ($changed.Count -gt 10) { "; and $($changed.Count - 10) more" }). Create a new plan and have it reviewed."
     }
 }
 
@@ -1271,7 +1271,7 @@ function Invoke-DroverLockedDeployment {
     foreach ($r in @($Bundle.AnalyticRules)) {
         $id = Resolve-DroverRuleId $r
         if ($opMap["AnalyticRule:$id".ToLowerInvariant()] -eq 'Replace') {
-            $change = $plan.Items | Where-Object { $_.ResourceType -eq 'AnalyticRule' -and $_.ResourceId -ieq $id } | ForEach-Object { $_.Changes } | Where-Object { $_ -and $_.Field -eq 'kind' } | Select-Object -First 1
+            $change = $plan.Items | Where-Object { $_.ResourceType -eq 'AnalyticRule' -and $_.ResourceId -ieq $id } | ForEach-Object { $_.Changes } | Where-Object { $_ -and $_.Field -eq 'kind' } | Select-Object -First 1 -Wait
             $results.Add((New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $false 'Failed' (Get-DroverKindChangeRefusal $(if ($change) { $change.Before } else { 'different' }) $r.Kind)))
             continue
         }
