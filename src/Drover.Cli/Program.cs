@@ -203,6 +203,27 @@ public static partial class Program
         return missing.Count == 0 ? null : $"Nothing was changed, because this path does not exist: {string.Join(", ", missing)}";
     }
 
+    /// <summary>Every error, and the first warnings: a large bundle can have hundreds.</summary>
+    private static void PrintIssues(ValidationReport report, IReadOnlySet<string>? sensitiveThreatIntel)
+    {
+        const int most = 20;
+        var warnings = report.Issues.Where(i => i.Severity == ValidationSeverity.Warning).ToList();
+        foreach (var i in report.Issues.Where(i => i.Severity == ValidationSeverity.Error).Concat(warnings.Take(most)))
+        {
+            var hide = i.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && sensitiveThreatIntel?.Contains(i.ResourceName) == true;
+            Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{(hide ? "[REDACTED - sensitive TLP]" : i.ResourceName)}): {(hide ? "[REDACTED]" : i.Message)}");
+        }
+        if (warnings.Count > most) Console.WriteLine($"  ... and {warnings.Count - most} more warning(s). 'drover validate' lists them all.");
+    }
+
+    /// <summary>Loads a manifest for a command that only reads it. What could not be found is said, because the answer leaves it out.</summary>
+    private static DroverBundle LoadForReading(string manifestPath)
+    {
+        var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifestPath);
+        foreach (var w in bundle.LoadWarnings) Console.Error.WriteLine($"  warning: {w}");
+        return bundle;
+    }
+
     private static void NoteInvalid(ValidationReport report, IReadOnlySet<string>? sensitiveThreatIntel)
     {
         if (Failure.Value is not { } notes) return;
@@ -575,6 +596,8 @@ public static partial class Program
         }
         if (plan.HasDestructiveChanges)
             Console.WriteLine($"Note: Plan includes destructive changes (!{plan.ReplaceCount} replace, -{plan.DeleteCount} delete). Live apply requires --yes or --plan-in.");
+        // In a pipeline they are in the log already, as errors and warnings of the run
+        if (!adoMode) PrintIssues(plan.Validation, sensitiveTi);
         Console.WriteLine($"Summary: +{plan.CreateCount} create, ~{plan.UpdateCount} update, !{plan.ReplaceCount} replace, -{plan.DeleteCount} delete, ^{plan.UploadCount} upload, ={plan.UnchangedCount} unchanged | Validation: {plan.Validation.ErrorCount} error(s), {plan.Validation.WarningCount} warning(s)");
         return await PostPullRequestCommentAsync(adoEnv, () => AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi), opts, plan.Validation.IsValid ? 0 : 2, true, ct);
     }

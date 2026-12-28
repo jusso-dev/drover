@@ -70,6 +70,14 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
         base.WriteError(record);
     }
 
+    /// <summary>Loads a manifest for a cmdlet that only reads it, and says what could not be found: the answer leaves it out.</summary>
+    protected DroverBundle LoadForReading(string manifestPath)
+    {
+        var bundle = new BundleOrchestrator().LoadBundleFromManifest(ResolvePsPath(manifestPath));
+        foreach (var w in bundle.LoadWarnings) WriteWarning(w);
+        return bundle;
+    }
+
     /// <summary>Progress line shown by default (information stream, PSHOST tag); silence with -InformationAction Ignore.</summary>
     protected void WriteHostInfo(string message) => WriteInformation(new HostInformationMessage { Message = ForLog(message) }, ["PSHOST"]);
 

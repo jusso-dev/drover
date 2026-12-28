@@ -437,8 +437,8 @@ public static partial class Program
     {
         var manifestPath = args.Length > 0 && !args[0].StartsWith("--") ? args[0] : null;
         var opts = ParseOptions(args[(manifestPath is null ? 0 : 1)..], ["json", "enabled-only"], [.. WsOpts, "navigator", "summary"]);
-        List<AnalyticRuleDefinition> rules; string title;
-        if (manifestPath is not null) { var orch = new BundleOrchestrator(); rules = orch.LoadBundleFromManifest(manifestPath).AnalyticRules; title = manifestPath; }
+        List<AnalyticRuleDefinition> rules; string title; List<string> warnings = [];
+        if (manifestPath is not null) { var bundle = LoadForReading(manifestPath); rules = bundle.AnalyticRules; warnings = bundle.LoadWarnings; title = manifestPath; }
         else
         {
             var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Usage: drover coverage [<drover.yaml>] [--navigator <layer.json>] [--summary <file.md>] [--enabled-only] [--json]  (no manifest = live workspace)");
@@ -449,7 +449,7 @@ public static partial class Program
         if (opts.TryGetValue("navigator", out var nav)) WriteFile(nav, CoverageReporter.BuildNavigatorLayer(rules, $"Sentinel coverage - {title}"), json ? null : "ATT&CK Navigator layer");
         var md = CoverageReporter.RenderMarkdown(rules, title);
         if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, md, json ? null : "coverage summary");
-        if (json) PrintJson(new { title, rules = rules.Count, tactics = CoverageReporter.ByTactic(rules).Select(kv => new { tactic = kv.Key, enabled = kv.Value.Enabled, disabled = kv.Value.Disabled }), techniques = CoverageReporter.ByTechnique(rules) });
+        if (json) PrintJson(new { title, warnings, rules = rules.Count, tactics = CoverageReporter.ByTactic(rules).Select(kv => new { tactic = kv.Key, enabled = kv.Value.Enabled, disabled = kv.Value.Disabled }), techniques = CoverageReporter.ByTechnique(rules) });
         else Console.WriteLine(md);
         return 0;
     }
@@ -484,7 +484,7 @@ public static partial class Program
         if (opts.ContainsKey("asim")) return await RunLintAsimAsync(manifestPath, opts, ct);
         if (!opts.ContainsKey("defender-portal")) return Err(LintUsage);
         List<AnalyticRuleDefinition> rules; List<AutomationRuleDefinition> autos; var bundle = new DroverBundle { Name = "defender-portal-lint" };
-        if (manifestPath is not null) { bundle = new BundleOrchestrator().LoadBundleFromManifest(manifestPath); rules = bundle.AnalyticRules; autos = bundle.AutomationRules; }
+        if (manifestPath is not null) { bundle = LoadForReading(manifestPath); rules = bundle.AnalyticRules; autos = bundle.AutomationRules; }
         else
         {
             var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide a drover.yaml or --subscription/--rg/--workspace.");
@@ -568,7 +568,7 @@ public static partial class Program
     private static async Task<int> RunLintAsimAsync(string? manifestPath, Dictionary<string, string> opts, CancellationToken ct)
     {
         List<AnalyticRuleDefinition> rules; List<HuntingQueryDefinition> hunts; List<KqlParserDefinition> parsers; var bundle = new DroverBundle { Name = "asim-lint" };
-        if (manifestPath is not null) { bundle = new BundleOrchestrator().LoadBundleFromManifest(manifestPath); rules = bundle.AnalyticRules; hunts = bundle.HuntingQueries; parsers = bundle.Parsers; }
+        if (manifestPath is not null) { bundle = LoadForReading(manifestPath); rules = bundle.AnalyticRules; hunts = bundle.HuntingQueries; parsers = bundle.Parsers; }
         else
         {
             var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide a drover.yaml or --subscription/--rg/--workspace.");

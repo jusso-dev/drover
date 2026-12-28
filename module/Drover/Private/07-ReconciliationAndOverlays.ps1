@@ -739,6 +739,14 @@ function Find-DroverManifestFiles {
     $files
 }
 
+function Read-DroverBundle {
+    <# Loads a manifest for a cmdlet that only reads it, and says what could not be found: the answer leaves it out. #>
+    param([string]$ManifestPath)
+    $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
+    foreach ($w in @($bundle.LoadWarnings | Where-Object { $_ })) { Write-DroverWarning $w }
+    return $bundle
+}
+
 function Load-DroverBundleFromManifest {
     <# Loads a manifest's content. With -Workspace, as that workspace gets it: with its own settings from the manifest's 'targets' list. #>
     param([string]$ManifestPath, [object]$Workspace)

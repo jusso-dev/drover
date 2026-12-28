@@ -364,6 +364,13 @@ function Show-DroverPlan {
             }
         }
         Write-Host ('-' * 60) -ForegroundColor DarkGray
+        # Every error, and the first warnings: a large bundle can have hundreds
+        $issues = @($Plan.Validation.Issues | Where-Object { $_ })
+        $warnings = @($issues | Where-Object { $_.Severity -eq 'Warning' })
+        foreach ($i in @($issues | Where-Object { $_.Severity -eq 'Error' }) + @($warnings | Select-Object -First 20 -Wait)) {
+            Write-Host (Protect-DroverLogText "  [$($i.Severity)] $($i.Code) ($($i.ResourceType)/$($i.ResourceName)): $($i.Message)") -ForegroundColor $(if ($i.Severity -eq 'Error') { 'Red' } else { 'Yellow' })
+        }
+        if ($warnings.Count -gt 20) { Write-Host "  ... and $($warnings.Count - 20) more warning(s). Test-DroverContent lists them all." -ForegroundColor Yellow }
         Write-Host ("Summary: +{0} create, ~{1} update, !{2} replace, -{3} delete, ^{4} upload, ={5} unchanged | Validation: {6} error(s), {7} warning(s)" -f `
             $Plan.CreateCount, $Plan.UpdateCount, $Plan.ReplaceCount, $Plan.DeleteCount, $Plan.UploadCount, $Plan.UnchangedCount, `
             $Plan.Validation.ErrorCount, $Plan.Validation.WarningCount) -ForegroundColor Cyan

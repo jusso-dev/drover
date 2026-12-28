@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Drover.Core.Models;
 
 namespace Drover.Core.Reporting;
@@ -7,13 +8,24 @@ namespace Drover.Core.Reporting;
 public sealed record TechniqueCoverage(string Technique, int Enabled, int Disabled, List<string> Rules);
 
 /// <summary>MITRE ATT&amp;CK coverage of analytic rules: tactic/technique counts, and an ATT&amp;CK Navigator layer for the visual heatmap.</summary>
-public static class CoverageReporter
+public static partial class CoverageReporter
 {
+    [GeneratedRegex(@"^T\d{4}(\.\d{3})?$")]
+    private static partial Regex TechniqueId();
+
+    /// <summary>
+    /// The techniques of a rule. A sub-technique counts for its technique too, whether the rule names both, as Sentinel does, or only the
+    /// sub-technique, as most files do.
+    /// </summary>
+    private static IEnumerable<string> TechniquesOf(AnalyticRuleDefinition rule) =>
+        rule.Techniques.Concat(rule.SubTechniques).Select(x => x.Trim().ToUpperInvariant()).Where(x => TechniqueId().IsMatch(x))
+            .SelectMany(t => t.Length > 5 ? new[] { t[..5], t } : [t]).Distinct();
+
     public static List<TechniqueCoverage> ByTechnique(IEnumerable<AnalyticRuleDefinition> rules)
     {
         var map = new SortedDictionary<string, (int On, int Off, List<string> Names)>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in rules)
-            foreach (var t in r.Techniques.Concat(r.SubTechniques).Select(x => x.Trim().ToUpperInvariant()).Where(x => x.StartsWith('T')).Distinct())
+            foreach (var t in TechniquesOf(r))
             {
                 var cur = map.TryGetValue(t, out var c) ? c : (On: 0, Off: 0, Names: new List<string>());
                 if (r.Enabled) cur.On++; else cur.Off++;
@@ -41,6 +53,7 @@ public static class CoverageReporter
                 ["techniqueID"] = c.Technique, ["score"] = c.Enabled, ["enabled"] = true,
                 ["comment"] = $"{c.Enabled} enabled, {c.Disabled} disabled: {string.Join("; ", c.Rules.Take(20))}{(c.Rules.Count > 20 ? "; ..." : "")}"
             };
+            if (cov.Any(s => s.Technique.StartsWith(c.Technique + ".", StringComparison.Ordinal))) entry["showSubtechniques"] = true;
             if (c.Enabled == 0) entry["color"] = "#d9d9d9"; // left out otherwise: the layer format allows only a string here
             techniques.Add(entry);
         }
@@ -59,7 +72,8 @@ public static class CoverageReporter
         static string EscCell(string s) => (s ?? "").Replace('\r', ' ').Replace('\n', ' ').Replace("|", "\\|");
         var sb = new StringBuilder($"## MITRE ATT&CK coverage: {EscCell(title)}\n\n");
         var enabled = rules.Count(r => r.Enabled); var unmapped = rules.Count(r => r.Enabled && r.Tactics.Count == 0 && r.Techniques.Count == 0 && r.SubTechniques.Count == 0);
-        sb.AppendLine($"{enabled} enabled of {rules.Count} rules; {ByTechnique(rules.Where(r => r.Enabled)).Count} techniques covered by enabled rules; {unmapped} enabled rule(s) have no MITRE mapping.\n");
+        var covered = ByTechnique(rules.Where(r => r.Enabled)); var subs = covered.Count(c => c.Technique.Contains('.'));
+        sb.AppendLine($"{enabled} enabled of {rules.Count} rules; {covered.Count - subs} techniques and {subs} sub-techniques covered by enabled rules; {unmapped} enabled rule(s) have no MITRE mapping.\n");
         sb.AppendLine("| Tactic | Enabled rules | Disabled rules |").AppendLine("|---|---:|---:|");
         foreach (var (t, (on, off)) in ByTactic(rules)) sb.AppendLine($"| {EscCell(t)} | {on} | {off} |");
         sb.AppendLine().AppendLine("| Technique | Enabled | Disabled |").AppendLine("|---|---:|---:|");

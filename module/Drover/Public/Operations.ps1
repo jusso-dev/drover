@@ -297,7 +297,7 @@ function Test-DroverDefenderReadiness {
     [CmdletBinding()]
     param([Parameter(Position = 0)][string]$ManifestPath)
     if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
-        $b = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
+        $b = Read-DroverBundle $ManifestPath
         Write-Output (Invoke-DroverDefenderReadinessCheck -Rules $b.AnalyticRules -AutomationRules $b.AutomationRules)
         return
     }
@@ -308,7 +308,7 @@ function Test-DroverDefenderReadiness {
 function Export-DroverCoverage {
     [CmdletBinding()]
     param([Parameter(Position = 0)][string]$ManifestPath, [string]$NavigatorLayerPath, [switch]$EnabledOnly)
-    $rules = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) { (Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)).AnalyticRules }
+    $rules = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) { (Read-DroverBundle $ManifestPath).AnalyticRules }
              else { Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'ListAnalyticRules' }
     if ($EnabledOnly) { $rules = @($rules | Where-Object Enabled) }
     if (-not [string]::IsNullOrWhiteSpace($NavigatorLayerPath)) {

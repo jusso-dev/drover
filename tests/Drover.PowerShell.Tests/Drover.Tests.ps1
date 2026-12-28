@@ -5593,4 +5593,24 @@ a"
         $mock.ContentHubCatalog.Clear()
         (Install-DroverContentHubSolution -ContentId 'contoso.new' -Version '2.0' -WhatIf -ErrorAction SilentlyContinue).Message | Should -Match 'could not be confirmed'
     }
+
+    It 'Counts a sub-technique for its technique, and says what a manifest names that is not there' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/coverage.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared } {
+            param($Shared)
+            $rules = @($Shared.rules | ForEach-Object { [PSCustomObject]@{ DisplayName = $_.name; Enabled = $_.enabled; Techniques = @($_.techniques); SubTechniques = @($_.subTechniques) } })
+            $cov = Build-DroverCoverageByTechnique $rules
+            @($cov | ForEach-Object { "$($_.TechniqueId) $($_.EnabledCount) $($_.RuleCount - $_.EnabledCount)" }) -join ',' | Should -Be (@($Shared.expected | ForEach-Object { "$($_.technique) $($_.enabled) $($_.disabled)" }) -join ',')
+            $layer = Build-DroverNavigatorLayer $rules | ConvertFrom-Json
+            @($layer.techniques | Where-Object { $_.PSObject.Properties['showSubtechniques'] } | ForEach-Object { $_.techniqueID }) -join ',' | Should -Be ($Shared.shown -join ',')
+        }
+        $manifest = Join-Path $TestDrive 'named-not-there.yaml'
+        Set-Content -LiteralPath $manifest -Value "name: demo`nanalyticRules: [./rulez]"
+        $said = $null
+        [void](Export-DroverCoverage -ManifestPath $manifest -WarningVariable said -WarningAction SilentlyContinue)
+        "$said" | Should -Match './rulez'
+        [void](Test-DroverDefenderReadiness -ManifestPath $manifest -WarningVariable said -WarningAction SilentlyContinue)
+        "$said" | Should -Match './rulez'
+        (Get-DroverPlan -ManifestPath $manifest -Offline | Show-DroverPlan 6>&1 | Out-String) | Should -Match '\[Warning\] DR-LD-001 .*\./rulez'
+    }
 }

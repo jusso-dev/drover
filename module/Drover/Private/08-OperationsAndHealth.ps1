@@ -1147,7 +1147,9 @@ function Build-DroverCoverageByTechnique {
     param([object[]]$Rules)
     $map = @{}
     foreach ($r in $Rules) {
-        foreach ($k in (@($r.Techniques) + @($r.SubTechniques) | ForEach-Object { ([string]$_).Trim().ToUpperInvariant() } | Where-Object { $_.StartsWith('T') } | Select-Object -Unique)) {
+        # A sub-technique counts for its technique too, whether the rule names both, as Sentinel does, or only the sub-technique, as most files do
+        $ids = @(@($r.Techniques) + @($r.SubTechniques) | ForEach-Object { ([string]$_).Trim().ToUpperInvariant() } | Where-Object { $_ -match '^T\d{4}(\.\d{3})?$' } | ForEach-Object { if ($_.Length -gt 5) { $_.Substring(0, 5) }; $_ } | Select-Object -Unique)
+        foreach ($k in $ids) {
             if (-not $map.ContainsKey($k)) { $map[$k] = [System.Collections.Generic.List[object]]::new() }
             $map[$k].Add($r)
         }
@@ -1177,6 +1179,8 @@ function Build-DroverNavigatorLayer {
         techniques   = @($cov | ForEach-Object {
             $names = @($_.Rules)
             $entry = [ordered]@{ techniqueID = $_.TechniqueId; score = $_.EnabledCount; enabled = $true }
+            $prefix = "$($_.TechniqueId)."
+            if (@($cov | Where-Object { $_.TechniqueId.StartsWith($prefix) }).Count -gt 0) { $entry['showSubtechniques'] = $true }
             # Grey marks a technique that only disabled rules cover
             if ($_.EnabledCount -eq 0) { $entry['color'] = '#d9d9d9' }
             $entry['comment'] = "$($_.EnabledCount) enabled, $($_.RuleCount - $_.EnabledCount) disabled: $(@($names | Select-Object -First 20 -Wait) -join '; ')$(if ($names.Count -gt 20) { '; ...' })"

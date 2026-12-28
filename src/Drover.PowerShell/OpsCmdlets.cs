@@ -185,7 +185,7 @@ public sealed class TestDroverDefenderReadinessCmdlet : DroverCmdletBase
     [Parameter(Position = 0)] public string? ManifestPath { get; set; }
     protected override void EndProcessing()
     {
-        if (!string.IsNullOrWhiteSpace(ManifestPath)) { var b = new BundleOrchestrator().LoadBundleFromManifest(ResolvePsPath(ManifestPath)); WriteObject(DefenderReadinessChecker.Check(b.AnalyticRules, b.AutomationRules)); return; }
+        if (!string.IsNullOrWhiteSpace(ManifestPath)) { var b = LoadForReading(ManifestPath); WriteObject(DefenderReadinessChecker.Check(b.AnalyticRules, b.AutomationRules)); return; }
         var c = DroverSession.RequireClient();
         WriteObject(DefenderReadinessChecker.Check(c.ListAnalyticRulesAsync(CancellationToken).GetAwaiter().GetResult(), c.ListAutomationRulesAsync(CancellationToken).GetAwaiter().GetResult()));
     }
@@ -197,7 +197,7 @@ public sealed class ExportDroverCoverageCmdlet : DroverCmdletBase
     [Parameter(Position = 0)] public string? ManifestPath { get; set; } [Parameter] public string? NavigatorLayerPath { get; set; } [Parameter] public SwitchParameter EnabledOnly { get; set; }
     protected override void EndProcessing()
     {
-        var rules = !string.IsNullOrWhiteSpace(ManifestPath) ? new BundleOrchestrator().LoadBundleFromManifest(ResolvePsPath(ManifestPath)).AnalyticRules : DroverSession.RequireClient().ListAnalyticRulesAsync(CancellationToken).GetAwaiter().GetResult();
+        var rules = !string.IsNullOrWhiteSpace(ManifestPath) ? LoadForReading(ManifestPath).AnalyticRules : DroverSession.RequireClient().ListAnalyticRulesAsync(CancellationToken).GetAwaiter().GetResult();
         if (EnabledOnly.IsPresent) rules = rules.Where(r => r.Enabled).ToList();
         if (!string.IsNullOrWhiteSpace(NavigatorLayerPath)) WriteFileEnsuringDir(ResolvePsPath(NavigatorLayerPath), CoverageReporter.BuildNavigatorLayer(rules, "Sentinel coverage"));
         foreach (var c in CoverageReporter.ByTechnique(rules)) WriteObject(c);

@@ -120,6 +120,23 @@ public sealed class FailureSummaryTests : IDisposable
         Assert.Contains("some may have been made", AzureDevOpsReporter.RenderFailureMarkdown("40 change(s) made", changing: true));
     }
 
+    [Theory]
+    [InlineData("plan", "--offline")]
+    [InlineData("coverage")]
+    [InlineData("coverage", "--json")]
+    [InlineData("lint", "--defender-portal")]
+    [InlineData("lint", "--asim")]
+    [InlineData("tuning show")]
+    public async Task WhatAManifestNamesButIsNotThereIsSaid(string command, params string[] options)
+    {
+        var manifest = Write("drover.yaml", "name: demo\nanalyticRules: [./rulez]\nautomationRules: [./auto.yaml]\n");
+        Write("auto.yaml", "displayName: ''\norder: 5000\n");
+        var (_, stdout, stderr) = await Run([.. command.Split(' '), manifest, .. options]);
+        Assert.Contains("./rulez", stdout + stderr);
+        if (command == "plan") Assert.Contains("  [Error] ", stdout);
+        if (options.Contains("--json")) Assert.Contains("./rulez", System.Text.Json.JsonDocument.Parse(stdout).RootElement.GetProperty("warnings")[0].GetString());
+    }
+
     [Fact]
     public async Task JsonOutputStaysJson()
     {

@@ -614,10 +614,24 @@ public sealed class ContentOpsTests
         Assert.Equal(1, cov.Single(c => c.Technique == "T1071.004").Disabled);
         var layer = JsonNode.Parse(CoverageReporter.BuildNavigatorLayer(rules, "t"))!;
         Assert.Equal("enterprise-attack", layer["domain"]!.GetValue<string>());
-        Assert.Equal(2, layer["techniques"]!.AsArray().Count);
+        Assert.Equal(3, layer["techniques"]!.AsArray().Count);
         // The layer format allows only a string colour, so an uncoloured technique leaves it out
         Assert.False(layer["techniques"]!.AsArray().Single(t => t!["techniqueID"]!.GetValue<string>() == "T1110")!.AsObject().ContainsKey("color"));
         Assert.Equal("#d9d9d9", layer["techniques"]!.AsArray().Single(t => t!["techniqueID"]!.GetValue<string>() == "T1071.004")!["color"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Coverage_CountsASubTechniqueForItsTechnique()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "coverage.json")));
+        var root = doc.RootElement;
+        List<string> Strings(System.Text.Json.JsonElement e) => [.. e.EnumerateArray().Select(x => x.GetString()!)];
+        var rules = root.GetProperty("rules").EnumerateArray().Select(r => new AnalyticRuleDefinition { DisplayName = r.GetProperty("name").GetString()!, Enabled = r.GetProperty("enabled").GetBoolean(), Techniques = Strings(r.GetProperty("techniques")), SubTechniques = Strings(r.GetProperty("subTechniques")) }).ToList();
+        Assert.Equal(root.GetProperty("expected").EnumerateArray().Select(e => (e.GetProperty("technique").GetString()!, e.GetProperty("enabled").GetInt32(), e.GetProperty("disabled").GetInt32())),
+            CoverageReporter.ByTechnique(rules).Select(c => (c.Technique, c.Enabled, c.Disabled)));
+        var layer = JsonNode.Parse(CoverageReporter.BuildNavigatorLayer(rules, "t"))!["techniques"]!.AsArray();
+        Assert.Equal(Strings(root.GetProperty("shown")), layer.Where(t => t!["showSubtechniques"] is not null).Select(t => t!["techniqueID"]!.GetValue<string>()));
+        Assert.Contains(root.GetProperty("summary").GetString()!, CoverageReporter.RenderMarkdown(rules, "t"));
     }
 
     // ---------- export round trip ----------

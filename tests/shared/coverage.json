@@ -1,0 +1,74 @@
+{
+  "comment": "Techniques that rules cover. 'shown' are the ones whose sub-techniques an ATT&CK Navigator layer opens.",
+  "rules": [
+    {
+      "name": "From a file",
+      "enabled": true,
+      "techniques": [],
+      "subTechniques": [
+        "T1059.001"
+      ]
+    },
+    {
+      "name": "From Sentinel",
+      "enabled": true,
+      "techniques": [
+        "T1059"
+      ],
+      "subTechniques": [
+        "T1059.001"
+      ]
+    },
+    {
+      "name": "Written together",
+      "enabled": false,
+      "techniques": [
+        "t1071.004 ",
+        "T1110"
+      ],
+      "subTechniques": []
+    },
+    {
+      "name": "Not techniques",
+      "enabled": true,
+      "techniques": [
+        "TA0001",
+        "T12",
+        "T1059.1"
+      ],
+      "subTechniques": []
+    }
+  ],
+  "expected": [
+    {
+      "technique": "T1059",
+      "enabled": 2,
+      "disabled": 0
+    },
+    {
+      "technique": "T1059.001",
+      "enabled": 2,
+      "disabled": 0
+    },
+    {
+      "technique": "T1071",
+      "enabled": 0,
+      "disabled": 1
+    },
+    {
+      "technique": "T1071.004",
+      "enabled": 0,
+      "disabled": 1
+    },
+    {
+      "technique": "T1110",
+      "enabled": 0,
+      "disabled": 1
+    }
+  ],
+  "shown": [
+    "T1059",
+    "T1071"
+  ],
+  "summary": "3 enabled of 4 rules; 1 techniques and 1 sub-techniques covered by enabled rules; 0 enabled rule(s)"
+}
