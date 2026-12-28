@@ -2723,11 +2723,12 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
             param($Cases, $Dir)
             foreach ($c in (ConvertFrom-DroverJson $Cases)) {
                 $entry = ConvertTo-Json $c['entry'] -Depth 6 -Compress
-                foreach ($json in $entry, "[$entry]", "[$entry,{`"displayName`":`"Good`",`"query`":`"T`"}]") {
-                    [System.IO.File]::WriteAllText("$Dir/a.json", $json)
-                    $bundle = Load-DroverBundle -Manifest @{ analyticRules = @('./*.json') } -BaseDir $Dir
+                $file = if ($c.Contains('file')) { $c['file'] } else { 'a.json' }
+                foreach ($json in $entry, "[$entry]", "[$entry,{`"displayName`":`"Good`",`"kind`":`"Scheduled`",`"query`":`"T`"}]") {
+                    Write-DroverFileEnsuringDir -Path "$Dir/e/$file" -Content $json | Out-Null
+                    $bundle = Load-DroverBundle -Manifest @{ analyticRules = @("./e/$file") } -BaseDir $Dir
                     $rule = @($bundle.AnalyticRules | Where-Object { $_.DisplayName -ne 'Good' }).Count -gt 0
-                    $(if ($rule) { 'rule' } elseif (@($bundle.UnresolvedContent) -contains 'AnalyticRule') { 'unclear' } else { 'other' }) | Should -Be $c['is'] -Because $json
+                    $(if ($rule) { 'rule' } elseif (@($bundle.LoadWarnings | Where-Object { $_ -like '*holds content without a query*' }).Count -gt 0) { 'unclear' } else { 'other' }) | Should -Be $c['is'] -Because $json
                     @($bundle.AnalyticRules | Where-Object { $_.DisplayName -eq 'Good' }).Count | Should -Be ([int]$json.Contains('Good')) -Because $json
                 }
             }
@@ -2737,6 +2738,14 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
             $all = @(Import-DroverAnalyticRule -Path "$Dir/a.json" 3>&1)
             "$($all | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })" | Should -BeLike '*Left out 1 entry(s)*'
             @($mock.AnalyticRules | ForEach-Object { $_.DisplayName }) -join ',' | Should -Be 'Good'
+            # Only such entries are no error, and a list of something else is called that
+            foreach ($json in '[{"id":"INC-1","severity":"High"},{"id":"INC-2","severity":"Low"}]', '{"id":"INC-1","severity":"High"}') {
+                [System.IO.File]::WriteAllText("$Dir/a.json", $json)
+                @(Import-DroverAnalyticRule -Path "$Dir/a.json" -WarningAction SilentlyContinue -ErrorAction Stop).Count | Should -Be 0 -Because $json
+            }
+            [System.IO.File]::WriteAllText("$Dir/a.json", '[{"type":"Microsoft.SecurityInsights/alertRules/actions","name":"a"},{"type":"Microsoft.SecurityInsights/alertRules/actions","name":"b"}]')
+            [void](Import-DroverAnalyticRule -Path "$Dir/a.json" -ErrorAction SilentlyContinue -ErrorVariable said)
+            "$said" | Should -BeLike '*DR-JSON-004*'
         }
     }
 

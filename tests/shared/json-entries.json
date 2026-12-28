@@ -178,5 +178,71 @@
     "triggerUri": "y"
    }
   }
+ },
+ {
+  "is": "unclear",
+  "entry": {
+   "id": "11111111-1111-1111-1111-111111111111",
+   "displayName": "R",
+   "tactics": [
+    "Persistence"
+   ],
+   "entityMappings": [
+    {
+     "entityType": "IP",
+     "fieldMappings": [
+      {
+       "identifier": "Address",
+       "columnName": "A"
+      }
+     ]
+    }
+   ],
+   "kql": "T"
+  }
+ },
+ {
+  "is": "unclear",
+  "entry": {
+   "name": "R",
+   "customDetails": {
+    "A": "B"
+   }
+  }
+ },
+ {
+  "is": "unclear",
+  "entry": {
+   "id": "11111111-1111-1111-1111-111111111111",
+   "relevantTechniques": [
+    "T1110"
+   ]
+  }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "tactics": [
+    "Persistence"
+   ],
+   "count": 3
+  }
+ },
+ {
+  "is": "other",
+  "file": "Hunting Queries/a.json",
+  "entry": {
+   "displayName": "H",
+   "qurey": "T"
+  }
+ },
+ {
+  "is": "rule",
+  "file": "Hunting Queries/a.json",
+  "entry": {
+   "displayName": "R",
+   "queryFrequency": "PT1H",
+   "qurey": "T"
+  }
  }
 ]

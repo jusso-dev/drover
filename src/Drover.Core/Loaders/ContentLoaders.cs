@@ -109,7 +109,7 @@ public static partial class ContentLoaders
         var json = Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase);
         var unclear = 0;
         var rules = !json ? LoadAnalyticRules(filePath) : ParseAnalyticRuleJson(File.ReadAllText(filePath), filePath, r => { unclear++; onUnused?.Invoke(r.ResolveRuleId()); });
-        if (unclear > 0) { if (onLost is null) onSkip($"Left out {unclear} entry(s) in '{filePath}': they have a severity but no query, so they may be data."); else onLost(); }
+        if (unclear > 0) { if (onLost is null) onSkip($"Left out {unclear} entry(s) in '{filePath}': they have no query, so they may be data."); else onLost(); }
         else if (rules.Count == 0)
         {
             if (onNothing is null) onSkip($"No analytic rules were found in '{filePath}'."); else onNothing(filePath);
@@ -382,13 +382,17 @@ public static partial class ContentLoaders
         var props = o["properties"] as JsonObject ?? o;
         string? S(JsonNode? n) => GetJsonStr(n, null, null);
         var kind = S(o["kind"]) ?? S(props["kind"]); var type = S(o["type"]);
-        if (!IsRuleContent(props.ContainsKey, k => S(props[k]), kind, type, filePath)) return JsonEntry.Other;
+        var hasQuery = props.ContainsKey("query") || HasMisspeltQuery(props.Select(p => p.Key));
+        if (!IsRuleContent(k => k == "query" ? hasQuery : props.ContainsKey(k), k => S(props[k]), kind, type, filePath)) return JsonEntry.Other;
         if (type?.TrimEnd().EndsWith("/actions", StringComparison.OrdinalIgnoreCase) == true) return JsonEntry.Other; // The playbook a rule starts
         if (kind is not null && RuleKinds.Contains(kind.Trim()) || type?.Contains("alertRule", StringComparison.OrdinalIgnoreCase) == true || RuleOnlySettings.Any(props.ContainsKey)) return JsonEntry.Rule;
-        if (props.ContainsKey("query") || HasMisspeltQuery(props.Select(p => p.Key))) return JsonEntry.Rule;
-        if (!props.ContainsKey("severity")) return JsonEntry.Other;
-        return props.ContainsKey("displayName") ? JsonEntry.Rule : new[] { o, props }.Any(x => x.ContainsKey("id") || x.ContainsKey("name")) ? JsonEntry.Unclear : JsonEntry.Other;
+        if (hasQuery) return JsonEntry.Rule;
+        var severity = props.ContainsKey("severity"); var named = props.ContainsKey("displayName");
+        if (severity && named) return JsonEntry.Rule;
+        return (severity || RuleSigns.Any(props.ContainsKey)) && (named || new[] { o, props }.Any(x => x.ContainsKey("id") || x.ContainsKey("name"))) ? JsonEntry.Unclear : JsonEntry.Other;
     }
+    /// <summary>Settings rules have, and other content too.</summary>
+    private static readonly string[] RuleSigns = ["entityMappings", "customDetails", "tactics", "techniques", "relevantTechniques"];
     private static readonly string[] RuleOnlySettings = ["queryFrequency", "queryPeriod", "triggerOperator", "triggerThreshold", "suppressionDuration", "suppressionEnabled", "eventGroupingSettings", "eventGroupingAggregationKind", "incidentConfiguration", "alertDetailsOverride", "productFilter", "alertRuleTemplateName"];
     private static bool HuntingCategory(JsonObject props) => (GetJsonStr(props["category"], null, null) ?? "").Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase);
 

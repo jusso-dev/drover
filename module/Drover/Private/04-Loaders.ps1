@@ -183,8 +183,8 @@ function Test-DroverRuleContent {
     schedule decides first: leaving out a real rule could delete it. Many published hunting queries only say what they are by their
     folder. The CLI has the same function.
     #>
-    param([System.Collections.IDictionary]$Settings, [string]$Kind, [string]$Type, [string]$Path)
-    $keys = @($Settings.Keys)
+    param([System.Collections.IDictionary]$Settings, [string]$Kind, [string]$Type, [string]$Path, [switch]$MisspeltQuery)
+    $keys = @($Settings.Keys) + @(if ($MisspeltQuery) { 'query' })
     if ($keys -contains 'functionAlias' -or $Type -like '*savedSearches*') { return $false }
     if ($Kind.Trim() -in $script:DroverRuleKindNames) { return $true }
     foreach ($k in 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold') { if ($keys -contains $k) { return $true } }
@@ -222,15 +222,18 @@ function Get-DroverJsonEntryKind {
     if ($props -isnot [System.Collections.IDictionary]) { $props = $Entry }
     $kind = ([string](Get-DroverCoalesce (Get-DroverDictValue $Entry @('kind')) (Get-DroverDictValue $props @('kind') ''))).Trim()
     $type = [string](Get-DroverDictValue $Entry @('type') '')
-    if (-not (Test-DroverRuleContent -Settings $props -Kind $kind -Type $type -Path $Path)) { return 'Other' }
     $keys = @($props.Keys | ForEach-Object { [string]$_ })
+    $misspelt = $keys -notcontains 'query' -and (Test-DroverMisspeltQuery $keys)
+    if (-not (Test-DroverRuleContent -Settings $props -Kind $kind -Type $type -Path $Path -MisspeltQuery:$misspelt)) { return 'Other' }
     if ($type.TrimEnd() -like '*/actions') { return 'Other' } # The playbook a rule starts
     if ($kind -in $script:DroverRuleKindNames -or $type -like '*alertRule*') { return 'Rule' }
     foreach ($k in @('query') + $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return 'Rule' } }
-    if (Test-DroverMisspeltQuery $keys) { return 'Rule' }
-    if ($keys -notcontains 'severity') { return 'Other' }
-    if ($keys -contains 'displayName') { return 'Rule' }
-    if (@(@($Entry.Keys) + $keys | Where-Object { $_ -in 'id', 'name' }).Count -gt 0) { return 'Unclear' }
+    if ($misspelt) { return 'Rule' }
+    $severity = $keys -contains 'severity'
+    if ($severity -and $keys -contains 'displayName') { return 'Rule' }
+    # Settings rules have, and other content too
+    $signs = $severity -or @($keys | Where-Object { $_ -in 'entityMappings', 'customDetails', 'tactics', 'techniques', 'relevantTechniques' }).Count -gt 0
+    if ($signs -and @(@($Entry.Keys) + $keys | Where-Object { $_ -in 'id', 'name', 'displayName' }).Count -gt 0) { return 'Unclear' }
     return 'Other'
 }
 
@@ -647,12 +650,15 @@ function Load-DroverAnalyticRulesFromFile {
             }
         }
         if ($unclear -gt 0) {
-            if ($OnLost) { & $OnLost $full } elseif ($OnWarning) { & $OnWarning "Left out $unclear entry(s) in '$full': they have a severity but no query, so they may be data." }
-            if ($out.Count -eq 0 -and -not $OnError) { return , $out.ToArray() }
+            if ($OnLost) { & $OnLost $full } elseif ($OnWarning) { & $OnWarning "Left out $unclear entry(s) in '$full': they have no query, so they may be data." }
+            if ($out.Count -eq 0) { return , $out.ToArray() }
         }
         if ($out.Count -eq 0 -and -not ($doc -is [System.Collections.IDictionary])) {
             if (-not $OnError -and $OnNothing) { & $OnNothing $full }
-            if ($OnError) {
+            if ($OnError -and @($doc | Where-Object { $_ -is [System.Collections.IDictionary] }).Count -gt 0) {
+                & $OnError 'JsonNotAnalyticRule' $fileName '[DR-JSON-004] No analytic rules were found in the list in this JSON file.' $full
+            }
+            elseif ($OnError) {
                 & $OnError 'InvalidAnalyticRuleJsonStructure' $fileName "[DR-JSON-002] Expected a JSON object at document root, got '$(if ($null -eq $doc) { 'null' } else { $doc.GetType().Name })'." $full
             }
             return ,$out.ToArray()

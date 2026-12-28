@@ -201,10 +201,11 @@ public sealed class SavedSearchTests : IDisposable
     {
         foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "json-entries.json"))))!.AsArray())
         {
-            var entry = c!["entry"]!.ToJsonString(); var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: ['./*.json']\n");
-            foreach (var json in new[] { entry, $"[{entry}]", $$"""[{{entry}},{"displayName":"Good","query":"T"}]""" })
+            var entry = c!["entry"]!.ToJsonString(); var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: ['./e/**/*.json']\n");
+            var file = Path.Combine(_dir, "e", (string?)c["file"] ?? "a.json"); if (Directory.Exists(Path.Combine(_dir, "e"))) Directory.Delete(Path.Combine(_dir, "e"), true); Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            foreach (var json in new[] { entry, $"[{entry}]", $$"""[{{entry}},{"displayName":"Good","kind":"Scheduled","query":"T"}]""" })
             {
-                File.WriteAllText(Path.Combine(_dir, "a.json"), json);
+                File.WriteAllText(file, json);
                 var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
                 var rule = bundle.AnalyticRules.Any(r => r.DisplayName != "Good");
                 Assert.Equal((json, (string)c["is"]!), (json, rule ? "rule" : bundle.UnresolvedContent.Contains("AnalyticRule") ? "unclear" : "other"));
