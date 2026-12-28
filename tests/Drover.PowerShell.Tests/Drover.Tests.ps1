@@ -5304,4 +5304,37 @@ rule YaraCommentSafety {
             finally { foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) } }
         }
     }
+
+    It 'Keeps one pull request comment for each pipeline job' {
+        InModuleScope Drover {
+            $vars = @{
+                SYSTEM_COLLECTIONURI = 'https://dev.azure.com/contoso/'; SYSTEM_TEAMPROJECT = 'SecOps'; BUILD_REPOSITORY_ID = 'repo'; SYSTEM_PULLREQUEST_PULLREQUESTID = '15'; SYSTEM_ACCESSTOKEN = 'pat'
+                SYSTEM_DEFINITIONID = '42'; BUILD_DEFINITIONNAME = 'Content'; SYSTEM_STAGENAME = 'Validate'; SYSTEM_PHASENAME = ''; SYSTEM_JOBNAME = ''
+            }
+            $saved = @{}; foreach ($n in $vars.Keys) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+            # 71 is from an earlier version, which had one comment for all jobs
+            $script:prComments = [ordered]@{ '70' = 'Looks good to me'; '71' = "<!-- drover-sentinel-plan -->`nold plan" }
+            Mock Invoke-RestMethod {
+                if ($Method -eq 'Get') { return [PSCustomObject]@{ value = @($script:prComments.Keys | ForEach-Object { [PSCustomObject]@{ id = [int]$_; comments = @([PSCustomObject]@{ id = 1 }, [PSCustomObject]@{ id = 2; content = $script:prComments[$_] }) } }) } }
+                $sent = $Body | ConvertFrom-Json
+                if ($Method -eq 'Post') { $script:prComments['72'] = $sent.comments[0].content; return [PSCustomObject]@{ id = 72 } }
+                $Uri | Should -Match '/threads/(\d+)/comments/2\?'
+                $script:prComments[[regex]::Match("$Uri", '/threads/(\d+)/').Groups[1].Value] = $sent.content
+            }
+            try {
+                foreach ($n in $vars.Keys) { [Environment]::SetEnvironmentVariable($n, $vars[$n]) }
+                $post = { param($Job, $Text) $env:SYSTEM_PHASENAME = $Job; $env:SYSTEM_JOBNAME = $Job; Invoke-DroverAdoPrComment -Markdown $Text }
+                & $post 'Rules' "<!-- drover-sentinel-plan -->`nrules 1" | Should -Match '^Updated .* thread 71\.$'
+                & $post 'Feeds' "<!-- drover-sentinel-plan -->`nfeeds 1" | Should -Match '^Posted .* thread 72\.$'
+                & $post 'Rules' "<!-- drover-sentinel-plan -->`nrules 2" | Should -Match '^Updated .* thread 71\.$'
+                & $post 'Feeds' 'feeds 2, without a marker' | Should -Match '^Updated .* thread 72\.$'
+            }
+            finally { foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) } }
+            @($script:prComments.Keys) | Should -Be @('70', '71', '72')
+            $script:prComments['70'] | Should -BeExactly 'Looks good to me'
+            # The CLI has to find the same comment, so the marker is fixed here and in its tests
+            $script:prComments['71'] | Should -BeExactly "<!-- drover-sentinel-plan:1efa3f7bdb49 -->`nrules 2`n`nFrom pipeline ``Content``, job ``Rules``.`n"
+            $script:prComments['72'] | Should -Match 'feeds 2, without a marker'
+        }
+    }
 }

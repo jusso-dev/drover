@@ -107,6 +107,43 @@ public sealed class PipelineOutputTests
         Assert.Equal(0, writes);
     }
 
+    [Fact]
+    public async Task EachPipelineJobKeepsItsOwnPullRequestComment()
+    {
+        // 71 is from an earlier version, which had one comment for all jobs
+        var comments = new Dictionary<int, string> { [70] = "Looks good to me", [71] = "<!-- drover-sentinel-plan -->\nold plan" };
+        using var http = new HttpClient(new Stub(req =>
+        {
+            if (req.Method == HttpMethod.Get)
+                return Json(new { value = comments.Select(c => new { id = c.Key, comments = new object[] { new { id = 1 }, new { id = 2, content = c.Value } } }) });
+            var body = JsonDocument.Parse(req.Content!.ReadAsStringAsync().GetAwaiter().GetResult()).RootElement;
+            if (req.Method == HttpMethod.Post) comments[comments.Keys.Max() + 1] = body.GetProperty("comments")[0].GetProperty("content").GetString()!;
+            else
+            {
+                Assert.EndsWith("/comments/2", req.RequestUri!.AbsolutePath);
+                comments[int.Parse(req.RequestUri.Segments[^3].TrimEnd('/'))] = body.GetProperty("content").GetString()!;
+            }
+            return Json(new { });
+        }));
+        static HttpResponseMessage Json(object o) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(o)) };
+        Task<string> Post(string job, string text) => AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(new AzureDevOpsEnvironment
+        {
+            CollectionUri = "https://dev.azure.com/contoso/", TeamProject = "SecOps", RepositoryId = "repo", PullRequestId = "15", AccessToken = "pat",
+            DefinitionId = "42", PipelineName = "Content", StageName = "Validate", PhaseName = job, JobName = job
+        }, text, http);
+
+        Assert.Equal("Updated PR thread #71", await Post("Rules", "<!-- drover-sentinel-plan -->\nrules 1"));
+        Assert.Equal("Created PR comment thread", await Post("Feeds", "<!-- drover-sentinel-plan -->\nfeeds 1"));
+        Assert.Equal("Updated PR thread #71", await Post("Rules", "<!-- drover-sentinel-plan -->\nrules 2"));
+        Assert.Equal("Updated PR thread #72", await Post("Feeds", "feeds 2, without a marker"));
+
+        Assert.Equal([70, 71, 72], comments.Keys.Order());
+        Assert.Equal("Looks good to me", comments[70]);
+        // The PowerShell module has to find the same comment, so the marker is fixed here and in its tests
+        Assert.Equal("<!-- drover-sentinel-plan:1efa3f7bdb49 -->\nrules 2\n\nFrom pipeline `Content`, job `Rules`.\n", comments[71]);
+        Assert.Contains("feeds 2, without a marker", comments[72]);
+    }
+
     private sealed class Stub(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(fn(request));

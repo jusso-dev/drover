@@ -22,6 +22,11 @@ public sealed class AzureDevOpsEnvironment
     public string? ServiceConnectionId { get; init; }
     public string? TenantId { get; init; }
     public string? ClientId { get; init; }
+    public string? DefinitionId { get; init; }
+    public string? PipelineName { get; init; }
+    public string? StageName { get; init; }
+    public string? PhaseName { get; init; }
+    public string? JobName { get; init; }
 
     public bool CanCommentOnPullRequest => !string.IsNullOrWhiteSpace(CollectionUri) && !string.IsNullOrWhiteSpace(TeamProject) && !string.IsNullOrWhiteSpace(RepositoryId) && !string.IsNullOrWhiteSpace(PullRequestId) && !string.IsNullOrWhiteSpace(AccessToken);
     public bool CanUseOidcFederation => !string.IsNullOrWhiteSpace(OidcRequestUri) && !string.IsNullOrWhiteSpace(AccessToken) && !string.IsNullOrWhiteSpace(ServiceConnectionId) && !string.IsNullOrWhiteSpace(TenantId) && !string.IsNullOrWhiteSpace(ClientId);
@@ -33,6 +38,7 @@ public sealed class AzureDevOpsEnvironment
         {
             IsAzurePipelines = string.Equals(getter("TF_BUILD"), "true", StringComparison.OrdinalIgnoreCase),
             CollectionUri = getter("SYSTEM_COLLECTIONURI"), TeamProject = getter("SYSTEM_TEAMPROJECT"), RepositoryId = getter("BUILD_REPOSITORY_ID"),
+            DefinitionId = getter("SYSTEM_DEFINITIONID"), PipelineName = getter("BUILD_DEFINITIONNAME"), StageName = getter("SYSTEM_STAGENAME"), PhaseName = getter("SYSTEM_PHASENAME"), JobName = getter("SYSTEM_JOBNAME"),
             PullRequestId = getter("SYSTEM_PULLREQUEST_PULLREQUESTID"), BuildId = getter("BUILD_BUILDID"), AccessToken = getter("SYSTEM_ACCESSTOKEN"),
             OidcRequestUri = getter("SYSTEM_OIDCREQUESTURI"), ServiceConnectionId = getter("AZURESUBSCRIPTION_SERVICE_CONNECTION_ID") ?? getter("AZURE_SERVICE_CONNECTION_ID"),
             TenantId = getter("AZURESUBSCRIPTION_TENANT_ID") ?? getter("AZURE_TENANT_ID"), ClientId = getter("AZURESUBSCRIPTION_CLIENT_ID") ?? getter("AZURE_CLIENT_ID")
@@ -358,7 +364,9 @@ public static class AzureDevOpsReporter
             (!parsedCol.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
              !(parsedCol.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && parsedCol.IsLoopback)))
             throw new InvalidOperationException($"Azure DevOps collection URI must use https (got '{env.CollectionUri}').");
-        markdownContent = FitPullRequestComment(markdownContent);
+        var marker = CommentMarkerFor(env);
+        markdownContent = FitPullRequestComment(markdownContent.Contains(PrCommentMarker, StringComparison.Ordinal) ? markdownContent.Replace(PrCommentMarker, marker, StringComparison.Ordinal) : $"{marker}\n{markdownContent}");
+        if (!string.IsNullOrWhiteSpace(env.PipelineName)) markdownContent = $"{markdownContent.TrimEnd()}\n\nFrom pipeline {Code(env.PipelineName)}{(string.IsNullOrWhiteSpace(env.JobName) ? "" : $", job {Code(env.JobName)}")}.\n";
         var owns = httpClient is null; var http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         try
         {
@@ -371,10 +379,12 @@ public static class AzureDevOpsReporter
                 catch (JsonException) { }
             if ((threadsRoot as JsonObject)?["value"] is not JsonArray threads)
                 throw new InvalidOperationException($"Azure DevOps did not return the comments of PR #{env.PullRequestId} (HTTP {(int)getResp.StatusCode}), so the plan was not posted. Check that the build service may contribute to pull requests.");
+            // Without one of its own, a job takes over the comment that all jobs shared in earlier versions
+            foreach (var wanted in new[] { marker, PrCommentMarker }.Distinct())
             foreach (var thread in threads.OfType<JsonObject>())
             {
                 if (thread["id"] is not JsonValue tidVal || !tidVal.TryGetValue<int>(out var tid) || thread["comments"] is not JsonArray comments) continue;
-                var match = comments.OfType<JsonObject>().FirstOrDefault(c => (c["content"] is JsonValue cv && cv.TryGetValue<string>(out var cs) ? cs : "").Contains(PrCommentMarker, StringComparison.Ordinal));
+                var match = comments.OfType<JsonObject>().FirstOrDefault(c => (c["content"] is JsonValue cv && cv.TryGetValue<string>(out var cs) ? cs : "").Contains(wanted, StringComparison.Ordinal));
                 if (match is null) continue;
                 var cid = match["id"] is JsonValue cidVal && cidVal.TryGetValue<int>(out var parsedCid) ? parsedCid : 1;
                 var patchBody = new JsonObject { ["content"] = markdownContent }.ToJsonString();
@@ -408,6 +418,16 @@ public static class AzureDevOpsReporter
         if (fence is not null) kept += "\n" + fence;
         if (inDetails) kept += "\n\n</details>";
         return kept + "\n\n**This is not the whole plan.** It is too long for one comment, so the rest was left out. Run Drover's plan command with differences shown to see all of it.\n";
+    }
+
+    private static string Code(string name) => $"`{name.Replace("`", "'", StringComparison.Ordinal).Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal)}`";
+
+    /// <summary>One comment for each pipeline job, so that jobs reporting on the same pull request do not overwrite each other.</summary>
+    internal static string CommentMarkerFor(AzureDevOpsEnvironment env)
+    {
+        if (string.IsNullOrWhiteSpace(env.DefinitionId)) return PrCommentMarker;
+        var job = string.Join('/', env.DefinitionId, env.StageName, env.PhaseName, env.JobName);
+        return $"<!-- drover-sentinel-plan:{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(job)))[..12]} -->";
     }
 
     private static string MarkdownFenceFor(string content)

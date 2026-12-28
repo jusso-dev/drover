@@ -372,6 +372,15 @@ function Render-DroverDeploymentMarkdown {
     return ($lines -join "`n") + "`n"
 }
 
+# One comment for each pipeline job, so that jobs reporting on the same pull request do not overwrite each other
+function Get-DroverPrCommentMarker {
+    if ([string]::IsNullOrWhiteSpace($env:SYSTEM_DEFINITIONID)) { return '<!-- drover-sentinel-plan -->' }
+    $job = $env:SYSTEM_DEFINITIONID, $env:SYSTEM_STAGENAME, $env:SYSTEM_PHASENAME, $env:SYSTEM_JOBNAME -join '/'
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $hash = [BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($job))) } finally { $sha.Dispose() }
+    return "<!-- drover-sentinel-plan:$($hash.Replace('-', '').Substring(0, 12).ToLowerInvariant()) -->"
+}
+
 function Invoke-DroverAdoPrComment {
     param([string]$Markdown)
     $coll = $env:SYSTEM_COLLECTIONURI
@@ -386,7 +395,15 @@ function Invoke-DroverAdoPrComment {
     if (-not ([Uri]::TryCreate($coll, [UriKind]::Absolute, [ref]$parsedColl) -and ($parsedColl.Scheme -ieq 'https' -or ($parsedColl.Scheme -ieq 'http' -and $parsedColl.IsLoopback)))) {
         throw "Refusing to send Azure DevOps access token to insecure SYSTEM_COLLECTIONURI '$coll' (HTTPS required)."
     }
-    $Markdown = Limit-DroverPrComment $Markdown
+    $shared = '<!-- drover-sentinel-plan -->'
+    $marker = Get-DroverPrCommentMarker
+    $Markdown = Limit-DroverPrComment $(if ($Markdown.Contains($shared)) { $Markdown.Replace($shared, $marker) } else { "$marker`n$Markdown" })
+    if (-not [string]::IsNullOrWhiteSpace($env:BUILD_DEFINITIONNAME)) {
+        $code = { param([string]$Name) '`' + ($Name.Replace('`', "'") -replace '[\r\n]', ' ') + '`' }
+        $from = "From pipeline $(& $code $env:BUILD_DEFINITIONNAME)"
+        if (-not [string]::IsNullOrWhiteSpace($env:SYSTEM_JOBNAME)) { $from += ", job $(& $code $env:SYSTEM_JOBNAME)" }
+        $Markdown = "$($Markdown.TrimEnd())`n`n$from.`n"
+    }
     $headers = @{ Authorization = "Bearer $tok" }
     $escProj = [Uri]::EscapeDataString($proj)
     $escRepo = [Uri]::EscapeDataString($repo)
@@ -395,10 +412,17 @@ function Invoke-DroverAdoPrComment {
     $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers -TimeoutSec 30
     # With a token it does not accept, Azure DevOps can answer with its sign-in page instead of an error
     if ($threads -isnot [PSCustomObject] -or -not $threads.PSObject.Properties['value']) { throw "Azure DevOps did not return the comments of PR #$prId, so the plan was not posted. Check that the build service may contribute to pull requests." }
-    $existing = $threads.value | Where-Object { $_.comments -and ($_.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) } | Select-Object -First 1 -Wait
+    # Without one of its own, a job takes over the comment that all jobs shared in earlier versions
+    $existing = $null; $markerComment = $null
+    foreach ($wanted in $marker, $shared) {
+        foreach ($thread in @($threads.value | Where-Object { $_ -and $_.PSObject.Properties['comments'] })) {
+            $markerComment = @($thread.comments | Where-Object { $_ -and $_.PSObject.Properties['content'] -and ([string]$_.content).Contains($wanted) }) | Select-Object -First 1 -Wait
+            if ($markerComment) { $existing = $thread; break }
+        }
+        if ($existing) { break }
+    }
     if ($existing) {
-        $markerComment = @($existing.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) | Select-Object -First 1 -Wait
-        $cid = if ($markerComment -and $markerComment.id) { $markerComment.id } else { $existing.comments[0].id }
+        $cid = $markerComment.id
         $patchUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads/$($existing.id)/comments/${cid}?api-version=7.1"
         [void](Invoke-RestMethod -Method Patch -Uri $patchUrl -Headers $headers -ContentType 'application/json; charset=utf-8' -Body (@{ content = $Markdown } | ConvertTo-Json) -TimeoutSec 30)
         return "Updated Azure DevOps PR #$prId comment thread $($existing.id)."
