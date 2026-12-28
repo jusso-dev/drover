@@ -25,6 +25,35 @@ internal static partial class ContentKeys
             ["actionConfiguration", "title", "description", "owner"]),
     };
 
+    /// <summary>All settings Sentinel has in the parts of an analytic rule. Drover reads every one, so any other name there has no effect.</summary>
+    private static readonly (string Part, string[] Known)[] RuleParts =
+    [
+        ("alertDetailsOverride", ["alertDisplayNameFormat", "alertDescriptionFormat", "alertTacticsColumnName", "alertSeverityColumnName", "alertDynamicProperties"]),
+        ("incidentConfiguration", ["createIncident", "groupingConfiguration"]),
+        ("groupingConfiguration", ["enabled", "reopenClosedIncident", "lookbackDuration", "matchingMethod", "groupByEntities", "groupByAlertDetails", "groupByCustomDetails"]),
+        ("eventGroupingSettings", ["aggregationKind"])
+    ];
+
+    /// <summary>Whether a name is only a setting inside one of the parts of a rule.</summary>
+    internal static bool BelongsInPart(string key) => !Settings["AnalyticRule"].Known.Contains(key, StringComparer.OrdinalIgnoreCase) && RuleParts.Any(p => p.Known.Contains(key, StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>Names in the parts of an analytic rule that have no effect there, as messages.</summary>
+    internal static List<string>? IgnoredInParts(Dictionary<string, object?> rule)
+    {
+        List<string>? found = null;
+        foreach (var key in rule.Keys.Where(BelongsInPart)) (found ??= []).Add($"'{key}' does not belong at the top level of a rule, so it was ignored. It goes in {RuleParts.First(p => p.Known.Contains(key, StringComparer.OrdinalIgnoreCase)).Part}.");
+        foreach (var (part, known) in RuleParts)
+        {
+            var parent = part == "groupingConfiguration" ? rule.GetValueOrDefault("incidentConfiguration") as Dictionary<string, object?> : rule;
+            if (parent?.GetValueOrDefault(part) is not Dictionary<string, object?> settings) continue;
+            foreach (var key in settings.Keys.Where(k => !known.Contains(k, StringComparer.OrdinalIgnoreCase)))
+                (found ??= []).Add(RuleParts.FirstOrDefault(p => p.Known.Contains(key, StringComparer.OrdinalIgnoreCase)).Part is { } home ? $"{part}: '{key}' does not belong here, so it was ignored. It goes in {home}."
+                    : Settings["AnalyticRule"].Known.Contains(key, StringComparer.OrdinalIgnoreCase) ? $"{part}: '{key}' does not belong here, so it was ignored. It goes at the top level of the rule."
+                    : $"{part}: '{key}' is not a setting, so it was ignored. The settings here are {string.Join(", ", known)}.");
+        }
+        return found;
+    }
+
     [GeneratedRegex(@"^([A-Za-z_]\w*)\s*:(?:\s|$)", RegexOptions.Multiline)]
     private static partial Regex TopLevelKey();
 

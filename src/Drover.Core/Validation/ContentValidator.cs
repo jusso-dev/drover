@@ -239,6 +239,7 @@ public sealed partial class ContentValidator
                     Add(r, ValidationSeverity.Error, "DR-AR-028", "AnalyticRule", name, $"customDetails key '{ck}' must map to a non-empty KQL column name.", p);
             }
         }
+        foreach (var ignored in rule.IgnoredSettings ?? []) Add(r, ValidationSeverity.Warning, "DR-LD-003", "AnalyticRule", name, ignored, p);
         if (rule.HasWarnings) foreach (var w in rule.Warnings) Add(r, ValidationSeverity.Warning, "DR-CV-001", "AnalyticRule", name, w, p);
         return r;
     }

@@ -102,7 +102,8 @@ Fix every error, rerun until it prints `WouldUpsert`. Common codes:
 | DR-HQ-001..003 | hunting query without a name (`001`) or query (`002`); warning: its `category` is not used, because Sentinel only shows hunting queries under `Hunting Queries` (`003`) |
 | DR-CV-001 | warning: Sigma or YARA conversion warning (e.g. skipped binary hex, `wide`/`xor` modifier, clamped timeframe) |
 | DR-LD-001 | warning only - file skipped (e.g. retired placeholder with no query) |
-| DR-LD-002 | misspelt setting: the message names the one that was probably meant. Other unknown settings are not reported |
+| DR-LD-002 | misspelt setting: the message names the one that was probably meant. Other unknown settings at the top level are not reported |
+| DR-LD-003 | warning: a name inside `alertDetailsOverride`, `incidentConfiguration` or `eventGroupingSettings` that Sentinel does not have, or a setting in the wrong place. It has no effect |
 | DR-ID-001 | warning: the same content is live twice, under its current ID and under one an earlier PowerShell release gave it. Drover manages the current one; check the older copy and delete it yourself |
 
 For bundle-level validation in CI or automation, run `drover validate drover.yaml --json` (exits `0` when valid, `2` on blocking errors or malformed YAML/JSON).

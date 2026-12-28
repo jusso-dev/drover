@@ -415,6 +415,17 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
         if ($techSeen.Add($t)) { $mergedTechs.Add($t) }
     }
 
+    # Sentinel is only sent the settings it has
+    $details = Get-DroverDictValue $Doc @('alertDetailsOverride'); $override = $null
+    if ($details -is [System.Collections.IDictionary]) {
+        $override = [ordered]@{}
+        foreach ($setting in $script:DroverRuleParts['alertDetailsOverride']) {
+            $v = Get-DroverDictValue $details @($setting)
+            if ($null -ne $v -and -not ($v -is [string] -and [string]::IsNullOrWhiteSpace($v))) { $override[$setting] = $v }
+        }
+        if ($override.Count -eq 0) { $override = $null }
+    }
+
     $r = New-DroverAnalyticRuleObject `
         -Id $idStr `
         -DisplayName $name `
@@ -435,7 +446,7 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
         -SubTechniques (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('subTechniques'))) `
         -EntityMappings $entityMappings.ToArray() `
         -CustomDetails $customDetails `
-        -AlertDetailsOverride (Get-DroverDictValue $Doc @('alertDetailsOverride')) `
+        -AlertDetailsOverride $override `
         -IncidentConfiguration (Get-DroverDictValue $Doc @('incidentConfiguration')) `
         -ProductFilter ([string](Get-DroverDictValue $Doc @('productFilter') $null)) `
         -SeveritiesFilter (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('severitiesFilter'))) `
@@ -445,6 +456,8 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
         -TemplateVersion ([string](Get-DroverDictValue $Doc @('templateVersion', 'version') $null)) `
         -SourceFormat 'Yaml' `
         -SourcePath $FilePath
+    $ignored = @(Get-DroverIgnoredSettings $Doc)
+    if ($ignored.Count -gt 0) { $r | Add-Member -NotePropertyName 'IgnoredSettings' -NotePropertyValue $ignored }
 
     if ($OnError -and $fieldErrors.Count -gt 0) {
         # Also include schema validation errors so the caller gets every technical reason in one message

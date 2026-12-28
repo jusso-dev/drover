@@ -2509,7 +2509,8 @@ rule YaraCommentSafety {
 
     It 'Reports misspelt settings and impossible values in content files' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/content-keys.json') -Raw | ConvertFrom-Json
-        InModuleScope Drover -Parameters @{ Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) "drover-keys-$([Guid]::NewGuid().ToString('N'))")).FullName } {
+        $ignored = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/ignored-settings.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Ignored = $ignored; Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) "drover-keys-$([Guid]::NewGuid().ToString('N'))")).FullName } {
             param($Shared, $Dir)
             try {
                 # The CLI runs the same settings and cases
@@ -2527,6 +2528,13 @@ rule YaraCommentSafety {
                     param([string]$Section, [string]$Yaml)
                     [System.IO.File]::WriteAllText((Join-Path $Dir 'c.yaml'), $Yaml); [System.IO.File]::WriteAllText((Join-Path $Dir 'drover.yaml'), "name: t`n${Section}: [./c.yaml]`n")
                     @((Test-DroverContent -ManifestPath (Join-Path $Dir 'drover.yaml')).Issues | ForEach-Object { "$($_.Code) $($_.Message)" }) -join '|'
+                }
+                foreach ($c in $Ignored) {
+                    (& $validate 'analyticRules' $c.yaml) | Should -BeExactly (@($c.ignored | ForEach-Object { "DR-LD-003 $_" }) -join '|') -Because $c.name
+                    $rules = Load-DroverAnalyticRulesFromFile (Join-Path $Dir 'c.yaml')
+                    $props = (Build-DroverAnalyticRulePayload $rules[0]).properties
+                    $sent = if ($props.Contains('alertDetailsOverride')) { $props['alertDetailsOverride'] | ConvertTo-Json -Compress } else { 'null' }
+                    $sent | Should -BeExactly ($c.sent | ConvertTo-Json -Compress) -Because $c.name
                 }
                 $auto = "displayName: A`norder: 1`nconditions:`n  - propertyName: IncidentSeverity`n    operator: Equals`n    propertyValues: [High]`nactions:`n  - order: 1`n    actionType: ModifyProperties`n    status: Closed`n    classification: Undetermined`n"
                 & $validate 'automationRules' $auto | Should -BeNullOrEmpty

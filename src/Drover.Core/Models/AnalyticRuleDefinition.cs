@@ -25,6 +25,8 @@ public sealed class AnalyticRuleDefinition : Services.IDeployable
     public List<string> DisplayNamesFilter { get => _dnFilter ??= []; set => _dnFilter = value; }
     public List<string> DisplayNamesExcludeFilter { get => _dnExFilter ??= []; set => _dnExFilter = value; }
     public string? Etag { get; set; } public string? SourceFormat { get; set; } public string? SourcePath { get; set; }
+    /// <summary>What the file sets that has no effect, as messages.</summary>
+    internal List<string>? IgnoredSettings { get; set; }
     public List<string> Warnings { get => _warnings ??= []; set => _warnings = value; }
     public Dictionary<string, string> Metadata { get => _metadata ??= []; set => _metadata = value; }
 

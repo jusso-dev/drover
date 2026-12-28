@@ -918,6 +918,37 @@ $script:DroverContentKeys = @{
     }
 }
 
+# All settings Sentinel has in the parts of an analytic rule. Drover reads every one, so any other name there has no effect.
+$script:DroverRuleParts = [ordered]@{
+    'alertDetailsOverride' = @('alertDisplayNameFormat', 'alertDescriptionFormat', 'alertTacticsColumnName', 'alertSeverityColumnName', 'alertDynamicProperties')
+    'incidentConfiguration' = @('createIncident', 'groupingConfiguration')
+    'groupingConfiguration' = @('enabled', 'reopenClosedIncident', 'lookbackDuration', 'matchingMethod', 'groupByEntities', 'groupByAlertDetails', 'groupByCustomDetails')
+    'eventGroupingSettings' = @('aggregationKind')
+}
+
+function Get-DroverIgnoredSettings {
+    <# Names in the parts of an analytic rule that have no effect there, as messages. #>
+    param([System.Collections.IDictionary]$Rule)
+    $top = $script:DroverContentKeys['AnalyticRule'].Known; $parts = $script:DroverRuleParts
+    $homeOf = { param([string]$Key) foreach ($n in $parts.Keys) { if ($parts[$n] -contains $Key) { return $n } } }
+    foreach ($key in $Rule.Keys) {
+        $place = if ($top -notcontains $key) { & $homeOf $key }
+        if ($place) { "'$key' does not belong at the top level of a rule, so it was ignored. It goes in $place." }
+    }
+    foreach ($part in $parts.Keys) {
+        $parent = if ($part -eq 'groupingConfiguration') { Get-DroverDictValue $Rule @('incidentConfiguration') } else { $Rule }
+        $settings = if ($parent -is [System.Collections.IDictionary]) { Get-DroverDictValue $parent @($part) }
+        if ($settings -isnot [System.Collections.IDictionary]) { continue }
+        foreach ($key in $settings.Keys) {
+            if ($parts[$part] -contains $key) { continue }
+            $place = & $homeOf $key
+            if ($place) { "${part}: '$key' does not belong here, so it was ignored. It goes in $place." }
+            elseif ($top -contains $key) { "${part}: '$key' does not belong here, so it was ignored. It goes at the top level of the rule." }
+            else { "${part}: '$key' is not a setting, so it was ignored. The settings here are $($parts[$part] -join ', ')." }
+        }
+    }
+}
+
 function Get-DroverEditDistance {
     <# Letters to add, remove, change or swap with their neighbour to get from one word to another. #>
     param([string]$From, [string]$To)
@@ -977,6 +1008,7 @@ function Invoke-DroverValidateAnalyticRule {
     $name = if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { '(unnamed)' } else { $Rule.DisplayName }
     $p = $Rule.SourcePath
     foreach ($problem in (Get-DroverContentKeyProblems 'AnalyticRule' $p)) { Add-DroverValidationIssue $Report 'Error' 'DR-LD-002' 'AnalyticRule' $name $problem $p }
+    if ($Rule.PSObject.Properties['IgnoredSettings']) { foreach ($ignored in $Rule.IgnoredSettings) { Add-DroverValidationIssue $Report 'Warning' 'DR-LD-003' 'AnalyticRule' $name $ignored $p } }
     if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-001' 'AnalyticRule' $name 'Analytic rule displayName (or name) is required.' $p }
     elseif ($Rule.DisplayName.Length -gt 256) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-002' 'AnalyticRule' $name "DisplayName length ($($Rule.DisplayName.Length)) exceeds Sentinel's 256-character limit." $p }
 

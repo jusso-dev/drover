@@ -122,6 +122,7 @@ public static partial class ContentLoaders
                 g.GroupByEntities = GetStrList(grp, "groupByEntities"); g.GroupByAlertDetails = GetStrList(grp, "groupByAlertDetails"); g.GroupByCustomDetails = GetStrList(grp, "groupByCustomDetails");
             }
         }
+        rule.IgnoredSettings = Validation.ContentKeys.IgnoredInParts(dict);
         return rule;
     }
 
@@ -244,7 +245,7 @@ public static partial class ContentLoaders
             else if (key.Equals("version", StringComparison.OrdinalIgnoreCase) || key.Equals("templateVersion", StringComparison.OrdinalIgnoreCase)) r.TemplateVersion = rest.ToString();
             else if (key.Equals("productFilter", StringComparison.OrdinalIgnoreCase)) r.ProductFilter = rest.ToString();
             else if (key.Equals("eventGroupingAggregationKind", StringComparison.OrdinalIgnoreCase)) r.EventGroupingAggregationKind = rest.ToString();
-            else if (key.Equals("entityMappings", StringComparison.OrdinalIgnoreCase) || key.Equals("customDetails", StringComparison.OrdinalIgnoreCase) || key.Equals("eventGroupingSettings", StringComparison.OrdinalIgnoreCase) || key.Equals("alertDetailsOverride", StringComparison.OrdinalIgnoreCase) || key.Equals("incidentConfiguration", StringComparison.OrdinalIgnoreCase)) return false;
+            else if (key.Equals("entityMappings", StringComparison.OrdinalIgnoreCase) || key.Equals("customDetails", StringComparison.OrdinalIgnoreCase) || key.Equals("eventGroupingSettings", StringComparison.OrdinalIgnoreCase) || key.Equals("alertDetailsOverride", StringComparison.OrdinalIgnoreCase) || key.Equals("incidentConfiguration", StringComparison.OrdinalIgnoreCase) || Validation.ContentKeys.BelongsInPart(key.ToString())) return false;
         }
         if (r is null) return false;
         if (string.IsNullOrEmpty(r.DisplayName)) r.DisplayName = Path.GetFileNameWithoutExtension(sourcePath ?? "AnalyticRule");

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Drover.Cli;
 using Drover.Core.Client;
+using Drover.Core.Loaders;
 using Drover.Core.Models;
 using Drover.Core.Services;
 using Drover.Core.Validation;
@@ -36,6 +37,20 @@ public sealed class ContentKeysTests : IDisposable
             var found = ContentKeys.Misspelt(c.GetProperty("type").GetString()!, Strings(c.GetProperty("keys")));
             if (c.GetProperty("key").GetString() is not { } key) Assert.Empty(found);
             else Assert.Equal((key, c.GetProperty("meant").GetString()!), Assert.Single(found));
+        }
+    }
+
+    /// <summary>The PowerShell module runs the same cases.</summary>
+    [Fact]
+    public void SettingsWithoutEffect_AreReportedAndNotSent()
+    {
+        foreach (var c in JsonDocument.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "ignored-settings.json")))).RootElement.EnumerateArray())
+        {
+            var issues = Validate("analyticRules", c.GetProperty("yaml").GetString()!);
+            Assert.All(issues.Where(i => i.Code == "DR-LD-003"), i => Assert.Equal(ValidationSeverity.Warning, i.Severity));
+            Assert.Equal(c.GetProperty("ignored").EnumerateArray().Select(i => i.GetString()!), issues.Where(i => i.Code.StartsWith("DR-LD")).Select(i => i.Message));
+            var sent = SentinelPayloadBuilder.BuildAnalyticRulePayload(ContentLoaders.ParseAnalyticRuleYaml(c.GetProperty("yaml").GetString()!))["properties"]!["alertDetailsOverride"];
+            Assert.Equal(c.GetProperty("sent").ValueKind == JsonValueKind.Null ? null : JsonSerializer.Serialize(c.GetProperty("sent")), sent?.ToJsonString());
         }
     }
 

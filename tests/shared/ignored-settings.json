@@ -1,0 +1,49 @@
+[
+  {
+    "name": "misspelt",
+    "yaml": "name: N\nseverity: Low\nquery: T\nalertDetailsOverride:\n  alertnameFormat: A\n  alertDescriptionFormat: D\n  alertTactics: Tactics\n",
+    "ignored": [
+      "alertDetailsOverride: 'alertnameFormat' is not a setting, so it was ignored. The settings here are alertDisplayNameFormat, alertDescriptionFormat, alertTacticsColumnName, alertSeverityColumnName, alertDynamicProperties.",
+      "alertDetailsOverride: 'alertTactics' is not a setting, so it was ignored. The settings here are alertDisplayNameFormat, alertDescriptionFormat, alertTacticsColumnName, alertSeverityColumnName, alertDynamicProperties."
+    ],
+    "sent": {
+      "alertDescriptionFormat": "D"
+    }
+  },
+  {
+    "name": "wrong place",
+    "yaml": "name: N\nseverity: Low\nquery: T\nincidentConfiguration:\n  createIncident: true\n  alertDisplayNameFormat: A\n  description: d\n  alertDetailsOverride:\n    alertDisplayNameFormat: A\n  groupingConfiguration:\n    enabled: false\n    groupByEntity: [Host]\n",
+    "ignored": [
+      "incidentConfiguration: 'alertDisplayNameFormat' does not belong here, so it was ignored. It goes in alertDetailsOverride.",
+      "incidentConfiguration: 'description' does not belong here, so it was ignored. It goes at the top level of the rule.",
+      "incidentConfiguration: 'alertDetailsOverride' does not belong here, so it was ignored. It goes at the top level of the rule.",
+      "groupingConfiguration: 'groupByEntity' is not a setting, so it was ignored. The settings here are enabled, reopenClosedIncident, lookbackDuration, matchingMethod, groupByEntities, groupByAlertDetails, groupByCustomDetails."
+    ],
+    "sent": null
+  },
+  {
+    "name": "top level",
+    "yaml": "name: N\nseverity: Low\nquery: T\ncreateIncident: false\naggregationKind: AlertPerResult\n",
+    "ignored": [
+      "'createIncident' does not belong at the top level of a rule, so it was ignored. It goes in incidentConfiguration.",
+      "'aggregationKind' does not belong at the top level of a rule, so it was ignored. It goes in eventGroupingSettings."
+    ],
+    "sent": null
+  },
+  {
+    "name": "nothing wrong",
+    "yaml": "name: N\nseverity: Low\nquery: T\nowner: me\nAlertDetailsOverride:\n  AlertDisplayNameFormat: A\n  alertSeverityColumnName:\nincidentConfiguration:\n  createIncident: true\neventGroupingSettings:\n  aggregationKind: SingleAlert\n",
+    "ignored": [],
+    "sent": {
+      "alertDisplayNameFormat": "A"
+    }
+  },
+  {
+    "name": "only misspelt",
+    "yaml": "name: N\nseverity: Low\nquery: T\nalertDetailsOverride:\n  alertSeverity: Severity\n",
+    "ignored": [
+      "alertDetailsOverride: 'alertSeverity' is not a setting, so it was ignored. The settings here are alertDisplayNameFormat, alertDescriptionFormat, alertTacticsColumnName, alertSeverityColumnName, alertDynamicProperties."
+    ],
+    "sent": null
+  }
+]
