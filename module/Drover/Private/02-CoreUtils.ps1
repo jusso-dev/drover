@@ -511,7 +511,8 @@ function Get-DroverResourceIds {
     else { $current = (Get-DroverDeterministicGuid "${seed}:$(if ($id) { $id } else { $name })").ToString('D') }
     $legacy = if ($id) { $id } else { (Get-DroverDeterministicGuid "${oldSeed}:$name").ToString('D') }
     $shared = Get-DroverDictList $Item @('SharedFormerIds')
-    return @{ Current = $current; Legacy = @(@($legacy) + @($shared) | Where-Object { $_ -and $_ -ine $current }); Shared = $shared }
+    $former = Get-DroverDictList $Item @('FormerIds')
+    return @{ Current = $current; Legacy = @(@($legacy) + @($former) + @($shared) | Where-Object { $_ -and $_ -ine $current }); Shared = $shared }
 }
 
 function Set-DroverDeployedId {

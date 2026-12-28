@@ -742,7 +742,7 @@ function Convert-DroverSigmaYaml {
         -DisplayName $displayName `
         -Description $desc `
         -Kind 'Scheduled' `
-        -Severity $level `
+        -Severity (Get-DroverForeignSeverity $level) `
         -Enabled $Enabled `
         -Query ($kqlLines -join "`n") `
         -QueryFrequency $normFreq `
@@ -929,6 +929,88 @@ function Expand-DroverYaraQuantifier {
     return '((' + (($ps | ForEach-Object { "toint($_)" }) -join ' + ') + ") >= $n)"
 }
 
+function Get-DroverForeignSeverity {
+    <# The severity of a rule from another tool, whose word or number for it Sentinel may not have #>
+    param([string]$Value)
+    $known = Normalize-DroverSeverity $Value
+    if ($known -in 'High', 'Medium', 'Low', 'Informational') { return $known }
+    return 'Medium'
+}
+
+function Hide-DroverYaraLiterals {
+    <# The same text with the inside of every string and regex blanked out, so that places in one are places in the other #>
+    param([string]$Text)
+    $literal = '"(?:[^"\\\n]|\\.)*"|(?<=(?:=|\(|\bmatches)\s*)/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/'
+    return [Regex]::Replace($Text, $literal, { param($m) $m.Value[0] + ('_' * ($m.Length - 2)) + $m.Value[0] })
+}
+
+function ConvertFrom-DroverYaraEscape {
+    <# A YARA string as it is searched for: \" is a quote, \\ a backslash and \x41 the character A #>
+    param([string]$Value)
+    if ($Value.IndexOf('\') -lt 0) { return $Value }
+    return [Regex]::Replace($Value, '\\(?:x([0-9A-Fa-f]{2})|(.))', {
+        param($m)
+        if ($m.Groups[1].Success) { return [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) }
+        switch -CaseSensitive ($m.Groups[2].Value) { 'n' { "`n" } 'r' { "`r" } 't' { "`t" } default { $_ } }
+    }, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+}
+
+function Get-DroverYaraHexText {
+    <# The longest readable text of at least five characters in a YARA hex pattern, stored as ASCII or else as UTF-16 #>
+    param([string]$Hex)
+    $bytes = @(foreach ($token in ($Hex -split '\s+' | Where-Object { $_ })) {
+        if ($token -match '^(?:[0-9A-Fa-f]{2})+$') { for ($i = 0; $i -lt $token.Length; $i += 2) { [Convert]::ToInt32($token.Substring($i, 2), 16) } } else { -1 }
+    })
+    $best = ''; $run = [System.Text.StringBuilder]::new()
+    foreach ($b in $bytes + -1) {
+        if ($b -ge 0x20 -and $b -le 0x7E) { [void]$run.Append([char]$b); continue }
+        if ($run.Length -gt $best.Length) { $best = $run.ToString() }
+        [void]$run.Clear()
+    }
+    if ($best.Length -ge 5) { return $best }
+    $best = ''
+    foreach ($phase in 0, 1) {
+        [void]$run.Clear()
+        for ($i = $phase; $i + 1 -lt $bytes.Count; $i += 2) {
+            if ($bytes[$i] -ge 0x20 -and $bytes[$i] -le 0x7E -and $bytes[$i + 1] -eq 0) { [void]$run.Append([char]$bytes[$i]); continue }
+            if ($run.Length -gt $best.Length) { $best = $run.ToString() }
+            [void]$run.Clear()
+        }
+        if ($run.Length -gt $best.Length) { $best = $run.ToString() }
+    }
+    if ($best.Length -ge 5) { return $best }
+}
+
+# Where the strings of a file can turn up, as in the CLI
+$script:DroverYaraEvents = @{
+    DefenderXDR = @{
+        Source   = @"
+union isfuzzy=true
+    (DeviceProcessEvents | extend TelemetryText = strcat(FileName, ' ', FolderPath, ' ', ProcessCommandLine, ' ', InitiatingProcessCommandLine)),
+    (DeviceFileEvents | extend TelemetryText = strcat(FileName, ' ', FolderPath, ' ', InitiatingProcessCommandLine)),
+    (DeviceEvents | extend TelemetryText = strcat(FileName, ' ', FolderPath, ' ', ProcessCommandLine, ' ', tostring(AdditionalFields)))
+"@.Replace("`r", '')
+        Columns  = "| extend HashAlgorithm = case(isnotempty(SHA256), 'SHA256', isnotempty(SHA1), 'SHA1', isnotempty(MD5), 'MD5', 'SHA256')`n| project TimeGenerated, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine, HashAlgorithm, SHA256, SHA1, MD5"
+        Entities = @(
+            [ordered]@{ entityType = 'Host'; fieldMappings = @([ordered]@{ identifier = 'HostName'; columnName = 'DeviceName' }) }
+            [ordered]@{ entityType = 'File'; fieldMappings = @([ordered]@{ identifier = 'Name'; columnName = 'FileName' }) }
+            [ordered]@{ entityType = 'FileHash'; fieldMappings = @([ordered]@{ identifier = 'Algorithm'; columnName = 'HashAlgorithm' }, [ordered]@{ identifier = 'Value'; columnName = 'SHA256' }) }
+        )
+    }
+    Sentinel    = @{
+        Source   = @"
+union isfuzzy=true
+    (SecurityEvent | where EventID in (4688, 4697, 7045) | extend TelemetryText = strcat(NewProcessName, ' ', CommandLine, ' ', EventData), SHA256 = '', SHA1 = '', MD5 = ''),
+    (Event | where EventID == 4104 | extend TelemetryText = RenderedDescription, CommandLine = RenderedDescription, SHA256 = '', SHA1 = '', MD5 = '')
+"@.Replace("`r", '')
+        Columns  = '| project TimeGenerated, Computer, Account, EventID, CommandLine, TelemetryText'
+        Entities = @(
+            [ordered]@{ entityType = 'Host'; fieldMappings = @([ordered]@{ identifier = 'HostName'; columnName = 'Computer' }) }
+            [ordered]@{ entityType = 'Process'; fieldMappings = @([ordered]@{ identifier = 'CommandLine'; columnName = 'CommandLine' }) }
+        )
+    }
+}
+
 function Convert-DroverYaraSource {
     param(
         [string]$Source,
@@ -955,70 +1037,78 @@ function Convert-DroverYaraSource {
     $huntingQueries = [System.Collections.Generic.List[object]]::new()
     $extractedTi = [System.Collections.Generic.List[object]]::new()
 
-    $ruleHeaders = [Regex]::Matches($cleaned, '(?:(private|global)\s+)*\brule\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([^{]+))?\s*\{')
+    # Quotes, braces and section names inside a string or a regex are part of it
+    $plain = Hide-DroverYaraLiterals $cleaned
+    $ruleHeaders = [Regex]::Matches($plain, '(?:(private|global)\s+)*\brule\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([^{]+))?\s*\{')
     $parsedRules = [System.Collections.Generic.List[object]]::new()
     $scanPos = 0
     foreach ($rh in $ruleHeaders) {
         if ($rh.Index -lt $scanPos) { continue }
         $openIdx = $rh.Index + $rh.Length - 1
-        $depth = 1; $inStr = $false; $i = $openIdx + 1
-        while ($i -lt $cleaned.Length -and $depth -gt 0) {
-            $ch = $cleaned[$i]
-            if ($inStr) {
-                if ($ch -eq '\') { $i += 2; continue }
-                if ($ch -eq '"') { $inStr = $false }
-            }
-            else {
-                if ($ch -eq '"') { $inStr = $true }
-                elseif ($ch -eq '{') { $depth++ }
-                elseif ($ch -eq '}') { $depth-- }
-            }
+        $depth = 1; $i = $openIdx + 1
+        while ($i -lt $plain.Length -and $depth -gt 0) {
+            if ($plain[$i] -eq '{') { $depth++ } elseif ($plain[$i] -eq '}') { $depth-- }
             $i++
         }
-        if ($depth -ne 0) { continue }
+        if ($depth -ne 0) { throw "YARA rule '$($rh.Groups[2].Value)' has no closing '}'." }
         $scanPos = $i
+        $sections = @{ meta = ''; strings = ''; condition = '' }
+        $found = @([Regex]::Matches($plain.Substring($openIdx + 1, $i - $openIdx - 2), '(?<![A-Za-z0-9_$])(meta|strings|condition|variables)\s*:'))
+        for ($n = 0; $n -lt $found.Count; $n++) {
+            $from = $openIdx + 1 + $found[$n].Index + $found[$n].Length
+            $to = if ($n + 1 -lt $found.Count) { $openIdx + 1 + $found[$n + 1].Index } else { $i - 1 }
+            $sections[$found[$n].Groups[1].Value] = $cleaned.Substring($from, $to - $from)
+        }
         $parsedRules.Add([PSCustomObject]@{
-            Mod  = if ($rh.Groups[1].Success) { $rh.Groups[1].Value } else { '' }
-            Name = $rh.Groups[2].Value
-            Body = $cleaned.Substring($openIdx + 1, $i - $openIdx - 2)
+            Mod      = if ($rh.Groups[1].Success) { $rh.Groups[1].Value } else { '' }
+            Name     = $rh.Groups[2].Value
+            Tags     = @($rh.Groups[3].Value -split '\s+' | Where-Object { $_ })
+            Sections = $sections
         })
     }
     foreach ($pr in $parsedRules) {
         $ruleMod  = $pr.Mod
         $ruleName = $pr.Name
-        $body     = $pr.Body
         $ruleWarnings = [System.Collections.Generic.List[string]]::new($fileWarnings)
         if ($ruleMod) { $ruleWarnings.Add("YARA '$ruleMod' rule modifier has no KQL equivalent.") }
 
         $meta = @{}
         $metaEntries = [System.Collections.Generic.List[object]]::new()
-        if ($body -match '(?s)meta\s*:(.*?)(?=strings\s*:|condition\s*:|$)') {
-            foreach ($mm in [Regex]::Matches($Matches[1], '([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"')) {
-                $meta[$mm.Groups[1].Value.ToLowerInvariant()] = $mm.Groups[2].Value
-                $metaEntries.Add([PSCustomObject]@{ Key = $mm.Groups[1].Value.ToLowerInvariant(); Value = $mm.Groups[2].Value })
-            }
+        foreach ($mm in [Regex]::Matches($pr.Sections['meta'], '([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?:"((?:[^"\\]|\\.)*)"|(\S+))')) {
+            $key = $mm.Groups[1].Value.ToLowerInvariant()
+            $meta[$key] = if ($mm.Groups[2].Success) { ConvertFrom-DroverYaraEscape $mm.Groups[2].Value } else { $mm.Groups[3].Value }
+            $metaEntries.Add([PSCustomObject]@{ Key = $key; Value = $meta[$key] })
         }
 
         $textStrings = [ordered]@{}
         $regexStrings = [ordered]@{}
+        $hexStrings = [ordered]@{}
         $hexSkipped = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
-        if ($body -match '(?s)strings\s*:(.*?)(?=condition\s*:|$)') {
-            $strSec = $Matches[1]
-            foreach ($sm in [Regex]::Matches($strSec, '(\$[A-Za-z0-9_]+)\s*=\s*"((?:[^"\\]|\\.)*)"((?:\s+(?:nocase|wide|ascii|fullword|xor(?:\([^)]*\))?|base64(?:wide)?(?:\([^)]*\))?|private))*)')) {
-                $textStrings[$sm.Groups[1].Value] = @{ Value = $sm.Groups[2].Value; Mods = $sm.Groups[3].Value }
+        $literal = '(\$[A-Za-z0-9_]*)\s*=\s*(?:"(?<text>(?:[^"\\]|\\.)*)"|/(?<regex>(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.)*\])+)/(?<flags>[a-z]*)|\{(?<hex>[^}]*)\})(?<mods>(?:\s+(?:nocase|wide|ascii|fullword|private|xor(?:\([^)]*\))?|base64(?:wide)?(?:\([^)]*\))?)(?![A-Za-z0-9_]))*)'
+        $unnamed = 0
+        foreach ($sm in [Regex]::Matches($pr.Sections['strings'], $literal)) {
+            # Strings without a name are only reached through 'them', so each needs a name of its own to be kept
+            $id = $sm.Groups[1].Value
+            if ($id -eq '$') { $unnamed++; $id = "`$ $unnamed" }
+            if ($sm.Groups['text'].Success) { $textStrings[$id] = @{ Value = ConvertFrom-DroverYaraEscape $sm.Groups['text'].Value; Mods = $sm.Groups['mods'].Value } }
+            elseif ($sm.Groups['regex'].Success) {
+                $flags = $sm.Groups['flags'].Value + $(if ($sm.Groups['mods'].Value -match '\bnocase\b') { 'i' })
+                $regexStrings[$id] = @{ Pattern = $sm.Groups['regex'].Value; Flags = $flags }
             }
-            foreach ($rxm in [Regex]::Matches($strSec, '(\$[A-Za-z0-9_]+)\s*=\s*/((?:[^/\\]|\\.|\[[^\]]*\])+)/([a-z]*)')) {
-                $regexStrings[$rxm.Groups[1].Value] = @{ Pattern = $rxm.Groups[2].Value; Flags = $rxm.Groups[3].Value }
-            }
-            foreach ($hm in [Regex]::Matches($strSec, '(\$[A-Za-z0-9_]+)\s*=\s*\{[^}]+\}')) {
-                [void]$hexSkipped.Add($hm.Groups[1].Value)
-                $ruleWarnings.Add("Skipped raw byte/hex pattern '$($hm.Groups[1].Value)' (binary byte scans are not supported in KQL).")
+            else {
+                $hexText = Get-DroverYaraHexText $sm.Groups['hex'].Value
+                if ($hexText) {
+                    $hexStrings[$id] = $hexText
+                    $ruleWarnings.Add("YARA hex pattern '$id' approximated via the text in it, '$hexText'. Pair it with file scanning, which can match the bytes.")
+                    continue
+                }
+                [void]$hexSkipped.Add($id)
+                $ruleWarnings.Add("Skipped raw byte/hex pattern '$id' (binary byte scans are not supported in KQL).")
             }
         }
 
-        $cond = ''
-        if ($body -match '(?s)condition\s*:(.*)$') { $cond = $Matches[1].Trim() }
+        $cond = $pr.Sections['condition'].Trim()
         if ($cond -match '\b(filesize|entrypoint|pe\.|elf\.|dotnet\.|math\.|uint\d+|int\d+|at|in|for)\b') {
             throw "YARA rule '$ruleName' uses binary-only operator '$($Matches[1])' that cannot be faithfully translated to KQL."
         }
@@ -1026,9 +1116,12 @@ function Convert-DroverYaraSource {
             throw "YARA rule '$ruleName' uses string count/offset/length operator '$($Matches[1])' that cannot be translated to KQL."
         }
 
-        $table = if ($TargetMode -ieq 'DefenderXDR') { 'DeviceProcessEvents' } else { 'SecurityEvent' }
-        $col = if ($TargetMode -ieq 'DefenderXDR') { 'ProcessCommandLine' } else { 'CommandLine' }
+        # The strings of a file turn up in what ran, what was written and what else the machine recorded
+        $isXdr = $TargetMode -ieq 'DefenderXDR'
+        $events = $script:DroverYaraEvents[$(if ($isXdr) { 'DefenderXDR' } else { 'Sentinel' })]
+        $col = 'TelemetryText'
         $predMap = [ordered]@{}
+        foreach ($k in $hexStrings.Keys) { $predMap[$k] = "$col contains $(Escape-DroverKqlString $hexStrings[$k])" }
         foreach ($k in $textStrings.Keys) {
             $v = $textStrings[$k].Value
             $mods = $textStrings[$k].Mods
@@ -1037,7 +1130,7 @@ function Convert-DroverYaraSource {
             if ($mods -match '\b(xor|base64wide|base64)\b') {
                 $ruleWarnings.Add("YARA string '$k' uses '$($Matches[1])' encoding modifier; KQL matches plaintext telemetry only.")
             }
-            if ($mods -match '\bwide\b') {
+            if ($mods -match '\bwide\b' -and $mods -notmatch '\bascii\b') {
                 $ruleWarnings.Add("YARA string '$k' uses 'wide' (UTF-16LE) modifier; KQL telemetry is UTF-8 text.")
             }
             $op = if ($isFullword -and $isNocase) { 'has' }
@@ -1060,7 +1153,12 @@ function Convert-DroverYaraSource {
         # Fail closed on conditions that log telemetry cannot evaluate, then match any meta hashes alongside the strings
         $whereExpr = if ($predMap.Count -gt 0) {
             Convert-DroverYaraCondition -RuleName $ruleName -Condition $cond -Predicates $predMap -HexSkipped @($hexSkipped)
-        } else { $null }
+        } else {
+            foreach ($word in [Regex]::Matches($cond, '(?<![\w$#@!.])[A-Za-z_][\w.]*')) {
+                if ($word.Value -notin 'and', 'or', 'not', 'any', 'all', 'none', 'of', 'them', 'true', 'false') { throw "YARA rule '$ruleName' condition uses unsupported identifier '$($word.Value)' that cannot be translated to KQL." }
+            }
+            $null
+        }
 
         $metaHashes = Get-DroverYaraMetaHashes -Entries $metaEntries.ToArray()
         foreach ($hw in $metaHashes.Warnings) { $ruleWarnings.Add($hw) }
@@ -1071,12 +1169,12 @@ function Convert-DroverYaraSource {
             }
         }
         if ($hashClauses.Count -gt 0) {
-            if ($TargetMode -ieq 'DefenderXDR') {
+            if ($isXdr) {
                 $hashExpr = $hashClauses -join ' or '
                 $whereExpr = if ($whereExpr) { "($hashExpr) or ($whereExpr)" } else { $hashExpr }
             }
             else {
-                $ruleWarnings.Add("YARA meta file hashes are not matched in $table because it has no file hash columns; use the DefenderXDR target or import the hashes as Threat Intelligence.")
+                $ruleWarnings.Add("YARA meta file hashes are not matched in SecurityEvent or Event because they have no file hash columns; use the DefenderXDR target or import the hashes as Threat Intelligence.")
             }
         }
         if ($metaHashes.Hashes['sha512'].Count -gt 0) {
@@ -1087,40 +1185,64 @@ function Convert-DroverYaraSource {
             $whereExpr = 'false'
             $ruleWarnings.Add("YARA rule '$ruleName' has no text, regex or file hash content that KQL can match, so the converted query never returns results. Add telemetry strings or hashes before deploying it.")
         }
-        $kql = "// Converted from YARA rule: $ruleName`n$table`n| where $whereExpr"
+        $kql = "// Converted from YARA rule: $ruleName`n$($events.Source)`n| where $whereExpr`n$($events.Columns)"
 
-        $tactics = if ($meta['tactics']) { @($meta['tactics'].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } else { @() }
-        $techs   = if ($meta['mitre_attack']) { @($meta['mitre_attack'].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } else { @() }
-        $disp = if ($NamePrefix) { "$NamePrefix$ruleName" } else { $ruleName }
+        $tactics = [System.Collections.Generic.List[string]]::new(); $techs = [System.Collections.Generic.List[string]]::new(); $subTechs = [System.Collections.Generic.List[string]]::new()
+        $attackText = @(foreach ($e in $metaEntries) { if ($e.Key -match 'mitre|technique|attack') { $e.Value } }) + $pr.Tags
+        foreach ($m in [Regex]::Matches(($attackText -join ' '), '(?<![A-Za-z0-9])[Tt](\d{4})(?!\d)(?:\.(\d{3})(?!\d))?')) {
+            $technique = "T$($m.Groups[1].Value)"
+            if (-not $techs.Contains($technique)) { $techs.Add($technique) }
+            if ($m.Groups[2].Success -and -not $subTechs.Contains("$technique.$($m.Groups[2].Value)")) { $subTechs.Add("$technique.$($m.Groups[2].Value)") }
+        }
+        foreach ($e in @($metaEntries | Where-Object { $_.Key -like '*tactic*' })) {
+            foreach ($raw in @($e.Value -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+                $tactic = $script:DroverSigmaTacticMap[($raw -replace '[_ -]', '').ToLowerInvariant()]
+                if (-not $tactic) { $ruleWarnings.Add("YARA meta '$($e.Key)' contains unrecognised MITRE tactic '$raw'; skipped.") }
+                elseif (-not $tactics.Contains($tactic)) { $tactics.Add($tactic) }
+            }
+        }
+        if ($tactics.Count -eq 0) { $tactics.Add('Execution') }
+        $disp = if ($NamePrefix) { "$NamePrefix$ruleName" } else { "[YARA] $ruleName" }
+        $formerName = if ($NamePrefix) { $disp } else { $ruleName }
+        $description = if ($meta['description']) { $meta['description'] } else { "Telemetry detection mapped from YARA rule '$ruleName'." }
+        if ($meta['author']) { $description += " | Author: $($meta['author'])" }
 
         if ($OutputKind -ieq 'HuntingQuery') {
             $huntingQueries.Add([PSCustomObject]@{
                 PSTypeName  = 'Drover.HuntingQuery'
                 Id          = ''
+                # The names earlier releases of this module gave it, newest first
+                FormerIds   = @("drover-hunt-$((Get-DroverDeterministicGuid "hunting:$formerName").ToString('N'))"; (Get-DroverDeterministicGuid "hunt:$formerName").ToString('D'))
                 DisplayName = $disp
                 Category    = 'Hunting Queries'
-                Description = (Get-DroverCoalesce $meta['description'] "YARA hunt $ruleName")
+                Description = $description
                 Query       = $kql
-                Tactics     = $tactics
-                Techniques  = $techs
+                Tactics     = $tactics.ToArray()
+                Techniques  = $techs.ToArray()
+                Author      = [string]$meta['author']
                 Warnings    = $ruleWarnings.ToArray()
                 SourcePath  = $SourcePath
             })
         }
         else {
             $ar = New-DroverAnalyticRuleObject `
+                -Id (Get-DroverDeterministicGuid "yara:$ruleName").ToString('D') `
                 -DisplayName $disp `
-                -Description (Get-DroverCoalesce $meta['description'] "YARA detection $ruleName") `
-                -Severity (Get-DroverCoalesce $meta['severity'] 'High') `
+                -Description $description `
+                -Severity (Get-DroverForeignSeverity (Get-DroverCoalesce $meta['severity'] (Get-DroverCoalesce $meta['threat_level'] 'High'))) `
                 -Enabled $Enabled `
                 -Query $kql `
                 -QueryFrequency (ConvertTo-DroverIsoDuration $QueryFrequency 'PT1H') `
                 -QueryPeriod (ConvertTo-DroverIsoDuration $QueryPeriod 'PT1H') `
-                -Tactics $tactics `
-                -Techniques $techs `
+                -Tactics $tactics.ToArray() `
+                -Techniques $techs.ToArray() `
+                -SubTechniques $subTechs.ToArray() `
+                -EntityMappings $events.Entities `
                 -SourceFormat 'Yara' `
                 -SourcePath $SourcePath
             $ar.Warnings = $ruleWarnings.ToArray()
+            # The IDs earlier releases of this module gave it, newest first
+            $ar | Add-Member -MemberType NoteProperty -Name 'FormerIds' -Value @(foreach ($seed in 'analytic-rule', 'analytic') { (Get-DroverDeterministicGuid "${seed}:$formerName").ToString('D') })
             $analyticRules.Add($ar)
         }
 
@@ -1145,7 +1267,7 @@ function Convert-DroverYaraSource {
                         ValidFrom     = $now
                         ValidUntil    = $now.AddDays(90)
                         Revoked       = $false
-                        Labels        = @('yara', $ruleName.ToLowerInvariant())
+                        Labels        = @(@($pr.Tags) + 'yara' + $ruleName | Select-Object -Unique)
                         SourcePath    = $SourcePath
                     })
                 }

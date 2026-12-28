@@ -1753,7 +1753,7 @@ rule/*c*/BlockCommentAndFlags {
             $yw = $null
             $yRes = @(ConvertFrom-YaraRule -Source $yaraSrc -WarningVariable yw 3>$null)
             $yRes.Count | Should -Be 1
-            $yRes[0].DisplayName | Should -Be 'BlockCommentAndFlags'
+            $yRes[0].DisplayName | Should -Be '[YARA] BlockCommentAndFlags'
             $yRes[0].Query | Should -Match '\(\?is\)foo\.\*bar'
             ($yRes[0].Warnings -join "`n") | Should -Match 'Skipped invalid YARA meta sha256'
 
@@ -2190,6 +2190,36 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Turns YARA rules into the same detections as the CLI, and updates what earlier releases deployed' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/yara-rules.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared } {
+            param($Shared)
+            foreach ($c in $Shared.cases) {
+                $rules = (Convert-DroverYaraSource -Source $c.yara).AnalyticRules
+                foreach ($part in $c.where) { $rules[0].Query.Contains($part) | Should -BeTrue -Because "$($c.name): $($rules[0].Query)" }
+                @($rules | Where-Object { $_.DisplayName -notlike '`[YARA`] *' }).Count | Should -Be 0
+                if ($c.name -notlike 'escaped*') { continue }
+                $rules[0].Description | Should -BeExactly 'Says "hi" | Author: SOC'
+                "$($rules[0].Severity)|$($rules[0].Tactics -join ',')|$($rules[0].Techniques -join ',')|$($rules[0].SubTechniques -join ',')" | Should -BeExactly 'Medium|DefenseEvasion|T1027,T1059|T1027.004'
+            }
+            (Convert-DroverYaraSource -Source $Shared.cases[1].yara).AnalyticRules.Count | Should -Be 2
+            { Convert-DroverYaraSource -Source 'rule Open { strings: $a = "x" condition: $a' } | Should -Throw "*'Open' has no closing*"
+
+            foreach ($release in 0, 1) {
+                foreach ($kind in @{ Kind = 'AnalyticRule'; List = 'AnalyticRules'; Ids = $Shared.former.rule }, @{ Kind = 'HuntingQuery'; List = 'HuntingQueries'; Ids = $Shared.former.hunt }) {
+                    $convert = { (Convert-DroverYaraSource -Source $Shared.former.yara -OutputKind $kind.Kind).($kind.List) }
+                    $client = New-DroverMockClient -WorkspaceName 'ws-yara'
+                    $old = @(& $convert)[0]; $old.Id = $kind.Ids[$release]; $old.DisplayName = 'Old'; $old.FormerIds = @()
+                    $client.($kind.List).Add($old)
+                    $bundle = [PSCustomObject]@{ Name = 'b'; ContentHubSolutions = @(); AnalyticRules = @(); HuntingQueries = @(); ThreatIntelIndicators = @(); Watchlists = @(); AutomationRules = @(); Workbooks = @(); Parsers = @(); LoadWarnings = @() }
+                    $bundle.($kind.List) = @(& $convert)
+                    [void](Invoke-DroverDeployBundle -Bundle $bundle -Client $client)
+                    @($client.($kind.List) | ForEach-Object { "$($_.Id) $($_.DisplayName)" }) -join ',' | Should -BeExactly "$($kind.Ids[$release]) [YARA] Old"
+                }
+            }
+        }
+    }
+
     It 'Compiles YARA conditions fail-closed and matches every meta hash in native PowerShell' {
         InModuleScope Drover {
             $preds = [ordered]@{ '$a' = 'A'; '$b' = 'B'; '$c' = 'C' }
@@ -2218,11 +2248,11 @@ rule YaraCommentSafety {
             $many = Convert-DroverYaraSource -ExtractThreatIntel $true -Source "rule Many { meta: hash = `"$h1`" hash = `"$h2`" hash1 = `"$h1`" md5_1 = `"$m1`" strings: `$a = `"needle`" condition: `$a }"
             $many.ExtractedIndicators.Count | Should -Be 3
             ($many.ExtractedIndicators | Where-Object IndicatorKind -eq 'md5').Confidence | Should -Be 75
-            $many.AnalyticRules[0].Query | Should -Match "where \(SHA256 in~ \('$h1', '$h2'\) or MD5 in~ \('$m1'\)\) or \(ProcessCommandLine contains_cs 'needle'\)"
+            $many.AnalyticRules[0].Query | Should -Match "where \(SHA256 in~ \('$h1', '$h2'\) or MD5 in~ \('$m1'\)\) or \(TelemetryText contains_cs 'needle'\)"
 
             # Hash-only rules used to deploy as 'where false' without a word
             $only = Convert-DroverYaraSource -Source "rule Only { meta: sha256 = `"$h1`" strings: `$h = { 4D 5A 90 } condition: `$h }"
-            $only.AnalyticRules[0].Query | Should -Match "where SHA256 in~ \('$h1'\)$"
+            $only.AnalyticRules[0].Query | Should -Match "where SHA256 in~ \('$h1'\)`n"
             $sec = Convert-DroverYaraSource -TargetMode 'SecurityEvent' -Source "rule Sec { meta: sha256 = `"$h1`" condition: false }"
             ($sec.AnalyticRules[0].Warnings -join "`n") | Should -Match 'no file hash columns'
             ($sec.AnalyticRules[0].Warnings -join "`n") | Should -Match 'never returns results'

@@ -64,8 +64,9 @@ public sealed class YaraToSentinelConverter
             var severity = yara.Meta.TryGetValue("severity", out var sev) ? SentinelPayloadBuilder.SeverityOrMedium(sev)
                 : yara.Meta.TryGetValue("threat_level", out var tl) ? SentinelPayloadBuilder.SeverityOrMedium(tl) : "High";
 
+            var formerName = string.IsNullOrWhiteSpace(options.NamePrefix) ? yara.Name : displayName;
             if (options.OutputKind.Equals("HuntingQuery", StringComparison.OrdinalIgnoreCase))
-                result.HuntingQueries.Add(new() { DisplayName = displayName, Description = desc, Query = kql, Tactics = tactics, Techniques = techniques, Author = yara.Meta.GetValueOrDefault("author"), SourcePath = sourcePath, Warnings = warnings });
+                result.HuntingQueries.Add(new() { FormerNames = ContentLoaders.FormerHuntNames(formerName), DisplayName = displayName, Description = desc, Query = kql, Tactics = tactics, Techniques = techniques, Author = yara.Meta.GetValueOrDefault("author"), SourcePath = sourcePath, Warnings = warnings });
             else
             {
                 var isXdr = options.TargetMode.Equals("DefenderXDR", StringComparison.OrdinalIgnoreCase);
@@ -77,7 +78,8 @@ public sealed class YaraToSentinelConverter
                 {
                     Id = DeterministicGuid.FromString($"yara:{yara.Name}").ToString(), DisplayName = displayName, Description = desc, Kind = "Scheduled", Severity = severity, Enabled = options.Enabled,
                     Query = kql, QueryFrequency = ContentLoaders.NormalizeDuration(options.QueryFrequency, "PT1H"), QueryPeriod = ContentLoaders.NormalizeDuration(options.QueryPeriod, "PT1H"), Tactics = tactics, Techniques = techniques, SubTechniques = subTechniques, EntityMappings = entities,
-                    SourceFormat = "Yara", SourcePath = sourcePath, Warnings = warnings, Metadata = yara.Meta
+                    SourceFormat = "Yara", SourcePath = sourcePath, Warnings = warnings, Metadata = yara.Meta,
+                    FormerNames = [DeterministicGuid.FromString($"analytic-rule:{formerName}").ToString(), DeterministicGuid.FromString($"analytic:{formerName}").ToString()]
                 });
             }
         }
@@ -101,6 +103,9 @@ public sealed class YaraToSentinelConverter
 
         var preds = new Dictionary<string, (string Val, bool RawHexAscii)>(rule.Strings.Count, StringComparer.OrdinalIgnoreCase);
         var hexSkipped = new List<string>();
+        // Strings without a name are only reached through 'them', so each needs a name of its own to be kept
+        var unnamed = 0;
+        foreach (var s in rule.Strings) if (s.Identifier == "$") s.Identifier = $"$ {++unnamed}";
         foreach (var s in rule.Strings)
         {
             if (s.Modifiers.Count > 0 && s.Modifiers.Any(m => m.StartsWith("xor", StringComparison.OrdinalIgnoreCase) || m.StartsWith("base64", StringComparison.OrdinalIgnoreCase)))

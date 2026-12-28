@@ -43,7 +43,13 @@ public sealed class AnalyticRuleDefinition : Services.IDeployable
     }
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
-    (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "analytic-rule", "analytic");
+    (string Current, string[] Legacy) Services.IDeployable.ResourceNames()
+    {
+        var (current, legacy) = Services.DeployedNames.ForGuidNamed(Id, DisplayName, "analytic-rule", "analytic");
+        return (current, FormerNames is null ? legacy : [.. legacy, .. FormerNames]);
+    }
+    /// <summary>Other IDs earlier PowerShell releases gave a rule converted from YARA, newest first.</summary>
+    internal string[]? FormerNames;
     /// <summary>The template formula that stands where the ID should be, as earlier PowerShell releases read it.</summary>
     internal string? IdFormula;
     string[] Services.IDeployable.SharedNames() => Services.DeployedNames.FormulaNames(IdFormula, "analytic-rule");

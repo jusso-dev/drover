@@ -1,0 +1,47 @@
+{
+  "cases": [
+    {
+      "name": "escaped characters, tags and metadata",
+      "yara": "rule Escapes : tag_a T1059_001\n{\n  meta:\n    description = \"Says \\\"hi\\\"\"\n    author = \"SOC\"\n    threat_level = 10\n    mitre_attack = \"T1027.004\"\n    tactic = \"defense-evasion\"\n    hash1 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  strings:\n    $a = \"set /p \\\"=4d5a\\\\x\\x41\"\n  condition:\n    $a\n}\n",
+      "where": [
+        "SHA256 in~ ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
+        "TelemetryText contains_cs @'set /p \"=4d5a\\xA'"
+      ]
+    },
+    {
+      "name": "a quote, a brace and a section name inside literals",
+      "yara": "rule Literals\n{\n  strings:\n    $re = /eval\\(\";condition: \\}/ nocase\n    $s = \"strings: { $z = \"\n  condition:\n    $re or $s\n}\nrule Next { strings: $n = \"next\" fullword condition: $n }\n",
+      "where": [
+        "TelemetryText matches regex @'(?i)eval\\(\";condition: \\}'",
+        "TelemetryText contains_cs 'strings: { $z = '"
+      ]
+    },
+    {
+      "name": "text inside hex, as ASCII and as UTF-16",
+      "yara": "rule Hex { strings: $a = { 48 65 6C 6C 6F 21 ?? 00 } $b = { 68 00 65 00 6c 00 6c 00 6f 00 } condition: $a and $b }\n",
+      "where": [
+        "TelemetryText contains 'Hello!'",
+        "TelemetryText contains 'hello'"
+      ]
+    },
+    {
+      "name": "strings without a name are all kept",
+      "yara": "rule Unnamed { strings: $ = \"one\" $ = \"two\" condition: all of them }\n",
+      "where": [
+        "TelemetryText contains_cs 'one'",
+        "TelemetryText contains_cs 'two'"
+      ]
+    }
+  ],
+  "former": {
+    "yara": "rule Old { strings: $a = \"x\" condition: $a }\n",
+    "rule": [
+      "8d0665a1-4f13-51ae-b496-bf9a1529667f",
+      "ac0a33f8-ff39-557c-bbe5-78192b4538db"
+    ],
+    "hunt": [
+      "drover-hunt-0ad2ff20d88b589c94d83278012e8ca6",
+      "b6f9b37e-d29b-5655-b027-10b82290d442"
+    ]
+  }
+}

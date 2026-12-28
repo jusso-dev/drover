@@ -475,7 +475,7 @@ public static partial class ContentLoaders
         return parts;
     }
 
-    private static string[] FormerHuntNames(string name) =>
+    internal static string[] FormerHuntNames(string name) =>
         [$"drover-hunt-{DeterministicGuid.FromString($"hunting:{name}"):N}", DeterministicGuid.FromString($"hunt:{name}").ToString()];
 
     public static HuntingQueryDefinition ParseKqlHuntingFile(string content, string? sourcePath = null)
