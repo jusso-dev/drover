@@ -27,6 +27,9 @@ public sealed record BacktestResult(string RuleId, string DisplayName, int Windo
 /// </summary>
 public static class BacktestService
 {
+    /// <summary>Most alerts one run creates when a rule alerts on each result. The last one covers everything left over.</summary>
+    /// <remarks>learn.microsoft.com/azure/sentinel/scheduled-rules-overview and near-real-time-rules</remarks>
+    private const int MaxAlertsPerRun = 150, MaxNrtAlertsPerRun = 30;
     public const string VerdictOk = "ok", VerdictNoisy = "noisy", VerdictNoData = "no-data", VerdictError = "error", VerdictSkipped = "skipped";
 
     public static async Task<List<BacktestResult>> RunAsync(ISentinelClient client, IEnumerable<AnalyticRuleDefinition> rules, BacktestOptions o, DateTimeOffset? now = null, CancellationToken ct = default)
@@ -35,7 +38,7 @@ public static class BacktestService
         if (!double.IsFinite(o.MaxAlertsPerDay) || o.MaxAlertsPerDay < 0) throw new ArgumentOutOfRangeException(nameof(o), $"MaxAlertsPerDay must be a finite non-negative number (got {o.MaxAlertsPerDay}).");
         var end = (now ?? DateTimeOffset.UtcNow).ToUniversalTime();
         var results = new List<BacktestResult>();
-        HashSet<string>? tablesWithData = null;
+        HashSet<string>? tablesWithData = null; string? dataUnknown = null;
         HashSet<string>? knownParsers = null;
         var list = rules.ToList();
         if (o.RequireData)
@@ -67,7 +70,7 @@ public static class BacktestService
                 foreach (var chunk in tables.Order(StringComparer.OrdinalIgnoreCase).Chunk(40))
                 {
                     try { foreach (var row in (await client.QueryLogsAsync(RuleHealthService.TableFreshnessQuery(chunk, o.Days), TimeSpan.FromDays(o.Days + 1), ct)).Rows) if (row.GetValueOrDefault("_DroverTable") is { Length: > 0 } t) tablesWithData.Add(t); }
-                    catch (Exception ex) when (ex is not OperationCanceledException) { tablesWithData = null; break; }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { tablesWithData = null; dataUnknown = ex.Message.Split('\n')[0]; break; }
                 }
             }
         }
@@ -76,7 +79,7 @@ public static class BacktestService
         {
             var id = r.ResolveRuleId();
             var scheduled = r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase); var nrt = r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase);
-            if ((!scheduled && !nrt) || string.IsNullOrWhiteSpace(r.Query)) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, true, VerdictSkipped, $"{r.Kind} rules have no query to replay.", null)); continue; }
+            if ((!scheduled && !nrt) || string.IsNullOrWhiteSpace(r.Query)) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, false, VerdictSkipped, $"{r.Kind} rules have no query to replay.", null)); continue; }
             var extracted = KqlDependencyExtractor.Extract(r.Query);
             var remoteOnly = extracted.RemoteOnlyTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var deps = extracted.Tables.Where(t => !remoteOnly.Contains(t) && !t.EndsWith('*') && !t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase) && knownParsers?.Contains(t) != true).ToList();
@@ -100,24 +103,30 @@ public static class BacktestService
                     var body = KqlText.TrimTail(KqlText.PinNow(r.Query, wEnd));
                     if (nrt)
                     {
-                        var res = await client.QueryLogsRangeAsync($"{body}\n| summarize _n = count() by _m = bin(TimeGenerated, 1m)\n| summarize Minutes = count(), Rows = sum(_n)", wStart, wEnd, ct);
+                        var res = await client.QueryLogsRangeAsync($"{body}\n| summarize _n = count() by _m = bin(TimeGenerated, 1m)\n| summarize Minutes = count(), Rows = sum(_n), Single = sum(min_of(_n, {MaxNrtAlertsPerRun}))", wStart, wEnd, ct);
                         var row = res.Rows.FirstOrDefault();
                         var minutes = row is not null && long.TryParse(row.GetValueOrDefault("Minutes"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var mm) ? (int)Math.Min(mm, int.MaxValue) : 0;
                         var nr = row is not null && long.TryParse(row.GetValueOrDefault("Rows"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rr) ? (int)Math.Min(rr, int.MaxValue) : 0;
+                        var single = row is not null && long.TryParse(row.GetValueOrDefault("Single"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var ss) ? (int)Math.Min(ss, int.MaxValue) : nr;
                         windows++; rows = (int)Math.Min((long)rows + nr, int.MaxValue);
-                        alerts = (int)Math.Min((long)alerts + (r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? nr : minutes), int.MaxValue);
+                        alerts = (int)Math.Min((long)alerts + (r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? single : minutes), int.MaxValue);
                     }
                     else
                     {
                         var res = await client.QueryLogsRangeAsync($"{body}\n| count", wStart, wEnd, ct);
                         var n = res.Rows.Count > 0 && long.TryParse(res.Rows[0].Values.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var c) ? (int)Math.Min(c, int.MaxValue) : 0;
                         windows++; rows = (int)Math.Min((long)rows + n, int.MaxValue);
-                        if (Fires(n, r.TriggerOperator, r.TriggerThreshold)) alerts = (int)Math.Min((long)alerts + (r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? Math.Max(1, n) : 1), int.MaxValue);
+                        if (Fires(n, r.TriggerOperator, r.TriggerThreshold)) alerts = (int)Math.Min((long)alerts + (r.EventGroupingAggregationKind.Equals("AlertPerResult", StringComparison.OrdinalIgnoreCase) ? Math.Clamp(n, 1, MaxAlertsPerRun) : 1), int.MaxValue);
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException) { error = ex.Message.Split('\n')[0]; break; }
             }
             if (error is not null) { results.Add(new(id, r.DisplayName, windows, alerts, rows, 0, true, VerdictError, null, error)); continue; }
+            if (dataUnknown is not null && rows == 0 && deps.Count > 0)
+            {
+                results.Add(new(id, r.DisplayName, windows, alerts, rows, 0, false, VerdictError, null, $"Returned nothing, and Drover could not check whether its tables have data: {dataUnknown}"));
+                continue;
+            }
             // Scale sampled windows back up to the full schedule.
             var perDay = windows == 0 ? 0 : Math.Round(alerts * (double)total / windows / o.Days, 2);
             var verdict = perDay > o.MaxAlertsPerDay ? VerdictNoisy : VerdictOk;

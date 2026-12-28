@@ -1656,7 +1656,7 @@ function Set-DroverQueryClock {
     param([string]$Query, [DateTimeOffset]$At)
     $pinned = "datetime($($At.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", [System.Globalization.CultureInfo]::InvariantCulture)))"
     $declared = @([Regex]::Matches((Strip-DroverKqlCommentsAndStrings $Query), '\blet\s+(ago|now)\s*=') | ForEach-Object { $_.Groups[1].Value })
-    $rx = [Regex]'//[^\n]*|@''(?:''''|[^''])*''|@"(?:""|[^"])*"|''(?:\\.|[^''\\])*''|"(?:\\.|[^"\\])*"|(?<![A-Za-z0-9_.])(?<fn>ago|now)\s*\(|(?<open>\()|(?<close>\))'
+    $rx = [Regex]'//[^\n]*|@''(?:''''|[^''])*''|@"(?:""|[^"])*"|''(?:\\.|[^''\\])*''|"(?:\\.|[^"\\])*"|(?<![A-Za-z0-9_]|(?<!\.)\.)(?<fn>ago|now)\s*\(|(?<open>\()|(?<close>\))'
     $out = [System.Text.StringBuilder]::new()
     $pos = 0
     $m = $rx.Match($Query)
@@ -1709,7 +1709,9 @@ function Invoke-DroverBacktest {
         $out.Add([PSCustomObject]@{ PSTypeName = 'Drover.BacktestResult'; RuleId = Resolve-DroverRuleId $Rule; DisplayName = $Rule.DisplayName; Windows = $Windows; Alerts = $Alerts; Results = $Results; AlertsPerDay = $PerDay; HasData = $HasData; Verdict = $Verdict; Note = $(if ($Note) { $Note } else { $null }) })
     }
 
-    $withData = $null
+    $withData = $null; $dataUnknown = $null
+    # Most alerts one run creates when a rule alerts on each result; the last one covers everything left over
+    $maxPerRun = 150; $maxPerNrtRun = 30
     $tablesOf = @{}
     if ($RequireData) {
         $parsers = @()
@@ -1718,14 +1720,14 @@ function Invoke-DroverBacktest {
             $tablesOf[$i] = @((Resolve-DroverLocalTables (Get-DroverKqlDependencies ([string]$Rules[$i].Query)) $null $parsers).Present)
         }
         $all = @($tablesOf.Values | ForEach-Object { $_ } | Where-Object { $_ } | Sort-Object -Unique)
-        # When the check itself fails, replay the rules anyway instead of calling them blind
-        if ($all.Count -gt 0) { try { $withData = Get-DroverTablesWithData $Client $all $Days } catch { Write-Verbose "Table freshness check failed: $($_.Exception.Message)" } }
+        # When the check itself fails, replay the rules anyway: one that returns something clearly has data
+        if ($all.Count -gt 0) { try { $withData = Get-DroverTablesWithData $Client $all $Days } catch { $dataUnknown = ($_.Exception.Message -split "`n")[0] } }
     }
 
     for ($ri = 0; $ri -lt $Rules.Count; $ri++) {
         $r = $Rules[$ri]
         $nrt = $r.Kind -ieq 'NRT'
-        if ([string]::IsNullOrWhiteSpace($r.Query) -or -not ($nrt -or $r.Kind -ieq 'Scheduled')) { & $result $r 0 0 0 0 $false 'skipped' 'No query to replay'; continue }
+        if ([string]::IsNullOrWhiteSpace($r.Query) -or -not ($nrt -or $r.Kind -ieq 'Scheduled')) { & $result $r 0 0 0 0 $false 'skipped' "$($r.Kind) rules have no query to replay."; continue }
         if ($null -ne $withData -and $tablesOf[$ri].Count -gt 0 -and @($tablesOf[$ri] | Where-Object { $withData.Contains($_) }).Count -eq 0) {
             & $result $r 0 0 0 0 $false 'no-data' "No data in the last ${Days}d for: $($tablesOf[$ri] -join ', ')."
             continue
@@ -1734,7 +1736,7 @@ function Invoke-DroverBacktest {
         $freq = [TimeSpan]::FromHours(1); $period = [TimeSpan]::Zero
         if (-not $nrt) {
             if (-not (TryParse-DroverIsoDuration (ConvertTo-DroverIsoDuration $r.QueryFrequency 'PT1H') ([ref]$freq))) { $freq = [TimeSpan]::FromHours(1) }
-            if (-not (TryParse-DroverIsoDuration (ConvertTo-DroverIsoDuration $r.QueryPeriod 'PT1H') ([ref]$period))) { $period = $freq }
+            if (-not (TryParse-DroverIsoDuration (ConvertTo-DroverIsoDuration $r.QueryPeriod '') ([ref]$period)) -or $period -le [TimeSpan]::Zero) { $period = $freq }
         }
         else { $period = $freq }
         [long]$total = [Math]::Max(1, [Math]::Floor([TimeSpan]::FromDays($Days).Ticks / $freq.Ticks))
@@ -1744,23 +1746,27 @@ function Invoke-DroverBacktest {
         for ([long]$w = 0; $w -lt $total; $w += $stride) {
             $to = $end.AddTicks(-$freq.Ticks * $w)
             $body = Get-DroverQueryBody (Set-DroverQueryClock $r.Query $to)
-            $kql = if ($nrt) { "$body`n| summarize _n = count() by _m = bin(TimeGenerated, 1m)`n| summarize Minutes = count(), Rows = sum(_n)" } else { "$body`n| count" }
+            $kql = if ($nrt) { "$body`n| summarize _n = count() by _m = bin(TimeGenerated, 1m)`n| summarize Minutes = count(), Rows = sum(_n), Single = sum(min_of(_n, $maxPerNrtRun))" } else { "$body`n| count" }
             try { $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $kql; From = $to - $period; To = $to } }
             catch { $failure = ($_.Exception.Message -split "`n")[0]; break }
             $row = @($res.Rows) | Select-Object -First 1 -Wait
             $windows++
             if ($nrt) {
                 $n = ConvertTo-DroverCount (Get-DroverDictValue $row @('Rows'))
-                $alerts += if ($perResult) { $n } else { ConvertTo-DroverCount (Get-DroverDictValue $row @('Minutes')) }
+                $alerts += if ($perResult) { ConvertTo-DroverCount (Get-DroverDictValue $row @('Single') $n) } else { ConvertTo-DroverCount (Get-DroverDictValue $row @('Minutes')) }
             }
             else {
                 $n = ConvertTo-DroverCount (Get-DroverDictValue $row @('Count'))
-                if (Test-DroverTriggerFires $n $r.TriggerOperator $r.TriggerThreshold) { $alerts += if ($perResult) { [Math]::Max(1, $n) } else { 1 } }
+                if (Test-DroverTriggerFires $n $r.TriggerOperator $r.TriggerThreshold) { $alerts += if ($perResult) { [Math]::Min($maxPerRun, [Math]::Max(1, $n)) } else { 1 } }
             }
             $rows += $n
         }
         $alertCount = [int][Math]::Min([int]::MaxValue, $alerts); $rowCount = [int][Math]::Min([int]::MaxValue, $rows)
         if ($failure) { & $result $r $windows $alertCount $rowCount 0 $true 'error' $failure; continue }
+        if ($dataUnknown -and $rowCount -eq 0 -and $tablesOf[$ri].Count -gt 0) {
+            & $result $r $windows $alertCount $rowCount 0 $false 'error' "Returned nothing, and Drover could not check whether its tables have data: $dataUnknown"
+            continue
+        }
         # Scale sampled windows back up to the full schedule
         $perDay = [Math]::Round($alerts * [double]$total / $windows / $Days, 2)
         & $result $r $windows $alertCount $rowCount $perDay $true $(if ($perDay -gt $MaxAlertsPerDay) { 'noisy' } else { 'ok' }) $(if ($stride -gt 1) { "Sampled $windows of $total windows (every $stride)." })

@@ -3706,6 +3706,36 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Estimates the same alert volume as the CLI' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/backtests.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared } {
+            param($Shared)
+            foreach ($p in $Shared.pins) { Get-DroverQueryBody (Set-DroverQueryClock $p.query ([DateTimeOffset]'2027-01-01T00:00:00Z')) | Should -BeExactly $p.pinned }
+            foreach ($c in $Shared.cases) {
+                $script:Replay = @{ Case = $c; Run = 0 }
+                $mock = New-DroverMockClient -WorkspaceName 'ws-estimates'
+                $mock.QueryHandler = {
+                    param($kql)
+                    if ($kql -like '*_DroverTable*') {
+                        if ($null -eq $script:Replay.Case.data) { throw "No access`nMore detail" }
+                        return [PSCustomObject]@{ Rows = @(@{ _DroverTable = $script:Replay.Case.data }) }
+                    }
+                    $counts = @($script:Replay.Case.counts)
+                    $n = [int]$counts[$script:Replay.Run % $counts.Count]; $script:Replay.Run++
+                    if ($kql -notlike '*Minutes*') { return [PSCustomObject]@{ Rows = @(@{ Count = $n }) } }
+                    $kql | Should -Match ([Regex]::Escape('Single = sum(min_of(_n, 30))'))
+                    [PSCustomObject]@{ Rows = @(@{ Minutes = [Math]::Min(1, $n); Rows = $n; Single = [Math]::Min(30, $n) }) }
+                }
+                $r = $c.rule
+                $rule = New-DroverAnalyticRuleObject -Id '1' -DisplayName 'R' -Kind $r.kind -Query $r.query -QueryFrequency $r.queryFrequency -TriggerOperator $r.triggerOperator -TriggerThreshold $r.triggerThreshold -EventGroupingAggregationKind $r.grouping
+                $rule.QueryPeriod = $r.queryPeriod
+                $b = @(Invoke-DroverBacktest -Client $mock -Rules @($rule) -Days $c.days -Now ([DateTimeOffset]$Shared.now))[0]
+                "$($b.Verdict) $($b.Windows) $($b.Alerts) $($b.Results) $($b.AlertsPerDay) $($b.HasData)" | Should -BeExactly $c.expected -Because $c.name
+                [string]$b.Note | Should -BeExactly $c.note -Because $c.name
+            }
+        }
+    }
+
     It 'Reports failing, silent, noisy, false-positive-heavy and blind rules' {
         InModuleScope Drover {
             $mock = New-DroverMockClient -WorkspaceName 'ws-health'
