@@ -19,7 +19,6 @@ internal static partial class YamlFieldEditor
     /// <summary>The edited text, or null when the file is not laid out in a way that can be edited safely.</summary>
     public static string? Apply(string yaml, IReadOnlyList<Edit> edits)
     {
-        var newline = yaml.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var lines = yaml.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n').Split('\n').ToList();
         if (!lines.Any(l => TopLevelKey().IsMatch(l))) return null;
 
@@ -38,13 +37,12 @@ internal static partial class YamlFieldEditor
             else lines.AddRange(block);
         }
         var edited = string.Join('\n', lines) + "\n";
-        return OnlyEditsChanged(yaml, edited, edits) ? edited.Replace("\n", newline, StringComparison.Ordinal) : null;
+        return OnlyEditsChanged(yaml, edited, edits) ? KeepLineEndings(yaml, edited) : null;
     }
 
     /// <summary>Adds items after the ones in a top-level list. Null when the file is not laid out in a way that can be edited safely.</summary>
     public static string? AppendToList(string yaml, string key, IReadOnlyList<string> items)
     {
-        var newline = yaml.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var lines = yaml.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n').Split('\n').ToList();
         if (!lines.Any(l => TopLevelKey().IsMatch(l))) return null;
         try
@@ -69,13 +67,30 @@ internal static partial class YamlFieldEditor
                 lines.InsertRange(at.Start, block);
             }
             var edited = string.Join('\n', lines) + "\n";
-            return Canonical(expected) == Canonical(DroverInternal.ParseYamlMap(edited)) ? edited.Replace("\n", newline, StringComparison.Ordinal) : null;
+            return Canonical(expected) == Canonical(DroverInternal.ParseYamlMap(edited)) ? KeepLineEndings(yaml, edited) : null;
         }
         catch (YamlDotNet.Core.YamlException) { return null; }
     }
 
     [GeneratedRegex("""^(?<key>[^#]*?:)\s*(?:\[\s*\])?(?<comment>\s+#.*)?\s*$""")]
     private static partial Regex EmptyList();
+
+    /// <summary>Gives the lines that did not change their own line endings back, and the blank lines at the end of the file.</summary>
+    private static string KeepLineEndings(string original, string edited)
+    {
+        var old = original.Split('\n'); // each keeps its \r
+        var end = old.Length;
+        while (end > 0 && old[end - 1].TrimEnd('\r').Length == 0) end--;
+        var now = edited.TrimEnd('\n').Split('\n');
+        var cr = old[0].EndsWith('\r') ? "\r" : "";
+        int first = 0, last = 0;
+        while (first < Math.Min(end, now.Length) && old[first].TrimEnd('\r') == now[first]) first++;
+        while (last < Math.Min(end, now.Length) - first && old[end - 1 - last].TrimEnd('\r') == now[^(last + 1)]) last++;
+        var lines = now.Select((l, i) => i < first ? old[i] : i >= now.Length - last ? old[end - (now.Length - i)] : l + cr).ToList();
+        // The last line of a file may have no line ending, and needs one when something is added after it
+        if (end == old.Length && first == end && lines.Count > first && !lines[first - 1].EndsWith('\r')) lines[first - 1] += cr;
+        return string.Join('\n', lines) + (end < old.Length ? "\n" + string.Join('\n', old[end..]) : last > 0 ? "" : "\n");
+    }
 
     private static bool OnlyEditsChanged(string before, string after, IReadOnlyList<Edit> edits)
     {

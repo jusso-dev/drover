@@ -393,7 +393,7 @@ function Invoke-DroverAdoPrComment {
     }
     $parsedColl = $null
     if (-not ([Uri]::TryCreate($coll, [UriKind]::Absolute, [ref]$parsedColl) -and ($parsedColl.Scheme -ieq 'https' -or ($parsedColl.Scheme -ieq 'http' -and $parsedColl.IsLoopback)))) {
-        throw "Refusing to send Azure DevOps access token to insecure SYSTEM_COLLECTIONURI '$coll' (HTTPS required)."
+        throw (Protect-DroverLogText "Refusing to send Azure DevOps access token to insecure SYSTEM_COLLECTIONURI '$coll' (HTTPS required).")
     }
     $shared = '<!-- drover-sentinel-plan -->'
     $marker = Get-DroverPrCommentMarker
@@ -411,7 +411,7 @@ function Invoke-DroverAdoPrComment {
     $baseUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads?api-version=7.1"
     $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers -TimeoutSec 30
     # With a token it does not accept, Azure DevOps can answer with its sign-in page instead of an error
-    if ($threads -isnot [PSCustomObject] -or -not $threads.PSObject.Properties['value']) { throw "Azure DevOps did not return the comments of PR #$prId, so the plan was not posted. Check that the build service may contribute to pull requests." }
+    if ($threads -isnot [PSCustomObject] -or -not $threads.PSObject.Properties['value']) { throw (Protect-DroverLogText "Azure DevOps did not return the comments of PR #$prId, so the plan was not posted. Check that the build service may contribute to pull requests.") }
     # Without one of its own, a job takes over the comment that all jobs shared in earlier versions
     $existing = $null; $markerComment = $null
     foreach ($wanted in $marker, $shared) {

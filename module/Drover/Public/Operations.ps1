@@ -101,7 +101,7 @@ function Set-DroverAnalyticRule {
     )
 
     if ($EnabledOnly -and $DisabledOnly) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Specify either -EnabledOnly or -DisabledOnly, not both.'), 'ConflictingEnabledFilters', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Specify either -EnabledOnly or -DisabledOnly, not both.'), 'ConflictingEnabledFilters', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))))
     }
 
     $normFreq = if (-not [string]::IsNullOrWhiteSpace($QueryFrequency)) { ConvertTo-DroverIsoDuration $QueryFrequency $QueryFrequency } else { $null }
@@ -109,48 +109,48 @@ function Set-DroverAnalyticRule {
     $normSupp = if (-not [string]::IsNullOrWhiteSpace($SuppressionDuration)) { ConvertTo-DroverIsoDuration $SuppressionDuration $SuppressionDuration } else { $null }
     $dummyTs = [TimeSpan]::Zero
     if ($normFreq -and -not (TryParse-DroverIsoDuration $normFreq ([ref]$dummyTs))) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryFrequency '$QueryFrequency'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryFrequency))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryFrequency '$QueryFrequency'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryFrequency))))
     }
     if ($normPeriod -and -not (TryParse-DroverIsoDuration $normPeriod ([ref]$dummyTs))) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))))
     }
     if ($normSupp -and -not (TryParse-DroverIsoDuration $normSupp ([ref]$dummyTs))) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -SuppressionDuration '$SuppressionDuration'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $SuppressionDuration))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -SuppressionDuration '$SuppressionDuration'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $SuppressionDuration))))
     }
     if (-not [string]::IsNullOrWhiteSpace($AppendQuery)) {
         $checked = Build-DroverOverlaySuffix @{ queryAppend = $AppendQuery }
         if ($checked.Problems.Count -gt 0) {
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -AppendQuery: $($checked.Problems -join ' ')"), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -AppendQuery: $($checked.Problems -join ' ')"), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))))
         }
     }
     foreach ($t in $AddTactic) {
         if (-not $script:DroverValidTactics.Contains($t)) {
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid MITRE tactic '$t' passed to -AddTactic."), 'InvalidTactic', [System.Management.Automation.ErrorCategory]::InvalidArgument, $t))
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid MITRE tactic '$t' passed to -AddTactic."), 'InvalidTactic', [System.Management.Automation.ErrorCategory]::InvalidArgument, $t))))
         }
     }
 
     $hasEdit = $Severity -or $normFreq -or $normPeriod -or ($null -ne $SuppressionEnabled) -or $normSupp -or ($null -ne $CreateIncident) -or ($AddTactic.Count -gt 0) -or ($RemoveTactic.Count -gt 0) -or (-not [string]::IsNullOrWhiteSpace($AppendQuery))
     if (-not $hasEdit) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Nothing to change.'), 'NoEdit', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Nothing to change.'), 'NoEdit', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))))
     }
 
     # A misspelt value would match nothing, which looks the same as having nothing to do
     $badFilter = if ($WhereSeverity -and -not $script:DroverValidSeverities.Contains((Normalize-DroverSeverity $WhereSeverity))) { "There is no severity '$WhereSeverity' to filter by. Use High, Medium, Low or Informational." }
                  elseif ($WhereKind -and $WhereKind -notin $script:DroverRuleKinds) { "There is no rule kind '$WhereKind' to filter by. Use one of: $($script:DroverRuleKinds -join ', ')." }
     if ($badFilter) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new($badFilter), 'InvalidFilter', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new($badFilter), 'InvalidFilter', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))))
     }
 
     $hasFilter = $WhereSeverity -or $WhereTactic -or $WhereTechnique -or $WhereSource -or $WhereKind -or $EnabledOnly -or $DisabledOnly
     if ($Name.Count -eq 0 -and -not $hasFilter) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Pass -Name and/or a -Where* filter; refusing to edit every rule.'), 'Unscoped', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Pass -Name and/or a -Where* filter; refusing to edit every rule.'), 'Unscoped', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))))
     }
 
     $client = Get-DroverRequiredClient
     $live = @(Invoke-DroverClient -Client $client -Action 'ListAnalyticRules')
     $targets = if ($Name.Count -gt 0) {
         $sel = Select-DroverAnalyticRules -LiveRules $live -Selectors $Name -AllowMultiple:$AllMatches
-        if (-not $sel.IsComplete) { throw "Selectors not found: $($sel.NotFound -join ', '); ambiguous: $($sel.Ambiguous.Keys -join ', ')." }
+        if (-not $sel.IsComplete) { throw (Protect-DroverLogText "Selectors not found: $($sel.NotFound -join ', '); ambiguous: $($sel.Ambiguous.Keys -join ', ').") }
         $sel.Rules
     } else { $live }
 
@@ -327,7 +327,7 @@ function Get-DroverSourceHealth {
         [switch]$IncludeConnectors
     )
     if ($Days -le $NewSinceDays) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-Days ($Days) must be greater than -NewSinceDays ($NewSinceDays), otherwise every table looks new."), 'InvalidLookbackWindow', [System.Management.Automation.ErrorCategory]::InvalidArgument, $Days))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-Days ($Days) must be greater than -NewSinceDays ($NewSinceDays), otherwise every table looks new."), 'InvalidLookbackWindow', [System.Management.Automation.ErrorCategory]::InvalidArgument, $Days))))
     }
     $rep = Invoke-DroverSourceHealth -Client (Get-DroverRequiredClient) -Tables $Table -NewSinceDays $NewSinceDays -Days $Days -DeepAll:$DeepAll -IncludeConnectors:$IncludeConnectors
     foreach ($w in $rep.Warnings) { Write-DroverWarning $w }
@@ -374,7 +374,7 @@ function Test-DroverRuleBacktest {
     )
     begin {
         if ([double]::IsNaN($MaxAlertsPerDay) -or [double]::IsInfinity($MaxAlertsPerDay) -or $MaxAlertsPerDay -lt 0) {
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-MaxAlertsPerDay must be a finite non-negative number (got $MaxAlertsPerDay)."), 'InvalidMaxAlertsPerDay', [System.Management.Automation.ErrorCategory]::InvalidArgument, $MaxAlertsPerDay))
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-MaxAlertsPerDay must be a finite non-negative number (got $MaxAlertsPerDay)."), 'InvalidMaxAlertsPerDay', [System.Management.Automation.ErrorCategory]::InvalidArgument, $MaxAlertsPerDay))))
         }
         $rules = [System.Collections.Generic.List[object]]::new()
     }
@@ -424,7 +424,7 @@ function Get-DroverFalsePositiveFix {
     $allEntries = Load-DroverFpCatalog
     $unknown = @($Id | Where-Object { @($allEntries | ForEach-Object { $_.Id }) -notcontains $_ })
     if ($unknown.Count -gt 0) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Unknown catalogue ID(s): $($unknown -join ', '). Run Get-DroverFalsePositiveFix without -Id to list them."), 'UnknownFalsePositiveFix', [System.Management.Automation.ErrorCategory]::InvalidArgument, $Id))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Unknown catalogue ID(s): $($unknown -join ', '). Run Get-DroverFalsePositiveFix without -Id to list them."), 'UnknownFalsePositiveFix', [System.Management.Automation.ErrorCategory]::InvalidArgument, $Id))))
     }
     $entries = @($allEntries | Where-Object { $Id.Count -eq 0 -or ($Id -contains $_.Id) })
     if (-not [string]::IsNullOrWhiteSpace($ExportPath)) {
@@ -440,7 +440,7 @@ function Get-DroverFalsePositiveFix {
         if (-not $Force -and [System.IO.File]::Exists($target)) {
             $old = [System.IO.File]::ReadAllText($target)
             if (-not [string]::IsNullOrWhiteSpace($old) -and $old.Replace("`r`n", "`n") -cne $yaml.Replace("`r`n", "`n")) {
-                throw "'$target' already has other content, and this export would replace it. Export to another file and list both under 'overlays', or replace it with -Force (--force in drover.ps1)."
+                throw (Protect-DroverLogText "'$target' already has other content, and this export would replace it. Export to another file and list both under 'overlays', or replace it with -Force (--force in drover.ps1).")
             }
         }
         if ($PSCmdlet.ShouldProcess($target, 'Export false-positive fix overlays')) {

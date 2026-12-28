@@ -665,7 +665,7 @@ public sealed class ContentOpsTests
             Assert.Equal(2, Directory.GetFiles(Path.Combine(dir, "analytic-rules")).Length); // reported, not deleted
 
             // Somebody adds their tuning to the manifest
-            File.AppendAllText(manifest, "# tuning\n");
+            File.WriteAllText(manifest, File.ReadAllText(manifest).Replace("Exported from", "# tuning", StringComparison.Ordinal));
             var edited = File.ReadAllText(manifest);
             Directory.Delete(Path.Combine(dir, "analytic-rules"), true);
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => orch.ExportWorkspaceBundleAsync(c, dir, new ExportOptions()));
@@ -704,7 +704,7 @@ public sealed class ContentOpsTests
     {
         using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "exported-manifests.json")));
         foreach (var c in doc.RootElement.GetProperty("cases").EnumerateArray())
-            Assert.True(BundleOrchestrator.IsUnchangedExport(c.GetProperty("yaml").GetString()!) == c.GetProperty("unchanged").GetBoolean(), c.GetProperty("name").GetString());
+            Assert.True(BundleOrchestrator.CheckExportedManifest(c.GetProperty("yaml").GetString()!).ToString() == c.GetProperty("state").GetString(), c.GetProperty("name").GetString());
     }
 
     // ---------- helpers ----------

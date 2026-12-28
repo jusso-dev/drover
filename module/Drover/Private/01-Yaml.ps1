@@ -74,7 +74,7 @@ function Parse-DroverYamlSingle {
 
     if ($null -ne $state.Error) {
         if ($CaptureError) { return @{ Succeeded = $false; Value = $null; ErrorMessage = $state.Error } }
-        throw [System.FormatException]::new($state.Error)
+        throw [System.FormatException]::new((Protect-DroverLogText $state.Error))
     }
 
     if ($CaptureError) { return @{ Succeeded = $true; Value = $result; ErrorMessage = $null } }
@@ -157,7 +157,7 @@ function ConvertFrom-DroverYamlDocuments {
         $res = Parse-DroverYamlSingle -Yaml $cleanYaml -CaptureError
         if (-not $res.Succeeded) {
             if ($CaptureError) { return @{ Succeeded = $false; Documents = @(); ErrorMessage = $res.ErrorMessage } }
-            throw [System.FormatException]::new($res.ErrorMessage)
+            throw [System.FormatException]::new((Protect-DroverLogText $res.ErrorMessage))
         }
         $single = $res.Value
         if ($null -ne $single -and (-not ($single -is [System.Collections.IDictionary]) -or $single.Count -gt 0)) {
@@ -177,7 +177,7 @@ function ConvertFrom-DroverYamlDocuments {
                 $msg = [Regex]::Replace($msg, 'at line \d+:', "at line ${absLine}:", 1)
             }
             if ($CaptureError) { return @{ Succeeded = $false; Documents = @(); ErrorMessage = $msg } }
-            throw [System.FormatException]::new($msg)
+            throw [System.FormatException]::new((Protect-DroverLogText $msg))
         }
         $parsed = $res.Value
         if ($null -ne $parsed -and (-not ($parsed -is [System.Collections.IDictionary]) -or $parsed.Count -gt 0)) {

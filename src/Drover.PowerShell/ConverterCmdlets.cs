@@ -62,9 +62,9 @@ public sealed class ConvertFromSigmaRuleCmdlet : DroverCmdletBase
     protected override void EndProcessing() { if (_files?.Warning is { } replaced) WriteWarning(replaced); }
 
     internal static void WriteAnalyticRuleFile(ConvertedFiles files, AnalyticRuleDefinition r, bool json = false) =>
-        files.Write(r.Id ?? "", r.DisplayName, json ? "json" : "yaml", json ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
+        files.Write(r.Id ?? "", r.DisplayName, r.Query, json ? "json" : "yaml", json ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
 
-    internal static void WriteHuntingQueryFile(ConvertedFiles files, HuntingQueryDefinition h) => files.Write(h.Id ?? "", h.DisplayName, "yaml", YamlSer.Serialize(h));
+    internal static void WriteHuntingQueryFile(ConvertedFiles files, HuntingQueryDefinition h) => files.Write(h.Id ?? "", h.DisplayName, h.Query, "yaml", YamlSer.Serialize(h));
 
     internal static void WriteThreatIntelFile(IReadOnlyCollection<ThreatIntelIndicator> indicators, string outDir, string source)
     {

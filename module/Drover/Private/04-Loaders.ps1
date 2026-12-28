@@ -465,7 +465,7 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
     }
     # These values were replaced by a default, so validation cannot see them: a threshold of 0 alerts on every result
     $lost = @($fieldErrors | Where-Object { $_ -match '^\[DR-AR-02[345]\]' } | ForEach-Object { $_.TrimEnd('.') })
-    if ($lost.Count -gt 0) { throw "$(if ($FilePath) { "'$FilePath': " })$($lost -join '; ')." }
+    if ($lost.Count -gt 0) { throw (Protect-DroverLogText "$(if ($FilePath) { "'$FilePath': " })$($lost -join '; ').") }
 
     return $r
 }
@@ -924,7 +924,7 @@ function Load-DroverWatchlistFromFile {
             $parsed = ConvertFrom-DroverJson ([regex]::Replace($text, '\G((?>(?:[^"\d-]|"(?:[^"\\]|\\.)*")*))(-?\d[\d.eE+-]*)', '$1"\u0001$2"'))
         }
         catch {
-            throw "Invalid JSON in watchlist file '$ResolvedPath': $($_.Exception.Message)"
+            throw (Protect-DroverLogText "Invalid JSON in watchlist file '$ResolvedPath': $($_.Exception.Message)")
         }
         # PowerShell unwraps a list of one, which would look like an object without rows
         if ($text.TrimStart([char]0xFEFF).TrimStart().StartsWith('[')) { $parsed = @($parsed) }
@@ -934,7 +934,7 @@ function Load-DroverWatchlistFromFile {
             foreach ($k in $parsed.Keys) { $metaFromFile[$k] = if ($parsed[$k] -is [string]) { ConvertTo-DroverWatchlistCell $parsed[$k] } elseif ($k -eq 'labels') { @($parsed[$k] | ForEach-Object { ConvertTo-DroverWatchlistCell $_ }) } }
             $rawRows = Get-DroverDictValue $parsed @('items', 'rows', 'data')
         }
-        if ($rawRows -isnot [System.Collections.IList]) { throw "Watchlist JSON '$ResolvedPath' must be a JSON array of objects or an object containing an 'items' array." }
+        if ($rawRows -isnot [System.Collections.IList]) { throw (Protect-DroverLogText "Watchlist JSON '$ResolvedPath' must be a JSON array of objects or an object containing an 'items' array.") }
 
         $colOrder = [System.Collections.Generic.List[string]]::new()
         $colSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -1036,7 +1036,7 @@ function Load-DroverAutomationRuleFromFile {
     $resources = Get-DroverDictValue $doc @('resources')
     if ($null -eq $resources) {
         $found = @(foreach ($one in $doc) { if ($one -is [System.Collections.IDictionary] -and $one.Count -gt 0) { ConvertTo-DroverAutomationRule $one $full } })
-        if ($found.Count -eq 0) { throw "Invalid automation rule '$full'." }
+        if ($found.Count -eq 0) { throw (Protect-DroverLogText "Invalid automation rule '$full'.") }
         return $found
     }
     $defaults = @{}; $variables = @{}
@@ -1050,7 +1050,7 @@ function Load-DroverAutomationRuleFromFile {
         $found = $true
         ConvertTo-DroverAutomationRule (Resolve-DroverArmValue -Value $res -Parameters $defaults -Variables $variables) $full
     }
-    if (-not $found) { throw "No automation rules found in ARM template '$full'." }
+    if (-not $found) { throw (Protect-DroverLogText "No automation rules found in ARM template '$full'.") }
 }
 
 function ConvertTo-DroverAutomationRule {
@@ -1076,7 +1076,7 @@ function ConvertTo-DroverAutomationRule {
     if ($conds.Count -eq 0 -and $tl -is [System.Collections.IDictionary]) { $conds = Get-DroverDictList $tl @('conditions') }
     $orderText = [string](Get-DroverDictValue $src @('order') 1); $order = 1
     if ($orderText.Trim() -and -not [int]::TryParse($orderText, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$order)) {
-        throw "Invalid automation rule '$full': '$orderText' is not a whole number."
+        throw (Protect-DroverLogText "Invalid automation rule '$full': '$orderText' is not a whole number.")
     }
 
     $rule = [PSCustomObject]@{
@@ -1104,10 +1104,10 @@ function Load-DroverWorkbookFromFile {
         $doc = ConvertFrom-DroverJson $text
     }
     catch {
-        throw "Invalid workbook JSON '$full': $($_.Exception.Message)"
+        throw (Protect-DroverLogText "Invalid workbook JSON '$full': $($_.Exception.Message)")
     }
     if (-not ($doc -is [System.Collections.IDictionary])) {
-        throw "Invalid workbook JSON '$full': expected a JSON object at document root."
+        throw (Protect-DroverLogText "Invalid workbook JSON '$full': expected a JSON object at document root.")
     }
 
     # Unwrap ARM deployment templates containing a Microsoft.Insights/workbooks resource
@@ -1215,9 +1215,9 @@ function Load-DroverParserFromFile {
 function Load-DroverManifest {
     param([string]$ManifestPath)
     $full = [System.IO.Path]::GetFullPath($ManifestPath)
-    if (-not (Test-Path -LiteralPath $full)) { throw "Drover manifest not found: '$full'." }
+    if (-not (Test-Path -LiteralPath $full)) { throw (Protect-DroverLogText "Drover manifest not found: '$full'.") }
     $raw = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($full))
-    if (-not ($raw -is [System.Collections.IDictionary])) { throw "Failed to parse Drover manifest '$full'." }
+    if (-not ($raw -is [System.Collections.IDictionary])) { throw (Protect-DroverLogText "Failed to parse Drover manifest '$full'.") }
     return $raw
 }
 
@@ -1228,7 +1228,7 @@ function Invoke-DroverRuleDiscovery {
     )
 
     $fullRoot = [System.IO.Path]::GetFullPath($RootDirectory)
-    if (-not (Test-Path -LiteralPath $fullRoot -PathType Container)) { throw "Directory not found: '$fullRoot'." }
+    if (-not (Test-Path -LiteralPath $fullRoot -PathType Container)) { throw (Protect-DroverLogText "Directory not found: '$fullRoot'.") }
 
     $fullManifest = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) { [System.IO.Path]::GetFullPath($ManifestPath) } else { $null }
     $relBase = if ($fullManifest) { [System.IO.Path]::GetDirectoryName($fullManifest) } else { $fullRoot }
@@ -1367,7 +1367,7 @@ function Invoke-DroverRuleDiscoveryAndAdd {
         if (Test-Path -LiteralPath $fullManifest) {
             # Comments, and settings that Drover does not use, stay as they are
             $text = Add-DroverYamlListItems -Text ([System.IO.File]::ReadAllText($fullManifest)) -Key 'analyticRules' -Items $toAdd
-            if (-not $text) { throw "'$fullManifest' cannot be changed without losing part of what is in it. Add this to 'analyticRules' yourself: $($toAdd -join ', ')" }
+            if (-not $text) { throw (Protect-DroverLogText "'$fullManifest' cannot be changed without losing part of what is in it. Add this to 'analyticRules' yourself: $($toAdd -join ', ')") }
             Write-DroverFileEnsuringDir -Path $fullManifest -Content $text | Out-Null
         }
         else {

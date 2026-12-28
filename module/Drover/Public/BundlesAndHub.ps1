@@ -163,7 +163,7 @@ function Import-DroverBundle {
     )
 
     if ($null -ne $MaxChanges -and [int]$MaxChanges -lt 0) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-MaxChanges must be zero or positive (got $([int]$MaxChanges))."), 'InvalidMaxChanges', [System.Management.Automation.ErrorCategory]::InvalidArgument, $MaxChanges))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-MaxChanges must be zero or positive (got $([int]$MaxChanges))."), 'InvalidMaxChanges', [System.Management.Automation.ErrorCategory]::InvalidArgument, $MaxChanges))))
     }
 
     $resolved = Resolve-DroverPath $ManifestPath
@@ -172,7 +172,7 @@ function Import-DroverBundle {
     $st = $script:DroverSession.Target
     $found = Find-DroverManifestTarget -Manifest $manifest -Workspace $st
     if ($found.Count -gt 0 -and $st -and -not $found.Target -and -not $ForceTarget) {
-        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Target mismatch: the active session is connected to '$($st.SubscriptionId)/$($st.ResourceGroupName)/$($st.WorkspaceName)', which is not in the 'targets' list of manifest '$ManifestPath'. Pass -ForceTarget to deploy there anyway."), 'WorkspaceTargetMismatch', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null))
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Target mismatch: the active session is connected to '$($st.SubscriptionId)/$($st.ResourceGroupName)/$($st.WorkspaceName)', which is not in the 'targets' list of manifest '$ManifestPath'. Pass -ForceTarget to deploy there anyway."), 'WorkspaceTargetMismatch', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null))))
     }
     if ($found.Note) { Write-DroverWarning $(if ($found.Count -gt 1) { "$($found.Note) To deploy to every workspace in the list, use the CLI ('drover apply')." } else { $found.Note }) }
     $bundle   = Load-DroverBundle -Manifest $manifest -BaseDir $baseDir -Settings (Get-DroverDictValue $found.Target @('overlays'))
@@ -183,7 +183,7 @@ function Import-DroverBundle {
         $mwSub = [string](Get-DroverDictValue $mw @('subscriptionId') '')
         $mwRg  = [string](Get-DroverDictValue $mw @('resourceGroupName') '')
         if (($mwWs -and $mwWs -ine $st.WorkspaceName) -or ($mwSub -and $mwSub -ine $st.SubscriptionId) -or ($mwRg -and $mwRg -ine $st.ResourceGroupName)) {
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Target mismatch: manifest '$ManifestPath' targets '$mwSub/$mwRg/$mwWs', but active session is connected to '$($st.SubscriptionId)/$($st.ResourceGroupName)/$($st.WorkspaceName)'. Pass -ForceTarget to override."), 'WorkspaceTargetMismatch', [System.Management.Automation.ErrorCategory]::InvalidOperation, $mw))
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Target mismatch: manifest '$ManifestPath' targets '$mwSub/$mwRg/$mwWs', but active session is connected to '$($st.SubscriptionId)/$($st.ResourceGroupName)/$($st.WorkspaceName)'. Pass -ForceTarget to override."), 'WorkspaceTargetMismatch', [System.Management.Automation.ErrorCategory]::InvalidOperation, $mw))))
         }
     }
 

@@ -2920,7 +2920,7 @@ rule YaraCommentSafety {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/exported-manifests.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Cases = $shared.cases } {
             param($Cases)
-            foreach ($c in $Cases) { Test-DroverUnchangedExport $c.yaml | Should -Be $c.unchanged -Because $c.name }
+            foreach ($c in $Cases) { Get-DroverExportedManifestState $c.yaml | Should -Be $c.state -Because $c.name }
         }
     }
 
@@ -5275,6 +5275,13 @@ rule YaraCommentSafety {
             foreach ($call in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($n.Member)" -eq 'WriteError' }, $true)) {
                 if ($call.Arguments[0].Extent.Text -notlike '(Protect-DroverError *') { "$($f.Name):$($call.Extent.StartLineNumber) WriteError" }
             }
+            foreach ($call in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($n.Member)" -eq 'ThrowTerminatingError' }, $true)) {
+                if ($call.Arguments[0].Extent.Text -notlike '(Protect-DroverError *') { "$($f.Name):$($call.Extent.StartLineNumber) ThrowTerminatingError" }
+            }
+            foreach ($t in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ThrowStatementAst] -and $n.Pipeline }, $true)) {
+                $what = $t.Pipeline.Extent.Text
+                if ($t.Pipeline.PipelineElements[0].Expression -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -or ($what -match '::new\(' -and $what -notmatch '::new\((''|\(Protect-DroverLogText )')) { "$($f.Name):$($t.Extent.StartLineNumber) throw" }
+            }
         }
         @($bare) | Should -BeNullOrEmpty
     }
@@ -5293,6 +5300,16 @@ rule YaraCommentSafety {
             $text = (& $cli plan $manifest --offline *>&1 | Out-String -Width 400)
             $text | Should -Match 'Evil ##vso%5Btask\.setvariable'
             $text | Should -Not -Match '##vso\['
+            # The module's own tables, and errors that end the command
+            foreach ($shown in @(
+                    [PSCustomObject]@{ PSTypeName = 'Drover.ItemDeploymentResult'; ResourceType = 'AnalyticRule'; DisplayName = '##vso[task.setvariable variable=X]1'; Action = 'WhatIf'; Succeeded = $true; Message = '##[set-output name=x]1' }
+                    [PSCustomObject]@{ PSTypeName = 'Drover.AnalyticRule'; DisplayName = '##vso[task.setvariable variable=X]1'; Severity = 'High'; Kind = 'Scheduled'; Enabled = $true; SourceFormat = 'NativeYaml'; Tactics = @('##vso[a]') }
+                    [PSCustomObject]@{ PSTypeName = 'Drover.ThreatIntelIndicator'; IndicatorKind = 'Url'; RawValue = '##vso[a]'; Confidence = 1; TlpLevel = 'x'; Pattern = '##vso[b]' })) {
+                $table = $shown | Out-String -Width 400
+                $table | Should -Match '##vso%5B'
+                $table | Should -Not -Match '##(vso)?\['
+            }
+            { Export-DroverHtmlReport -ManifestPath (Join-Path $dir '##vso[a].yaml') -OutputPath (Join-Path $dir 'x.html') -Offline } | Should -Throw '*##vso%5Ba*'
             $json = (& $cli plan $manifest --offline --json) -join "`n"
             $json | Should -Not -Match '##vso\['
             ($json | ConvertFrom-Json).Items[0].DisplayName | Should -BeExactly $evil
@@ -5396,7 +5413,8 @@ rule YaraCommentSafety {
         $dir = Join-Path $TestDrive "convert-$Format"
         [void][System.IO.Directory]::CreateDirectory($dir)
         $sigma = "title: Encoded PowerShell`nid: 11111111-1111-4111-8111-111111111111`nlevel: high`nlogsource:`n  category: process_creation`n  product: windows`ndetection:`n  sel:`n    CommandLine|contains: ' -enc '`n  condition: sel`n"
-        $own = if ($Extension -eq 'yaml') { "id: 22222222-1111-4111-8111-111111111111`nname: Encoded PowerShell`nkind: Scheduled`nquery: T | take 1`n" } else { '{}' }
+        # Somebody's own rules with the same title. The first has no ID to tell it apart
+        $own = if ($Extension -eq 'yaml') { "name: Encoded PowerShell`nkind: Scheduled`nquery: T | take 1`n" } else { '{"kind":"Scheduled","properties":{"displayName":"Encoded PowerShell","query":"T | take 1"}}' }
         $source = Join-Path $dir 'encoded-powershell.yaml'
         [System.IO.File]::WriteAllText($source, $sigma)
         [System.IO.File]::WriteAllText((Join-Path $dir 'encoded-powershell.json'), '[]')
@@ -5419,6 +5437,12 @@ rule YaraCommentSafety {
         "$said" | Should -Match '1 converted file\(s\)'
         [System.IO.File]::ReadAllText($converted) | Should -BeExactly $text
         @([System.IO.Directory]::GetFiles($dir)).Count | Should -Be 4
+
+        # The ID comes from the source, so it must not choose another folder
+        $out = Join-Path $dir 'a/b/out'
+        [void](ConvertFrom-SigmaRule -Yaml $sigma.Replace('Encoded PowerShell', "'***'").Replace('11111111-1111-4111-8111-111111111111', '../../other/place') -OutputDirectory $out -OutputFormat $Format -WarningAction SilentlyContinue)
+        @([System.IO.Directory]::GetFiles((Join-Path $dir 'a'), '*', [System.IO.SearchOption]::AllDirectories) | ForEach-Object { [System.IO.Path]::GetFileName($_) }) | Should -Be @("other-place.$Extension")
+        @([System.IO.Directory]::GetFiles($out)).Count | Should -Be 1
     }
 
     It 'Has a reference page that covers every command and only names options that exist' {

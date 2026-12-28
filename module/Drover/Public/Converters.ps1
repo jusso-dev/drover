@@ -29,10 +29,10 @@ function ConvertFrom-SigmaRule {
         $normPeriod = ConvertTo-DroverIsoDuration $QueryPeriod 'PT1H'
         $dummyTs = [TimeSpan]::Zero
         if (-not (TryParse-DroverIsoDuration $normFreq ([ref]$dummyTs))) {
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryFrequency '$QueryFrequency'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryFrequency))
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryFrequency '$QueryFrequency'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryFrequency))))
         }
         if (-not (TryParse-DroverIsoDuration $normPeriod ([ref]$dummyTs))) {
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))))
         }
         $cmYaml = if (-not [string]::IsNullOrWhiteSpace($MappingFile)) { [System.IO.File]::ReadAllText((Resolve-DroverPath $MappingFile)) } else { $null }
         $usedNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -64,7 +64,7 @@ function ConvertFrom-SigmaRule {
             foreach ($r in $rules) {
                 $asJson = $OutputFormat -ieq 'ArmJson'
                 $content = if ($asJson) { (Build-DroverAnalyticRulePayload $r) | ConvertTo-Json -Depth 30 } else { ConvertTo-DroverYaml $r }
-                Write-DroverConvertedFile -OutDir $outDir -Id $r.Id -Title $r.DisplayName -Extension $(if ($asJson) { 'json' } else { 'yaml' }) -Content $content -UsedNames $usedNames -Changed $changed
+                Write-DroverConvertedFile -OutDir $outDir -Id $r.Id -Title $r.DisplayName -Query $r.Query -Extension $(if ($asJson) { 'json' } else { 'yaml' }) -Content $content -UsedNames $usedNames -Changed $changed
             }
         }
 
@@ -108,10 +108,10 @@ function ConvertFrom-YaraRule {
         $normPeriod = ConvertTo-DroverIsoDuration $QueryPeriod 'PT1H'
         $dummyTs = [TimeSpan]::Zero
         if (-not (TryParse-DroverIsoDuration $normFreq ([ref]$dummyTs))) {
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryFrequency '$QueryFrequency'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryFrequency))
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryFrequency '$QueryFrequency'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryFrequency))))
         }
         if (-not (TryParse-DroverIsoDuration $normPeriod ([ref]$dummyTs))) {
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))))
         }
         $usedNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $changed = [System.Collections.Generic.List[string]]::new()
@@ -138,10 +138,10 @@ function ConvertFrom-YaraRule {
             $allExtractedTi = [System.Collections.Generic.List[object]]::new()
             foreach ($res in $results) {
                 foreach ($r in $res.AnalyticRules) {
-                    Write-DroverConvertedFile -OutDir $outDir -Id $r.Id -Title $r.DisplayName -Extension 'yaml' -Content (ConvertTo-DroverYaml $r) -UsedNames $usedNames -Changed $changed
+                    Write-DroverConvertedFile -OutDir $outDir -Id $r.Id -Title $r.DisplayName -Query $r.Query -Extension 'yaml' -Content (ConvertTo-DroverYaml $r) -UsedNames $usedNames -Changed $changed
                 }
                 foreach ($h in $res.HuntingQueries) {
-                    Write-DroverConvertedFile -OutDir $outDir -Id $h.Id -Title $h.DisplayName -Extension 'yaml' -Content (ConvertTo-DroverYaml $h) -UsedNames $usedNames -Changed $changed
+                    Write-DroverConvertedFile -OutDir $outDir -Id $h.Id -Title $h.DisplayName -Query $h.Query -Extension 'yaml' -Content (ConvertTo-DroverYaml $h) -UsedNames $usedNames -Changed $changed
                 }
                 if ($res.ExtractedIndicators -and $res.ExtractedIndicators.Count -gt 0) {
                     foreach ($ind in $res.ExtractedIndicators) { $allExtractedTi.Add($ind) }

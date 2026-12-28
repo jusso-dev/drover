@@ -620,8 +620,11 @@ public sealed class BundleOrchestrator
     public async Task<string> ExportWorkspaceBundleAsync(ISentinelClient client, string outputDirectory, ExportOptions options, CancellationToken ct = default)
     {
         var manifestPath = Path.Combine(outputDirectory, "drover.yaml");
-        if (!options.ReplaceManifest && File.Exists(manifestPath) && !IsUnchangedExport(await File.ReadAllTextAsync(manifestPath, ct)))
+        var earlier = options.ReplaceManifest || !File.Exists(manifestPath) ? ExportedManifest.Unchanged : CheckExportedManifest(await File.ReadAllTextAsync(manifestPath, ct));
+        if (earlier == ExportedManifest.Edited)
             throw new InvalidOperationException($"'{manifestPath}' was written or changed by hand, and this export would replace it. Export to another folder, or replace it with --force (-Force in PowerShell).");
+        if (earlier == ExportedManifest.Unknown)
+            options.Warnings.Add("The drover.yaml here came from an earlier version of Drover, which left no checksum, so small changes made to it by hand could not be seen. It was replaced.");
         Directory.CreateDirectory(outputDirectory);
         var rules = await client.ListAnalyticRulesAsync(ct);
         if (options.EnabledOnly) rules = rules.Where(r => r.Enabled).ToList();
@@ -658,7 +661,7 @@ public sealed class BundleOrchestrator
             await ExportItemsAsync(Path.Combine(outputDirectory, "workbooks"), wbs, wb => $"{SanitizeFileName(wb.DisplayName)}-{ShortId(wb.ResolveWorkbookId())}.json", wb => { var env = SentinelPayloadBuilder.BuildWorkbookPayload(wb, client.Target); env["name"] = wb.ResolveWorkbookId(); return env.ToJsonString(DroverInternal.JsonIndented); }, wb => wb.ResolveWorkbookId(), options.Warnings, ct);
         }
 
-        await File.WriteAllTextAsync(manifestPath, DroverInternal.YamlCamelSerializer.Serialize(new DroverManifest
+        await File.WriteAllTextAsync(manifestPath, WithChecksum(DroverInternal.YamlCamelSerializer.Serialize(new DroverManifest
         {
             Name = $"{client.Target.WorkspaceName}-export",
             Description = $"Exported from Sentinel workspace '{client.Target.WorkspaceName}' on {DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}{(options.EnabledOnly ? " (enabled rules only)" : "")}.",
@@ -667,13 +670,13 @@ public sealed class BundleOrchestrator
             AnalyticRules = rules.Count > 0 ? ["./analytic-rules"] : [], HuntingQueries = hunts.Count > 0 ? ["./hunting-queries"] : [],
             Parsers = parsers.Count > 0 ? ["./parsers"] : [], AutomationRules = autos.Count > 0 ? ["./automation-rules"] : [], Workbooks = wbs.Count > 0 ? ["./workbooks"] : [],
             Watchlists = watchlistSources
-        }), ct);
+        })), ct);
         return manifestPath;
     }
 
     /// <summary>
-    /// What an export writes, as "path=value" for each setting. Anything else in a manifest is somebody's work, such as overlays or rollout targets.
-    /// The PowerShell module has the same list.
+    /// What exports wrote before they had a checksum, as "path=value" for each setting. Anything else in a manifest is somebody's work, such as
+    /// overlays or rollout targets. The PowerShell module has the same list.
     /// </summary>
     private static readonly Regex ExportedSetting = new("""
         ^(?:(?:apiVersion|workspace\.\w+|contentHub\.(?:contentId|displayName|version)|watchlists\.(?!path=)\w+)=.*
@@ -683,10 +686,29 @@ public sealed class BundleOrchestrator
         |threatIntelTlp=TLP:AMBER|threatIntelConfidence=75|threatIntelValidDays=90|maxConcurrency=4))$
         """, RegexOptions.IgnorePatternWhitespace | RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
 
-    internal static bool IsUnchangedExport(string yaml)
+    /// <summary>Unknown is an export from before the checksum, that looks unchanged.</summary>
+    internal enum ExportedManifest { Unchanged, Unknown, Edited }
+
+    private static readonly Regex ChecksumLine = new(@"\A# Exported by Drover \(sha256 (?<sum>[0-9a-f]{64})\)[^\n]*\n", RegexOptions.CultureInvariant);
+
+    /// <summary>The PowerShell module writes and reads the same line.</summary>
+    internal static string WithChecksum(string yaml) => $"# Exported by Drover (sha256 {ManifestChecksum(yaml)}). Once this file is edited, an export stops instead of replacing it.\n{yaml}";
+
+    private static string ManifestChecksum(string yaml) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(yaml.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n'))));
+
+    internal static ExportedManifest CheckExportedManifest(string yaml)
     {
-        if (string.IsNullOrWhiteSpace(yaml)) return true;
-        if (yaml.Split('\n').Any(l => l.TrimStart().StartsWith('#'))) return false;
+        if (string.IsNullOrWhiteSpace(yaml)) return ExportedManifest.Unchanged;
+        var text = yaml.Replace("\r\n", "\n", StringComparison.Ordinal);
+        if (ChecksumLine.Match(text) is { Success: true } line)
+            return line.Groups["sum"].Value == ManifestChecksum(text[line.Length..]) ? ExportedManifest.Unchanged : ExportedManifest.Edited;
+        return LooksExported(text) ? ExportedManifest.Unknown : ExportedManifest.Edited;
+    }
+
+    private static bool LooksExported(string yaml)
+    {
+        if (yaml.Contains('#')) return false;
         object? root;
         try { root = DroverInternal.YamlRaw.Deserialize<object>(yaml); }
         catch (YamlDotNet.Core.YamlException) { return false; }

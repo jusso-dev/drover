@@ -510,12 +510,12 @@ function Import-DroverSchemaFile {
     $full = Resolve-DroverPath $Path
     try { $schema = ConvertFrom-DroverJson ([System.IO.File]::ReadAllText($full)) }
     catch [System.IO.IOException] { throw }
-    catch { throw "Invalid workspace schema JSON '$full': $($_.Exception.Message)" }
+    catch { throw (Protect-DroverLogText "Invalid workspace schema JSON '$full': $($_.Exception.Message)") }
     # Without tables every check would be skipped and the content would look fine
     $tables = if ($schema -is [System.Collections.IDictionary]) { Get-DroverDictValue $schema @('Tables') } else { $null }
     $loaded = [PSCustomObject]@{ Tables = $tables }
     if ($null -eq $tables -or @(Get-DroverSchemaTableNames $loaded).Count -eq 0) {
-        throw "Workspace schema file '$full' lists no tables. Create it with Export-DroverSchema or 'drover schema export'."
+        throw (Protect-DroverLogText "Workspace schema file '$full' lists no tables. Create it with Export-DroverSchema or 'drover schema export'.")
     }
     return $loaded
 }

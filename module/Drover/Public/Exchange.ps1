@@ -138,7 +138,7 @@ function Invoke-DroverExchangeHttp {
                     429 { " Hint: Exchange Online Admin API throttled requests after retries; retry after a short pause." }
                     default { '' }
                 }
-                $failure = [System.InvalidOperationException]::new("Exchange Online Admin API $Method $Uri failed (HTTP $code): $detailMsg$hint")
+                $failure = [System.InvalidOperationException]::new((Protect-DroverLogText "Exchange Online Admin API $Method $Uri failed (HTTP $code): $detailMsg$hint"))
                 $failure.Data['StatusCode'] = $code
                 throw $failure
             }
@@ -148,7 +148,7 @@ function Invoke-DroverExchangeHttp {
             }
             catch {
                 $preview = if ($respText.Length -le 240) { $respText } else { $respText.Substring(0, 240) + '...' }
-                throw [System.InvalidOperationException]::new("Exchange Online Admin API $Method $Uri returned invalid JSON ($($_.Exception.Message)): $preview", $_.Exception)
+                throw [System.InvalidOperationException]::new((Protect-DroverLogText "Exchange Online Admin API $Method $Uri returned invalid JSON ($($_.Exception.Message)): $preview"), $_.Exception)
             }
         }
         catch [System.Net.Http.HttpRequestException], [System.Threading.Tasks.TaskCanceledException] {

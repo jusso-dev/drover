@@ -250,7 +250,7 @@ public static partial class Program
             {
                 Directory.CreateDirectory(outDir);
                 var files = new Core.Converters.ConvertedFiles(outDir);
-                foreach (var r in rules) files.Write(r.Id ?? "", r.DisplayName, fileFormatIsJson ? "json" : "yaml", fileFormatIsJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
+                foreach (var r in rules) files.Write(r.Id ?? "", r.DisplayName, r.Query, fileFormatIsJson ? "json" : "yaml", fileFormatIsJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
                 if (files.Warning is { } replaced) Console.Error.WriteLine($"  warning: {replaced}");
                 if (json)
                     PrintJson(new { count = rules.Count, warningCount = warnCount, outputDirectory = Path.GetFullPath(outDir), rules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings, sourcePath = r.SourcePath }) });
@@ -290,8 +290,8 @@ public static partial class Program
             {
                 Directory.CreateDirectory(outDir);
                 var files = new Core.Converters.ConvertedFiles(outDir);
-                foreach (var r in rules) files.Write(r.Id ?? "", r.DisplayName, "yaml", YamlSer.Serialize(r));
-                foreach (var h in hunts) files.Write(h.Id ?? "", h.DisplayName, "yaml", YamlSer.Serialize(h));
+                foreach (var r in rules) files.Write(r.Id ?? "", r.DisplayName, r.Query, "yaml", YamlSer.Serialize(r));
+                foreach (var h in hunts) files.Write(h.Id ?? "", h.DisplayName, h.Query, "yaml", YamlSer.Serialize(h));
                 if (files.Warning is { } replaced) Console.Error.WriteLine($"  warning: {replaced}");
                 if (tis.Count > 0) WriteFile(Path.Combine(outDir, "yara-extracted-ti.json"), SentinelPayloadBuilder.BuildThreatIntelUploadPayload(tis, "Drover-YARA").ToJsonString(IndentedJson));
                 if (json)
@@ -325,10 +325,12 @@ public static partial class Program
                 return Err($"Input path not found: {inputPath}");
             var pOpts = new ThreatIntelParseOptions { Format = tiFmt, Source = opts.GetValueOrDefault("source") ?? "Drover", TlpLevel = opts.GetValueOrDefault("tlp") ?? "TLP:AMBER" };
             pOpts.Warn = message => Console.Error.WriteLine($"  warning: {message}");
-            var inds = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".json", ".csv", ".txt", ".stix", ".ioc").SelectMany(f => new ThreatIntelParser().ParseFile(f, pOpts)).ToList();
+            var inputs = BundleOrchestrator.ResolveFiles(cwd, inputPath, ".json", ".csv", ".txt", ".stix", ".ioc");
+            var inds = inputs.SelectMany(f => new ThreatIntelParser().ParseFile(f, pOpts)).ToList();
             var payload = SentinelPayloadBuilder.BuildThreatIntelUploadPayload(inds, pOpts.Source).ToJsonString(IndentedJson);
             if (opts.TryGetValue("out", out var outFile))
             {
+                if (inputs.Contains(Path.GetFullPath(outFile), StringComparer.OrdinalIgnoreCase)) return Err($"--out names '{outFile}', which is one of the files being converted. Choose another file.");
                 WriteFile(outFile, payload);
                 if (opts.ContainsKey("json")) PrintJson(new { count = inds.Count, outputFile = Path.GetFullPath(outFile) });
                 else Console.WriteLine($"Wrote {inds.Count} STIX 2.1 indicator(s) -> {Path.GetFullPath(outFile)}");

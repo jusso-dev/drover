@@ -462,7 +462,7 @@
             <tr data-surface="cli" data-search="drover convert sigma yara ti stix misp">
               <td data-label="Command"><span class="cmd-name">drover convert</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Convert Sigma, YARA or threat intel files without deploying them. In the <code>--out</code> folder, only earlier conversions of the same rule are replaced, never the source files or your own rules.</td>
+              <td data-label="Purpose">Convert Sigma, YARA or threat intel files without deploying them. In the <code>--out</code> folder, only earlier conversions of the same rule are replaced, never the source files or your own rules. Extracted YARA indicators always go to <code>yara-extracted-ti.json</code>.</td>
               <td data-label="Key flags"><code>sigma | yara | ti --profile --mapping --kind --extract-ti --out --format --strict --json</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover validate kql lint html junit">

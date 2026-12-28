@@ -19,19 +19,19 @@ function Test-DroverOverlay {
     <# Throws when a setting has a value that cannot be used, and adds a warning for each setting Drover does not know. #>
     param([string]$Key, [object]$Overlay, [string]$Path, [System.Collections.Generic.List[string]]$Warnings)
     if ($null -eq $Overlay -or ($Overlay -is [string] -and -not $Overlay.Trim())) { return }
-    if ($Overlay -isnot [System.Collections.IDictionary]) { throw "overlay '$Key' must be a set of 'setting: value' lines." }
+    if ($Overlay -isnot [System.Collections.IDictionary]) { throw (Protect-DroverLogText "overlay '$Key' must be a set of 'setting: value' lines.") }
     foreach ($k in $Overlay.Keys) {
         if ($script:DroverOverlaySettings -notcontains $k) { $Warnings.Add("Overlay file '$([System.IO.Path]::GetFileName($Path))': unknown setting '$k' for '$Key' was ignored. Known settings: $($script:DroverOverlaySettings -join ', ').") }
     }
     foreach ($f in 'enabled', 'suppressionEnabled', 'createIncident') { [void](Read-DroverFlag (Get-DroverDictValue $Overlay @($f)) "${Key}: $f" $false) }
     $severity = [string](Get-DroverDictValue $Overlay @('severity') '')
-    if ($severity -and (Normalize-DroverSeverity $severity) -notin 'High', 'Medium', 'Low', 'Informational') { throw "Field '${Key}: severity' has invalid value '$severity' (expected High, Medium, Low or Informational)." }
+    if ($severity -and (Normalize-DroverSeverity $severity) -notin 'High', 'Medium', 'Low', 'Informational') { throw (Protect-DroverLogText "Field '${Key}: severity' has invalid value '$severity' (expected High, Medium, Low or Informational).") }
     $operator = [string](Get-DroverDictValue $Overlay @('triggerOperator') '')
-    if ($operator -and (Normalize-DroverTriggerOperator $operator) -notin 'GreaterThan', 'LessThan', 'Equal', 'NotEqual') { throw "Field '${Key}: triggerOperator' has invalid value '$operator' (expected GreaterThan, LessThan, Equal or NotEqual)." }
+    if ($operator -and (Normalize-DroverTriggerOperator $operator) -notin 'GreaterThan', 'LessThan', 'Equal', 'NotEqual') { throw (Protect-DroverLogText "Field '${Key}: triggerOperator' has invalid value '$operator' (expected GreaterThan, LessThan, Equal or NotEqual).") }
     $threshold = [string](Get-DroverDictValue $Overlay @('triggerThreshold') ''); $number = 0
-    if ($threshold -and -not [int]::TryParse($threshold.Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { throw "Field '${Key}: triggerThreshold' has invalid integer value '$threshold' (expected a whole number)." }
+    if ($threshold -and -not [int]::TryParse($threshold.Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { throw (Protect-DroverLogText "Field '${Key}: triggerThreshold' has invalid integer value '$threshold' (expected a whole number).") }
     $lists = Get-DroverDictValue $Overlay @('excludeWatchlists')
-    if ($lists -is [System.Collections.IDictionary] -or ($lists -is [string] -and $lists.Trim())) { throw "Field '${Key}: excludeWatchlists' must be a list of 'alias' and 'column' pairs." }
+    if ($lists -is [System.Collections.IDictionary] -or ($lists -is [string] -and $lists.Trim())) { throw (Protect-DroverLogText "Field '${Key}: excludeWatchlists' must be a list of 'alias' and 'column' pairs.") }
 }
 
 function Load-DroverOverlayFiles {
@@ -39,18 +39,18 @@ function Load-DroverOverlayFiles {
     param([string[]]$Paths, [System.Collections.Generic.List[string]]$Warnings = [System.Collections.Generic.List[string]]::new())
     $merged = [ordered]@{}
     foreach ($p in $Paths) {
-        if (-not (Test-Path -LiteralPath $p)) { throw "Overlay file not found: '$p'." }
+        if (-not (Test-Path -LiteralPath $p)) { throw (Protect-DroverLogText "Overlay file not found: '$p'.") }
         try { $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p)) }
-        catch { throw "Invalid overlay YAML '$p': $($_.Exception.Message)" }
+        catch { throw (Protect-DroverLogText "Invalid overlay YAML '$p': $($_.Exception.Message)") }
         foreach ($k in @(if ($doc -is [System.Collections.IDictionary]) { $doc.Keys })) {
             if ($k -notin 'rules', 'apiVersion') { $Warnings.Add("Overlay file '$([System.IO.Path]::GetFileName($p))': unknown setting '$k' was ignored. Overlays go under 'rules'.") }
         }
         $rules = Get-DroverDictValue $doc @('rules')
         if (-not ($rules -is [System.Collections.IDictionary])) { continue }
         foreach ($k in $rules.Keys) {
-            if ($merged.Contains([string]$k)) { throw "Overlay key '$k' is defined in more than one overlay file (second: $p)." }
+            if ($merged.Contains([string]$k)) { throw (Protect-DroverLogText "Overlay key '$k' is defined in more than one overlay file (second: $p).") }
             try { Test-DroverOverlay -Key ([string]$k) -Overlay $rules[$k] -Path $p -Warnings $Warnings }
-            catch { throw "Invalid overlay file '$p': $($_.Exception.Message)" }
+            catch { throw (Protect-DroverLogText "Invalid overlay file '$p': $($_.Exception.Message)") }
             $merged[[string]$k] = $rules[$k]
         }
     }
@@ -512,7 +512,7 @@ function Assert-DroverWorkspaceUnchanged {
         if ($what) { "$type '$(Get-DroverDictValue $item @('DisplayName') '')' $what" }
     })
     if ($changed.Count -gt 0) {
-        throw "The workspace has changed since this plan was reviewed, so nothing was deployed: $(@($changed | Select-Object -First 10 -Wait) -join '; ')$(if ($changed.Count -gt 10) { "; and $($changed.Count - 10) more" }). Create a new plan and have it reviewed."
+        throw (Protect-DroverLogText "The workspace has changed since this plan was reviewed, so nothing was deployed: $(@($changed | Select-Object -First 10 -Wait) -join '; ')$(if ($changed.Count -gt 10) { "; and $($changed.Count - 10) more" }). Create a new plan and have it reviewed.")
     }
 }
 
@@ -548,10 +548,10 @@ function Load-DroverSignedPlan {
         $raw = ConvertFrom-DroverJsonObject ([System.IO.File]::ReadAllText($PlanPath))
     }
     catch {
-        throw "Drover plan artifact '$PlanPath' contains invalid JSON: $($_.Exception.Message)"
+        throw (Protect-DroverLogText "Drover plan artifact '$PlanPath' contains invalid JSON: $($_.Exception.Message)")
     }
     if (-not $raw -or -not $raw.plan) {
-        throw "Drover plan artifact '$PlanPath' is missing its 'plan' payload."
+        throw (Protect-DroverLogText "Drover plan artifact '$PlanPath' is missing its 'plan' payload.")
     }
     # From the text of the file, because the parsed copy above has turned dates into local time
     $parsed = ConvertFrom-DroverJson ([System.IO.File]::ReadAllText($PlanPath))
@@ -560,22 +560,22 @@ function Load-DroverSignedPlan {
     $expected = Get-DroverSha256Hex "$($raw.bundleName)|$($raw.workspaceKey)|$planJson$(if ($covers) { "|$covers" })"
     $recordedSha = ([string]$raw.sha256).Trim().ToLowerInvariant()
     if (-not (Test-DroverFixedTimeEquals $expected $recordedSha)) {
-        throw "Signed plan SHA-256 verification failed for '$PlanPath'."
+        throw (Protect-DroverLogText "Signed plan SHA-256 verification failed for '$PlanPath'.")
     }
     $secret = if (-not [string]::IsNullOrWhiteSpace($HmacSecret)) { $HmacSecret } else { $env:DROVER_PLAN_SIGNING_KEY }
     $sigProp = $raw.PSObject.Properties['hmacSignature']
     $recordedSig = if ($sigProp -and $sigProp.Value) { ([string]$sigProp.Value).Trim().ToLowerInvariant() } else { '' }
     if (-not [string]::IsNullOrWhiteSpace($secret) -or -not [string]::IsNullOrWhiteSpace($recordedSig)) {
-        if ([string]::IsNullOrWhiteSpace($secret)) { throw "Plan artifact '$PlanPath' is HMAC-signed, but no signing key was provided (set DROVER_PLAN_SIGNING_KEY)." }
-        if ([string]::IsNullOrWhiteSpace($recordedSig)) { throw "Signing key is configured, but plan artifact '$PlanPath' is missing an HMAC signature." }
+        if ([string]::IsNullOrWhiteSpace($secret)) { throw (Protect-DroverLogText "Plan artifact '$PlanPath' is HMAC-signed, but no signing key was provided (set DROVER_PLAN_SIGNING_KEY).") }
+        if ([string]::IsNullOrWhiteSpace($recordedSig)) { throw (Protect-DroverLogText "Signing key is configured, but plan artifact '$PlanPath' is missing an HMAC signature.") }
         $expectedSig = Get-DroverHmacSha256Hex -Secret $secret -Payload "$($raw.workspaceKey)|$expected"
         if (-not (Test-DroverFixedTimeEquals $expectedSig $recordedSig)) {
-            throw "Signed plan HMAC signature verification failed for '$PlanPath'."
+            throw (Protect-DroverLogText "Signed plan HMAC signature verification failed for '$PlanPath'.")
         }
     }
     if (-not [string]::IsNullOrWhiteSpace($ExpectedWorkspaceKey)) {
         if ([string]::IsNullOrWhiteSpace([string]$raw.workspaceKey) -or ([string]$raw.workspaceKey) -ine $ExpectedWorkspaceKey) {
-            throw "Signed plan workspace mismatch (plan targets '$($raw.workspaceKey)', expected '$ExpectedWorkspaceKey')."
+            throw (Protect-DroverLogText "Signed plan workspace mismatch (plan targets '$($raw.workspaceKey)', expected '$ExpectedWorkspaceKey').")
         }
     }
     return $raw
@@ -594,7 +594,7 @@ function Open-DroverStateLock {
     try { return [System.IO.FileStream]::new($path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None, 8, $options) }
     catch {
         if (-not (Test-Path -LiteralPath $path)) { throw }
-        throw "Another deployment is using the state file '$StatePath', so nothing was deployed. Run this one again when the other has finished."
+        throw (Protect-DroverLogText "Another deployment is using the state file '$StatePath', so nothing was deployed. Run this one again when the other has finished.")
     }
 }
 
@@ -616,7 +616,7 @@ function Load-DroverState {
         return [PSCustomObject]@{ WorkspaceKey = ''; Resources = @(); ThreatIntelFeeds = @{} }
     }
     try { return (ConvertFrom-DroverJsonObject $raw) }
-    catch { throw "Drover state file '$StatePath' contains invalid JSON: $($_.Exception.Message)" }
+    catch { throw (Protect-DroverLogText "Drover state file '$StatePath' contains invalid JSON: $($_.Exception.Message)") }
 }
 
 function Assert-DroverStateWorkspace {
@@ -627,7 +627,7 @@ function Assert-DroverStateWorkspace {
     $feeds = Get-DroverDictValue $State @('ThreatIntelFeeds')
     if ((Get-DroverDictList $State @('Resources')).Count -eq 0 -and @(Get-DroverStateMap $feeds).Count -eq 0) { return }
     $current = Build-DroverWorkspaceKey $Target
-    if ($owner -ine $current) { throw "The state file tracks workspace '$owner', but the target is '$current'. Use a separate state file for each workspace: deploying with this one could delete the wrong content." }
+    if ($owner -ine $current) { throw (Protect-DroverLogText "The state file tracks workspace '$owner', but the target is '$current'. Use a separate state file for each workspace: deploying with this one could delete the wrong content.") }
 }
 
 function Get-DroverStateMap {
@@ -770,7 +770,7 @@ function Find-DroverManifestTarget {
     foreach ($group in @($named | Group-Object { & $keyOf $_ } | Where-Object { $_.Count -gt 1 })) {
         $problems.Add("workspace '$(Get-DroverDictValue $group.Group[0] @('workspaceName'))' is listed $($group.Count) times ($(@($group.Group | ForEach-Object { & $labelOf $_ }) -join ', '))")
     }
-    if ($problems.Count -gt 0) { throw "The manifest's 'targets' list cannot be used: $($problems -join '; ')." }
+    if ($problems.Count -gt 0) { throw (Protect-DroverLogText "The manifest's 'targets' list cannot be used: $($problems -join '; ').") }
     if ($null -eq $Workspace) { return $result }
 
     $here = "$($Workspace.SubscriptionId)/$($Workspace.ResourceGroupName)/$($Workspace.WorkspaceName)".ToLowerInvariant()
@@ -1379,7 +1379,7 @@ function Invoke-DroverLockedDeployment {
     $plan = if ($ReviewedPlan) { $ReviewedPlan } else { Build-DroverDeploymentPlan -Bundle $Bundle -Client $Client -State $state -IncludeOrphans $Prune -SkipExistingEnabled $SkipExistingEnabled }
 
     if ($null -ne $MaxChanges -and $plan.TotalChangeCount -gt [int]$MaxChanges) {
-        throw "Plan has $($plan.TotalChangeCount) change(s), exceeding -MaxChanges $([int]$MaxChanges)."
+        throw (Protect-DroverLogText "Plan has $($plan.TotalChangeCount) change(s), exceeding -MaxChanges $([int]$MaxChanges).")
     }
 
     $opMap = @{}
@@ -1521,8 +1521,8 @@ function Invoke-DroverLockedDeployment {
     return New-DroverDeploymentSummary -DryRun $DryRun -Results $results.ToArray() -StartedAt $startedAt
 }
 
-# What an export writes, as "path=value" for each setting. Anything else in a manifest is somebody's work, such as overlays or rollout
-# targets. The CLI has the same list.
+# What exports wrote before they had a checksum, as "path=value" for each setting. Anything else in a manifest is somebody's work, such as
+# overlays or rollout targets. The CLI has the same list.
 $script:DroverExportedSetting = '(?isx)^(?:(?:apiVersion|workspace\.\w+|contentHub\.(?:contentId|displayName|version)|watchlists\.(?!path=)\w+)=.*
     |name=.*-export|description=Exported\ from\ Sentinel\ workspace\ .*|contentHub\.\w+=false|watchlists\.path=\./watchlists/.*
     |analyticRules=\./analytic-rules|huntingQueries=\./hunting-queries|parsers=\./parsers|automationRules=\./automation-rules|workbooks=\./workbooks
@@ -1537,13 +1537,25 @@ function Get-DroverYamlSettings {
     else { "$Path=$Value" }
 }
 
-function Test-DroverUnchangedExport {
+function Get-DroverManifestChecksum {
     param([string]$Yaml)
-    if ([string]::IsNullOrWhiteSpace($Yaml)) { return $true }
-    if ($Yaml -match '(?m)^\s*#') { return $false }
-    try { $doc = ConvertFrom-DroverYaml $Yaml } catch { return $false }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Yaml.Replace("`r`n", "`n").TrimEnd("`n"))) } finally { $sha.Dispose() }
+    return [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
+}
+
+function Get-DroverExportedManifestState {
+    <# 'Unchanged', 'Edited', or 'Unknown' for an export from before the checksum that looks unchanged. The CLI writes and reads the same line. #>
+    param([string]$Yaml)
+    if ([string]::IsNullOrWhiteSpace($Yaml)) { return 'Unchanged' }
+    $text = $Yaml.Replace("`r`n", "`n")
+    $line = [regex]::Match($text, '\A# Exported by Drover \(sha256 (?<sum>[0-9a-f]{64})\)[^\n]*\n')
+    if ($line.Success) { if ($line.Groups['sum'].Value -ceq (Get-DroverManifestChecksum $text.Substring($line.Length))) { return 'Unchanged' } else { return 'Edited' } }
+    if ($text.Contains('#')) { return 'Edited' }
+    try { $doc = ConvertFrom-DroverYaml $text } catch { return 'Edited' }
     $settings = @(Get-DroverYamlSettings '' $doc)
-    return @($settings | Where-Object { $_ -like 'name=*' }).Count -gt 0 -and @($settings | Where-Object { $_ -notmatch $script:DroverExportedSetting }).Count -eq 0
+    if (@($settings | Where-Object { $_ -like 'name=*' }).Count -gt 0 -and @($settings | Where-Object { $_ -notmatch $script:DroverExportedSetting }).Count -eq 0) { return 'Unknown' }
+    return 'Edited'
 }
 
 function Invoke-DroverExportBundle {
@@ -1551,8 +1563,10 @@ function Invoke-DroverExportBundle {
     param([object]$Client, [string]$OutputDirectory, [bool]$EnabledOnly = $false, [bool]$AnalyticRulesOnly = $false, [bool]$Force = $false)
     $root = [System.IO.Path]::GetFullPath($OutputDirectory)
     $manifestPath = Join-Path $root 'drover.yaml'
-    if (-not $Force -and [System.IO.File]::Exists($manifestPath) -and -not (Test-DroverUnchangedExport ([System.IO.File]::ReadAllText($manifestPath)))) {
-        throw "'$manifestPath' was written or changed by hand, and this export would replace it. Export to another folder, or replace it with -Force (--force in drover.ps1)."
+    $earlier = if ($Force -or -not [System.IO.File]::Exists($manifestPath)) { 'Unchanged' } else { Get-DroverExportedManifestState ([System.IO.File]::ReadAllText($manifestPath)) }
+    if ($earlier -eq 'Unknown') { Write-DroverWarning 'The drover.yaml here came from an earlier version of Drover, which left no checksum, so small changes made to it by hand could not be seen. It was replaced.' }
+    if ($earlier -eq 'Edited') {
+        throw (Protect-DroverLogText "'$manifestPath' was written or changed by hand, and this export would replace it. Export to another folder, or replace it with -Force (--force in drover.ps1).")
     }
     New-Item -ItemType Directory -Path $root -Force | Out-Null
     $slug = { param([string]$Text, [string]$Fallback) $s = ($Text -replace '[^A-Za-z0-9_-]', '-').Trim('-'); if ($s) { $s } else { $Fallback } }
@@ -1631,6 +1645,7 @@ function Invoke-DroverExportBundle {
         if ($old.Count -gt 0) { Write-DroverWarning "$($old.Count) file(s) in '$folder' are not part of this export, for example '$($old[0])'. The exported manifest deploys the whole folder, so they would be deployed too. Remove them, or export to an empty folder." }
     }
 
-    Write-DroverFileEnsuringDir -Path $manifestPath -Content (ConvertTo-DroverYaml $manifest) | Out-Null
+    $yaml = ConvertTo-DroverYaml $manifest
+    Write-DroverFileEnsuringDir -Path $manifestPath -Content "# Exported by Drover (sha256 $(Get-DroverManifestChecksum $yaml)). Once this file is edited, an export stops instead of replacing it.`n$yaml" | Out-Null
     return $manifestPath
 }

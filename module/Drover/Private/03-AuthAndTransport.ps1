@@ -67,7 +67,7 @@ function Test-DroverAllowedEndpoint {
     $u = [Uri]::new($Url)
     $m = [Uri]::new($ExpectedEndpoint)
     if ($u.Scheme -ine 'https' -or $u.Host -ine $m.Host -or $u.Port -ne $m.Port) {
-        throw "Blocked request to disallowed endpoint '$Url' (expected $($m.Scheme)://$($m.Host):$($m.Port))."
+        throw (Protect-DroverLogText "Blocked request to disallowed endpoint '$Url' (expected $($m.Scheme)://$($m.Host):$($m.Port)).")
     }
 }
 
@@ -129,7 +129,7 @@ function Get-DroverAccessToken {
     if ($oidcUri -and $sysTok -and $svcConn -and $tid -and $cid) {
         $parsedOidc = $null
         if (-not ([Uri]::TryCreate($oidcUri, [UriKind]::Absolute, [ref]$parsedOidc) -and ($parsedOidc.Scheme -ieq 'https' -or ($parsedOidc.Scheme -ieq 'http' -and $parsedOidc.IsLoopback)))) {
-            throw "Refusing to send Azure DevOps access token to insecure OIDC URI '$oidcUri' (HTTPS required)."
+            throw (Protect-DroverLogText "Refusing to send Azure DevOps access token to insecure OIDC URI '$oidcUri' (HTTPS required).")
         }
         $sep = if ($oidcUri.Contains('?')) { '&' } else { '?' }
         $reqUrl = "${oidcUri}${sep}api-version=7.1&serviceConnectionId=$([Uri]::EscapeDataString($svcConn))"
@@ -138,7 +138,7 @@ function Get-DroverAccessToken {
         $tokenUrl = "$($TokenCache.AuthorityHost)/$([Uri]::EscapeDataString($tid))/oauth2/v2.0/token"
         $parsedTok = $null
         if (-not ([Uri]::TryCreate($tokenUrl, [UriKind]::Absolute, [ref]$parsedTok) -and ($parsedTok.Scheme -ieq 'https' -or ($parsedTok.Scheme -ieq 'http' -and $parsedTok.IsLoopback)))) {
-            throw "Refusing to exchange OIDC assertion against insecure token URL '$tokenUrl' (HTTPS required)."
+            throw (Protect-DroverLogText "Refusing to exchange OIDC assertion against insecure token URL '$tokenUrl' (HTTPS required).")
         }
         $body = @{
             client_id             = $cid
@@ -192,7 +192,7 @@ function Get-DroverAccessToken {
         }
     }
 
-    throw "Failed to acquire Azure access token for scope '$Scope'. Run Connect-AzAccount, 'az login', or pass -AccessToken."
+    throw (Protect-DroverLogText "Failed to acquire Azure access token for scope '$Scope'. Run Connect-AzAccount, 'az login', or pass -AccessToken.")
 }
 
 function Invoke-DroverRateLimit {
@@ -346,7 +346,7 @@ function Invoke-DroverHttp {
                     429 { " Hint: ARM/Sentinel throttled requests after retries; slow down or re-run." }
                     default { '' }
                 }
-                $ex = [System.InvalidOperationException]::new("Sentinel API $Method $Url failed (HTTP $code): $detailMsg$hint")
+                $ex = [System.InvalidOperationException]::new((Protect-DroverLogText "Sentinel API $Method $Url failed (HTTP $code): $detailMsg$hint"))
                 $ex.Data['StatusCode'] = $code
                 $ex.Data['ResponseBody'] = $respText
                 throw $ex
@@ -369,7 +369,7 @@ function Invoke-DroverHttp {
                 }
                 catch {
                     $preview = if ($respText.Length -le 240) { $respText } else { $respText.Substring(0, 240) + '...' }
-                    throw [System.InvalidOperationException]::new("Sentinel API $Method $Url returned invalid JSON ($($_.Exception.Message)): $preview", $_.Exception)
+                    throw [System.InvalidOperationException]::new((Protect-DroverLogText "Sentinel API $Method $Url returned invalid JSON ($($_.Exception.Message)): $preview"), $_.Exception)
                 }
             }
             $bodyStatus = ''
@@ -412,10 +412,10 @@ function Invoke-DroverHttp {
                         # The useful part is usually the innermost detail
                         $reasons = @(); $node = $why
                         while ($node -is [System.Collections.IDictionary]) { $reasons += "[$(Get-DroverDictValue $node @('code') '')] $(Get-DroverDictValue $node @('message') '')"; $node = @(Get-DroverDictList $node @('details') | ForEach-Object { $_ }) | Select-Object -First 1 -Wait }
-                        throw "LRO operation $pollUrl ended with status '$st'$(if ($reasons.Count -gt 0) { ": $($reasons -join ' > ')" })."
+                        throw (Protect-DroverLogText "LRO operation $pollUrl ended with status '$st'$(if ($reasons.Count -gt 0) { ": $($reasons -join ' > ')" }).")
                     }
                 }
-                throw "Timed out waiting for LRO '$pollUrl'."
+                throw (Protect-DroverLogText "Timed out waiting for LRO '$pollUrl'.")
             }
 
             return $parsedBody
@@ -445,7 +445,7 @@ function Invoke-DroverArmPagedList {
         }
         if (-not $visited.Add($next)) { break }
         # Acting on part of a list could duplicate or miss content
-        if ($pages -ge 1000) { throw "The list at '$Url' has more than 1000 pages, so it could not be read in full. Nothing was done with the part that was read." }
+        if ($pages -ge 1000) { throw (Protect-DroverLogText "The list at '$Url' has more than 1000 pages, so it could not be read in full. Nothing was done with the part that was read.") }
         $pages++
         $page = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $next
         if ($page -and $page.Contains('value') -and $page['value']) {
@@ -789,7 +789,7 @@ function ConvertTo-DroverAutomationRulePayload {
         $type = [string](Get-DroverDictValue $c @('conditionType') '')
         if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
             $parsed = ConvertFrom-DroverJson $rawJson
-            if (-not ($parsed -is [System.Collections.IDictionary])) { throw "Automation rule '$($Rule.DisplayName)' condition rawJson must be a JSON object." }
+            if (-not ($parsed -is [System.Collections.IDictionary])) { throw (Protect-DroverLogText "Automation rule '$($Rule.DisplayName)' condition rawJson must be a JSON object.") }
             $conditions.Add($parsed)
         }
         elseif ($null -ne (Get-DroverDictValue $c @('conditionProperties'))) {
@@ -856,7 +856,7 @@ function ConvertTo-DroverAutomationRulePayload {
         $when = [DateTimeOffset]::MinValue
         $text = if ($expires -is [IFormattable]) { $expires.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture) } else { [string]$expires }
         if (-not [DateTimeOffset]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$when)) {
-            throw "Automation rule '$($Rule.DisplayName)' has an invalid expirationTimeUtc '$expires' (expected ISO-8601, for example 2027-01-31T00:00:00Z)."
+            throw (Protect-DroverLogText "Automation rule '$($Rule.DisplayName)' has an invalid expirationTimeUtc '$expires' (expected ISO-8601, for example 2027-01-31T00:00:00Z).")
         }
         $logic['expirationTimeUtc'] = $when.UtcDateTime.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
     }
@@ -969,7 +969,7 @@ function Invoke-DroverClient {
             $id = Resolve-DroverUpsertId $Client $rule 'AnalyticRule'
             if ($isMock) {
                 if ($Client.FailOnDisplayNames.Contains($rule.DisplayName)) {
-                    $ex = [System.InvalidOperationException]::new("Simulated Sentinel API rejection for analytic rule '$($rule.DisplayName)'.")
+                    $ex = [System.InvalidOperationException]::new((Protect-DroverLogText "Simulated Sentinel API rejection for analytic rule '$($rule.DisplayName)'."))
                     if ($CaptureError) { return @{ Succeeded = $false; Exception = $ex } }
                     throw $ex
                 }
@@ -1034,7 +1034,7 @@ function Invoke-DroverClient {
             $url = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/alertRules/$([Uri]::EscapeDataString($id))?api-version=$($t.SecurityInsightsPreviewApiVersion)"
             for ($attempt = 1; ; $attempt++) {
                 $existing = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound
-                if (-not $existing) { throw "Analytic rule '$($rule.DisplayName)' ($id) was not found in workspace '$($t.WorkspaceName)'." }
+                if (-not $existing) { throw (Protect-DroverLogText "Analytic rule '$($rule.DisplayName)' ($id) was not found in workspace '$($t.WorkspaceName)'.") }
                 $props = $existing['properties']
                 [void](Edit-DroverRuleProperties -Properties $props -Kind ([string]$existing['kind']) -Edit $Payload.Edit)
                 [void]$props.Remove('lastModifiedUtc')
@@ -1090,7 +1090,7 @@ function Invoke-DroverClient {
             $h = $Payload.Hunt
             $id = Resolve-DroverUpsertId $Client $h 'HuntingQuery'
             if ($isMock) {
-                if ($Client.FailOnDisplayNames.Contains($h.DisplayName)) { throw "Simulated failure for hunting query '$($h.DisplayName)'." }
+                if ($Client.FailOnDisplayNames.Contains($h.DisplayName)) { throw (Protect-DroverLogText "Simulated failure for hunting query '$($h.DisplayName)'.") }
                 $Client.WriteCalls.Add("HuntingQuery:$($h.DisplayName)")
                 $h.Id = $id
                 for ($i = 0; $i -lt $Client.HuntingQueries.Count; $i++) {
@@ -1220,7 +1220,7 @@ function Invoke-DroverClient {
                 if (@($wl.Items | Where-Object { $_ }).Count -eq 0 -and @($oldRows).Count -gt 0) {
                     # As in an update, a file without rows says nothing about them, so the live ones move to the new watchlist
                     if (@($old.Items | Where-Object { [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $_ @($wl.ItemsSearchKey) '')) }).Count -gt 0) {
-                        throw "Not changed: the file for watchlist '$($wl.Alias)' has no rows, and some of the $(@($oldRows).Count) live rows have no value for the new search key '$($wl.ItemsSearchKey)'. Add the rows to the file, or delete the watchlist first."
+                        throw (Protect-DroverLogText "Not changed: the file for watchlist '$($wl.Alias)' has no rows, and some of the $(@($oldRows).Count) live rows have no value for the new search key '$($wl.ItemsSearchKey)'. Add the rows to the file, or delete the watchlist first.")
                     }
                     $payload.properties.rawContent = $old.RawCsvContent
                 }
@@ -1249,7 +1249,7 @@ function Invoke-DroverClient {
                         "The previous version was put back ($(@($oldRows).Count) rows)."
                     }
                     catch { "The previous version could not be put back ($($_.Exception.Message)), so watchlist '$($wl.Alias)' is missing until the next successful deployment." }
-                    throw "$why $outcome"
+                    throw (Protect-DroverLogText "$why $outcome")
                 }
                 return
             }
@@ -1424,7 +1424,7 @@ function Invoke-DroverClient {
             }
             if ($rejected.Count -gt 0) {
                 $sample = ($rejected | Select-Object -First 5 -Wait) -join '; '
-                throw "Threat intelligence upload rejected $($rejected.Count) indicator(s) ($uploaded succeeded): $sample"
+                throw (Protect-DroverLogText "Threat intelligence upload rejected $($rejected.Count) indicator(s) ($uploaded succeeded): $sample")
             }
             return $uploaded
         }
@@ -1504,9 +1504,9 @@ function Invoke-DroverClient {
                 return
             }
             $pkg = Invoke-DroverClient -Client $Client -Action 'GetContentProductPackage' -Payload @{ ContentId = $cid }
-            if ($null -eq $pkg) { throw "Content Hub package '$cid' was not found in the catalogue." }
+            if ($null -eq $pkg) { throw (Protect-DroverLogText "Content Hub package '$cid' was not found in the catalogue.") }
             $packaged = Get-DroverDictValue (Get-DroverDictValue $pkg @('properties')) @('packagedContent')
-            if (-not $packaged) { throw "Content Hub package '$cid' does not contain packagedContent." }
+            if (-not $packaged) { throw (Protect-DroverLogText "Content Hub package '$cid' does not contain packagedContent.") }
             $depName = "drover-hub-$(Get-DroverSha256Hex $cid | ForEach-Object { $_.Substring(0, 12) })"
             $depUrl = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Resources/deployments/${depName}?api-version=2022-09-01"
             # Azure refuses a deployment that is given a parameter its template does not have
@@ -1646,7 +1646,7 @@ function Invoke-DroverClient {
                     if ($kind -like 'watchlistItems:*') {
                         $al = $kind.Substring('watchlistItems:'.Length)
                         "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($al))/watchlistItems?api-version=$($t.SecurityInsightsApiVersion)"
-                    } else { throw "Unknown raw resource kind '$kind'." }
+                    } else { throw (Protect-DroverLogText "Unknown raw resource kind '$kind'.") }
                 }
             }
             return (Invoke-DroverArmPagedList -Client $Client -Url $url)
@@ -1687,7 +1687,7 @@ function Invoke-DroverClient {
                     if ($kind -like 'watchlistItems:*') {
                         $al = $kind.Substring('watchlistItems:'.Length)
                         "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($al))/watchlistItems/$([Uri]::EscapeDataString($name))?api-version=$($t.SecurityInsightsApiVersion)"
-                    } else { throw "Unsupported raw PUT kind '$kind'." }
+                    } else { throw (Protect-DroverLogText "Unsupported raw PUT kind '$kind'.") }
                 }
             }
             [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $body -IsWrite)

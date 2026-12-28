@@ -94,6 +94,28 @@
       ],
       "error": true,
       "result": "apiVersion: drover/v1\nname: demo\nanalyticRules: ['./rules'] # core\n"
+    },
+    {
+      "name": "mixed line endings and blank lines at the end",
+      "files": {
+        "new/a.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "apiVersion: drover/v1\nname: demo\nanalyticRules:\n- ./rules\nx-a: 1\r\nx-b: 2\n\n\n",
+      "added": [
+        "./new"
+      ],
+      "result": "apiVersion: drover/v1\nname: demo\nanalyticRules:\n- ./rules\n- ./new\nx-a: 1\r\nx-b: 2\n\n\n"
+    },
+    {
+      "name": "no line ending on the last line",
+      "files": {
+        "new/a.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "apiVersion: drover/v1\r\nname: demo\r\nanalyticRules:\r\n- ./rules",
+      "added": [
+        "./new"
+      ],
+      "result": "apiVersion: drover/v1\r\nname: demo\r\nanalyticRules:\r\n- ./rules\r\n- ./new\r\n"
     }
   ]
 }

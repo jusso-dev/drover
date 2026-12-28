@@ -26,7 +26,7 @@ function Read-DroverFlag {
     param([object]$Value, [string]$Field, [bool]$Default)
     $s = ([string]$Value).Trim()
     if ($s -in '', '~', 'null') { return $Default }
-    if ($s -notin 'true', 'yes', 'y', 'on', '1', 'false', 'no', 'n', 'off', '0') { throw "[DR-AR-022] Field '$Field' has invalid boolean value '$s' (expected true or false)." }
+    if ($s -notin 'true', 'yes', 'y', 'on', '1', 'false', 'no', 'n', 'off', '0') { throw (Protect-DroverLogText "[DR-AR-022] Field '$Field' has invalid boolean value '$s' (expected true or false).") }
     return (ConvertTo-DroverBool $s $Default)
 }
 
@@ -745,19 +745,26 @@ function Write-DroverAtomicBytes {
 
 function Test-DroverConvertedFile {
     <# Whether a file may be replaced by a converted rule: it does not exist, or it is an earlier conversion of the same rule. #>
-    param([string]$Path, [string]$Id, [string]$Title)
+    param([string]$Path, [string]$Id, [string]$Query)
     if (-not [System.IO.File]::Exists($Path)) { return $true }
     $text = [System.IO.File]::ReadAllText($Path)
     if ([string]::IsNullOrWhiteSpace($text)) { return $true }
+    # Without IDs to compare, only the converter's own header shows that a file is not somebody's rule with the same title
+    $sameSource = {
+        param([string]$Old)
+        $was = @($Old.Split("`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -First 2 -Wait)
+        $now = @($Query.Split("`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -First 1 -Wait)
+        $was.Count -gt 0 -and $now.Count -gt 0 -and $was[0].StartsWith('// Converted from ') -and $was[0] -ceq $now[0] -and (-not $Id -or ($was -join ' ').IndexOf($Id, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+    }
     try {
-        if ($Path -like '*.json') { return [string](Get-DroverDictValue (Get-DroverDictValue (ConvertFrom-DroverJson $text) @('properties')) @('displayName') '') -ceq $Title }
+        if ($Path -like '*.json') { return & $sameSource ([string](Get-DroverDictValue (Get-DroverDictValue (ConvertFrom-DroverJson $text) @('properties')) @('query') '')) }
         $rule = ConvertFrom-DroverYaml $text
     }
     catch { return $false }
     if ($rule -isnot [System.Collections.IDictionary] -or @($rule.Keys) -notcontains 'query' -or @($rule.Keys) -contains 'detection') { return $false }
     $old = [string](Get-DroverDictValue $rule @('id') '')
     if ($old -and $Id) { return $old -ieq $Id }
-    return [string](Get-DroverDictValue $rule @('displayName', 'name') '') -ceq $Title
+    return & $sameSource ([string](Get-DroverDictValue $rule @('query') ''))
 }
 
 function Write-DroverConvertedFile {
@@ -765,11 +772,13 @@ function Write-DroverConvertedFile {
     Writes a converted rule to a folder. Files are named after the rule's title, so the name may already belong to the Sigma or YARA
     source, or to somebody's own rule: then another name is used. -Changed collects earlier conversions that held something else.
     #>
-    param([string]$OutDir, [string]$Id, [string]$Title, [string]$Extension, [string]$Content, [System.Collections.Generic.HashSet[string]]$UsedNames, [System.Collections.Generic.List[string]]$Changed)
+    param([string]$OutDir, [string]$Id, [string]$Title, [string]$Query, [string]$Extension, [string]$Content, [System.Collections.Generic.HashSet[string]]$UsedNames, [System.Collections.Generic.List[string]]$Changed)
     $stem = ($Title.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
-    if (-not $stem) { $stem = if ($Id) { $Id } else { 'item' } }
+    # The ID comes from the source file too, so it must not name another folder
+    if (-not $stem) { $stem = ($Id.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-') }
+    if (-not $stem) { $stem = 'item' }
     $name = "$stem.$Extension"
-    for ($n = 2; $UsedNames.Contains($name) -or -not (Test-DroverConvertedFile (Join-Path $OutDir $name) $Id $Title); $n++) { $name = "$stem-$n.$Extension" }
+    for ($n = 2; $UsedNames.Contains($name) -or -not (Test-DroverConvertedFile (Join-Path $OutDir $name) $Id $Query); $n++) { $name = "$stem-$n.$Extension" }
     [void]$UsedNames.Add($name)
     $path = Join-Path $OutDir $name
     if ([System.IO.File]::Exists($path)) {

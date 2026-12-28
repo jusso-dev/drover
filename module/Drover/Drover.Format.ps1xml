@@ -18,12 +18,12 @@
         <TableRowEntries>
           <TableRowEntry>
             <TableColumnItems>
-              <TableColumnItem><PropertyName>DisplayName</PropertyName></TableColumnItem>
-              <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
-              <TableColumnItem><PropertyName>Kind</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ("$env:TF_BUILD$env:GITHUB_ACTIONS" -match 'true') { "$($_.DisplayName)" -replace '##(vso)?\[', '##$1%5B' -replace '^(\s*)::', '$1:%3A' } else { $_.DisplayName }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ("$env:TF_BUILD$env:GITHUB_ACTIONS" -match 'true') { "$($_.Severity)" -replace '##(vso)?\[', '##$1%5B' -replace '^(\s*)::', '$1:%3A' } else { $_.Severity }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ("$env:TF_BUILD$env:GITHUB_ACTIONS" -match 'true') { "$($_.Kind)" -replace '##(vso)?\[', '##$1%5B' -replace '^(\s*)::', '$1:%3A' } else { $_.Kind }</ScriptBlock></TableColumnItem>
               <TableColumnItem><PropertyName>Enabled</PropertyName></TableColumnItem>
               <TableColumnItem><PropertyName>SourceFormat</PropertyName></TableColumnItem>
-              <TableColumnItem><ScriptBlock>$_.Tactics -join ', '</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ("$env:TF_BUILD$env:GITHUB_ACTIONS" -match 'true') { "$($_.Tactics -join ', ')" -replace '##(vso)?\[', '##$1%5B' -replace '^(\s*)::', '$1:%3A' } else { $_.Tactics -join ', ' }</ScriptBlock></TableColumnItem>
             </TableColumnItems>
           </TableRowEntry>
         </TableRowEntries>
@@ -47,10 +47,10 @@
           <TableRowEntry>
             <TableColumnItems>
               <TableColumnItem><PropertyName>IndicatorKind</PropertyName></TableColumnItem>
-              <TableColumnItem><PropertyName>RawValue</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ("$env:TF_BUILD$env:GITHUB_ACTIONS" -match 'true') { "$($_.RawValue)" -replace '##(vso)?\[', '##$1%5B' -replace '^(\s*)::', '$1:%3A' } else { $_.RawValue }</ScriptBlock></TableColumnItem>
               <TableColumnItem><PropertyName>Confidence</PropertyName></TableColumnItem>
               <TableColumnItem><PropertyName>TlpLevel</PropertyName></TableColumnItem>
-              <TableColumnItem><PropertyName>Pattern</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ("$env:TF_BUILD$env:GITHUB_ACTIONS" -match 'true') { "$($_.Pattern)" -replace '##(vso)?\[', '##$1%5B' -replace '^(\s*)::', '$1:%3A' } else { $_.Pattern }</ScriptBlock></TableColumnItem>
             </TableColumnItems>
           </TableRowEntry>
         </TableRowEntries>
@@ -74,10 +74,10 @@
           <TableRowEntry>
             <TableColumnItems>
               <TableColumnItem><PropertyName>ResourceType</PropertyName></TableColumnItem>
-              <TableColumnItem><PropertyName>DisplayName</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ("$env:TF_BUILD$env:GITHUB_ACTIONS" -match 'true') { "$($_.DisplayName)" -replace '##(vso)?\[', '##$1%5B' -replace '^(\s*)::', '$1:%3A' } else { $_.DisplayName }</ScriptBlock></TableColumnItem>
               <TableColumnItem><PropertyName>Action</PropertyName></TableColumnItem>
               <TableColumnItem><PropertyName>Succeeded</PropertyName></TableColumnItem>
-              <TableColumnItem><PropertyName>Message</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ("$env:TF_BUILD$env:GITHUB_ACTIONS" -match 'true') { "$($_.Message)" -replace '##(vso)?\[', '##$1%5B' -replace '^(\s*)::', '$1:%3A' } else { $_.Message }</ScriptBlock></TableColumnItem>
             </TableColumnItems>
           </TableRowEntry>
         </TableRowEntries>

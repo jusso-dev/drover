@@ -31,6 +31,24 @@ function Get-DroverAbsorbBlocker {
     return $null
 }
 
+function Restore-DroverLineEndings {
+    <# Gives the lines that did not change their own line endings back, and the blank lines at the end of the file. #>
+    param([string]$Original, [string]$Edited)
+    $old = $Original.Split("`n") # each keeps its `r
+    $end = $old.Count
+    while ($end -gt 0 -and $old[$end - 1].TrimEnd("`r").Length -eq 0) { $end-- }
+    $now = $Edited.TrimEnd("`n").Split("`n")
+    $cr = if ($old[0].EndsWith("`r")) { "`r" } else { '' }
+    $most = [Math]::Min($end, $now.Count); $first = 0; $last = 0
+    while ($first -lt $most -and $old[$first].TrimEnd("`r") -ceq $now[$first]) { $first++ }
+    while ($last -lt $most - $first -and $old[$end - 1 - $last].TrimEnd("`r") -ceq $now[$now.Count - 1 - $last]) { $last++ }
+    $lines = [string[]]@(for ($i = 0; $i -lt $now.Count; $i++) { if ($i -lt $first) { $old[$i] } elseif ($i -ge $now.Count - $last) { $old[$end - ($now.Count - $i)] } else { $now[$i] + $cr } })
+    # The last line of a file may have no line ending, and needs one when something is added after it
+    if ($end -eq $old.Count -and $first -eq $end -and $lines.Count -gt $first -and -not $lines[$first - 1].EndsWith("`r")) { $lines[$first - 1] += $cr }
+    $tail = if ($end -lt $old.Count) { "`n" + ($old[$end..($old.Count - 1)] -join "`n") } elseif ($last -gt 0) { '' } else { "`n" }
+    return ($lines -join "`n") + $tail
+}
+
 function Edit-DroverYamlFields {
     <#
     Replaces single top-level fields in YAML text and leaves everything else, including comments and keys Drover does not use, as it
@@ -38,7 +56,6 @@ function Edit-DroverYamlFields {
     field. The result is read back, and $null is returned unless it is the original with only those fields changed.
     #>
     param([string]$Text, [object[]]$Edits)
-    $newline = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.AddRange([string[]]($Text.Replace("`r`n", "`n").TrimEnd("`n").Split("`n")))
     $pattern = '^(?:(?<bare>[A-Za-z_][\w-]*)|"(?<double>[^"]+)"|''(?<single>[^'']+)'')\s*:(?:\s|$)'
@@ -90,13 +107,12 @@ function Edit-DroverYamlFields {
         if ($w.Yaml) { $expected[$w.Key] = (ConvertFrom-DroverYaml $w.Yaml)[$w.Key] }
     }
     if ((ConvertTo-DroverCanonicalText $expected -Ordered) -cne (ConvertTo-DroverCanonicalText $after.Documents[0] -Ordered)) { return $null }
-    return $edited.Replace("`n", $newline)
+    return Restore-DroverLineEndings $Text $edited
 }
 
 function Add-DroverYamlListItems {
     <# Adds items after the ones in a top-level list and leaves everything else as it is. Returns $null when that cannot be done safely. #>
     param([string]$Text, [string]$Key, [string[]]$Items)
-    $newline = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.AddRange([string[]]($Text.Replace("`r`n", "`n").TrimEnd("`n").Split("`n")))
     $before = ConvertFrom-DroverYamlDocuments -Yaml $Text -CaptureError
@@ -137,7 +153,7 @@ function Add-DroverYamlListItems {
     $after = ConvertFrom-DroverYamlDocuments -Yaml $edited -CaptureError
     if (-not $after.Succeeded -or @($after.Documents).Count -ne 1) { return $null }
     if ((ConvertTo-DroverCanonicalText $expected -Ordered) -cne (ConvertTo-DroverCanonicalText $after.Documents[0] -Ordered)) { return $null }
-    return $edited.Replace("`n", $newline)
+    return Restore-DroverLineEndings $Text $edited
 }
 
 function Get-DroverAbsorbedRule {
@@ -424,7 +440,7 @@ function Invoke-DroverBackupCreate {
         $files.Remove($path)
     }
     if ($files.Count -ge $limits.Entries -or $total -gt $limits.TotalBytes -or @($files.Values | Where-Object { $_.Length -gt $limits.EntryBytes }).Count -gt 0) {
-        throw "This workspace is too large to back up: a restore unpacks at most $($limits.Entries) files, $(Format-DroverMegabytes $limits.EntryBytes) per file and $(Format-DroverMegabytes $limits.TotalBytes) in all."
+        throw (Protect-DroverLogText "This workspace is too large to back up: a restore unpacks at most $($limits.Entries) files, $(Format-DroverMegabytes $limits.EntryBytes) per file and $(Format-DroverMegabytes $limits.TotalBytes) in all.")
     }
 
     $manifestFiles = [ordered]@{}
@@ -504,7 +520,7 @@ function ConvertTo-DroverRestoreWatchlist {
     $origProps = Get-DroverDictValue $Body @('properties')
     $origAlias = [string](Get-DroverDictValue $origProps @('watchlistAlias') (Get-DroverDictValue $Body @('name') ''))
     $doc = $RowDocs | Where-Object { [string](Get-DroverDictValue $_ @('alias') '') -ieq $origAlias } | Select-Object -First 1 -Wait
-    if ($null -eq $doc) { throw "The backup has no rows for watchlist '$origAlias' (see the warnings in its manifest), so it was not restored." }
+    if ($null -eq $doc) { throw (Protect-DroverLogText "The backup has no rows for watchlist '$origAlias' (see the warnings in its manifest), so it was not restored.") }
 
     $props = Get-DroverDictValue (Update-DroverRestoreText $Body $Rewriter) @('properties')
     $alias = [string](Get-DroverDictValue $props @('watchlistAlias') $origAlias)
@@ -545,7 +561,7 @@ function ConvertTo-DroverRestoreWatchlist {
     $report = New-DroverValidationReport
     Invoke-DroverValidateWatchlist -Watchlist $watchlist -Report $report
     $tooBig = @($report.Issues | Where-Object { $_.Code -eq 'DR-WL-009' -and $_.Severity -eq 'Error' })
-    if ($tooBig.Count -gt 0) { throw $tooBig[0].Message }
+    if ($tooBig.Count -gt 0) { throw (Protect-DroverLogText $tooBig[0].Message) }
     return $watchlist
 }
 
@@ -591,7 +607,7 @@ function Invoke-DroverBackupRestore {
     $chunk = New-Object byte[] 81920
     try {
         if ($zip.Entries.Count -gt $maxEntries) {
-            throw "Backup archive contains $($zip.Entries.Count) entries, exceeding maximum allowed ($maxEntries)."
+            throw (Protect-DroverLogText "Backup archive contains $($zip.Entries.Count) entries, exceeding maximum allowed ($maxEntries).")
         }
         foreach ($e in $zip.Entries) {
             if ($e.FullName.EndsWith('/')) { continue }
@@ -599,10 +615,10 @@ function Invoke-DroverBackupRestore {
             $badSeg = $false
             foreach ($sg in $segs) { if ($sg.Length -eq 0 -or $sg -eq '.' -or $sg -eq '..') { $badSeg = $true; break } }
             if ($badSeg -or $e.FullName.Contains('\') -or $e.FullName.IndexOf([char]0) -ge 0 -or $e.FullName.StartsWith('/') -or [System.IO.Path]::IsPathRooted($e.FullName)) {
-                throw "Backup contains unsafe entry path '$($e.FullName)'."
+                throw (Protect-DroverLogText "Backup contains unsafe entry path '$($e.FullName)'.")
             }
             if ($entries.ContainsKey($e.FullName)) {
-                throw "Backup contains duplicate entry '$($e.FullName)'."
+                throw (Protect-DroverLogText "Backup contains duplicate entry '$($e.FullName)'.")
             }
             $es = $e.Open()
             $buf = [System.IO.MemoryStream]::new()
@@ -611,8 +627,8 @@ function Invoke-DroverBackupRestore {
                 while (($n = $es.Read($chunk, 0, $chunk.Length)) -gt 0) {
                     $entryBytes += $n
                     $totalBytes += $n
-                    if ($entryBytes -gt $maxEntryBytes) { throw "Backup entry '$($e.FullName)' exceeds maximum allowed uncompressed size ($(Format-DroverMegabytes $maxEntryBytes))." }
-                    if ($totalBytes -gt $maxTotalBytes) { throw "Backup archive exceeds maximum allowed total uncompressed size ($(Format-DroverMegabytes $maxTotalBytes))." }
+                    if ($entryBytes -gt $maxEntryBytes) { throw (Protect-DroverLogText "Backup entry '$($e.FullName)' exceeds maximum allowed uncompressed size ($(Format-DroverMegabytes $maxEntryBytes)).") }
+                    if ($totalBytes -gt $maxTotalBytes) { throw (Protect-DroverLogText "Backup archive exceeds maximum allowed total uncompressed size ($(Format-DroverMegabytes $maxTotalBytes)).") }
                     $buf.Write($chunk, 0, $n)
                 }
                 $entries[$e.FullName] = $buf.ToArray()
@@ -624,29 +640,29 @@ function Invoke-DroverBackupRestore {
 
     if (-not $entries.ContainsKey('backup.json')) { throw 'Invalid backup archive: missing backup.json manifest.' }
     try { $manifest = ConvertFrom-DroverJson ([System.Text.Encoding]::UTF8.GetString($entries['backup.json'])) }
-    catch { throw "Invalid backup archive: backup.json is not valid JSON ($($_.Exception.Message))." }
+    catch { throw (Protect-DroverLogText "Invalid backup archive: backup.json is not valid JSON ($($_.Exception.Message)).") }
     $manifestFiles = Get-DroverDictValue $manifest @('files')
     if (-not ($manifestFiles -is [System.Collections.IDictionary])) { throw 'Invalid backup archive: manifest Files table is missing.' }
     $manifestKeySet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($fp in $manifestFiles.Keys) {
         [void]$manifestKeySet.Add([string]$fp)
-        if (-not $entries.ContainsKey($fp)) { throw "Backup integrity failure: missing file '$fp'." }
+        if (-not $entries.ContainsKey($fp)) { throw (Protect-DroverLogText "Backup integrity failure: missing file '$fp'.") }
         $actual = Get-DroverBytesSha256Hex $entries[$fp]
-        if (-not (Test-DroverFixedTimeEquals $actual ([string]$manifestFiles[$fp]).Trim().ToLowerInvariant())) { throw "Backup integrity failure: SHA-256 mismatch for '$fp'." }
+        if (-not (Test-DroverFixedTimeEquals $actual ([string]$manifestFiles[$fp]).Trim().ToLowerInvariant())) { throw (Protect-DroverLogText "Backup integrity failure: SHA-256 mismatch for '$fp'.") }
     }
     foreach ($extra in $entries.Keys) {
         if ($extra -ne 'backup.json' -and -not $manifestKeySet.Contains([string]$extra)) {
-            throw "Backup integrity failure: archive contains unlisted file '$extra'."
+            throw (Protect-DroverLogText "Backup integrity failure: archive contains unlisted file '$extra'.")
         }
     }
 
     $apiVersion = [string](Get-DroverDictValue $manifest @('apiVersion') '')
-    if ($apiVersion -and -not $apiVersion.StartsWith('drover-backup/', [StringComparison]::Ordinal)) { throw "Unsupported backup format '$apiVersion'." }
+    if ($apiVersion -and -not $apiVersion.StartsWith('drover-backup/', [StringComparison]::Ordinal)) { throw (Protect-DroverLogText "Unsupported backup format '$apiVersion'.") }
 
     # Parsers before the rules that call them, watchlists before the rules that read them, rules before their automation rules
     $wanted = @(if ($Kinds.Count -gt 0) { $Kinds } else { $script:DroverDefaultRestoreKinds })
     $unknown = @($wanted | Where-Object { $script:DroverRawResourceKinds -notcontains $_ })
-    if ($unknown.Count -gt 0) { throw "Unknown resource kind(s): $($unknown -join ', '). Expected: $($script:DroverRawResourceKinds -join ', ')." }
+    if ($unknown.Count -gt 0) { throw (Protect-DroverLogText "Unknown resource kind(s): $($unknown -join ', '). Expected: $($script:DroverRawResourceKinds -join ', ').") }
     $restoreOrder = @($script:DroverRawResourceKinds | Where-Object { $wanted -contains $_ })
 
     $source = "/subscriptions/$(Get-DroverDictValue $manifest @('subscriptionId'))/resourceGroups/$(Get-DroverDictValue $manifest @('resourceGroupName'))/providers/Microsoft.OperationalInsights/workspaces/$(Get-DroverDictValue $manifest @('workspaceName'))"
@@ -659,7 +675,7 @@ function Invoke-DroverBackupRestore {
     $readEntry = {
         param([string]$Path)
         try { ConvertFrom-DroverJson ([System.Text.Encoding]::UTF8.GetString($entries[$Path])) }
-        catch { throw "Invalid backup archive: entry '$Path' is not valid JSON ($($_.Exception.Message))." }
+        catch { throw (Protect-DroverLogText "Invalid backup archive: entry '$Path' is not valid JSON ($($_.Exception.Message)).") }
     }
     $entriesFor = { param([string]$Dir) @($entries.Keys | Where-Object { $_.StartsWith("raw/$Dir/", [StringComparison]::Ordinal) } | Sort-Object) }
 
@@ -825,16 +841,16 @@ function Invoke-DroverBlobRequest {
         [string]$ListPrefix = $null,
         [string]$Marker = $null
     )
-    if ($StorageAccount -cnotmatch '^[a-z0-9]{3,24}$') { throw "Invalid storage account name '$StorageAccount' (3-24 lowercase letters and digits)." }
-    if ($Container -cnotmatch '^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$') { throw "Invalid blob container name '$Container' (3-63 lowercase letters, digits, hyphens)." }
+    if ($StorageAccount -cnotmatch '^[a-z0-9]{3,24}$') { throw (Protect-DroverLogText "Invalid storage account name '$StorageAccount' (3-24 lowercase letters and digits).") }
+    if ($Container -cnotmatch '^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$') { throw (Protect-DroverLogText "Invalid blob container name '$Container' (3-63 lowercase letters, digits, hyphens).") }
     $listing = -not [string]::IsNullOrEmpty($ListPrefix)
     if ($listing) { $BlobName = 'list' }
     if ([string]::IsNullOrWhiteSpace($BlobName) -or $BlobName.IndexOfAny([char[]]@('?', '#', '\', [char]0)) -ge 0) {
-        throw "Invalid blob name '$BlobName'."
+        throw (Protect-DroverLogText "Invalid blob name '$BlobName'.")
     }
     $blobSegs = @($BlobName.TrimStart('/').Split('/') | Where-Object { $_ -ne '' })
     if ($blobSegs.Count -eq 0 -or ($blobSegs -contains '..') -or ($blobSegs -contains '.')) {
-        throw "Invalid blob path '$BlobName'."
+        throw (Protect-DroverLogText "Invalid blob path '$BlobName'.")
     }
     $escapedBlob = ($blobSegs | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
     $suffix = if ($Client.Target.ManagementEndpoint -like '*usgov*') { 'blob.core.usgovcloudapi.net' } elseif ($Client.Target.ManagementEndpoint -like '*china*') { 'blob.core.chinacloudapi.cn' } else { 'blob.core.windows.net' }
@@ -881,7 +897,7 @@ function Assert-DroverArmResolved {
     <# Throws when a value still holds an ARM expression, such as [variables('x')], that Drover could not work out #>
     param([object]$Value, [string]$Label)
     if ($Value -is [string]) {
-        if ($Value.Trim() -match '^\[[A-Za-z_]\w*\s*\(.*\)\]$') { throw "Content Hub template '$Label' contains an ARM expression that could not be resolved: $Value" }
+        if ($Value.Trim() -match '^\[[A-Za-z_]\w*\s*\(.*\)\]$') { throw (Protect-DroverLogText "Content Hub template '$Label' contains an ARM expression that could not be resolved: $Value") }
     }
     elseif ($Value -is [System.Collections.IDictionary]) { foreach ($k in $Value.Keys) { Assert-DroverArmResolved $Value[$k] $Label } }
     elseif ($Value -is [System.Collections.IEnumerable]) { foreach ($item in $Value) { Assert-DroverArmResolved $item $Label } }
@@ -1686,17 +1702,17 @@ function Invoke-DroverTableMigrationScan {
     $migrations = @{}
     $builtIn = Join-Path $script:DroverModuleRoot 'Catalogs/migrations.yaml'
     foreach ($p in @($builtIn) + $ExtraCatalogPaths) {
-        if (-not (Test-Path -LiteralPath $p)) { throw "Table migration catalogue not found: '$p'." }
-        try { $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p)) } catch { throw "Failed to parse table migration catalogue '$p': $($_.Exception.Message)" }
+        if (-not (Test-Path -LiteralPath $p)) { throw (Protect-DroverLogText "Table migration catalogue not found: '$p'.") }
+        try { $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p)) } catch { throw (Protect-DroverLogText "Failed to parse table migration catalogue '$p': $($_.Exception.Message)") }
         $listed = Get-DroverDictList $doc @('migrations')
         $entries = @($listed | Where-Object { $_ -is [System.Collections.IDictionary] -and -not [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $_ @('from') '')) })
-        if ($entries.Count -eq 0) { throw "Table migration catalogue '$p' has no entries. Expected a 'migrations:' list where each entry has 'from' and 'to'." }
+        if ($entries.Count -eq 0) { throw (Protect-DroverLogText "Table migration catalogue '$p' has no entries. Expected a 'migrations:' list where each entry has 'from' and 'to'.") }
         foreach ($m in $entries) {
             $from = [string](Get-DroverDictValue $m @('from')); $rewrite = [string](Get-DroverDictValue $m @('rewrite') 'manual')
             $problem = if ($rewrite -notin 'rename', 'prelude', 'manual') { "'rewrite: $rewrite' is not prelude, rename or manual" }
                        elseif ($rewrite -eq 'rename' -and [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $m @('to') ''))) { "'rewrite: rename' needs 'to'" }
                        elseif ($rewrite -eq 'prelude' -and [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $m @('prelude') ''))) { "'rewrite: prelude' needs 'prelude'" }
-            if ($problem) { throw "Table migration catalogue '$p', entry '$from': $problem." }
+            if ($problem) { throw (Protect-DroverLogText "Table migration catalogue '$p', entry '$from': $problem.") }
             $migrations[$from.ToLowerInvariant()] = $m
         }
     }
