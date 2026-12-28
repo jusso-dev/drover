@@ -110,5 +110,92 @@
     "query": "T"
    }
   }
+ },
+ {
+  "alone": "lost",
+  "inList": "other",
+  "entry": {
+   "id": "x",
+   "name": "H",
+   "tactics": [
+    "Persistence"
+   ],
+   "kql": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "other",
+  "file": "Hunting Queries/a.json",
+  "entry": {
+   "name": "H",
+   "kql": "T"
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "name": "Layer",
+   "techniques": [
+    {
+     "techniqueID": "T1110"
+    }
+   ]
+  }
+ },
+ {
+  "alone": "hunt",
+  "inList": "hunt",
+  "entry": {
+   "displayName": "",
+   "name": "H",
+   "category": "Hunting Queries",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "hunt",
+  "inList": "hunt",
+  "entry": {
+   "name": "H",
+   "type": "hunting",
+   "category": "Hunting Queries",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "lost",
+  "entry": {
+   "name": "H",
+   "category": "Hunting Queries",
+   "qurey": "T",
+   "tags": [
+    "Solorigate"
+   ],
+   "version": 1
+  }
+ },
+ {
+  "alone": "hunt",
+  "inList": "hunt",
+  "entry": {
+   "name": "H",
+   "category": "Hunting Queries",
+   "query": "T",
+   "tags": [
+    "Solorigate"
+   ],
+   "version": 1
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "type": "Microsoft.SecurityInsights/alertRules",
+   "displayName": "R"
+  }
  }
 ]

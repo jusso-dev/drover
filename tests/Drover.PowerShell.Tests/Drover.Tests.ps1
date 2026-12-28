@@ -2757,8 +2757,10 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
                 $entry = ConvertTo-Json $c['entry'] -Depth 6 -Compress
                 foreach ($way in 'alone', 'inList') {
                     $json = if ($way -eq 'alone') { $entry } else { "[$entry]" }
-                    [System.IO.File]::WriteAllText("$Dir/a.json", $json)
-                    $bundle = Load-DroverBundle -Manifest @{ huntingQueries = @('./*.json') } -BaseDir $Dir
+                    # A folder or wildcard, as a file that is named itself keeps deployed content anyway
+                    $file = if ($c.Contains('file')) { $c['file'] } else { 'a.json' }
+                    Write-DroverFileEnsuringDir -Path "$Dir/h/$file" -Content $json | Out-Null
+                    $bundle = Load-DroverBundle -Manifest @{ huntingQueries = @("./h/$($file.Replace('a.json', '*.json'))") } -BaseDir $Dir
                     $names = @($bundle.HuntingQueries | ForEach-Object { $_.DisplayName }) -join ','
                     $(if ($names -eq 'H') { 'hunt' } elseif (@($bundle.UnresolvedContent) -contains 'HuntingQuery') { 'lost' } elseif (-not $names) { 'other' } else { $names }) | Should -Be $c[$way] -Because $json
                 }

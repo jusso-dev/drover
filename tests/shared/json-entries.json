@@ -244,5 +244,39 @@
    "queryFrequency": "PT1H",
    "qurey": "T"
   }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "name": "Layer",
+   "domain": "enterprise-attack",
+   "techniques": [
+    {
+     "techniqueID": "T1110",
+     "score": 1
+    }
+   ]
+  }
+ },
+ {
+  "is": "other",
+  "file": "Hunting Queries/a.json",
+  "entry": {
+   "id": "x",
+   "name": "H",
+   "tactics": [
+    "Persistence"
+   ],
+   "kql": "T"
+  }
+ },
+ {
+  "is": "rule",
+  "file": "Hunting Queries/a.json",
+  "entry": {
+   "displayName": "R",
+   "kind": "NRT",
+   "kql": "T"
+  }
  }
 ]

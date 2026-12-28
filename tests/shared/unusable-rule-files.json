@@ -63,5 +63,11 @@
     "text": "\n",
     "damaged": true,
     "blank": true
+  },
+  {
+    "name": "unclear JSON and the copy a formula",
+    "file": "a.json",
+    "text": "[{\"id\":\"ID\",\"name\":\"R\",\"severity\":\"Low\",\"kql\":\"T\"},{\"id\":\"x\",\"severity\":\"Low\"}]",
+    "copy": "[variables('x').y]"
   }
 ]

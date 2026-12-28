@@ -225,11 +225,22 @@ public sealed class SavedSearchTests : IDisposable
             foreach (var list in new[] { false, true })
             {
                 var json = list ? $"[{c!["entry"]!.ToJsonString()}]" : c!["entry"]!.ToJsonString();
-                File.WriteAllText(Path.Combine(_dir, "a.json"), json);
-                var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "huntingQueries: ['./*.json']\n");
+                var file = Path.Combine(_dir, "h", (string?)c["file"] ?? "a.json"); if (Directory.Exists(Path.Combine(_dir, "h"))) Directory.Delete(Path.Combine(_dir, "h"), true); Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, json);
+                var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "huntingQueries: ['./h/**/*.json']\n");
                 var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
                 Assert.Equal((json, (string)c[list ? "inList" : "alone"]!), (json, bundle.HuntingQueries is [{ DisplayName: "H" }] ? "hunt" : bundle.UnresolvedContent.Contains("HuntingQuery") ? "lost" : bundle.HuntingQueries.Count == 0 ? "other" : "unnamed"));
             }
+    }
+
+    /// <summary>The settings count in the same way whether a hunting query is written as JSON or YAML.</summary>
+    [Fact]
+    public void AHuntingQueryInJson_IsReadLikeOneInYaml()
+    {
+        File.WriteAllText(Path.Combine(_dir, "logons.json"), """{"query":"T","relevantTechniques":["T1110"],"techniques":["T1078","T1110"],"tactics":["Persistence"],"tags":{"area":"a"},"author":"SOC"}""");
+        File.WriteAllText(Path.Combine(_dir, "logons.yaml"), "query: T\nrelevantTechniques: [T1110]\ntechniques: [T1078, T1110]\ntactics: [Persistence]\ntags: {area: a}\nauthor: SOC\n");
+        string Text(string file) { var h = Assert.Single(ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, file))); return SentinelPayloadBuilder.BuildHuntingQueryPayload(h).ToJsonString() + h.Id; }
+        Assert.Equal(Text("logons.yaml"), Text("logons.json")); Assert.Contains("logons", Text("logons.json"));
     }
 
     /// <summary>Data next to rules can have a severity too.</summary>

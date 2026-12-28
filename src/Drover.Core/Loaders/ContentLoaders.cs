@@ -108,7 +108,11 @@ public static partial class ContentLoaders
     {
         var json = Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase);
         var unclear = 0;
-        var rules = !json ? LoadAnalyticRules(filePath) : ParseAnalyticRuleJson(File.ReadAllText(filePath), filePath, r => { unclear++; onUnused?.Invoke(r.ResolveRuleId()); });
+        var rules = !json ? LoadAnalyticRules(filePath) : ParseAnalyticRuleJson(File.ReadAllText(filePath), filePath, r =>
+        {
+            unclear++; onUnused?.Invoke(r.ResolveRuleId());
+            onUnused?.Invoke(new AnalyticRuleDefinition { DisplayName = r.DisplayName }.ResolveRuleId()); // As below
+        });
         if (unclear > 0) { if (onLost is null) onSkip($"Left out {unclear} entry(s) in '{filePath}': they have no query, so they may be data."); else onLost(); }
         else if (rules.Count == 0)
         {
@@ -383,16 +387,17 @@ public static partial class ContentLoaders
         string? S(JsonNode? n) => GetJsonStr(n, null, null);
         var kind = S(o["kind"]) ?? S(props["kind"]); var type = S(o["type"]);
         var hasQuery = props.ContainsKey("query") || HasMisspeltQuery(props.Select(p => p.Key));
-        if (!IsRuleContent(k => k == "query" ? hasQuery : props.ContainsKey(k), k => S(props[k]), kind, type, filePath)) return JsonEntry.Other;
+        // In a folder for hunting queries, one without its query is still one of those
+        if (!IsRuleContent(k => k == "query" || props.ContainsKey(k), k => S(props[k]), kind, type, filePath)) return JsonEntry.Other;
         if (type?.TrimEnd().EndsWith("/actions", StringComparison.OrdinalIgnoreCase) == true) return JsonEntry.Other; // The playbook a rule starts
         if (kind is not null && RuleKinds.Contains(kind.Trim()) || type?.Contains("alertRule", StringComparison.OrdinalIgnoreCase) == true || RuleOnlySettings.Any(props.ContainsKey)) return JsonEntry.Rule;
         if (hasQuery) return JsonEntry.Rule;
         var severity = props.ContainsKey("severity"); var named = props.ContainsKey("displayName");
         if (severity && named) return JsonEntry.Rule;
-        return (severity || RuleSigns.Any(props.ContainsKey)) && (named || new[] { o, props }.Any(x => x.ContainsKey("id") || x.ContainsKey("name"))) ? JsonEntry.Unclear : JsonEntry.Other;
+        return (severity || RuleSigns.Any(props.ContainsKey) || HasAttackNames(props)) && (named || new[] { o, props }.Any(x => x.ContainsKey("id") || x.ContainsKey("name"))) ? JsonEntry.Unclear : JsonEntry.Other;
     }
     /// <summary>Settings rules have, and other content too.</summary>
-    private static readonly string[] RuleSigns = ["entityMappings", "customDetails", "tactics", "techniques", "relevantTechniques"];
+    private static readonly string[] RuleSigns = ["entityMappings", "customDetails"];
     private static readonly string[] RuleOnlySettings = ["queryFrequency", "queryPeriod", "triggerOperator", "triggerThreshold", "suppressionDuration", "suppressionEnabled", "eventGroupingSettings", "eventGroupingAggregationKind", "incidentConfiguration", "alertDetailsOverride", "productFilter", "alertRuleTemplateName"];
     private static bool HuntingCategory(JsonObject props) => (GetJsonStr(props["category"], null, null) ?? "").Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase);
 
@@ -534,16 +539,21 @@ public static partial class ContentLoaders
             throw new InvalidDataException($"Invalid hunting query YAML '{filePath}': {ex.Message}", ex);
         }
         if (dict.Count == 0) throw new InvalidDataException($"Empty hunting query YAML '{filePath}'.");
-        return
-        [
-            new HuntingQueryDefinition
-            {
-                Id = GetStr(dict, "id") ?? "", DisplayName = GetStr(dict, "displayName") ?? GetStr(dict, "name") ?? Path.GetFileNameWithoutExtension(filePath),
-                Description = GetStr(dict, "description") ?? "", Query = GetStr(dict, "query") ?? "", Category = GetStr(dict, "category") ?? "Hunting Queries",
-                Tactics = GetStrList(dict, "tactics"), Techniques = GetStrList(dict, "relevantTechniques").Concat(GetStrList(dict, "techniques")).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                Author = GetStr(dict, "author"), Tags = GetTagMap(dict), SourcePath = filePath
-            }
-        ];
+        return [HuntFrom(dict, filePath)];
+    }
+
+    /// <summary>A hunting query in Drover's own layout, from YAML or JSON.</summary>
+    private static HuntingQueryDefinition HuntFrom(Dictionary<string, object?> dict, string? filePath)
+    {
+        // A blank name is a mistake that validation reports, unless the other key has one
+        string? name = GetStr(dict, "displayName"), other = GetStr(dict, "name");
+        return new()
+        {
+            Id = GetStr(dict, "id") ?? "", DisplayName = (string.IsNullOrWhiteSpace(name) ? other ?? name : name) ?? Path.GetFileNameWithoutExtension(filePath ?? "HuntingQuery"),
+            Description = GetStr(dict, "description") ?? "", Query = GetStr(dict, "query") ?? "", Category = GetStr(dict, "category") ?? "Hunting Queries",
+            Tactics = GetStrList(dict, "tactics"), Techniques = GetStrList(dict, "relevantTechniques").Concat(GetStrList(dict, "techniques")).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            Author = GetStr(dict, "author"), Tags = GetTagMap(dict), SourcePath = filePath
+        };
     }
 
     /// <summary>Tags written as names and values, as an export does. A plain list, as community files have, is a note.</summary>
@@ -583,31 +593,27 @@ public static partial class ContentLoaders
         // A list can hold rules as well, so only what says it is a hunting query is taken from one
         if (node is JsonArray list) return [.. list.OfType<JsonObject>().Where(o => HuntingCategory(o["properties"] as JsonObject ?? o)).SelectMany(o => ParseHuntingQueryJson(o.ToJsonString(), sourcePath))];
         var own = node as JsonObject;
-        if (own is not null && !IsHunt(own)) return [];
-        HuntingQueryDefinition single;
-        try
-        {
-            single = JsonSerializer.Deserialize<HuntingQueryDefinition>(json, DroverInternal.JsonCaseInsensitive) ?? throw new InvalidDataException($"Invalid hunting query JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}.");
-        }
-        catch (JsonException ex)
-        {
-            throw new InvalidDataException($"Invalid hunting query JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
-        }
-        single.SourcePath = sourcePath;
-        if (string.IsNullOrWhiteSpace(single.DisplayName)) single.DisplayName = GetJsonStr(own?["name"], null, null) ?? "";
-        return [single];
+        if (own is not null && !IsHunt(own, sourcePath)) return [];
+        return own is null ? throw new InvalidDataException($"Invalid hunting query JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: expected an object or a list.") : [HuntFrom((Dictionary<string, object?>)ToPlain(own)!, sourcePath)];
     }
 
     /// <summary>
     /// Whether an object in Drover's own layout is a hunting query, also when its query is missing or misspelt: it is left out then, and
     /// deployed ones stay. Without a query, one with the settings of a rule is no hunting query. The PowerShell module has the same function.
     /// </summary>
-    private static bool IsHunt(JsonObject o)
+    private static bool IsHunt(JsonObject o, string? filePath)
     {
+        // Another kind of resource, as the API gives it
+        if (GetJsonStr(o["type"], null, null) is { } type && type.Contains('/') && !type.Contains("savedSearches", StringComparison.OrdinalIgnoreCase)) return false;
         if (o.ContainsKey("query")) return true;
         if (GetJsonStr(o["kind"], null, null) is { } kind && RuleKinds.Contains(kind.Trim()) || RuleOnlySettings.Any(o.ContainsKey)) return false;
-        return o.ContainsKey("displayName") || HuntingCategory(o) || HasMisspeltQuery(o.Select(p => p.Key));
+        return o.ContainsKey("displayName") || HuntingCategory(o) || HasMisspeltQuery(o.Select(p => p.Key))
+            || ((o.ContainsKey("id") || o.ContainsKey("name")) && (HasAttackNames(o) || InHuntingFolder(filePath)));
     }
+
+    /// <summary>Tactics or techniques as rules and hunting queries have them. In other files about ATT&amp;CK, such as Navigator layers, they are objects.</summary>
+    private static bool HasAttackNames(JsonObject o) =>
+        new[] { "tactics", "techniques", "relevantTechniques" }.Any(k => o[k] is JsonValue || o[k] is JsonArray { Count: > 0 } list && list.All(x => x is JsonValue));
 
     private static bool HasMisspeltQuery(IEnumerable<string> keys) => Validation.ContentKeys.Misspelt("HuntingQuery", keys).Any(m => m.Meant == "query");
 
