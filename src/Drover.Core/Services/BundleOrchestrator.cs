@@ -154,11 +154,7 @@ public sealed class BundleOrchestrator
             foreach (var f in Find("analyticRules", p, ["AnalyticRule"], ".yaml", ".yml", ".json"))
             {
                 if (seenAnalyticRuleFiles.Add(Path.GetFullPath(f)))
-                {
-                    var rules = ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"AnalyticRule:{Path.GetFullPath(x)}"));
-                    if (rules.Count == 0 && ContentLoaders.ReadIdLine(f) is { } unused) bundle.UnusedRuleIds.Add(unused);
-                    bundle.AnalyticRules.AddRange(rules);
-                }
+                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"AnalyticRule:{Path.GetFullPath(x)}"), id => bundle.UnusedRuleIds.Add(id)));
                 if (nothingIn.Contains($"AnalyticRule:{Path.GetFullPath(f)}")) without.Add(f);
             }
             Nothing(p, without, "analytic rules", "AnalyticRule");
@@ -180,7 +176,7 @@ public sealed class BundleOrchestrator
             foreach (var f in Find("huntingQueries", p, ["HuntingQuery"], ".yaml", ".yml", ".json", ".kql"))
             {
                 if (seenHuntingFiles.Add(Path.GetFullPath(f)))
-                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"HuntingQuery:{Path.GetFullPath(x)}")));
+                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"HuntingQuery:{Path.GetFullPath(x)}"), name => bundle.UnusedHuntNames.Add(name)));
                 if (nothingIn.Contains($"HuntingQuery:{Path.GetFullPath(f)}")) without.Add(f);
             }
             Nothing(p, without, "hunting queries", "HuntingQuery");
@@ -285,7 +281,7 @@ public sealed class BundleOrchestrator
     {
         if (!bundle.AnalyticRules.Any(r => r.FromPackage) && !bundle.HuntingQueries.Any(h => h.FromPackage)) return;
         var rules = bundle.AnalyticRules.Where(r => !r.FromPackage).Select(r => r.ResolveRuleId()).Concat(bundle.UnusedRuleIds).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var hunts = bundle.HuntingQueries.Where(h => !h.FromPackage).Select(h => h.DisplayName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hunts = bundle.HuntingQueries.Where(h => !h.FromPackage).Select(h => h.DisplayName).Concat(bundle.UnusedHuntNames).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var n = bundle.AnalyticRules.RemoveAll(r => r.FromPackage && rules.Contains(r.ResolveRuleId())) + bundle.HuntingQueries.RemoveAll(h => h.FromPackage && hunts.Contains(h.DisplayName));
         if (n > 0) bundle.LoadWarnings.Add($"{n} item(s) in solution packages were left out, because their own files are here as well.");
     }

@@ -18,13 +18,27 @@ public static partial class ContentLoaders
             : [ParseAnalyticRuleYaml(content, filePath)];
     }
 
-    /// <summary>Whether a YAML file is a hunting query or a parser and not a rule.</summary>
+    /// <summary>
+    /// Whether a YAML file holds something other than a rule. A retired rule that only has a name left is still a rule. The PowerShell module
+    /// tells the same kinds apart.
+    /// </summary>
     internal static bool IsOtherContent(string filePath, string content)
     {
-        if (!content.Contains("functionAlias", StringComparison.OrdinalIgnoreCase) && !content.Contains("hunting", StringComparison.OrdinalIgnoreCase) && !InHuntingFolder(filePath)) return false;
-        try { var doc = DroverInternal.ParseYamlMap(content); return doc.Count > 0 && !IsRuleContent(doc.ContainsKey, k => GetStr(doc, k), GetStr(doc, "kind"), null, filePath); }
-        catch (YamlDotNet.Core.YamlException) { return false; }
+        // Most rules need no second look
+        if (QueryLine().IsMatch(content) && !OtherWords.Any(w => content.Contains(w, StringComparison.OrdinalIgnoreCase)) && !InHuntingFolder(filePath)) return false;
+        Dictionary<string, object?> doc;
+        try { doc = DroverInternal.ParseYamlMap(content); } catch (YamlDotNet.Core.YamlException) { return false; }
+        bool Has(params string[] keys) => keys.Any(doc.ContainsKey);
+        if (!Has(RuleKeys)) return true; // Also when the file is empty or a list
+        if (GetStr(doc, "apiVersion")?.StartsWith("drover/", StringComparison.OrdinalIgnoreCase) == true || (doc.ContainsKey("logsource") && doc.ContainsKey("detection")) || (Has("triggersOn", "triggersWhen") && doc.ContainsKey("actions"))) return true;
+        if (Has("functionName", "functionQuery", "parserName", "parserQuery")) return true;
+        if (!Has("query", "kind", "severity") && (Has("analyticRules", "contentHub", "watchlists", "rules") || PipelineKeys.Count(doc.ContainsKey) >= 2)) return true;
+        return !IsRuleContent(doc.ContainsKey, k => GetStr(doc, k), GetStr(doc, "kind"), null, filePath);
     }
+    private static readonly string[] OtherWords = ["hunting", "functionAlias", "functionName", "parserName", "logsource", "triggersOn", "triggersWhen", "drover/"];
+    private static readonly string[] PipelineKeys = ["stages", "jobs", "steps", "pool", "on", "pr", "trigger"];
+    private static readonly string[] RuleKeys = ["query", "kind", "severity", "queryFrequency", "queryPeriod", "triggerOperator", "triggerThreshold", "productFilter", "alertRuleTemplateName", "entityMappings", "incidentConfiguration", "suppressionDuration", "suppressionEnabled", "eventGroupingSettings", "eventGroupingAggregationKind", "displayName", "name"];
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?mi)^query\s*:")] private static partial System.Text.RegularExpressions.Regex QueryLine();
 
     /// <summary>
     /// Tells a rule from a hunting query or a parser, which have a name and a query too and would raise alerts as a rule. A rule's kind or a
@@ -53,10 +67,10 @@ public static partial class ContentLoaders
         return false;
     }
 
-    /// <summary>The ID a YAML file gives, also when the rest of it cannot be used.</summary>
-    public static string? ReadIdLine(string filePath)
+    /// <summary>The ID a rule has by its YAML file, also when the rest of the file cannot be used.</summary>
+    internal static string? ReadRuleId(string filePath)
     {
-        try { return IdLine().Match(File.ReadAllText(filePath)) is { Success: true } m ? m.Groups[1].Value : null; }
+        try { return IdLine().Match(File.ReadAllText(filePath)) is { Success: true } m ? new AnalyticRuleDefinition { Id = m.Groups[1].Value }.ResolveRuleId() : null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
@@ -68,27 +82,34 @@ public static partial class ContentLoaders
     /// Loads analytic rules but drops Scheduled/NRT rules that carry no KQL query (e.g. Azure-Sentinel "retired" stubs that only
     /// keep id/name/description/version). Each dropped rule is reported through <paramref name="onSkip"/> instead of failing the import.
     /// </summary>
-    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip) => LoadDeployableAnalyticRules(filePath, onSkip, null);
+    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip) => LoadDeployableAnalyticRules(filePath, onSkip, null, null);
 
     /// <param name="onNothing">Called instead of <paramref name="onSkip"/> when the file does not hold any rules at all.</param>
-    internal static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip, Action<string>? onNothing)
+    /// <param name="onUnused">Called with the ID of each rule whose own file is here but cannot be used, so its copy in a solution package is not used either.</param>
+    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip, Action<string>? onNothing, Action<string>? onUnused)
     {
         var rules = LoadAnalyticRules(filePath);
-        if (rules.Count == 0) { if (onNothing is null) onSkip($"No analytic rules were found in '{filePath}'."); else onNothing(filePath); }
+        if (rules.Count == 0)
+        {
+            if (onNothing is null) onSkip($"No analytic rules were found in '{filePath}'."); else onNothing(filePath);
+            if (ReadRuleId(filePath) is { } id) onUnused?.Invoke(id);
+        }
         rules.RemoveAll(r =>
         {
             if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
             if (Validation.ContentKeys.Check("AnalyticRule", filePath).Count > 0) return false; // More likely a misspelt 'query', which validation reports
             onSkip($"Skipped analytic rule '{r.DisplayName}' ({filePath}): no KQL query - retired or placeholder rule.");
+            if (!r.FromPackage) onUnused?.Invoke(r.ResolveRuleId());
             return true;
         });
         return rules;
     }
 
     /// <summary>Hunting-query counterpart of <see cref="LoadDeployableAnalyticRules"/>: drops queries with no KQL body and reports them.</summary>
-    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip) => LoadDeployableHuntingQueries(filePath, onSkip, null);
+    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip) => LoadDeployableHuntingQueries(filePath, onSkip, null, null);
 
-    internal static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip, Action<string>? onNothing)
+    /// <param name="onUnused">Called with the name of each hunting query whose own file is here but cannot be used. In a package it has another ID.</param>
+    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip, Action<string>? onNothing, Action<string>? onUnused)
     {
         var hunts = LoadHuntingQueries(filePath);
         if (hunts.Count == 0) { if (onNothing is null) onSkip($"No hunting queries were found in '{filePath}'."); else onNothing(filePath); }
@@ -96,6 +117,7 @@ public static partial class ContentLoaders
         {
             if (!string.IsNullOrWhiteSpace(h.Query) || Validation.ContentKeys.Check("HuntingQuery", filePath).Count > 0) return false;
             onSkip($"Skipped hunting query '{h.DisplayName}' ({filePath}): no KQL query - retired or placeholder query.");
+            if (!h.FromPackage) onUnused?.Invoke(h.DisplayName);
             return true;
         });
         return hunts;
@@ -460,7 +482,7 @@ public static partial class ContentLoaders
         {
             throw new InvalidDataException($"Invalid hunting query YAML '{filePath}': {ex.Message}", ex);
         }
-        if (dict.Count == 0) throw new InvalidDataException($"Invalid hunting query YAML '{filePath}'.");
+        if (dict.Count == 0) return []; // Empty or a list
         return
         [
             new HuntingQueryDefinition

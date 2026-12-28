@@ -64,15 +64,14 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
     {
         try
         {
-            var rules = ContentLoaders.LoadDeployableAnalyticRules(f, WriteWarning);
-            if (rules.Count == 0 && ContentLoaders.ReadIdLine(f) is { } unused) _own.Add(unused);
+            var rules = ContentLoaders.LoadDeployableAnalyticRules(f, WriteWarning, null, id => _own.Add(id));
             WriteVerbose($"Loaded {rules.Count} analytic rule(s) from '{f}'.");
             return rules;
         }
         catch (Exception ex)
         {
             _failed++;
-            if (ContentLoaders.ReadIdLine(f) is { } id) _own.Add(id);
+            if (ContentLoaders.ReadRuleId(f) is { } own) _own.Add(own);
             var fullMsg = $"Cannot import analytic rule from '{f}': {ex.GetType().Name}: {ex.Message}";
             WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "AnalyticRuleLoadFailed", ErrorCategory.InvalidData, f));
             WriteObject(new ItemDeploymentResult("AnalyticRule", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
@@ -127,7 +126,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
             {
                 try
                 {
-                    var hs = ContentLoaders.LoadDeployableHuntingQueries(f, WriteWarning);
+                    var hs = ContentLoaders.LoadDeployableHuntingQueries(f, WriteWarning, null, name => _names.Add(name));
                     WriteVerbose($"Loaded {hs.Count} hunting query(s) from '{f}'.");
                     loaded.AddRange(hs);
                 }

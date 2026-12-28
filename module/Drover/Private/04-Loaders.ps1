@@ -196,12 +196,12 @@ function Test-DroverRuleContent {
     return $true
 }
 
-function Get-DroverFileId {
-    <# The ID a YAML file gives, also when the rest of it cannot be used #>
+function Get-DroverFileRuleId {
+    <# The ID a rule has by its YAML file, also when the rest of the file cannot be used #>
     param([string]$Path)
     if ($Path -notmatch '\.ya?ml$') { return }
     try { $line = [regex]::Match([System.IO.File]::ReadAllText($Path), '(?m)^id:\s*[''"]?([^\s''"#]+)') } catch { return }
-    if ($line.Success) { $line.Groups[1].Value }
+    if ($line.Success) { Resolve-DroverRuleId ([PSCustomObject]@{ Id = $line.Groups[1].Value; DisplayName = '' }) }
 }
 
 function Get-DroverNonAnalyticYamlDiagnostic {
@@ -777,7 +777,8 @@ function New-DroverHuntFromDocument {
 }
 
 function Load-DroverHuntingQueriesFromFile {
-    param([string]$FilePath, [scriptblock]$OnWarning = $null, [scriptblock]$OnNothing = $null)
+    # -OnUnused gets the name of each query whose own file is here but cannot be used
+    param([string]$FilePath, [scriptblock]$OnWarning = $null, [scriptblock]$OnNothing = $null, [scriptblock]$OnUnused = $null)
     $full = [System.IO.Path]::GetFullPath($FilePath)
     if (-not $OnNothing -and $OnWarning) { $OnNothing = { param($file) & $OnWarning "No hunting queries were found in '$file'." } }
     $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
@@ -852,7 +853,9 @@ function Load-DroverHuntingQueriesFromFile {
         if (-not [string]::IsNullOrWhiteSpace($q) -or @(Get-DroverContentKeyProblems 'HuntingQuery' $full).Count -gt 0) {
             $out.Add((New-DroverHuntFromDocument $doc $full))
         }
+        elseif ($OnUnused) { & $OnUnused (New-DroverHuntFromDocument $doc $full).DisplayName }
     }
+    if ($OnUnused) { foreach ($h in $out) { if ([string]::IsNullOrWhiteSpace($h.Query) -and $ext -notin '.yaml', '.yml' -and -not $h.PSObject.Properties['FromPackage']) { & $OnUnused $h.DisplayName } } }
     if ($OnNothing -and $ext -eq '.json' -and $out.Count -eq 0) { & $OnNothing $full }
     $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) -or $ext -in '.yaml', '.yml' })
     if ($OnWarning -and ($kept.Count -lt $out.Count -or $out.Count -eq 0) -and $ext -ne '.json') {

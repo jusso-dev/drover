@@ -166,5 +166,70 @@
       "query": "T"
     },
     "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "title": "S",
+      "logsource": "x",
+      "detection": "y",
+      "name": "A"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "name": "A",
+      "functionName": "A",
+      "functionQuery": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "apiVersion": "drover/v1",
+      "name": "A"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "name": "A",
+      "analyticRules": "./x"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "displayName": "A",
+      "triggersOn": "Incidents",
+      "actions": "x"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "name": "A",
+      "jobs": "x",
+      "on": "push"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "owner": "me"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {},
+    "rule": false
   }
 ]

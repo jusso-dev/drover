@@ -123,6 +123,8 @@ public sealed class DroverBundle
     public HashSet<string> UnresolvedContent { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The IDs of rules whose own files are here but could not be used. Their copies in a solution package are not used either.</summary>
     [System.Text.Json.Serialization.JsonIgnore] public HashSet<string> UnusedRuleIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The same for hunting queries, by name.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public HashSet<string> UnusedHuntNames { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal bool KeepsUntracked(string resourceType) => UnresolvedContent.Contains("*") || UnresolvedContent.Contains(resourceType);
     /// <summary>What overlays did to which rules (shown in plans).</summary>
     public List<Drover.Core.Services.OverlayApplication> OverlayResults { get; set; } = [];

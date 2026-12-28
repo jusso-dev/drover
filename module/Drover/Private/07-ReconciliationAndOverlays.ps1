@@ -744,11 +744,12 @@ function Remove-DroverPackageCopies {
     A solution folder has its content as files and again in its package, with the rules switched off and other IDs for the hunting
     queries. The files count, whatever the order they were read in.
     #>
-    param([System.Collections.Generic.List[object]]$Rules, [System.Collections.Generic.List[object]]$Hunts, [System.Collections.Generic.List[string]]$Warnings, [string[]]$UnusedIds = @())
+    param([System.Collections.Generic.List[object]]$Rules, [System.Collections.Generic.List[object]]$Hunts, [System.Collections.Generic.List[string]]$Warnings, [string[]]$UnusedIds = @(), [string[]]$UnusedNames = @())
     $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if (@(@($Rules) + @($Hunts) | Where-Object { $_ -and $_.PSObject.Properties['FromPackage'] }).Count -eq 0) { return }
-    # Rules whose own files could not be used
+    # Rules and hunting queries whose own files could not be used
     foreach ($id in $UnusedIds) { if ($id) { [void]$ids.Add($id) } }
+    foreach ($name in $UnusedNames) { if ($name) { [void]$names.Add($name) } }
     foreach ($r in $Rules) { if (-not $r.PSObject.Properties['FromPackage']) { [void]$ids.Add((Resolve-DroverRuleId $r)) } }
     foreach ($h in $Hunts) { if (-not $h.PSObject.Properties['FromPackage']) { [void]$names.Add([string]$h.DisplayName) } }
     $n = 0
@@ -890,7 +891,7 @@ function Load-DroverBundle {
         }
     }
 
-    $unusedIds = [System.Collections.Generic.List[string]]::new()
+    $unusedIds = [System.Collections.Generic.List[string]]::new(); $unusedNames = [System.Collections.Generic.List[string]]::new()
     # Two entries can lead to the same file, which is only read once
     $nothingIn = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $seenRuleFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -901,7 +902,7 @@ function Load-DroverBundle {
             if ($seenRuleFiles.Add($f)) {
                 $before = $rules.Count
                 foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file); [void]$nothingIn.Add("rules:$file") })) { $rules.Add($r) }
-                if ($rules.Count -eq $before) { $unusedIds.Add([string](Get-DroverFileId $f)) }
+                if ($rules.Count -eq $before) { $unusedIds.Add([string](Get-DroverFileRuleId $f)) }
             }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'analytic rules' -Type 'AnalyticRule'
@@ -951,12 +952,12 @@ function Load-DroverBundle {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'huntingQueries' -Spec $p -Types 'HuntingQuery' -Extensions '.yaml', '.yml', '.json', '.kql')) {
             if ($nothingIn.Contains("hunts:$f")) { $without.Add($f) }
             if (-not $seenHuntFiles.Add($f)) { continue }
-            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file); [void]$nothingIn.Add("hunts:$file") })) { $hunts.Add($h) }
+            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file); [void]$nothingIn.Add("hunts:$file") } -OnUnused { param($name) $unusedNames.Add($name) })) { $hunts.Add($h) }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'hunting queries' -Type 'HuntingQuery'
     }
 
-    Remove-DroverPackageCopies -Rules $rules -Hunts $hunts -Warnings $warnings -UnusedIds $unusedIds.ToArray()
+    Remove-DroverPackageCopies -Rules $rules -Hunts $hunts -Warnings $warnings -UnusedIds $unusedIds.ToArray() -UnusedNames $unusedNames.ToArray()
 
     $unavailableFeeds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($src in (Get-DroverDictList $Manifest @('threatIntel'))) {

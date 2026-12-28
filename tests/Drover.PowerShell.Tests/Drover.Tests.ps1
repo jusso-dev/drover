@@ -2687,6 +2687,17 @@ rule YaraCommentSafety {
             # A live rule keeps settings this version does not know
             (ConvertFrom-DroverArmAnalyticRule -ArmObject @{ name = 'r'; properties = @{ displayName = 'R'; alertDetailsOverride = @{ newer = 1 } } }).AlertDetailsOverride['newer'] | Should -Be 1
 
+            # Also with an ID that is not a GUID, which Drover turns into one
+            New-Item -ItemType Directory -Path "$Dir/own/Rules", "$Dir/own/Package" | Out-Null
+            [System.IO.File]::WriteAllText("$Dir/own/Rules/a.yaml", "id: contoso-rule`nname: R`nseverity: Low`n"); [System.IO.File]::WriteAllText("$Dir/own/Rules/h.kql", "// Name: H`n")
+            [System.IO.File]::WriteAllText("$Dir/own/Package/mainTemplate.json", '{"resources":[{"type":"x/contentTemplates","properties":{"mainTemplate":{"resources":[{"type":"y/AlertRuleTemplates","name":"contoso-rule","kind":"Scheduled","properties":{"displayName":"R","enabled":false,"query":"T"}},{"type":"y/savedSearches","name":"other","properties":{"displayName":"H","category":"Hunting Queries","query":"T"}}]}}}]}')
+            $bundle = Load-DroverBundle -Manifest @{ analyticRules = @('./own'); huntingQueries = @('./own/Rules/h.kql', './own/Package') } -BaseDir $Dir
+            "$(@($bundle.AnalyticRules).Count)|$(@($bundle.HuntingQueries).Count)" | Should -Be '0|0'
+            $mock = New-DroverMockClient -WorkspaceName 'ws-own'; Set-DroverTestClient $mock
+            [void](Import-DroverAnalyticRule -Path "$Dir/own" -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
+            [void](Import-DroverHuntingQuery -Path "$Dir/own" -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
+            "$($mock.AnalyticRules.Count)|$($mock.HuntingQueries.Count)" | Should -Be '0|0'
+
             # The package of a solution has the same rule, switched off. The rule's own file counts, whatever is read first.
             $id = '11111111-1111-1111-1111-111111111111'
             foreach ($files in 'Analytic Rules', 'Rules') {

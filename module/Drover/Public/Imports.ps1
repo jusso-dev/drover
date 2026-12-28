@@ -126,7 +126,7 @@ function Import-DroverAnalyticRule {
                     $fileErrors.Add([PSCustomObject]@{ ErrorId = $errId; DisplayName = $disp; Message = $msg; SourcePath = $src })
                 }
 
-            if ($fileErrors.Count -gt 0 -or @($loaded).Count -eq 0) { $unused = Get-DroverFileId $full; if ($unused) { [void]$ownIds.Add($unused) } }
+            if ($fileErrors.Count -gt 0 -or @($loaded).Count -eq 0) { $unused = Get-DroverFileRuleId $full; if ($unused) { [void]$ownIds.Add($unused) } }
             foreach ($fe in $fileErrors) {
                 $fullMsg = "Cannot import analytic rule from '$($fe.SourcePath)': $($fe.Message)"
                 $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), $fe.ErrorId, [System.Management.Automation.ErrorCategory]::InvalidData, $fe.SourcePath))))
@@ -238,7 +238,7 @@ function Import-DroverHuntingQuery {
             $loaded = [System.Collections.Generic.List[object]]::new()
             foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.kql', '.yaml', '.yml', '.json') -What 'hunting query' -ResourceType 'HuntingQuery' -Failures $missing)) {
                 try {
-                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w })) { $loaded.Add($h) }
+                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w } -OnUnused { param($name) [void]$names.Add($name) })) { $loaded.Add($h) }
                 }
                 catch {
                     $fullMsg = "Cannot import hunting query from '$f': $($_.Exception.Message)"
