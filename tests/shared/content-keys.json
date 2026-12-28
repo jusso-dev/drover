@@ -17,7 +17,7 @@
       "other": ["id", "name", "etag", "sourcePath", "description"]
     },
     "AutomationRule.conditions": {
-      "known": ["conditionType", "propertyName", "operator", "propertyValues", "changeType", "rawJson"],
+      "known": ["conditionType", "propertyName", "arrayType", "operator", "propertyValues", "changeType", "rawJson"],
       "other": ["conditionProperties"]
     },
     "AutomationRule.actions": {

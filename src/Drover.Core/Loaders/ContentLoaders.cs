@@ -813,11 +813,20 @@ public static partial class ContentLoaders
         if ((logic?["conditions"] ?? body["conditions"]) is JsonArray conditions)
             foreach (var c in conditions.OfType<JsonObject>())
                 rule.Conditions.Add(c["conditionProperties"] is JsonObject ? Client.SentinelRestClient.ParseAutomationCondition(c)
-                    : c.Deserialize<AutomationRuleCondition>(AutomationJson)!);
+                    : ShortForm(c, "propertyValues").Deserialize<AutomationRuleCondition>(AutomationJson)!);
         if (body["actions"] is JsonArray actions)
             foreach (var a in actions.OfType<JsonObject>())
-                rule.Actions.Add(a["actionConfiguration"] is JsonObject ? Client.SentinelRestClient.ParseAutomationAction(a) : a.Deserialize<AutomationRuleAction>(AutomationJson)!);
+                rule.Actions.Add(a["actionConfiguration"] is JsonObject ? Client.SentinelRestClient.ParseAutomationAction(a) : ShortForm(a, "labels").Deserialize<AutomationRuleAction>(AutomationJson)!);
         return rule;
+
+        // A single value can stand for a list of one, and 'arrayType' is what the API calls the property of a PropertyArrayChanged condition
+        static JsonObject ShortForm(JsonObject item, string listKey)
+        {
+            var copy = new JsonObject(item.DeepClone().AsObject().Select(kv => KeyValuePair.Create(kv.Key, kv.Value?.DeepClone())), new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+            if (copy[listKey] is JsonValue one) copy[listKey] = new JsonArray(one.DeepClone());
+            if (copy["arrayType"] is { } list && copy["propertyName"] is null) copy["propertyName"] = list.DeepClone();
+            return copy;
+        }
 
         static int Number(JsonNode? n, int def) => GetJsonStr(n, null, null) is not { Length: > 0 } s ? def
             : int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) ? i : throw new JsonException($"'{s}' is not a whole number.");

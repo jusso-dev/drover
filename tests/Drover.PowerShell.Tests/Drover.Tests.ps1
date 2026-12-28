@@ -1622,11 +1622,12 @@ rule Yara_Count_Op {
                         @{ propertyName = 'IncidentSeverity'; propertyValues = @() },
                         @{ rawJson = '{bad' },
                         @{ conditionType = 'PropertyChanged'; propertyName = 'IncidentOwner' },
-                        @{ conditionType = 'Boolean'; innerConditions = @() }
+                        @{ conditionType = 'Boolean'; innerConditions = @() }, # needs conditionProperties
+                        @{ conditionType = 'Boolean'; conditionProperties = @{ operator = 'And'; innerConditions = @() } }
                     )
                 }
                 Invoke-DroverValidateAutomationRule -Rule $autoRule -Report $autoRep
-                @($autoRep.Issues | Where-Object { $_.Code -eq 'DR-AU-008' }).Count | Should -Be 3
+                @($autoRep.Issues | Where-Object { $_.Code -eq 'DR-AU-008' }).Count | Should -Be 4
 
                 $bundleObj = [PSCustomObject]@{
                     Name = 'full-html'
@@ -2600,6 +2601,28 @@ rule YaraCommentSafety {
                 $client = @{ Kind = 'Rest'; Target = (New-DroverWorkspaceTarget -SubscriptionId 's' -ResourceGroupName 'r' -WorkspaceName 'w' -Location 'uksouth') }
                 Invoke-DroverClient -Client $client -Action 'InstallContentHubSolution' -Payload @{ ContentId = 'c' }
                 (@($script:Sent.properties.parameters.Keys) | Sort-Object) -join ',' | Should -Be $case.Sent
+            }
+        }
+    }
+
+    It 'Sends or reports automation rule conditions as the CLI does' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/automation-conditions.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared; File = (Join-Path $TestDrive 'condition.yaml') } {
+            param($Shared, $File)
+            foreach ($c in $Shared) {
+                [System.IO.File]::WriteAllText($File, $c.yaml)
+                $rule = @(Load-DroverAutomationRuleFromFile -FilePath $File)[0]
+                $report = New-DroverValidationReport
+                Invoke-DroverValidateAutomationRule -Rule $rule -Report $report
+                @($report.Issues | ForEach-Object { $_.Code } | Select-Object -Unique) -join ',' | Should -Be ([string](Get-DroverDictValue $c @('code') '')) -Because $c.yaml
+                $sent = Get-DroverDictValue $c @('sent')
+                if (-not $sent) { continue }
+                $condition = @((ConvertTo-DroverAutomationRulePayload $rule).properties.triggeringLogic.conditions)[0]
+                ConvertTo-DroverCanonicalText (ConvertFrom-DroverJson ($condition | ConvertTo-Json -Depth 10)) | Should -BeExactly (ConvertTo-DroverCanonicalText (ConvertFrom-DroverJson ($sent | ConvertTo-Json -Depth 10))) -Because $c.yaml
+
+                $deployed = @(Load-DroverAutomationRuleFromFile -FilePath $File)[0]
+                $deployed.Conditions = @(ConvertFrom-DroverJson ($sent | ConvertTo-Json -Depth 10))
+                (Compare-DroverAutomationRule $deployed $rule).Operation | Should -Be 'Unchanged' -Because $c.yaml
             }
         }
     }

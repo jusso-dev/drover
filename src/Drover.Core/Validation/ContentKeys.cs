@@ -19,7 +19,7 @@ internal static partial class ContentKeys
             ["id", "name", "alias", "sourcePath", "tags", "metadata", "author"]),
         ["AutomationRule"] = (["displayName", "order", "enabled", "triggersOn", "triggersWhen", "expirationTimeUtc", "conditions", "actions"],
             ["id", "name", "etag", "sourcePath", "description"]),
-        ["AutomationRule.conditions"] = (["conditionType", "propertyName", "operator", "propertyValues", "changeType", "rawJson"],
+        ["AutomationRule.conditions"] = (["conditionType", "propertyName", "arrayType", "operator", "propertyValues", "changeType", "rawJson"],
             ["conditionProperties"]),
         ["AutomationRule.actions"] = (["order", "actionType", "severity", "status", "classification", "classificationReason", "classificationComment", "labels", "ownerObjectId", "logicAppResourceId", "tenantId", "taskTitle", "taskDescription"],
             ["actionConfiguration", "title", "description", "owner"]),

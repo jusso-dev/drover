@@ -834,7 +834,7 @@ $script:DroverContentKeys = @{
     }
     'AutomationRule.conditions' = @{
         Known = @(
-            'conditionType', 'propertyName', 'operator', 'propertyValues', 'changeType', 'rawJson'
+            'conditionType', 'propertyName', 'arrayType', 'operator', 'propertyValues', 'changeType', 'rawJson'
         )
         Other = @('conditionProperties')
     }
@@ -1278,8 +1278,19 @@ function Invoke-DroverValidateAutomationRule {
         $condProps = Get-DroverDictValue $cond @('conditionProperties')
         $propSrc = if ($condProps -is [System.Collections.IDictionary]) { $condProps } else { $cond }
         $condType = [string](Get-DroverDictValue $cond @('ConditionType', 'conditionType') '')
-        if ($condType -ieq 'Boolean' -or $condType -ieq 'PropertyArray' -or $condType -ieq 'PropertyArrayChanged') { continue }
-        $propName = [string](Get-DroverDictValue $propSrc @('PropertyName', 'propertyName') '')
+        & $oneOf "conditions[$ci].conditionType" $condType @('Property', 'PropertyChanged', 'PropertyArray', 'PropertyArrayChanged', 'Boolean')
+        if ($condType -in 'PropertyArray', 'Boolean') {
+            if ($null -eq $condProps) { Add-DroverValidationIssue $Report 'Error' 'DR-AU-008' 'AutomationRule' $aName "conditions[$ci] is of type '$condType', which has no short form. Give it as conditionProperties or rawJson." $aSrc }
+            continue
+        }
+        $propName = [string](Get-DroverDictValue $propSrc @('propertyName', 'arrayType') '')
+        $changeType = [string](Get-DroverDictValue $propSrc @('changeType') '')
+        if ($condType -ieq 'PropertyArrayChanged' -and $propName.Trim()) {
+            & $oneOf "conditions[$ci].propertyName" $propName @('Alerts', 'Comments', 'Labels', 'Tactics')
+            & $oneOf "conditions[$ci].changeType" $changeType @('Added')
+            continue
+        }
+        if ($condType -ieq 'PropertyChanged') { & $oneOf "conditions[$ci].changeType" $changeType @('ChangedFrom', 'ChangedTo') }
         $propVals = Get-DroverDictList $propSrc @('PropertyValues', 'propertyValues')
         if ([string]::IsNullOrWhiteSpace($propName)) {
             Add-DroverValidationIssue $Report 'Error' 'DR-AU-008' 'AutomationRule' $aName "conditions[$ci] is missing required propertyName." $aSrc

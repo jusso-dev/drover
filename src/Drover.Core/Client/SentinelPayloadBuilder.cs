@@ -365,6 +365,11 @@ public static class SentinelPayloadBuilder
                     throw new InvalidOperationException($"Automation rule '{rule.DisplayName}' has invalid condition rawJson: {ex.Message}", ex);
                 }
             }
+            if (string.Equals(c.ConditionType, "PropertyArrayChanged", StringComparison.OrdinalIgnoreCase))
+            {
+                conds.Add(new JsonObject { ["conditionType"] = "PropertyArrayChanged", ["conditionProperties"] = new JsonObject { ["arrayType"] = c.PropertyName, ["changeType"] = string.IsNullOrWhiteSpace(c.ChangeType) ? "Added" : c.ChangeType } });
+                continue;
+            }
             var cp = new JsonObject { ["propertyName"] = c.PropertyName };
             if (!string.IsNullOrWhiteSpace(c.ChangeType)) cp["changeType"] = c.ChangeType;
             cp["operator"] = c.Operator; cp["propertyValues"] = DroverInternal.ToJsonArray(c.PropertyValues);

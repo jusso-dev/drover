@@ -88,10 +88,10 @@ public sealed class AutomationRuleDefinition : Services.IDeployable
 
 public sealed class AutomationRuleCondition
 {
-    /// <summary><c>Property</c> (default) or <c>PropertyChanged</c>. Other condition types (PropertyArray, PropertyArrayChanged, Boolean) round-trip verbatim through <see cref="RawJson"/>.</summary>
+    /// <summary><c>Property</c> (default), <c>PropertyChanged</c>, or <c>PropertyArrayChanged</c>, where the property name is the list that was added to. Other types (PropertyArray, Boolean) round-trip verbatim through <see cref="RawJson"/>.</summary>
     public string? ConditionType { get; set; }
     public string PropertyName { get; set; } = ""; public string Operator { get; set; } = "Contains"; public List<string> PropertyValues { get; set; } = [];
-    /// <summary>PropertyChanged only: <c>ChangedFrom</c> or <c>ChangedTo</c>.</summary>
+    /// <summary>PropertyChanged: <c>ChangedFrom</c> or <c>ChangedTo</c>. PropertyArrayChanged: <c>Added</c>.</summary>
     public string? ChangeType { get; set; }
     /// <summary>Complete condition JSON, sent as-is. Used for condition shapes Drover does not model so they are never silently dropped.</summary>
     public string? RawJson { get; set; }

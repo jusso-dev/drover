@@ -249,7 +249,8 @@ function ConvertTo-DroverStringList {
     if ($Value -is [System.Collections.IEnumerable]) {
         foreach ($item in $Value) {
             if ($null -ne $item -and -not [string]::IsNullOrWhiteSpace([string]$item)) {
-                $out.Add(([string]$item).Trim())
+                # YAML reads true as a flag, which PowerShell would write as True
+                $out.Add($(if ($item -is [bool]) { ([string]$item).ToLowerInvariant() } else { ([string]$item).Trim() }))
             }
         }
     }

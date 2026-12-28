@@ -431,11 +431,24 @@ public sealed partial class ContentValidator
                 }
                 continue;
             }
+            OneOf($"conditions[{ci}].conditionType", cond.ConditionType, ["Property", "PropertyChanged", "PropertyArray", "PropertyArrayChanged", "Boolean"]);
+            if (cond.ConditionType?.Trim().ToLowerInvariant() is "propertyarray" or "boolean")
+            {
+                Add(r, ValidationSeverity.Error, "DR-AU-008", "AutomationRule", name, $"conditions[{ci}] is of type '{cond.ConditionType}', which has no short form. Give it as conditionProperties or rawJson.", rule.SourcePath);
+                continue;
+            }
             if (string.IsNullOrWhiteSpace(cond.PropertyName))
                 Add(r, ValidationSeverity.Error, "DR-AU-008", "AutomationRule", name, $"conditions[{ci}] requires a non-empty propertyName.", rule.SourcePath);
+            if (string.Equals(cond.ConditionType, "PropertyArrayChanged", StringComparison.OrdinalIgnoreCase))
+            {
+                OneOf($"conditions[{ci}].propertyName", cond.PropertyName, ["Alerts", "Comments", "Labels", "Tactics"]);
+                OneOf($"conditions[{ci}].changeType", cond.ChangeType, ["Added"]);
+                continue;
+            }
             var isPropChanged = string.Equals(cond.ConditionType, "PropertyChanged", StringComparison.OrdinalIgnoreCase);
             if (!isPropChanged && cond.PropertyValues.Count == 0)
                 Add(r, ValidationSeverity.Error, "DR-AU-008", "AutomationRule", name, $"conditions[{ci}] ('{cond.PropertyName}') requires at least one entry in propertyValues.", rule.SourcePath);
+            if (isPropChanged) OneOf($"conditions[{ci}].changeType", cond.ChangeType, ["ChangedFrom", "ChangedTo"]);
             OneOf($"conditions[{ci}].operator", cond.Operator, ["Equals", "NotEquals", "Contains", "NotContains", "StartsWith", "NotStartsWith", "EndsWith", "NotEndsWith"]);
         }
 

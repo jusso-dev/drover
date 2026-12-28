@@ -796,6 +796,13 @@ function ConvertTo-DroverAutomationRulePayload {
                 conditionProperties = Get-DroverDictValue $c @('conditionProperties')
             })
         }
+        elseif ($type -eq 'PropertyArrayChanged') {
+            # The API calls the list that was added to 'arrayType'
+            $conditions.Add([ordered]@{
+                conditionType       = 'PropertyArrayChanged'
+                conditionProperties = [ordered]@{ arrayType = [string](Get-DroverDictValue $c @('propertyName', 'arrayType') ''); changeType = [string](Get-DroverDictValue $c @('changeType') 'Added') }
+            })
+        }
         elseif ($type -and $type -notin 'Property', 'PropertyChanged') { $conditions.Add($c) }
         else {
             $props = [ordered]@{ propertyName = [string](Get-DroverDictValue $c @('propertyName') '') }
