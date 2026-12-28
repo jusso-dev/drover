@@ -645,32 +645,46 @@ function Get-DroverRequiredClient {
 }
 
 function Get-DroverSavedSearchTags {
-    <# Reads the description, tactics and techniques that saved searches keep in their tags. #>
+    <# Reads the description, tactics, techniques, author and other details that saved searches keep in their tags. #>
     param([object]$Tags)
-    $info = @{ Description = ''; Tactics = @(); Techniques = @() }
+    $info = @{ Description = ''; Tactics = @(); Techniques = @(); Author = $null; Tags = [ordered]@{} }
     foreach ($tag in @($Tags)) {
         $value = [string](Get-DroverDictValue $tag @('value') '')
-        switch ([string](Get-DroverDictValue $tag @('name') '')) {
+        $name = [string](Get-DroverDictValue $tag @('name') '')
+        switch ($name) {
             'description' { $info.Description = $value }
             'tactics'     { $info.Tactics = @($value.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
             'techniques'  { $info.Techniques = @($value.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+            'createdBy'   { $info.Author = $value }
+            default       { if ($name.Trim()) { $info.Tags[$name] = $value } }
         }
     }
     return $info
 }
 
 function Build-DroverSavedSearchTags {
-    param([string]$Description, [string[]]$Tactics = @(), [string[]]$Techniques = @())
+    param([string]$Description, [string[]]$Tactics = @(), [string[]]$Techniques = @(), [string]$Author = '', [object]$Tags = $null)
     $values = [ordered]@{
         description = $Description
         tactics     = @($Tactics | Where-Object { $_ }) -join ','
         techniques  = @($Techniques | Where-Object { $_ } | ForEach-Object { $_.Trim().ToUpperInvariant().Split('.')[0] } | Select-Object -Unique) -join ','
+        createdBy   = $Author
     }
-    # Log Analytics limits tag values to 256 characters
+    if ($Tags -is [System.Collections.IDictionary]) { foreach ($k in ($Tags.Keys | Sort-Object)) { $values[[string]$k] = [string]$Tags[$k] } }
     return , @(foreach ($name in $values.Keys) {
         $v = [string]$values[$name]
-        if ($v) { [ordered]@{ name = $name; value = $v.Substring(0, [Math]::Min(256, $v.Length)) } }
+        if ($v) { [ordered]@{ name = $name; value = (Limit-DroverTagValue $v) } }
     })
+}
+
+function Limit-DroverTagValue {
+    <# Log Analytics limits tag values to 256 characters. Cuts between words, in the same place as the CLI. #>
+    param([string]$Value)
+    if ($Value.Length -le 256) { return $Value }
+    $slice = $Value.Substring(0, 255)
+    $space = $slice.LastIndexOf(' ')
+    if ($space -gt 127) { $slice = $slice.Substring(0, $space).TrimEnd(' ', ',', ';', ':', '(') }
+    return "$slice$([char]0x2026)"
 }
 
 function Merge-DroverAlertDynamicProperties {
@@ -695,19 +709,19 @@ function Build-DroverHuntingQueryPayload {
     return [ordered]@{
         etag       = '*'
         properties = [ordered]@{
-            category    = 'Hunting Queries'
+            category    = 'Hunting Queries' # Sentinel only treats a saved search in this category as a hunting query
             displayName = $Hunt.DisplayName
             query       = $Hunt.Query
             version     = 2
-            tags        = Build-DroverSavedSearchTags -Description $Hunt.Description -Tactics $Hunt.Tactics -Techniques $Hunt.Techniques
+            tags        = Build-DroverSavedSearchTags -Description $Hunt.Description -Tactics $Hunt.Tactics -Techniques $Hunt.Techniques -Author ([string](Get-DroverDictValue $Hunt @('Author') '')) -Tags (Get-DroverDictValue $Hunt @('Tags'))
         }
     }
 }
 
 function Build-DroverParserPayload {
-    param([object]$Parser)
+    param([object]$Parser, [string]$LiveCategory = '')
     $props = [ordered]@{
-        category      = if ($Parser.Category) { $Parser.Category } else { 'Parsers' }
+        category      = if ($Parser.Category) { $Parser.Category } elseif ($LiveCategory) { $LiveCategory } else { 'Parsers' }
         displayName   = if ($Parser.DisplayName) { $Parser.DisplayName } else { $Parser.FunctionAlias }
         functionAlias = $Parser.FunctionAlias
         query         = $Parser.Query
@@ -1040,6 +1054,8 @@ function Invoke-DroverClient {
                         Description = $info.Description
                         Tactics     = $info.Tactics
                         Techniques  = $info.Techniques
+                        Author      = $info.Author
+                        Tags        = $info.Tags
                         SourcePath  = $null
                     })
                 }
@@ -1098,7 +1114,10 @@ function Invoke-DroverClient {
                 $Client.Parsers.Add($p); return
             }
             $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/$([Uri]::EscapeDataString($id))?api-version=$($t.OperationalInsightsApiVersion)"
-            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body (Build-DroverParserPayload $p) -IsWrite)
+            # The request replaces the parser, so a category the file does not mention has to be sent back as it is
+            $live = if ([string]::IsNullOrWhiteSpace($p.Category)) { Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound } else { $null }
+            $liveCategory = [string](Get-DroverDictValue (Get-DroverDictValue $live @('properties')) @('category') '')
+            [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body (Build-DroverParserPayload $p $liveCategory) -IsWrite)
             return
         }
         'DeleteSavedSearch' {

@@ -611,6 +611,28 @@ function Remove-DroverKqlHeader {
     return ($Lines[$start..($Lines.Count - 1)] -join "`n").Trim()
 }
 
+function New-DroverHuntFromDocument {
+    <# A hunting query from a file in Drover's own layout, as YAML or JSON #>
+    param([System.Collections.IDictionary]$Doc, [string]$Path)
+    $relevant = ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('relevantTechniques'))
+    $other = ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('techniques'))
+    # Tags written as names and values, as an export does. A plain list, as community files have, is a note.
+    $tags = Get-DroverDictValue $Doc @('tags')
+    return [PSCustomObject]@{
+        PSTypeName  = 'Drover.HuntingQuery'
+        Id          = [string](Get-DroverDictValue $Doc @('id') '')
+        DisplayName = [string](Get-DroverDictValue $Doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($Path)))
+        Category    = [string](Get-DroverDictValue $Doc @('category') 'Hunting Queries')
+        Description = [string](Get-DroverDictValue $Doc @('description') '')
+        Query       = ([string](Get-DroverDictValue $Doc @('query') '')).TrimEnd()
+        Tactics     = ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('tactics'))
+        Techniques  = @(@($relevant) + @($other) | Where-Object { $_ } | Select-Object -Unique)
+        Author      = [string](Get-DroverDictValue $Doc @('author') '')
+        Tags        = if ($tags -is [System.Collections.IDictionary]) { $tags } else { [ordered]@{} }
+        SourcePath  = $Path
+    }
+}
+
 function Load-DroverHuntingQueriesFromFile {
     param([string]$FilePath, [scriptblock]$OnWarning = $null)
     $full = [System.IO.Path]::GetFullPath($FilePath)
@@ -635,9 +657,13 @@ function Load-DroverHuntingQueriesFromFile {
             if ($type -and -not ($type -ilike '*savedSearches')) { continue }
             $resolved = Resolve-DroverArmValue -Value $res -Parameters $params -Variables $vars
             $p = Get-DroverDictValue $resolved @('properties')
-            if (-not ($p -is [System.Collections.IDictionary])) { continue }
-            $cat = [string](Get-DroverDictValue $p @('category') 'Hunting Queries')
-            if ($cat -ine 'Hunting Queries') { continue }
+            if (-not ($p -is [System.Collections.IDictionary])) {
+                # Drover's own layout as JSON
+                if (-not $doc.Contains('resources') -and (Get-DroverDictValue $doc @('query', 'displayName'))) { $out.Add((New-DroverHuntFromDocument $doc $full)) }
+                continue
+            }
+            # Templates can hold other saved searches as well, with another category or none
+            if ([string](Get-DroverDictValue $p @('category') '') -ine 'Hunting Queries') { continue }
             $rawName = [string](Get-DroverDictValue $resolved @('name') '')
             $id = if ($rawName.Contains('/')) { $rawName.Split('/')[-1] } else { $rawName }
             $info = Get-DroverSavedSearchTags $p['tags']
@@ -651,6 +677,8 @@ function Load-DroverHuntingQueriesFromFile {
                 Query       = [string](Get-DroverDictValue $p @('query') '')
                 Tactics     = $tactics
                 Techniques  = $techs
+                Author      = $info.Author
+                Tags        = $info.Tags
                 SourcePath  = $full
             })
         }
@@ -658,7 +686,7 @@ function Load-DroverHuntingQueriesFromFile {
     elseif ($ext -eq '.kql') {
         $lines = ($text -replace "`r`n", "`n" -replace "`r", "`n").Split("`n")
         $baseName = [System.IO.Path]::GetFileNameWithoutExtension($full)
-        $desc = ''; $tactics = @(); $techs = @(); $kqlId = ''
+        $desc = ''; $tactics = @(); $techs = @(); $kqlId = ''; $author = $null
         $exampleIndices = [System.Collections.Generic.List[int]]::new()
         for ($i = 0; $i -lt $lines.Length; $i++) {
             $l = $lines[$i].Trim()
@@ -668,6 +696,7 @@ function Load-DroverHuntingQueriesFromFile {
             elseif ($l -match '^//\s*description\s*:\s*(.+)$') { $desc = $Matches[1].Trim() }
             elseif ($l -match '^//\s*tactics\s*:\s*(.+)$') { $tactics = @($Matches[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
             elseif ($l -match '^//\s*techniques\s*:\s*(.+)$') { $techs = @($Matches[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+            elseif ($l -match '^//\s*author\s*:\s*(.+)$') { $author = $Matches[1].Trim() }
             elseif ($l -match '^//\s*Example\s*:\s*(.+)$') { $exampleIndices.Add($i) }
         }
         if ($exampleIndices.Count -gt 1) {
@@ -686,6 +715,7 @@ function Load-DroverHuntingQueriesFromFile {
                         Query       = $qBody
                         Tactics     = $tactics
                         Techniques  = $techs
+                        Author      = $author
                         SourcePath  = $full
                     })
                 }
@@ -704,6 +734,7 @@ function Load-DroverHuntingQueriesFromFile {
                     Query       = $qBody
                     Tactics     = $tactics
                     Techniques  = $techs
+                    Author      = $author
                     SourcePath  = $full
                 })
             }
@@ -714,17 +745,7 @@ function Load-DroverHuntingQueriesFromFile {
         $q = [string](Get-DroverDictValue $doc @('query') '')
         # Without a query this is a retired or placeholder file, unless 'query' is misspelt, which validation reports
         if (-not [string]::IsNullOrWhiteSpace($q) -or @(Get-DroverContentKeyProblems 'HuntingQuery' $full).Count -gt 0) {
-            $out.Add([PSCustomObject]@{
-                PSTypeName  = 'Drover.HuntingQuery'
-                Id          = [string](Get-DroverDictValue $doc @('id') '')
-                DisplayName = [string](Get-DroverDictValue $doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
-                Category    = 'Hunting Queries'
-                Description = [string](Get-DroverDictValue $doc @('description') '')
-                Query       = $q.TrimEnd()
-                Tactics     = ConvertTo-DroverStringList (Get-DroverDictValue $doc @('tactics'))
-                Techniques  = ConvertTo-DroverStringList (Get-DroverDictValue $doc @('techniques', 'relevantTechniques'))
-                SourcePath  = $full
-            })
+            $out.Add((New-DroverHuntFromDocument $doc $full))
         }
     }
     $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) -or $ext -in '.yaml', '.yml' })
@@ -1015,10 +1036,10 @@ function Load-DroverParserFromFile {
         foreach ($l in $lines) {
             $t = $l.Trim()
             if ($t -match '^//\s*name\s*:\s*(.+)$') { $name = $Matches[1].Trim() }
-            elseif ($t -match '^//\s*alias\s*:\s*(.+)$') { $alias = $Matches[1].Trim() }
+            elseif ($t -match '^//\s*(?:function)?alias\s*:\s*(.+)$') { $alias = $Matches[1].Trim() }
             elseif ($t -match '^//\s*id\s*:\s*(.+)$') { $kqlId = $Matches[1].Trim() }
             elseif ($t -match '^//\s*description\s*:\s*(.+)$') { $desc = $Matches[1].Trim() }
-            elseif ($t -match '^//\s*parameters\s*:\s*(.+)$') { $funcParams = $Matches[1].Trim() }
+            elseif ($t -match '^//\s*(?:function)?parameters\s*:\s*(.+)$') { $funcParams = $Matches[1].Trim() }
         }
         $q = Remove-DroverKqlHeader $lines
         return [PSCustomObject]@{
@@ -1028,7 +1049,7 @@ function Load-DroverParserFromFile {
             DisplayName        = $name
             FunctionAlias      = $alias
             FunctionParameters = $funcParams
-            Category           = 'Parsers'
+            Category           = '' # Not given, which leaves the category of a deployed parser as it is
             Description        = $desc
             Query              = $q
             SourcePath         = $full
@@ -1042,7 +1063,7 @@ function Load-DroverParserFromFile {
         DisplayName        = [string](Get-DroverDictValue $doc @('displayName', 'name') $alias)
         FunctionAlias      = $alias
         FunctionParameters = [string](Get-DroverDictValue $doc @('functionParameters') $null)
-        Category           = [string](Get-DroverDictValue $doc @('category') 'Parsers')
+        Category           = [string](Get-DroverDictValue $doc @('category') '')
         Description        = [string](Get-DroverDictValue $doc @('description') '')
         Query              = [string](Get-DroverDictValue $doc @('query') '')
         SourcePath         = $full

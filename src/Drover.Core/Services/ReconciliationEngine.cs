@@ -249,7 +249,7 @@ public static class ReconciliationEngine
 
     public static DiffResult DiffAutomationRule(AutomationRuleDefinition cur, AutomationRuleDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildAutomationRulePayload(cur), SentinelPayloadBuilder.BuildAutomationRulePayload(des));
     public static DiffResult DiffHuntingQuery(HuntingQueryDefinition cur, HuntingQueryDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildHuntingQueryPayload(cur), SentinelPayloadBuilder.BuildHuntingQueryPayload(des));
-    public static DiffResult DiffParser(KqlParserDefinition cur, KqlParserDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildKqlParserPayload(cur), SentinelPayloadBuilder.BuildKqlParserPayload(des));
+    public static DiffResult DiffParser(KqlParserDefinition cur, KqlParserDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildKqlParserPayload(cur), SentinelPayloadBuilder.BuildKqlParserPayload(des, cur.Category));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public static DiffResult DiffWorkbook(WorkbookDefinition cur, WorkbookDefinition des, SentinelWorkspaceTarget target)

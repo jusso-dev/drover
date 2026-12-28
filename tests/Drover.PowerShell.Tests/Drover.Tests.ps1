@@ -2451,6 +2451,52 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Reads hunting queries and parsers as the CLI does, and keeps a deployed parser''s category' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/saved-searches.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'searches')).FullName } {
+            param($Shared, $Dir)
+            foreach ($c in $Shared) {
+                $file = Join-Path $Dir $c.file
+                [System.IO.File]::WriteAllText($file, $c.text)
+                if ($c.type -eq 'KqlParser') {
+                    $parser = Load-DroverParserFromFile -FilePath $file
+                    $parser.Category | Should -BeExactly $c.category -Because $c.file
+                    $parser.FunctionAlias | Should -BeExactly $c.alias -Because $c.file
+                    [string]$parser.FunctionParameters | Should -BeExactly ([string](Get-DroverDictValue $c @('parameters') '')) -Because $c.file
+                    continue
+                }
+                $hunts = Load-DroverHuntingQueriesFromFile -FilePath $file
+                @($hunts).Count | Should -Be 1 -Because $c.file
+                $props = (Build-DroverHuntingQueryPayload $hunts[0]).properties
+                $props.category | Should -BeExactly $c.category
+                @($props.tags | ForEach-Object { "$($_.name)=$($_.value)" }) -join '|' | Should -BeExactly ($c.tags -join '|') -Because $c.file
+                $report = New-DroverValidationReport
+                Invoke-DroverValidateHuntingQuery -Hunt $hunts[0] -Report $report
+                @($report.Issues | ForEach-Object { $_.Code } | Where-Object { $_ -like 'DR-HQ*' }) -join ',' | Should -Be ([string](Get-DroverDictValue $c @('warning') '')) -Because $c.file
+            }
+
+            $script:Sent = $null
+            $client = @{ Kind = 'Rest'; Target = [PSCustomObject]@{ ManagementEndpoint = 'https://management.azure.com'; WorkspaceResourcePath = '/ws'; OperationalInsightsApiVersion = 'v'; SubscriptionId = 's'; ResourceGroupName = 'r'; WorkspaceName = 'w' } }
+            foreach ($case in @{ Own = ''; Live = 'Team parsers'; Sent = 'Team parsers' }, @{ Own = 'Mine'; Live = 'Team parsers'; Sent = 'Mine' }, @{ Own = ''; Live = $null; Sent = 'Parsers' }) {
+                $script:LiveParser = if ($case.Live) { @{ properties = @{ category = $case.Live } } } else { $null }
+                Mock Invoke-DroverHttp { if ($Method -eq 'PUT') { $script:Sent = $Body } else { $script:LiveParser } }
+                $parser = [PSCustomObject]@{ Id = 'p1'; DisplayName = 'X'; FunctionAlias = 'imX'; FunctionParameters = ''; Description = ''; Query = 'T'; Category = $case.Own }
+                Invoke-DroverClient -Client $client -Action 'UpsertParser' -Payload @{ Parser = $parser }
+                $script:Sent.properties.category | Should -BeExactly $case.Sent
+            }
+        }
+    }
+
+    It 'Plans no change for a parser whose file gives no category' {
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'parser-plan')).FullName
+        [System.IO.File]::WriteAllText((Join-Path $dir 'p.yaml'), "id: p1`nfunctionAlias: imX`nquery: T`n")
+        [System.IO.File]::WriteAllText((Join-Path $dir 'drover.yaml'), "name: t`nparsers: [./p.yaml]`n")
+        $fake = New-DroverMockClient -SubscriptionId 'sub-1' -ResourceGroupName 'rg-1' -WorkspaceName 'ws-1'
+        $fake.Parsers.Add([PSCustomObject]@{ PSTypeName = 'Drover.KqlParser'; Id = 'p1'; DisplayName = 'imX'; FunctionAlias = 'imX'; FunctionParameters = ''; Description = ''; Query = 'T'; Category = 'ASIM Parsers'; SourcePath = $null })
+        Set-DroverTestClient -Client $fake
+        @((Get-DroverPlan -ManifestPath (Join-Path $dir 'drover.yaml')).Items | ForEach-Object { $_.Operation }) -join ',' | Should -Be 'Unchanged'
+    }
+
     It 'Records what a stopped deployment did, and what it had not deleted yet' {
         $statePath = Join-Path $TestDrive 'stopped/state.json'
         $signal = [hashtable]::Synchronized(@{ Reached = $false })

@@ -11,6 +11,7 @@ namespace Drover.Core.Client;
 public static class SentinelPayloadBuilder
 {
     private const int MaxSavedSearchTagValueLength = 256;
+    internal const string HuntingCategory = "Hunting Queries";
     public const int WatchlistInlineRawContentLimitBytes = 3_800_000;
     private static readonly SearchValues<char> CsvSpecialChars = SearchValues.Create(",\"\r\n");
 
@@ -71,8 +72,9 @@ public static class SentinelPayloadBuilder
         if (hunt.Tactics.Count > 0) tags.Add(new JsonObject { ["name"] = "tactics", ["value"] = TruncateTagValue(string.Join(",", hunt.Tactics)) });
         if (hunt.Techniques.Count > 0) tags.Add(new JsonObject { ["name"] = "techniques", ["value"] = TruncateTagValue(string.Join(",", hunt.Techniques.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim().ToUpperInvariant().Split('.')[0]).Distinct(StringComparer.OrdinalIgnoreCase))) });
         if (!string.IsNullOrWhiteSpace(hunt.Author)) tags.Add(new JsonObject { ["name"] = "createdBy", ["value"] = TruncateTagValue(hunt.Author) });
-        foreach (var (k, v) in hunt.Tags) tags.Add(new JsonObject { ["name"] = k, ["value"] = TruncateTagValue(v) });
-        return new JsonObject { ["etag"] = "*", ["properties"] = new JsonObject { ["category"] = string.IsNullOrWhiteSpace(hunt.Category) ? "Hunting Queries" : hunt.Category, ["displayName"] = hunt.DisplayName, ["query"] = hunt.Query, ["version"] = 2, ["tags"] = tags } };
+        foreach (var (k, v) in hunt.Tags.OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase)) tags.Add(new JsonObject { ["name"] = k, ["value"] = TruncateTagValue(v) });
+        // Sentinel only treats a saved search in this category as a hunting query
+        return new JsonObject { ["etag"] = "*", ["properties"] = new JsonObject { ["category"] = HuntingCategory, ["displayName"] = hunt.DisplayName, ["query"] = hunt.Query, ["version"] = 2, ["tags"] = tags } };
     }
 
     internal static string TruncateTagValue(string value, int maxLength = MaxSavedSearchTagValueLength)
@@ -83,9 +85,10 @@ public static class SentinelPayloadBuilder
         return slice + "…";
     }
 
-    public static JsonObject BuildKqlParserPayload(KqlParserDefinition parser)
+    public static JsonObject BuildKqlParserPayload(KqlParserDefinition parser, string? liveCategory = null)
     {
-        var props = new JsonObject { ["category"] = string.IsNullOrWhiteSpace(parser.Category) ? "ASIM Parsers" : parser.Category, ["displayName"] = string.IsNullOrWhiteSpace(parser.DisplayName) ? parser.FunctionAlias : parser.DisplayName, ["functionAlias"] = parser.FunctionAlias, ["query"] = parser.Query, ["version"] = 2 };
+        var category = !string.IsNullOrWhiteSpace(parser.Category) ? parser.Category : !string.IsNullOrWhiteSpace(liveCategory) ? liveCategory : "ASIM Parsers";
+        var props = new JsonObject { ["category"] = category, ["displayName"] = string.IsNullOrWhiteSpace(parser.DisplayName) ? parser.FunctionAlias : parser.DisplayName, ["functionAlias"] = parser.FunctionAlias, ["query"] = parser.Query, ["version"] = 2 };
         DroverInternal.SetIf(props, "functionParameters", parser.FunctionParameters);
         if (!string.IsNullOrWhiteSpace(parser.Description)) props["tags"] = new JsonArray { new JsonObject { ["name"] = "description", ["value"] = TruncateTagValue(parser.Description) } };
         return new JsonObject { ["etag"] = "*", ["properties"] = props };

@@ -18,7 +18,9 @@ public sealed class HuntingQueryDefinition : Services.IDeployable
 public sealed class KqlParserDefinition : Services.IDeployable
 {
     public string Id { get; set; } = ""; public string DisplayName { get; set; } = ""; public string FunctionAlias { get; set; } = "";
-    public string? FunctionParameters { get; set; } public string Category { get; set; } = "ASIM Parsers";
+    public string? FunctionParameters { get; set; }
+    /// <summary>Empty when the file does not say, which leaves the category of a deployed parser as it is.</summary>
+    public string Category { get; set; } = "";
     public string Description { get; set; } = ""; public string Query { get; set; } = ""; public string Version { get; set; } = "1.0.0"; public string? SourcePath { get; set; }
     public string ResolveSearchId() => Deployed?.Name ?? (!string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-parser-{DeterministicGuid.FromString($"parser:{FunctionAlias}"):N}");
     internal Services.DeployedName? Deployed;

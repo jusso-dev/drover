@@ -99,6 +99,7 @@ Fix every error, rerun until it prints `WouldUpsert`. Common codes:
 | DR-TI-001..008 | invalid STIX 2.1 `pattern` syntax, unsupported observable/property, bad hash length/hex, invalid IP/CIDR/URL/email/domain/MAC, confidence outside 0..100, or `valid_until <= valid_from` |
 | DR-AU-001..008 | automation rule missing name/actions, out-of-range `order`, invalid `triggersOn`/`triggersWhen`, missing playbook `logicAppResourceId`, or invalid `conditions` (`propertyName`/`propertyValues`/`rawJson`) |
 | DR-AU-009 | condition `operator`, or action `severity`, `status`, `classification` or `classificationReason`, is not a value Sentinel accepts |
+| DR-HQ-001..003 | hunting query without a name (`001`) or query (`002`); warning: its `category` is not used, because Sentinel only shows hunting queries under `Hunting Queries` (`003`) |
 | DR-CV-001 | warning: Sigma or YARA conversion warning (e.g. skipped binary hex, `wide`/`xor` modifier, clamped timeframe) |
 | DR-LD-001 | warning only - file skipped (e.g. retired placeholder with no query) |
 | DR-LD-002 | misspelt setting: the message names the one that was probably meant. Other unknown settings are not reported |

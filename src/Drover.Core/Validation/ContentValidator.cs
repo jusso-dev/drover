@@ -252,6 +252,8 @@ public sealed partial class ContentValidator
         if (string.IsNullOrWhiteSpace(h.DisplayName)) Add(r, ValidationSeverity.Error, "DR-HQ-001", "HuntingQuery", name, "Hunting query displayName is required.", h.SourcePath);
         if (string.IsNullOrWhiteSpace(h.Query)) Add(r, ValidationSeverity.Error, "DR-HQ-002", "HuntingQuery", name, "Hunting query KQL body is required.", h.SourcePath);
         else KustoSchemaValidator.ValidateKqlWithSchema(h.Query, "HuntingQuery", name, h.SourcePath, r, schema);
+        if (!string.IsNullOrWhiteSpace(h.Category) && !h.Category.Trim().Equals(Client.SentinelPayloadBuilder.HuntingCategory, StringComparison.OrdinalIgnoreCase))
+            Add(r, ValidationSeverity.Warning, "DR-HQ-003", "HuntingQuery", name, $"Category '{h.Category.Trim()}' is not used. Sentinel only shows hunting queries in the category '{Client.SentinelPayloadBuilder.HuntingCategory}', so this one is deployed there.", h.SourcePath);
         if (h.HasWarnings) foreach (var w in h.Warnings) Add(r, ValidationSeverity.Warning, "DR-CV-001", "HuntingQuery", name, w, h.SourcePath);
         return r;
     }

@@ -272,7 +272,13 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     public async Task UpsertHuntingQueryAsync(HuntingQueryDefinition h, CancellationToken ct = default) => await SendJsonAsync(HttpMethod.Put, SavedSearchUrl(await DeployedNames.ResolveForWriteAsync(h, Target, name => ExistsAsync(SavedSearchUrl(name), ct))), SentinelPayloadBuilder.BuildHuntingQueryPayload(h), ct);
     public Task DeleteSavedSearchAsync(string searchId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(WsUrl($"savedSearches/{Uri.EscapeDataString(searchId)}"), ct);
     public async Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => (await ListSavedSearchesSplitAsync(ct)).Parsers;
-    public async Task UpsertParserAsync(KqlParserDefinition p, CancellationToken ct = default) => await SendJsonAsync(HttpMethod.Put, SavedSearchUrl(await DeployedNames.ResolveForWriteAsync(p, Target, name => ExistsAsync(SavedSearchUrl(name), ct))), SentinelPayloadBuilder.BuildKqlParserPayload(p), ct);
+    public async Task UpsertParserAsync(KqlParserDefinition p, CancellationToken ct = default)
+    {
+        var url = SavedSearchUrl(await DeployedNames.ResolveForWriteAsync(p, Target, name => ExistsAsync(SavedSearchUrl(name), ct)));
+        // The request replaces the parser, so a category the file does not mention has to be sent back as it is
+        var live = string.IsNullOrWhiteSpace(p.Category) ? await TryGetJsonObjectAsync(url, ct) : null;
+        await SendJsonAsync(HttpMethod.Put, url, SentinelPayloadBuilder.BuildKqlParserPayload(p, live?["properties"] is JsonObject props ? Str(props, "category") : null), ct);
+    }
 
     // --- Threat Intelligence ---
     public async Task<string> ResolveWorkspaceIdAsync(CancellationToken ct = default)

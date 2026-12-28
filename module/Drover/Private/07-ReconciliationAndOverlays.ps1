@@ -1017,7 +1017,7 @@ function Build-DroverDeploymentPlan {
     foreach ($p in @($Bundle.Parsers)) {
         $id = Resolve-DroverSearchId $p 'parser'; $k = $id.ToLowerInvariant()
         if ($exParsers.ContainsKey($k)) {
-            $diff = Compare-DroverPayload (Build-DroverParserPayload $exParsers[$k]).properties (Build-DroverParserPayload $p).properties
+            $diff = Compare-DroverPayload (Build-DroverParserPayload $exParsers[$k]).properties (Build-DroverParserPayload $p $exParsers[$k].Category).properties
             Add-PlanItem 'KqlParser' $id $p.FunctionAlias $diff.Operation $diff.Reason $p.SourcePath $diff.Changes
         }
         else { Add-PlanItem 'KqlParser' $id $p.FunctionAlias 'Create' 'New KQL parser' $p.SourcePath }

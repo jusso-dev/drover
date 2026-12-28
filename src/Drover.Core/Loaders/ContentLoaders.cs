@@ -369,9 +369,18 @@ public static partial class ContentLoaders
                 Id = GetStr(dict, "id") ?? "", DisplayName = GetStr(dict, "displayName") ?? GetStr(dict, "name") ?? Path.GetFileNameWithoutExtension(filePath),
                 Description = GetStr(dict, "description") ?? "", Query = GetStr(dict, "query") ?? "", Category = GetStr(dict, "category") ?? "Hunting Queries",
                 Tactics = GetStrList(dict, "tactics"), Techniques = GetStrList(dict, "relevantTechniques").Concat(GetStrList(dict, "techniques")).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                Author = GetStr(dict, "author"), SourcePath = filePath
+                Author = GetStr(dict, "author"), Tags = GetTagMap(dict), SourcePath = filePath
             }
         ];
+    }
+
+    /// <summary>Tags written as names and values, as an export does. A plain list, as community files have, is a note.</summary>
+    private static Dictionary<string, string> GetTagMap(Dictionary<string, object?> dict)
+    {
+        var tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (dict.FirstOrDefault(kv => kv.Key.Equals("tags", StringComparison.OrdinalIgnoreCase)).Value is System.Collections.IDictionary map)
+            foreach (System.Collections.DictionaryEntry e in map) if (e.Key?.ToString() is { Length: > 0 } name) tags[name] = Convert.ToString(e.Value, CultureInfo.InvariantCulture) ?? "";
+        return tags;
     }
 
     public static List<HuntingQueryDefinition> ParseHuntingQueryJson(string json, string? sourcePath = null)

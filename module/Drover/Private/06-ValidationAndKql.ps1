@@ -1038,6 +1038,10 @@ function Invoke-DroverValidateHuntingQuery {
     if ([string]::IsNullOrWhiteSpace($hName)) { Add-DroverValidationIssue $Report 'Error' 'DR-HQ-001' 'HuntingQuery' '(unnamed)' 'Hunting query displayName is required.' $hSrc }
     if ([string]::IsNullOrWhiteSpace($hQuery)) { Add-DroverValidationIssue $Report 'Error' 'DR-HQ-002' 'HuntingQuery' $disp 'Hunting query KQL is required.' $hSrc }
     else { Test-DroverKqlStatic -Query $hQuery -ResourceType 'HuntingQuery' -ResourceName $disp -SourcePath $hSrc -Report $Report -SchemaCache $SchemaCache }
+    $hCategory = ([string](Get-DroverDictValue $Hunt @('Category') '')).Trim()
+    if ($hCategory -and $hCategory -ine 'Hunting Queries') {
+        Add-DroverValidationIssue $Report 'Warning' 'DR-HQ-003' 'HuntingQuery' $disp "Category '$hCategory' is not used. Sentinel only shows hunting queries in the category 'Hunting Queries', so this one is deployed there." $hSrc
+    }
     $wProp = $Hunt.PSObject.Properties['Warnings']
     if ($wProp -and $wProp.Value) {
         foreach ($hw in @($wProp.Value)) {
