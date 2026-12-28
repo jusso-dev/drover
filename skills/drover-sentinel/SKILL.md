@@ -204,7 +204,7 @@ drover lint --upstream contenthub:* --json              # verdicts[].blocking = 
 drover doctor unified --json                            # findings[].fix says exactly what to change
 drover doctor install <content-id> --json               # before 'drover hub install'
 drover tables usage --table <T> --json                  # who reads T (rules, hunts, parsers, workbooks)
-drover migrate-tables --json                            # retired tables / Data Collector API; --out <dir> writes rewrites (files only)
+drover migrate-tables --json                            # retired tables / Data Collector API; --out <dir> writes one rewrite per query (files only); read each `detail` for columns left empty
 drover backtest <rules|contenthub:<id>> --json          # alerts/day estimate; verdict ok|noisy|no-data|error
 drover tuning show drover.yaml --json                   # overlays applied per rule, stale/unmatched overlays
 drover tuning catalog list --json                       # community FP fixes; 'export <id> --out f.yaml [--dry-run] [--json]' WRITES a repo file

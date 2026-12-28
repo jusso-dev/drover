@@ -90,6 +90,7 @@ public class WorkspaceHealthTests
         Assert.Equal(expected, string.Join(' ', Regex.Matches(block, "'([^']*)'").Select(m => m.Groups[1].Value)));
     }
 
+    internal static ISentinelClient Workspace(HashSet<string> unreadable) { using var doc = JsonDocument.Parse(File.ReadAllText(Shared("workspace-health.json"))); return Workspace(doc.RootElement.Clone(), unreadable); }
     private static ISentinelClient Workspace(JsonElement data, HashSet<string> unreadable)
     {
         var c = new InMemorySentinelClient();
@@ -125,7 +126,7 @@ public class WorkspaceHealthTests
             var kind = method!.Name switch
             {
                 "ListAnalyticRulesAsync" => "rules", "ListParsersAsync" => "functions", "ListWatchlistAliasesAsync" => "watchlists",
-                "ListTablesAsync" or "ExportWorkspaceSchemaAsync" => "tables", _ => ""
+                "ListTablesAsync" or "ExportWorkspaceSchemaAsync" => "tables", "ListArmCollectionAsync" => "playbooks", _ => ""
             };
             if (_unreadable.Contains(kind)) throw new InvalidOperationException("No access\nMore detail");
             try { return method.Invoke(_inner, args); }

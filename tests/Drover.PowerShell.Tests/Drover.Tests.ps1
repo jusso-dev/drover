@@ -2109,7 +2109,7 @@ rule YaraCommentSafety {
                 $mdRedacted | Should -Not -Match 'secret-red-ioc'
                 $mdRedacted | Should -Match '\[REDACTED TLP Indicator Batch\]'
 
-                $rewritten = Update-DroverKqlIdentifiers -Kql "// LegacyTable comment`nLegacyTable | where Msg != 'LegacyTable' and Path != @'LegacyTable' | project OldCol" -Replacements @{ LegacyTable = 'NewTable'; OldCol = 'NewCol' }
+                $rewritten = Update-DroverKqlIdentifiers -Kql "// LegacyTable comment`nLegacyTable | where Msg != 'LegacyTable' and Path != @'LegacyTable' | project OldCol" -Table 'LegacyTable' -NewTable 'NewTable' -Columns @{ OldCol = 'NewCol' }
                 $rewritten | Should -Match '^// LegacyTable comment'
                 $rewritten | Should -Match "`nNewTable \|"
                 $rewritten | Should -Match "'LegacyTable'"
@@ -4836,6 +4836,30 @@ rule YaraCommentSafety {
             $mock.QueryHandler = { param($kql) throw 'No access' }
             $blind = Invoke-DroverSourceHealth -Client $mock -Tables @('Steady') -Now $now
             $blind.Sources[0].Flags | Should -Not -Contain 'stale' -Because 'Usage could not be read'
+        }
+    }
+
+    It 'Proposes the same rewrites for retired tables as the CLI' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/table-migrations.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared; Dir = "$TestDrive" } {
+            param($Shared, $Dir)
+            $file = Join-Path $Dir 'catalog.yaml'
+            [System.IO.File]::WriteAllText($file, $Shared.catalog)
+            foreach ($c in $Shared.cases) {
+                $mock = New-DroverMockClient -WorkspaceName 'ws-rewrites'
+                $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id '1' -DisplayName $c.name -Query $c.query))
+                $found = Invoke-DroverTableMigrationScan -Client $mock -ExtraCatalogPaths @($file)
+                @($found | ForEach-Object { "$($_.LegacyTable) $($_.Kind)" }) -join '; ' | Should -BeExactly ($c.findings -join '; ') -Because $c.name
+                foreach ($f in $found) {
+                    [string]$f.ProposedQuery | Should -BeExactly $(if ($f.Kind -eq 'manual') { '' } else { $c.proposed }) -Because $c.name
+                    $f.Detail.EndsWith($c.detail) | Should -BeTrue -Because "$($c.name): $($f.Detail)"
+                }
+            }
+            foreach ($c in $Shared.badCatalogs) {
+                [System.IO.File]::WriteAllText($file, $c.yaml)
+                $message = try { [void](Invoke-DroverTableMigrationScan -Client $mock -ExtraCatalogPaths @($file)); 'accepted' } catch { $_.Exception.Message }
+                $message.Contains($c.error) | Should -BeTrue -Because "$($c.name): $message"
+            }
         }
     }
 

@@ -595,9 +595,9 @@ public sealed class ContentQualityTests
     public async Task MigrateTables_PreludeRewriteCompiles_ClassicTablesAndPlaybooksFlagged()
     {
         var c = new InMemorySentinelClient();
-        c.Tables.Add(new() { Name = "ThreatIntelIndicators", Columns = ["TimeGenerated", "ObservableKey", "ObservableValue", "Data", "Confidence", "ValidUntil", "IsActive", "Tags", "Id"] });
+        c.Tables.Add(new() { Name = "ThreatIntelIndicators", Columns = ["TimeGenerated", "ObservableKey", "ObservableValue", "Data", "Confidence", "ValidUntil", "IsActive", "Tags", "Id", "AdditionalFields"] });
         // Real column types (learn.microsoft.com/azure/azure-monitor/reference/tables/threatintelindicators).
-        foreach (var (col, type) in new[] { ("Data", "dynamic"), ("Confidence", "int"), ("ValidUntil", "datetime"), ("IsActive", "bool") }) c.ColumnTypes[$"ThreatIntelIndicators.{col}"] = type;
+        foreach (var (col, type) in new[] { ("Data", "dynamic"), ("Confidence", "int"), ("ValidUntil", "datetime"), ("IsActive", "bool"), ("AdditionalFields", "dynamic") }) c.ColumnTypes[$"ThreatIntelIndicators.{col}"] = type;
         c.Tables.Add(new() { Name = "SigninLogs", Columns = ["TimeGenerated", "IPAddress"] });
         c.Tables.Add(new() { Name = "Okta_Events_CL", SubType = "Classic", Columns = ["TimeGenerated", "actor_s"] });
         c.AnalyticRules.Add(Rule("TI map IP", "ThreatIntelligenceIndicator\n| where Active == true and ExpirationDateTime > now()\n| where isnotempty(NetworkIP)\n| join (SigninLogs) on $left.NetworkIP == $right.IPAddress"));

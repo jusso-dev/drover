@@ -1,6 +1,5 @@
 using System.Reflection;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Drover.Core.Client;
 using Drover.Core.Models;
 using Drover.Core.Validation;
@@ -17,6 +16,8 @@ public sealed class TableMigration
     public string Rewrite { get; set; } = "manual";
     public string? Prelude { get; set; }
     public Dictionary<string, string> Columns { get => _columns; set => _columns = DroverInternal.EnsureOrdinalIgnoreCase(value); }
+    /// <summary>Old columns the new table cannot supply, which a prelude leaves empty. A finding names the ones its query uses.</summary>
+    public List<string> NoEquivalent { get; set; } = [];
     public string? Notes { get; set; }
 }
 
@@ -31,7 +32,7 @@ public sealed record PlaybookFinding(string ResourceId, string Name, List<string
 /// playbooks that still post through the HTTP Data Collector API, and proposes compiled rewrites for catalogued tables.
 /// Never writes to the workspace: rewrites are emitted as files for review.
 /// </summary>
-public static partial class TableMigrationService
+public static class TableMigrationService
 {
     public static MigrationCatalog LoadBuiltInCatalog()
     {
@@ -51,8 +52,20 @@ public static partial class TableMigrationService
             MigrationCatalog? parsed;
             try { parsed = DroverInternal.YamlCamel.Deserialize<MigrationCatalog>(File.ReadAllText(f)); }
             catch (Exception ex) when (ex is not OperationCanceledException) { throw new InvalidDataException($"Failed to parse table migration catalogue '{f}': {ex.Message}", ex); }
-            foreach (var m in (parsed ?? new()).Migrations)
-                if (!string.IsNullOrWhiteSpace(m.From)) map[m.From] = m;
+            var entries = (parsed ?? new()).Migrations.Where(m => !string.IsNullOrWhiteSpace(m.From)).ToList();
+            if (entries.Count == 0) throw new InvalidDataException($"Table migration catalogue '{f}' has no entries. Expected a 'migrations:' list where each entry has 'from' and 'to'.");
+            foreach (var m in entries)
+            {
+                var problem = m.Rewrite?.ToLowerInvariant() switch
+                {
+                    "rename" when string.IsNullOrWhiteSpace(m.To) => "'rewrite: rename' needs 'to'",
+                    "prelude" when string.IsNullOrWhiteSpace(m.Prelude) => "'rewrite: prelude' needs 'prelude'",
+                    "rename" or "prelude" or "manual" => null,
+                    _ => $"'rewrite: {m.Rewrite}' is not prelude, rename or manual"
+                };
+                if (problem is not null) throw new InvalidDataException($"Table migration catalogue '{f}', entry '{m.From}': {problem}.");
+                map[m.From] = m;
+            }
         }
         return new() { Migrations = [.. map.Values.OrderBy(m => m.From, StringComparer.OrdinalIgnoreCase)] };
     }
@@ -66,45 +79,52 @@ public static partial class TableMigrationService
                 var prelude = m.Prelude.Trim();
                 if (!prelude.EndsWith(';')) prelude += ";";
                 return query.Contains(prelude, StringComparison.Ordinal) ? query : $"// drover migrate-tables: {m.From} -> {m.To} ({m.Source})\n{prelude}\n{query.TrimStart()}";
-            case "rename":
-            {
-                var replacements = new Dictionary<string, string>(StringComparer.Ordinal);
-                if (!string.IsNullOrWhiteSpace(m.From)) replacements[m.From] = m.To;
-                foreach (var (oldCol, newCol) in m.Columns)
-                    if (!string.IsNullOrWhiteSpace(oldCol)) replacements[oldCol] = newCol;
-                if (replacements.Count == 0) return query;
-                return ReplaceKqlIdentifiers(query, replacements);
-            }
+            case "rename" when !string.IsNullOrWhiteSpace(m.To): return RenameTableAndColumns(query, m);
             default: return null;
         }
     }
 
-    private static string ReplaceKqlIdentifiers(string query, Dictionary<string, string> replacements)
+    /// <summary>
+    /// Renames a table and its columns: bare names, quoted names (<c>['Old']</c>) and <c>table('Old')</c>. Other strings and comments stay
+    /// as they are, and so does a property of a dynamic value (<c>Parsed.Status</c>), which is data and not a column.
+    /// </summary>
+    private static string RenameTableAndColumns(string query, TableMigration m)
     {
-        try
+        var columns = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (from, to) in m.Columns) if (!string.IsNullOrWhiteSpace(from) && !string.IsNullOrWhiteSpace(to)) columns[from] = to;
+        var edits = new List<(int Start, int End, string Text)>();
+        SyntaxToken? before = null, last = null;
+        for (var tok = KustoCode.Parse(query).Syntax.GetFirstToken(); tok is not null; before = last, last = tok, tok = tok.GetNextToken())
         {
-            var code = KustoCode.Parse(query);
-            var edits = new List<(int Start, int End, string Replacement)>();
-            for (var tok = code.Syntax.GetFirstToken(); tok is not null; tok = tok.GetNextToken())
-            {
-                if (tok.Kind == SyntaxKind.IdentifierToken && replacements.TryGetValue(tok.Text, out var rep))
-                    edits.Add((tok.TextStart, tok.End, rep));
-            }
-            if (edits.Count == 0) return query;
-            var sb = new System.Text.StringBuilder(query);
-            for (var i = edits.Count - 1; i >= 0; i--)
-            {
-                var (s, e, rep) = edits[i];
-                sb.Remove(s, e - s);
-                sb.Insert(s, rep);
-            }
-            return sb.ToString();
+            var isTableCall = tok.Parent is LiteralExpression { Parent: SeparatedElement { Parent: SyntaxList { Parent: ExpressionList { Parent: FunctionCallExpression call } } } } && call.Name.SimpleName == "table";
+            var isQuotedName = tok.Parent is LiteralExpression { Parent: BracketedName };
+            if (tok.Kind == SyntaxKind.StringLiteralToken ? !isTableCall && !isQuotedName : tok.Kind != SyntaxKind.IdentifierToken) continue;
+            var name = tok.Kind == SyntaxKind.StringLiteralToken ? tok.ValueText : tok.Text;
+            // A name before a bracket is a function
+            var isProperty = (last?.Text == "." && before?.Text is not ("$left" or "$right")) || (tok.Kind == SyntaxKind.IdentifierToken && tok.GetNextToken()?.Text == "(");
+            if (name == m.From) edits.Add((tok.TextStart, tok.End, tok.Kind == SyntaxKind.StringLiteralToken ? $"'{m.To}'" : m.To));
+            else if (!isTableCall && !isProperty && columns.TryGetValue(name, out var to)) edits.Add((tok.TextStart, tok.End, tok.Kind == SyntaxKind.StringLiteralToken ? $"'{to}'" : to));
         }
-        catch
+        var sb = new System.Text.StringBuilder(query);
+        for (var i = edits.Count - 1; i >= 0; i--) sb.Remove(edits[i].Start, edits[i].End - edits[i].Start).Insert(edits[i].Start, edits[i].Text);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// One query with every retired table it reads replaced, and the migrations that did it. A migration that leaves the query still
+    /// reading the old table (one in another workspace, say) is left out, because offering it would look like a fix.
+    /// </summary>
+    internal static (string? Query, List<TableMigration> Applied) ProposeRewrite(string query, IEnumerable<TableMigration> migrations)
+    {
+        var applied = new List<TableMigration>();
+        // Renames go first, so they cannot change a prelude added for another table
+        foreach (var m in migrations.OrderBy(m => m.Rewrite.Equals("prelude", StringComparison.OrdinalIgnoreCase)))
         {
-            var pattern = @"\b(?:" + string.Join('|', replacements.Keys.OrderByDescending(k => k.Length).Select(Regex.Escape)) + @")\b";
-            return Regex.Replace(query, pattern, match => replacements[match.Value], RegexOptions.None, TimeSpan.FromSeconds(2));
+            if (ProposeRewrite(query, m) is not { } next) continue;
+            if (!m.From.Equals(m.To, StringComparison.OrdinalIgnoreCase) && KqlDependencyExtractor.Extract(next).Tables.Contains(m.From, StringComparer.OrdinalIgnoreCase)) continue;
+            query = next; applied.Add(m);
         }
+        return (applied.Count > 0 ? query : null, applied);
     }
 
     public static List<MigrationFinding> ScanContent(IEnumerable<(string Type, string Id, string Name, string? Path, string? Query)> content, MigrationCatalog catalog, IReadOnlyCollection<TableInfo> tables, WorkspaceSchemaCache? schema)
@@ -117,20 +137,25 @@ public static partial class TableMigrationService
         foreach (var (type, id, name, path, query) in content)
         {
             if (string.IsNullOrWhiteSpace(query)) continue;
-            foreach (var t in KqlDependencyExtractor.Extract(query).Tables)
+            var read = KqlDependencyExtractor.Extract(query).Tables;
+            var (proposed, applied) = ProposeRewrite(query, read.Where(byFrom.ContainsKey).Select(t => byFrom[t]));
+            List<ValidationIssue>? issues = null;
+            if (proposed is not null)
+            {
+                var r = new ValidationReport();
+                KustoSchemaValidator.ValidateKql(proposed, type, name, path, r, schema);
+                issues = r.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+            }
+            foreach (var t in read)
             {
                 if (byFrom.TryGetValue(t, out var m))
                 {
-                    var proposed = ProposeRewrite(query, m);
-                    List<ValidationIssue>? issues = null;
-                    if (proposed is not null)
-                    {
-                        var r = new ValidationReport();
-                        KustoSchemaValidator.ValidateKql(proposed, type, name, path, r, schema);
-                        issues = r.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
-                    }
-                    var detail = $"Reads retired table {m.From}{(m.Retired is null ? "" : $" (retired {m.Retired})")}; replacement {m.To}. {m.Notes}".Trim();
-                    findings.Add(new(type, id, name, path, m.From, m.To, proposed is null ? "manual" : m.Rewrite, detail, proposed, issues));
+                    var rewritten = applied.Contains(m);
+                    var byHand = rewritten || m.Rewrite.Equals("manual", StringComparison.OrdinalIgnoreCase) ? "" : " Drover could not replace every use of it here, so this one needs rewriting by hand.";
+                    var detail = $"Reads retired table {m.From}{(m.Retired is null ? "" : $" (retired {m.Retired})")}; replacement {m.To}. {m.Notes}".Trim() + byHand;
+                    var lost = rewritten ? (m.NoEquivalent ?? []).Where(KqlDependencyExtractor.ExtractNames(query).Contains).ToList() : [];
+                    if (lost.Count > 0) detail += $" The query uses {string.Join(", ", lost)}, which {m.To} cannot supply, so the rewrite leaves {(lost.Count == 1 ? "it" : "them")} empty. Check every condition on {(lost.Count == 1 ? "it" : "them")}.";
+                    findings.Add(new(type, id, name, path, m.From, m.To, rewritten ? m.Rewrite : "manual", detail, rewritten ? proposed : null, rewritten ? issues : null));
                 }
                 else if (classic.Contains(t))
                     findings.Add(new(type, id, name, path, t, null, "legacy-ingestion",
@@ -141,10 +166,13 @@ public static partial class TableMigrationService
     }
 
     /// <summary>Workspace scan: all analytic rules, hunting queries, parsers and workbooks.</summary>
-    public static async Task<List<MigrationFinding>> ScanWorkspaceAsync(ISentinelClient client, MigrationCatalog catalog, CancellationToken ct = default)
+    public static async Task<List<MigrationFinding>> ScanWorkspaceAsync(ISentinelClient client, MigrationCatalog catalog, CancellationToken ct = default, List<string>? warnings = null)
     {
-        var tables = await SafeAsync(() => client.ListTablesAsync(ct), []);
-        var schema = await SafeAsync<WorkspaceSchemaCache?>(async () => await client.ExportWorkspaceSchemaAsync(ct), null);
+        List<TableInfo> tables = []; WorkspaceSchemaCache? schema = null;
+        try { tables = await client.ListTablesAsync(ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { warnings?.Add($"Table list unavailable, so Classic custom logs are not checked: {ex.Message.Split('\n')[0]}"); }
+        try { schema = await client.ExportWorkspaceSchemaAsync(ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { warnings?.Add($"Workspace schema unavailable, so rewrites are checked for syntax only: {ex.Message.Split('\n')[0]}"); }
         if (schema is { Tables.Count: 0 }) schema = null;
         var content = new List<(string, string, string, string?, string?)>();
         foreach (var r in await client.ListAnalyticRulesAsync(ct)) content.Add(("AnalyticRule", r.ResolveRuleId(), r.DisplayName, r.SourcePath, r.Query));
@@ -159,11 +187,15 @@ public static partial class TableMigrationService
     }
 
     /// <summary>Logic Apps in the given resource groups that post to the HTTP Data Collector API (managed API <c>azureloganalyticsdatacollector</c>).</summary>
-    public static async Task<List<PlaybookFinding>> ScanPlaybooksAsync(ISentinelClient client, IEnumerable<string> resourceGroupScopes, CancellationToken ct = default)
+    public static async Task<List<PlaybookFinding>> ScanPlaybooksAsync(ISentinelClient client, IEnumerable<string> resourceGroupScopes, CancellationToken ct = default, List<string>? warnings = null)
     {
         var findings = new List<PlaybookFinding>();
-        foreach (var rg in resourceGroupScopes.Distinct(StringComparer.OrdinalIgnoreCase))
-            foreach (var wf in await client.ListArmCollectionAsync($"{rg}/providers/Microsoft.Logic/workflows", "2019-05-01", null, ct))
+        foreach (var rg in resourceGroupScopes.Select(s => s.TrimEnd('/')).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            List<JsonObject> workflows;
+            try { workflows = await client.ListArmCollectionAsync($"{rg}/providers/Microsoft.Logic/workflows", "2019-05-01", null, ct); }
+            catch (Exception ex) when (warnings is not null && ex is not OperationCanceledException) { warnings.Add($"Could not read Logic Apps in '{rg.Split('/')[^1]}': {ex.Message.Split('\n')[0]}"); continue; }
+            foreach (var wf in workflows)
             {
                 var logTypes = DataCollectorLogTypes(wf["properties"]?["definition"]);
                 if (logTypes.Count == 0) continue;
@@ -173,6 +205,7 @@ public static partial class TableMigrationService
                 findings.Add(new(id, wfName ?? id.Split('/')[^1], logTypes,
                     $"Sends to the HTTP Data Collector API (Log-Type: {string.Join(", ", logTypes)}). Move to the Logs Ingestion API with a DCR; the target table becomes <name>_CL created as DCR-based."));
             }
+        }
         return findings;
     }
 
@@ -201,6 +234,4 @@ public static partial class TableMigrationService
         }
         return [.. result];
     }
-
-    private static async Task<T> SafeAsync<T>(Func<Task<T>> f, T fallback) { try { return await f(); } catch (Exception ex) when (ex is not OperationCanceledException) { return fallback; } }
 }

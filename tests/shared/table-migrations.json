@@ -1,0 +1,24 @@
+{"catalog": "migrations:\n  - from: Old_CL\n    to: New_CL\n    rewrite: rename\n    columns: {Status: State, Kind: Type_s, hash: Hash_s}\n  - from: Gone_CL\n    to: Here_CL\n    rewrite: rename\n  - from: Shim_CL\n    to: Real_CL\n    rewrite: prelude\n    noEquivalent: [Lost, AlsoLost]\n    prelude: \"let Shim_CL = Real_CL | extend Status = State, Lost = '', AlsoLost = ''\"\n  - from: Hand_CL\n    to: Person_CL\n    notes: Ask someone.\n",
+ "badCatalogs": [
+  {"name": "no entries", "yaml": "migration:\n  - from: A\n    to: B\n", "error": "has no entries"},
+  {"name": "unknown rewrite", "yaml": "migrations:\n  - from: A\n    to: B\n    rewrite: renames\n", "error": "'rewrite: renames' is not prelude, rename or manual"},
+  {"name": "rename without a new table", "yaml": "migrations:\n  - from: A\n    rewrite: rename\n", "error": "'rewrite: rename' needs 'to'"},
+  {"name": "prelude without one", "yaml": "migrations:\n  - from: A\n    to: B\n    rewrite: prelude\n", "error": "'rewrite: prelude' needs 'prelude'"}
+ ],
+ "cases": [
+  {"name": "rename", "query": "Old_CL | where Status == 'Old_CL' // Old_CL Status", "findings": ["Old_CL rename"], "proposed": "New_CL | where State == 'Old_CL' // Old_CL Status", "detail": ""},
+  {"name": "two retired tables get one rewrite", "query": "union Old_CL, Gone_CL", "findings": ["Gone_CL rename", "Old_CL rename"], "proposed": "union New_CL, Here_CL", "detail": ""},
+  {"name": "quoted table and column names", "query": "['Old_CL'] | extend ['Status'] = x['Status'], Bag = y[\"Kind\"]", "findings": ["Old_CL rename"], "proposed": "['New_CL'] | extend ['State'] = x['Status'], Bag = y[\"Kind\"]", "detail": ""},
+  {"name": "table()", "query": "table('Old_CL') | join (table(\"Gone_CL\")) on Status", "findings": ["Gone_CL rename", "Old_CL rename"], "proposed": "table('New_CL') | join (table('Here_CL')) on State", "detail": ""},
+  {"name": "properties, join sides, ranges and functions", "query": "Old_CL | where P.Status == 1 and hash(Status) != hash and TimeGenerated between (Status..Kind) | join (T) on $left.Status == $right.Kind", "findings": ["Old_CL rename"], "proposed": "New_CL | where P.Status == 1 and hash(State) != Hash_s and TimeGenerated between (State..Type_s) | join (T) on $left.State == $right.Type_s", "detail": ""},
+  {"name": "another workspace", "query": "workspace('soc').Old_CL | take 1", "findings": ["Old_CL rename"], "proposed": "workspace('soc').New_CL | take 1", "detail": ""},
+  {"name": "multi-line string", "query": "Old_CL | where A == ```Status``` and B == @'Kind\\' and Kind == 1", "findings": ["Old_CL rename"], "proposed": "New_CL | where A == ```Status``` and B == @'Kind\\' and Type_s == 1", "detail": ""},
+  {"name": "prelude", "query": "Shim_CL | where Status == 1", "findings": ["Shim_CL prelude"], "proposed": "// drover migrate-tables: Shim_CL -> Real_CL ()\nlet Shim_CL = Real_CL | extend Status = State, Lost = '', AlsoLost = '';\nShim_CL | where Status == 1", "detail": ""},
+  {"name": "a rename leaves the prelude alone", "query": "Shim_CL | join (Old_CL) on Status", "findings": ["Old_CL rename", "Shim_CL prelude"], "proposed": "// drover migrate-tables: Shim_CL -> Real_CL ()\nlet Shim_CL = Real_CL | extend Status = State, Lost = '', AlsoLost = '';\nShim_CL | join (New_CL) on State", "detail": ""},
+  {"name": "one column the new table lacks", "query": "Shim_CL | where Lost == 'x' // AlsoLost", "findings": ["Shim_CL prelude"], "proposed": "// drover migrate-tables: Shim_CL -> Real_CL ()\nlet Shim_CL = Real_CL | extend Status = State, Lost = '', AlsoLost = '';\nShim_CL | where Lost == 'x' // AlsoLost", "detail": "The query uses Lost, which Real_CL cannot supply, so the rewrite leaves it empty. Check every condition on it."},
+  {"name": "two columns the new table lacks", "query": "Shim_CL | project AlsoLost, Lost", "findings": ["Shim_CL prelude"], "proposed": "// drover migrate-tables: Shim_CL -> Real_CL ()\nlet Shim_CL = Real_CL | extend Status = State, Lost = '', AlsoLost = '';\nShim_CL | project AlsoLost, Lost", "detail": "The query uses Lost, AlsoLost, which Real_CL cannot supply, so the rewrite leaves them empty. Check every condition on them."},
+  {"name": "a prelude cannot reach another workspace", "query": "workspace('soc').Shim_CL | where Lost == 1", "findings": ["Shim_CL manual"], "proposed": null, "detail": "needs rewriting by hand."},
+  {"name": "by hand", "query": "union Hand_CL, Old_CL", "findings": ["Hand_CL manual", "Old_CL rename"], "proposed": "union Hand_CL, New_CL", "detail": ""},
+  {"name": "only by hand", "query": "Hand_CL | take 1", "findings": ["Hand_CL manual"], "proposed": null, "detail": "replacement Person_CL. Ask someone."},
+  {"name": "nothing retired", "query": "New_CL | where Old_CL == 1", "findings": [], "proposed": null, "detail": ""}
+ ]}

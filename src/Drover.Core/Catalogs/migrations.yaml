@@ -6,6 +6,7 @@
 # rewrite kinds:
 #   prelude  - prepend a `let <old> = <new> | extend <legacy columns>;` shim. Exact for documented column mappings.
 #   rename   - swap the table name and listed column names (only for 1:1 schemas).
+#              Columns in 'noEquivalent' stay empty in the rewrite, and Drover names the ones a query uses.
 #   manual   - report only; the schema change is not 1:1, a person must rewrite the query.
 #
 # Add your own with --catalog extra.yaml (same format; your entries win on conflict).
@@ -16,9 +17,15 @@ migrations:
     retired: 2025-07-31
     source: https://learn.microsoft.com/en-us/azure/sentinel/work-with-stix-objects-indicators
     rewrite: prelude
+    noEquivalent: [Action, AdditionalInformation, DiamondModel, EmailEncoding, EmailLanguage, EmailRecipient, EmailSenderName,
+      EmailSourceIpAddress, EmailSubject, EmailXMailer, ExternalIndicatorId, FileCompileDateTime, FileCreatedDateTime,
+      FileMutexName, FilePacker, FilePath, FileSize, FileType, IndicatorProvider, KillChainActions, KillChainC2,
+      KillChainDelivery, KillChainExploitation, KillChainReconnaissance, KillChainWeaponization, KnownFalsePositives,
+      MalwareNames, NetworkCidrBlock, NetworkDestinationAsn, NetworkDestinationCidrBlock, NetworkDestinationPort, NetworkPort,
+      NetworkProtocol, NetworkSourceAsn, NetworkSourceCidrBlock, NetworkSourcePort, PassiveOnly, ThreatSeverity, UserAgent]
     notes: >-
       Legacy table stopped receiving data on 2025-07-31. The shim rebuilds the legacy column names from ObservableKey /
-      ObservableValue / Data exactly as Microsoft's migration query does. ExpirationDateTime and Active map to ValidUntil
+      ObservableValue / Data as Microsoft's migration query and updated rules do. ExpirationDateTime and Active map to ValidUntil
       and IsActive. ThreatIntelIndicators keeps one row per indicator update; dedupe with summarize arg_max(TimeGenerated, *) by Id.
     prelude: |
       let ThreatIntelligenceIndicator = ThreatIntelIndicators
@@ -36,7 +43,21 @@ migrations:
           ConfidenceScore = Confidence,
           ExpirationDateTime = ValidUntil,
           Active = IsActive,
-          Tags = tostring(Tags);
+          ActivityGroupNames = extract(@'ActivityGroup:([^\s",]+)', 1, tostring(Data['labels'])),
+          TrafficLightProtocolLevel = tostring(AdditionalFields['TLPLevel']),
+          EmailSourceDomain = iff(ObservableKey == 'email-addr:value', tostring(split(ObservableValue, '@')[1]), ''),
+          FileName = iff(ObservableKey == 'file:name', ObservableValue, ''),
+          Tags = tostring(Tags)
+      // The new table has no equivalent for these
+      | extend Action = '', AdditionalInformation = '', DiamondModel = '', EmailEncoding = '', EmailLanguage = '', EmailRecipient = '',
+          EmailSenderName = '', EmailSourceIpAddress = '', EmailSubject = '', EmailXMailer = '', ExternalIndicatorId = '',
+          FileCompileDateTime = datetime(null), FileCreatedDateTime = datetime(null), FileMutexName = '', FilePacker = '', FilePath = '',
+          FileSize = int(null), FileType = '', IndicatorProvider = '', KillChainActions = bool(null), KillChainC2 = bool(null),
+          KillChainDelivery = bool(null), KillChainExploitation = bool(null), KillChainReconnaissance = bool(null),
+          KillChainWeaponization = bool(null), KnownFalsePositives = '', MalwareNames = '', NetworkCidrBlock = '', NetworkDestinationAsn = int(null),
+          NetworkDestinationCidrBlock = '', NetworkDestinationPort = int(null), NetworkPort = int(null), NetworkProtocol = int(null),
+          NetworkSourceAsn = int(null), NetworkSourceCidrBlock = '', NetworkSourcePort = int(null), PassiveOnly = bool(null),
+          ThreatSeverity = int(null), UserAgent = '';
   - from: SalesforceServiceCloud_CL
     to: SalesforceServiceCloudV2_CL
     retired: 2026-09-14

@@ -92,9 +92,13 @@ public sealed class FindDroverTableMigrationCmdlet : DroverCmdletBase
     protected override void EndProcessing()
     {
         var c = DroverSession.RequireClient();
-        foreach (var f in TableMigrationService.ScanWorkspaceAsync(c, TableMigrationService.LoadCatalog(CatalogPath.Select(ResolvePsPath)), CancellationToken).GetAwaiter().GetResult()) WriteObject(f);
+        var warnings = new List<string>();
+        var findings = TableMigrationService.ScanWorkspaceAsync(c, TableMigrationService.LoadCatalog(CatalogPath.Select(ResolvePsPath)), CancellationToken, warnings).GetAwaiter().GetResult();
         var rgs = PlaybookResourceGroup.Select(rg => rg.StartsWith('/') ? rg : $"/subscriptions/{c.Target.SubscriptionId}/resourceGroups/{rg}").ToList();
-        if (rgs.Count > 0) foreach (var p in TableMigrationService.ScanPlaybooksAsync(c, rgs, CancellationToken).GetAwaiter().GetResult()) WriteObject(p);
+        var playbooks = rgs.Count > 0 ? TableMigrationService.ScanPlaybooksAsync(c, rgs, CancellationToken, warnings).GetAwaiter().GetResult() : [];
+        foreach (var w in warnings) WriteWarning(w);
+        foreach (var f in findings) WriteObject(f);
+        foreach (var p in playbooks) WriteObject(p);
     }
 }
 

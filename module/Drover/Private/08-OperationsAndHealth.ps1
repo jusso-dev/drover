@@ -1453,53 +1453,36 @@ function Invoke-DroverTableUsage {
 }
 
 function Update-DroverKqlIdentifiers {
-    param([string]$Kql, [hashtable]$Replacements)
-    if ([string]::IsNullOrEmpty($Kql) -or $null -eq $Replacements -or $Replacements.Count -eq 0) { return $Kql }
-    $sb = [System.Text.StringBuilder]::new($Kql.Length)
-    $i = 0; $n = $Kql.Length
-    while ($i -lt $n) {
-        $ch = $Kql[$i]
-        if ($ch -eq '/' -and $i + 1 -lt $n -and $Kql[$i + 1] -eq '/') {
-            while ($i -lt $n -and $Kql[$i] -ne "`n") { [void]$sb.Append($Kql[$i]); $i++ }
-            continue
+    <#
+    Renames a table and its columns in a query: bare names, quoted names (['Old']) and table('Old'). Other strings and comments stay
+    as they are, and so does a property of a dynamic value (Parsed.Status), which is data and not a column.
+    #>
+    param([string]$Kql, [string]$Table, [string]$NewTable, [System.Collections.IDictionary]$Columns = @{})
+    if ([string]::IsNullOrEmpty($Kql)) { return $Kql }
+    $newName = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    foreach ($c in $Columns.Keys) { if (-not [string]::IsNullOrWhiteSpace([string]$c) -and -not [string]::IsNullOrWhiteSpace([string]$Columns[$c])) { $newName[[string]$c] = [string]$Columns[$c] } }
+    $tokens = @($script:DroverKqlTokenRegex.Matches($Kql) | Where-Object { -not $_.Groups['c'].Success })
+    $text = { param([int]$At) if ($At -ge 0 -and $At -lt $tokens.Count) { $tokens[$At].Value } else { '' } }
+    $sb = [System.Text.StringBuilder]::new($Kql)
+    for ($i = $tokens.Count - 1; $i -ge 0; $i--) {
+        $token = $tokens[$i]
+        $isTableCall = $false; $name = $token.Value
+        if ($token.Groups['s'].Success) {
+            $before = & $text ($i - 1)
+            $isTableCall = $before -ceq '(' -and (& $text ($i - 2)) -ceq 'table'
+            # ['Old'] is a quoted name unless it indexes the value before it
+            $isQuotedName = $before -ceq '[' -and (& $text ($i + 1)) -ceq ']' -and -not ($i -ge 2 -and ($tokens[$i - 2].Value -in ')', ']' -or $tokens[$i - 2].Groups['s'].Success -or
+                ($tokens[$i - 2].Groups['i'].Success -and -not $script:DroverKqlKeywords.Contains($tokens[$i - 2].Value))))
+            if (-not $isTableCall -and -not $isQuotedName) { continue }
+            $name = ConvertFrom-DroverKqlStringToken $token.Value
         }
-        if ($ch -eq '@' -and $i + 1 -lt $n -and ($Kql[$i + 1] -eq "'" -or $Kql[$i + 1] -eq '"')) {
-            $q = $Kql[$i + 1]; [void]$sb.Append($ch); [void]$sb.Append($q); $i += 2
-            while ($i -lt $n) {
-                [void]$sb.Append($Kql[$i])
-                if ($Kql[$i] -eq $q) {
-                    if ($i + 1 -lt $n -and $Kql[$i + 1] -eq $q) { [void]$sb.Append($Kql[$i + 1]); $i += 2; continue }
-                    $i++; break
-                }
-                $i++
-            }
-            continue
-        }
-        if ($ch -eq "'" -or $ch -eq '"') {
-            $q = $ch; [void]$sb.Append($q); $i++
-            while ($i -lt $n) {
-                if ($Kql[$i] -eq '\' -and $i + 1 -lt $n) { [void]$sb.Append($Kql[$i]); [void]$sb.Append($Kql[$i + 1]); $i += 2; continue }
-                [void]$sb.Append($Kql[$i])
-                if ($Kql[$i] -eq $q) { $i++; break }
-                $i++
-            }
-            continue
-        }
-        if (($ch -ge 'A' -and $ch -le 'Z') -or ($ch -ge 'a' -and $ch -le 'z') -or $ch -eq '_') {
-            $start = $i
-            $i++
-            while ($i -lt $n) {
-                $c2 = $Kql[$i]
-                if (($c2 -ge 'A' -and $c2 -le 'Z') -or ($c2 -ge 'a' -and $c2 -le 'z') -or ($c2 -ge '0' -and $c2 -le '9') -or $c2 -eq '_') { $i++ }
-                else { break }
-            }
-            $ident = $Kql.Substring($start, $i - $start)
-            if ($Replacements.ContainsKey($ident)) { [void]$sb.Append([string]$Replacements[$ident]) }
-            else { [void]$sb.Append($ident) }
-            continue
-        }
-        [void]$sb.Append($ch)
-        $i++
+        elseif (-not $token.Groups['i'].Success) { continue }
+        # Parsed.Status is a property, but start..end is a range. A name before a bracket is a function.
+        $isProperty = ((& $text ($i - 1)) -ceq '.' -and (& $text ($i - 2)) -cnotin '$left', '$right', '.') -or ($token.Groups['i'].Success -and (& $text ($i + 1)) -ceq '(')
+        $new = if ($Table -and $NewTable -and $name -ceq $Table) { $NewTable } elseif (-not $isTableCall -and -not $isProperty -and $newName.ContainsKey($name)) { $newName[$name] } else { $null }
+        if ($null -eq $new) { continue }
+        if ($token.Groups['s'].Success) { $new = "'$new'" }
+        [void]$sb.Remove($token.Index, $token.Length).Insert($token.Index, $new)
     }
     return $sb.ToString()
 }
@@ -1538,14 +1521,32 @@ function Get-DroverTableRewrite {
             return "// drover migrate-tables: $from -> $to ($(Get-DroverDictValue $Migration @('source')))`n$prelude`n$($Query.TrimStart())"
         }
         'rename' {
-            $map = [hashtable]::new([StringComparer]::Ordinal)
-            if ($from -and $to) { $map[$from] = $to }
+            if (-not $to) { return $null }
             $columns = Get-DroverDictValue $Migration @('columns')
-            if ($columns -is [System.Collections.IDictionary]) { foreach ($c in $columns.Keys) { if (-not [string]::IsNullOrWhiteSpace([string]$c)) { $map[[string]$c] = [string]$columns[$c] } } }
-            return Update-DroverKqlIdentifiers -Kql $Query -Replacements $map
+            if ($columns -isnot [System.Collections.IDictionary]) { $columns = @{} }
+            return Update-DroverKqlIdentifiers -Kql $Query -Table $from -NewTable $to -Columns $columns
         }
     }
     return $null
+}
+
+function Get-DroverCombinedRewrite {
+    <#
+    One query with every retired table it reads replaced, and the migrations that did it (Applied, by old table name). A migration
+    that leaves the query still reading the old table (one in another workspace, say) is left out, because offering it would look like a fix.
+    #>
+    param([string]$Query, [object[]]$Migrations)
+    $applied = [System.Collections.Generic.List[string]]::new()
+    $isPrelude = { param($m) [string](Get-DroverDictValue $m @('rewrite') '') -ieq 'prelude' }
+    # Renames go first, so they cannot change a prelude added for another table
+    foreach ($m in @($Migrations | Where-Object { $_ -and -not (& $isPrelude $_) }) + @($Migrations | Where-Object { $_ -and (& $isPrelude $_) })) {
+        $next = Get-DroverTableRewrite -Query $Query -Migration $m
+        if ($null -eq $next) { continue }
+        $from = [string](Get-DroverDictValue $m @('from') '')
+        if ($from -ine [string](Get-DroverDictValue $m @('to') '') -and (Get-DroverKqlDependencies $next).Tables -contains $from) { continue }
+        $Query = $next; $applied.Add($from)
+    }
+    return [PSCustomObject]@{ Query = $(if ($applied.Count -gt 0) { $Query } else { $null }); Applied = $applied.ToArray() }
 }
 
 function Invoke-DroverTableMigrationScan {
@@ -1559,14 +1560,21 @@ function Invoke-DroverTableMigrationScan {
     foreach ($p in @($builtIn) + $ExtraCatalogPaths) {
         if (-not (Test-Path -LiteralPath $p)) { throw "Table migration catalogue not found: '$p'." }
         try { $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($p)) } catch { throw "Failed to parse table migration catalogue '$p': $($_.Exception.Message)" }
-        foreach ($m in (Get-DroverDictList $doc @('migrations'))) {
-            $from = [string](Get-DroverDictValue $m @('from') '')
-            if ($from) { $migrations[$from.ToLowerInvariant()] = $m }
+        $listed = Get-DroverDictList $doc @('migrations')
+        $entries = @($listed | Where-Object { $_ -is [System.Collections.IDictionary] -and -not [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $_ @('from') '')) })
+        if ($entries.Count -eq 0) { throw "Table migration catalogue '$p' has no entries. Expected a 'migrations:' list where each entry has 'from' and 'to'." }
+        foreach ($m in $entries) {
+            $from = [string](Get-DroverDictValue $m @('from')); $rewrite = [string](Get-DroverDictValue $m @('rewrite') 'manual')
+            $problem = if ($rewrite -notin 'rename', 'prelude', 'manual') { "'rewrite: $rewrite' is not prelude, rename or manual" }
+                       elseif ($rewrite -eq 'rename' -and [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $m @('to') ''))) { "'rewrite: rename' needs 'to'" }
+                       elseif ($rewrite -eq 'prelude' -and [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $m @('prelude') ''))) { "'rewrite: prelude' needs 'prelude'" }
+            if ($problem) { throw "Table migration catalogue '$p', entry '$from': $problem." }
+            $migrations[$from.ToLowerInvariant()] = $m
         }
     }
     $classic = @()
     try { $classic = @(Invoke-DroverClient -Client $Client -Action 'ListTables' | Where-Object { $_.SubType -ieq 'Classic' -and $_.Name -like '*_CL' } | ForEach-Object { $_.Name }) }
-    catch { Write-Warning "Table list unavailable, so Classic custom logs are not checked: $($_.Exception.Message)" }
+    catch { Write-Warning "Table list unavailable, so Classic custom logs are not checked: $(($_.Exception.Message -split "`n")[0])" }
 
     $content = [System.Collections.Generic.List[object]]::new()
     foreach ($r in (Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')) { $content.Add(@{ Type = 'AnalyticRule'; Id = Resolve-DroverRuleId $r; Name = $r.DisplayName; Query = $r.Query }) }
@@ -1584,13 +1592,22 @@ function Invoke-DroverTableMigrationScan {
     }
     foreach ($item in $content) {
         if ([string]::IsNullOrWhiteSpace($item.Query)) { continue }
-        foreach ($table in (Get-DroverKqlDependencies $item.Query).Tables) {
+        $read = @((Get-DroverKqlDependencies $item.Query).Tables)
+        $rewrite = Get-DroverCombinedRewrite -Query $item.Query -Migrations @($read | ForEach-Object { $migrations[$_.ToLowerInvariant()] } | Where-Object { $_ })
+        foreach ($table in $read) {
             $m = $migrations[$table.ToLowerInvariant()]
             if ($m) {
                 $from = [string](Get-DroverDictValue $m @('from')); $to = [string](Get-DroverDictValue $m @('to') ''); $retired = [string](Get-DroverDictValue $m @('retired') '')
-                $proposed = Get-DroverTableRewrite -Query $item.Query -Migration $m
+                $kind = [string](Get-DroverDictValue $m @('rewrite') 'manual')
+                $rewritten = $rewrite.Applied -contains $from
                 $detail = "Reads retired table $from$(if ($retired) { " (retired $retired)" }); replacement $to. $(Get-DroverDictValue $m @('notes'))".Trim()
-                & $add $item $from $to $(if ($proposed) { [string](Get-DroverDictValue $m @('rewrite')) } else { 'manual' }) $detail $proposed
+                if (-not $rewritten -and $kind -ine 'manual') { $detail += ' Drover could not replace every use of it here, so this one needs rewriting by hand.' }
+                $code = Strip-DroverKqlCommentsAndStrings $item.Query
+                $columns = Get-DroverDictList $m @('noEquivalent')
+                $lost = @(if ($rewritten) { $columns | Where-Object { $code -cmatch "(?<!\w)$([Regex]::Escape([string]$_))(?!\w)" } })
+                $them = if ($lost.Count -eq 1) { 'it' } else { 'them' }
+                if ($lost.Count -gt 0) { $detail += " The query uses $($lost -join ', '), which $to cannot supply, so the rewrite leaves $them empty. Check every condition on $them." }
+                & $add $item $from $to $(if ($rewritten) { $kind } else { 'manual' }) $detail $(if ($rewritten) { $rewrite.Query } else { $null })
             }
             elseif ($classic -contains $table) {
                 & $add $item $table '' 'legacy-ingestion' "Reads $table, a Classic custom-log table fed by the HTTP Data Collector API (support ended 14 Sep 2026). When its connector moves to CCF / Logs Ingestion API the table name and schema usually change." $null

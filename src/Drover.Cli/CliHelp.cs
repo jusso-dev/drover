@@ -114,6 +114,8 @@ public static partial class Program
             Usage:
               drover migrate-tables [--catalog <extra.yaml>]... [--playbook-rg <rg>[,<rg>]] [--out <dir>] [--json]
               drover migrate-tables catalog [--json]
+              Find content on retired tables and propose rewrites. Changes nothing in the workspace.
+              Exit 2 when something needs migrating, 1 when nothing was found but a playbook resource group could not be read.
             """,
         "backtest" => """
             Usage: drover backtest <rule files|globs|drover.yaml|contenthub:<solution>> [--days 7] [--max-per-day 20] [--allow-no-data] [--max-windows 48] [--json]

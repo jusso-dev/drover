@@ -210,17 +210,16 @@ public static partial class Program
         if (RequireTarget(opts, out var exit) is not { } target) return exit;
         using var client = CreateClient(target, opts);
         var catalog = TableMigrationService.LoadCatalog(catalogs);
-        var findings = await TableMigrationService.ScanWorkspaceAsync(client, catalog, ct);
+        var warnings = new List<string>(); var unreadGroups = new List<string>();
+        var findings = await TableMigrationService.ScanWorkspaceAsync(client, catalog, ct, warnings);
         var rgs = (opts.GetValueOrDefault("playbook-rg") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(rg => rg.StartsWith('/') ? rg : $"/subscriptions/{target.SubscriptionId}/resourceGroups/{rg}").ToList();
-        var playbooks = rgs.Count > 0 ? await TableMigrationService.ScanPlaybooksAsync(client, rgs, ct) : [];
-        if (opts.TryGetValue("out", out var outDir))
-        {
-            foreach (var f in findings.Where(f => f.ProposedQuery is not null))
-                WriteFile(Path.Combine(outDir, $"{SafeName(f.ContentType)}-{SafeName(f.DisplayName)}-{ShortId(f.Id.Split('#')[0])}{(f.Id.Contains('#') ? $"-q{f.Id.Split('#')[1]}" : "")}.kql"),
-                    $"// {f.ContentType}: {f.DisplayName} ({f.Id})\n// {f.Detail}\n{(f.CompileIssues is { Count: > 0 } ci ? $"// COMPILE ISSUES: {string.Join(" | ", ci.Select(i => i.Message))}\n" : "")}{f.ProposedQuery}\n");
-        }
-        if (opts.ContainsKey("json")) { PrintJson(new { findings = findings.Select(f => new { f.ContentType, f.Id, f.DisplayName, f.LegacyTable, f.NewTable, f.Kind, f.Detail, compiles = f.ProposedQuery is null ? (bool?)null : f.CompileIssues is not { Count: > 0 }, f.ProposedQuery }), playbooks }); return findings.Count + playbooks.Count > 0 ? 2 : 0; }
+        var playbooks = rgs.Count > 0 ? await TableMigrationService.ScanPlaybooksAsync(client, rgs, ct, unreadGroups) : [];
+        foreach (var w in warnings.Concat(unreadGroups)) Console.Error.WriteLine($"  warning: {w}");
+        if (opts.TryGetValue("out", out var outDir)) WriteRewrites(findings, outDir);
+        // Finding nothing in a resource group that could not be read is not a clean result
+        var exitCode = findings.Count + playbooks.Count > 0 ? 2 : unreadGroups.Count > 0 ? 1 : 0;
+        if (opts.ContainsKey("json")) { PrintJson(new { findings = findings.Select(f => new { f.ContentType, f.Id, f.DisplayName, f.LegacyTable, f.NewTable, f.Kind, f.Detail, compiles = f.ProposedQuery is null ? (bool?)null : f.CompileIssues is not { Count: > 0 }, f.ProposedQuery }), playbooks, warnings = warnings.Concat(unreadGroups) }); return exitCode; }
         foreach (var g in findings.GroupBy(f => f.LegacyTable))
         {
             Console.WriteLine($"  {g.Key} -> {g.First().NewTable ?? "(new CCF table)"}: {g.Count()} item(s)");
@@ -228,7 +227,23 @@ public static partial class Program
         }
         foreach (var p in playbooks) Console.WriteLine($"  playbook {p.Name}: {p.Detail}");
         Console.WriteLine($"{findings.Count} content item(s) and {playbooks.Count} playbook(s) need migration.{(opts.ContainsKey("out") ? $" Rewrites -> {Path.GetFullPath(opts["out"])}" : "")}");
-        return findings.Count + playbooks.Count > 0 ? 2 : 0;
+        return exitCode;
+    }
+
+    /// <summary>One file per query. A query that reads several retired tables has one rewrite, which replaces them all.</summary>
+    internal static void WriteRewrites(List<MigrationFinding> findings, string outDir)
+    {
+        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in findings.GroupBy(f => (f.ContentType, f.Id)))
+        {
+            if (item.FirstOrDefault(x => x.ProposedQuery is not null) is not { } f) continue;
+            var id = f.Id.Split('#');
+            string Name(string shortId) => $"{SafeName(f.ContentType)}-{SafeName(f.DisplayName)}-{shortId}{(id.Length > 1 ? $"-q{id[1]}" : "")}.kql";
+            var name = Name(ShortId(id[0]));
+            if (!written.Add(name)) written.Add(name = Name(SafeName(id[0]))); // same title and same start of the ID
+            var issues = f.CompileIssues is { Count: > 0 } ci ? $"// COMPILE ISSUES: {string.Join(" | ", ci.Select(i => i.Message))}\n" : "";
+            WriteFile(Path.Combine(outDir, name), $"// {f.ContentType}: {f.DisplayName} ({f.Id})\n{string.Concat(item.Select(x => $"// {x.Detail.ReplaceLineEndings(" ")}\n"))}{issues}{f.ProposedQuery}\n");
+        }
     }
 
     // ---------------- backtest ----------------
