@@ -181,6 +181,7 @@ public sealed class BundleOrchestrator
             }
             Nothing(p, without, "hunting queries", "HuntingQuery");
         }
+        LeaveOutPackageCopies(bundle);
         foreach (var src in manifest.ThreatIntel)
         {
             var opts = new ThreatIntelParseOptions { Warn = bundle.LoadWarnings.Add, Format = src.Format, Source = src.Source ?? manifest.Defaults.ThreatIntelSource, TlpLevel = src.TlpLevel ?? manifest.Defaults.ThreatIntelTlp, DefaultConfidence = src.Confidence ?? manifest.Defaults.ThreatIntelConfidence, DefaultValidDays = src.ValidDays ?? manifest.Defaults.ThreatIntelValidDays, DefaultLabels = [.. src.Labels], FeedName = src.FeedName ?? src.Source ?? src.CollectionUrl ?? src.Path };
@@ -270,6 +271,19 @@ public sealed class BundleOrchestrator
         }
         if (overlay is not null) ApplyWorkspaceOverlay(bundle, overlay);
         return bundle;
+    }
+
+    /// <summary>
+    /// A solution folder has its content as files and again in its package, with the rules switched off and other IDs for the hunting
+    /// queries. The files count, whatever the order they were read in.
+    /// </summary>
+    public static void LeaveOutPackageCopies(DroverBundle bundle)
+    {
+        if (!bundle.AnalyticRules.Any(r => r.FromPackage) && !bundle.HuntingQueries.Any(h => h.FromPackage)) return;
+        var rules = bundle.AnalyticRules.Where(r => !r.FromPackage).Select(r => r.ResolveRuleId()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hunts = bundle.HuntingQueries.Where(h => !h.FromPackage).Select(h => h.DisplayName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var n = bundle.AnalyticRules.RemoveAll(r => r.FromPackage && rules.Contains(r.ResolveRuleId())) + bundle.HuntingQueries.RemoveAll(h => h.FromPackage && hunts.Contains(h.DisplayName));
+        if (n > 0) bundle.LoadWarnings.Add($"{n} item(s) in solution packages were left out, because their own files are here as well.");
     }
 
     internal static void ApplyWorkspaceOverlay(DroverBundle bundle, WorkspaceOverlayConfig overlay)

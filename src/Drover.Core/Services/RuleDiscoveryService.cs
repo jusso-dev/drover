@@ -234,6 +234,8 @@ public static class RuleDiscoveryService
         if (dict.Keys.Any(PipelineKeys.Contains) && !dict.ContainsKey("query")) return false; // Azure Pipelines / GitHub Actions
         if (dict.TryGetValue("category", out var cat) && string.Equals(cat?.ToString(), "Hunting Queries", StringComparison.OrdinalIgnoreCase)) return false;
 
+        if (Loaders.ContentLoaders.IsOtherContent(filePath, content)) return false;
+
         var kindRaw = dict.TryGetValue("kind", out var kObj) ? kObj?.ToString()?.Trim() : null;
         var hasQuery = dict.TryGetValue("query", out var qObj) && !string.IsNullOrWhiteSpace(qObj?.ToString());
         var hasMarker = dict.Keys.Any(AnalyticRuleMarkerKeys.Contains) || (!string.IsNullOrWhiteSpace(kindRaw) && AnalyticRuleKinds.Contains(kindRaw));

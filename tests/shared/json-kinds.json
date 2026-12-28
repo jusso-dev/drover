@@ -103,5 +103,29 @@
     },
     "rules": "R/T1110+T1078/1.2.0",
     "hunts": "R"
+  },
+  {
+    "name": "flat saved search with a type",
+    "json": {
+      "type": "Microsoft.OperationalInsights/savedSearches",
+      "displayName": "X",
+      "category": "My searches",
+      "functionAlias": null,
+      "query": "T"
+    },
+    "rules": "",
+    "hunts": "X"
+  },
+  {
+    "name": "list of one rule",
+    "json": [
+      {
+        "displayName": "R",
+        "severity": "Low",
+        "query": "T"
+      }
+    ],
+    "rules": "R//",
+    "hunts": ""
   }
 ]

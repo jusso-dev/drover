@@ -664,6 +664,7 @@ public static partial class Program
                 }
             }
         }
+        BundleOrchestrator.LeaveOutPackageCopies(bundle);
         if (!json) Console.WriteLine($"Loaded {bundle.AnalyticRules.Count} analytic rule(s) and {bundle.HuntingQueries.Count} hunting query(s) from {fileCount} file(s); {bundle.LoadWarnings.Count} skipped/warning(s).");
         if (bundle.AnalyticRules.Count + bundle.HuntingQueries.Count == 0) return Err($"No {kind} matched path(s): {string.Join(", ", specs)}");
 

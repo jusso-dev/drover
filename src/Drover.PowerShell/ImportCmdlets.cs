@@ -27,7 +27,8 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
     [Parameter] public SwitchParameter Enable { get; set; } [Parameter] public SwitchParameter Disable { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; }
     [Parameter] public SwitchParameter Recurse { get; set; } = new SwitchParameter(true);
     private readonly List<AnalyticRuleDefinition> _rules = [];
-    private readonly Dictionary<string, string?> _read = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The IDs of rules read from their own files, also of those that could not be used.</summary>
+    private readonly HashSet<string> _own = new(StringComparer.OrdinalIgnoreCase);
     private readonly ContentValidator _validator = new();
     private int _failed;
 
@@ -41,6 +42,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
         foreach (var r in items)
         {
             if (r is null || string.IsNullOrWhiteSpace(r.DisplayName)) { WriteError(new ErrorRecord(new ArgumentException("AnalyticRuleDefinition input object is null or missing DisplayName."), "MalformedAnalyticRule", ErrorCategory.InvalidData, r)); continue; }
+            if (!r.FromPackage) _own.Add(r.ResolveRuleId());
             var val = _validator.ValidateAnalyticRule(r);
             var errs = val.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
             if (errs.Count > 0)
@@ -54,14 +56,6 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
                 continue;
             }
             foreach (var ignored in val.Issues.Where(i => i.Code == "DR-LD-003")) WriteWarning($"{r.DisplayName}: {ignored.Message}");
-            if (!_read.TryAdd(r.ResolveRuleId(), r.SourcePath))
-            {
-                // A solution has its rules as files and, switched off, in its package
-                var note = $"Another rule with the same ID was read first{(_read[r.ResolveRuleId()] is { Length: > 0 } from ? $", from '{from}'" : "")}, so this one was left out.";
-                WriteWarning($"{r.DisplayName}: {note}");
-                WriteObject(new ItemDeploymentResult("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Skipped", note));
-                continue;
-            }
             if (Enable.IsPresent) r.Enabled = true; else if (Disable.IsPresent) r.Enabled = false;
             _rules.Add(r);
         }
@@ -77,6 +71,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
         catch (Exception ex)
         {
             _failed++;
+            try { if (System.Text.RegularExpressions.Regex.Match(File.ReadAllText(f), @"(?m)^id:\s*['""]?([^\s'""#]+)") is { Success: true } id) _own.Add(id.Groups[1].Value); } catch (IOException) { }
             var fullMsg = $"Cannot import analytic rule from '{f}': {ex.GetType().Name}: {ex.Message}";
             WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "AnalyticRuleLoadFailed", ErrorCategory.InvalidData, f));
             WriteObject(new ItemDeploymentResult("AnalyticRule", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
@@ -94,9 +89,13 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
             enabledIds = live.Where(r => r.Enabled).Select(r => r.ResolveRuleId()).ToHashSet(StringComparer.OrdinalIgnoreCase);
             enabledNames = live.Where(r => r.Enabled && !string.IsNullOrWhiteSpace(r.DisplayName)).Select(r => r.DisplayName.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
+        var read = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var rule in _rules)
         {
             var id = rule.ResolveRuleId();
+            // A solution has its rules as files and, switched off, in its package
+            var note = rule.FromPackage && _own.Contains(id) ? "The rule has its own file here, so its copy in the package was left out." : !read.Add(id) ? "Another rule with the same ID was read first, so this one was left out." : null;
+            if (note is not null) { WriteWarning($"{rule.DisplayName}: {note}"); WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", note)); continue; }
             if (SkipExistingEnabled.IsPresent && ((enabledIds?.Contains(id) == true) || (!string.IsNullOrWhiteSpace(rule.DisplayName) && enabledNames?.Contains(rule.DisplayName.Trim()) == true)))
             { WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", "Already enabled in workspace")); continue; }
             ExecuteUpsert("AnalyticRule", id, rule.DisplayName, $"{rule.DisplayName} ({id})", "Upsert Sentinel Analytic Rule", "UpsertAnalyticRuleFailed", rule, async () => { await DroverSession.RequireClient().UpsertAnalyticRuleAsync(rule, CancellationToken); return "Upserted"; });

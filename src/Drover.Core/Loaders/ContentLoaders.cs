@@ -13,10 +13,30 @@ public static partial class ContentLoaders
     public static List<AnalyticRuleDefinition> LoadAnalyticRules(string filePath)
     {
         var content = File.ReadAllText(filePath);
-        return Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase)
-            ? ParseAnalyticRuleJson(content, filePath)
+        return Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase) ? ParseAnalyticRuleJson(content, filePath)
+            : IsOtherContent(filePath, content) ? []
             : [ParseAnalyticRuleYaml(content, filePath)];
     }
+
+    /// <summary>
+    /// Whether a YAML file is a hunting query or a parser and not a rule. They have a name and a query too, and many hunting queries have a
+    /// severity as well, so one is taken for a hunting query when its folder says so and it has no schedule. As a rule it would raise alerts.
+    /// </summary>
+    internal static bool IsOtherContent(string filePath, string content)
+    {
+        var inHuntingFolder = (Path.GetDirectoryName(Path.GetFullPath(filePath)) ?? "").Split(['/', '\\']).Any(s => HuntingFolder().IsMatch(s));
+        if (!inHuntingFolder && !content.Contains("functionAlias", StringComparison.OrdinalIgnoreCase) && !content.Contains("Hunting Queries", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            var doc = DroverInternal.ParseYamlMap(content);
+            var scheduled = doc.ContainsKey("queryFrequency") || doc.ContainsKey("triggerOperator");
+            return doc.ContainsKey("functionAlias") || (!scheduled && doc.ContainsKey("query") && (inHuntingFolder || "Hunting Queries".Equals(GetStr(doc, "category"), StringComparison.OrdinalIgnoreCase)));
+        }
+        catch (YamlDotNet.Core.YamlException) { return false; }
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^hunting[ _-]?quer(y|ies)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex HuntingFolder();
 
     /// <summary>
     /// Loads analytic rules but drops Scheduled/NRT rules that carry no KQL query (e.g. Azure-Sentinel "retired" stubs that only
@@ -305,8 +325,11 @@ public static partial class ContentLoaders
         {
             if (obj["resources"] is JsonArray)
             {
-                foreach (var (res, type, p, v) in ArmResources(obj))
-                    if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase) && !type.EndsWith("/actions", StringComparison.OrdinalIgnoreCase)) results.Add(ParseAnalyticRuleJsonObject(res, sourcePath, true, p, v));
+                foreach (var (res, type, p, v, nested) in ArmResources(obj))
+                {
+                    if (!type.Contains("alertRule", StringComparison.OrdinalIgnoreCase) || type.EndsWith("/actions", StringComparison.OrdinalIgnoreCase)) continue;
+                    var rule = ParseAnalyticRuleJsonObject(res, sourcePath, true, p, v); rule.FromPackage = nested; results.Add(rule);
+                }
             }
             else if (IsRule(obj)) results.Add(ParseAnalyticRuleJsonObject(obj, sourcePath));
         }
@@ -314,19 +337,19 @@ public static partial class ContentLoaders
     }
 
     /// <summary>The resources of a template, with the parameters and variables they can use. Solution packages keep their content one template deeper.</summary>
-    private static IEnumerable<(JsonObject Resource, string Type, Dictionary<string, JsonNode?> Params, Dictionary<string, JsonNode?> Vars)> ArmResources(JsonObject template)
+    private static IEnumerable<(JsonObject Resource, string Type, Dictionary<string, JsonNode?> Params, Dictionary<string, JsonNode?> Vars, bool Nested)> ArmResources(JsonObject template)
     {
         var (p, v) = ExtractArmTemplateContext(template);
         return ArmResources(template["resources"] as JsonArray ?? [], p, v, 0);
     }
 
-    private static IEnumerable<(JsonObject Resource, string Type, Dictionary<string, JsonNode?> Params, Dictionary<string, JsonNode?> Vars)> ArmResources(JsonArray resources, Dictionary<string, JsonNode?> armParams, Dictionary<string, JsonNode?> armVars, int depth)
+    private static IEnumerable<(JsonObject Resource, string Type, Dictionary<string, JsonNode?> Params, Dictionary<string, JsonNode?> Vars, bool Nested)> ArmResources(JsonArray resources, Dictionary<string, JsonNode?> armParams, Dictionary<string, JsonNode?> armVars, int depth)
     {
         if (depth >= 16) yield break;
         foreach (var res in resources.OfType<JsonObject>())
         {
             var type = GetJsonStr(res["type"], armParams, armVars) ?? "";
-            yield return (res, type, armParams, armVars);
+            yield return (res, type, armParams, armVars, depth > 0);
             if (!type.Contains("contentTemplates", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject ctProps || ctProps["mainTemplate"] is not JsonObject mt || mt["resources"] is not JsonArray inner) continue;
             var (ip, iv) = ExtractArmTemplateContext(mt);
             var mp = new Dictionary<string, JsonNode?>(armParams, StringComparer.OrdinalIgnoreCase); foreach (var (k, v) in ip) mp[k] = v;
@@ -450,14 +473,15 @@ public static partial class ContentLoaders
         {
             var results = new List<HuntingQueryDefinition>();
             // Without resources, the file is one saved search as the API gives it
-            var found = obj["resources"] is JsonArray ? ArmResources(obj) : [(obj, GetJsonStr(obj["type"], null, null) ?? "savedSearches", [], [])];
-            foreach (var (res, type, p, v) in found)
+            var found = obj["resources"] is JsonArray ? ArmResources(obj) : [(obj, GetJsonStr(obj["type"], null, null) ?? "savedSearches", [], [], false)];
+            foreach (var (res, type, p, v, nested) in found)
             {
                 if (!type.Contains("savedSearches", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject props) continue;
                 var cat = GetJsonStr(props["category"], p, v) ?? "";
                 if (!cat.Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase)) continue;
                 var hunt = new HuntingQueryDefinition { Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], p, v)) ?? "", IdFormula = IdFormula(GetJsonStr(res["name"], p, v)), DisplayName = GetJsonStr(props["displayName"], p, v) ?? Path.GetFileNameWithoutExtension(sourcePath ?? "HuntingQuery"), Category = cat, Query = GetJsonStr(props["query"], p, v) ?? "", SourcePath = sourcePath };
                 if (props["tags"] is JsonArray tags) ApplySavedSearchTags(tags, hunt, p, v);
+                hunt.FromPackage = nested;
                 results.Add(hunt);
             }
             return results;

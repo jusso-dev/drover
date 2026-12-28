@@ -86,6 +86,52 @@ public sealed class SavedSearchTests : IDisposable
         }
     }
 
+    /// <summary>The published hunting queries only say what they are by their folder.</summary>
+    [Fact]
+    public void AHuntingQueryInYaml_IsNoRule()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "X", "Hunting Queries", "sub")).FullName;
+        void Write(string name, string text) => File.WriteAllText(Path.Combine(folder, name), text);
+        Write("a.yaml", "id: a\nname: Hunt\nseverity: Medium\ntactics: [Execution]\nquery: T\n"); Write("b.yaml", "id: b\nname: Rule\nseverity: Low\nqueryFrequency: 1h\nqueryPeriod: 1h\nquery: T\n");
+        File.WriteAllText(Path.Combine(_dir, "X", "plain.yaml"), "name: Plain\nquery: T\n");
+        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: [./X]\nhuntingQueries: ['./X/Hunting Queries']\n");
+        var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+        Assert.Equal(["Plain", "Rule"], bundle.AnalyticRules.Select(r => r.DisplayName).Order());
+        Assert.Contains("Hunt", bundle.HuntingQueries.Select(h => h.DisplayName));
+        Assert.Contains("1 file(s) in './X' hold no analytic rules, for example 'a.yaml'.", bundle.LoadWarnings);
+        // Elsewhere, its category or alias says so
+        foreach (var text in new[] { "name: H\ncategory: Hunting Queries\nquery: T\n", "functionAlias: P\nname: P\nquery: T\n" })
+        {
+            File.WriteAllText(Path.Combine(_dir, "other.yaml"), text);
+            Assert.Empty(ContentLoaders.LoadAnalyticRules(Path.Combine(_dir, "other.yaml")));
+        }
+        Assert.False(RuleDiscoveryService.TryLoadAnalyticRuleYaml(Path.Combine(folder, "a.yaml"), out _, out _));
+        Assert.True(RuleDiscoveryService.TryLoadAnalyticRuleYaml(Path.Combine(folder, "b.yaml"), out _, out _));
+    }
+
+    /// <summary>The PowerShell module does the same. Rules are switched off in a package.</summary>
+    [Theory]
+    [InlineData("Package", "Rules")]
+    [InlineData("Rules", "Zipped")]
+    public void OwnFiles_ComeBeforeTheCopiesInAPackage(string package, string files)
+    {
+        const string id = "11111111-1111-1111-1111-111111111111";
+        foreach (var d in new[] { package, files }) Directory.CreateDirectory(Path.Combine(_dir, "s", d));
+        File.WriteAllText(Path.Combine(_dir, "s", files, "a.yaml"), $"id: {id}\nname: R\nseverity: Low\nqueryFrequency: 1h\nqueryPeriod: 1h\nquery: T\n");
+        File.WriteAllText(Path.Combine(_dir, "s", files, "h.kql"), "// Name: H\nT\n");
+        File.WriteAllText(Path.Combine(_dir, "s", package, "mainTemplate.json"), """
+            {"resources":[{"type":"x/contentTemplates","name":"c","properties":{"mainTemplate":{"resources":[
+              {"type":"Microsoft.SecurityInsights/AlertRuleTemplates","name":"RULE-ID","kind":"Scheduled","properties":{"displayName":"R","enabled":false,"query":"T"}},
+              {"type":"Microsoft.SecurityInsights/AlertRuleTemplates","name":"22222222-2222-2222-2222-222222222222","kind":"Scheduled","properties":{"displayName":"Only here","enabled":false,"query":"T"}},
+              {"type":"Microsoft.OperationalInsights/savedSearches","name":"other","properties":{"displayName":"H","category":"Hunting Queries","query":"T"}}]}}}]}
+            """.Replace("RULE-ID", id));
+        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: [./s]\nhuntingQueries: ['./s/**/*.json', './s/**/*.kql']\n");
+        var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+        Assert.Equal(["Only here/False", "R/True"], bundle.AnalyticRules.Select(r => $"{r.DisplayName}/{r.Enabled}").Order());
+        Assert.False(Assert.Single(bundle.HuntingQueries).FromPackage);
+        Assert.Contains(bundle.LoadWarnings, w => w.StartsWith("2 item(s) in solution packages were left out"));
+    }
+
     [Fact]
     public void LineEndings_AreNoChange()
     {

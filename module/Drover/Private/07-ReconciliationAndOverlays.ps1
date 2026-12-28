@@ -739,6 +739,22 @@ function Find-DroverManifestFiles {
     $files
 }
 
+function Remove-DroverPackageCopies {
+    <#
+    A solution folder has its content as files and again in its package, with the rules switched off and other IDs for the hunting
+    queries. The files count, whatever the order they were read in.
+    #>
+    param([System.Collections.Generic.List[object]]$Rules, [System.Collections.Generic.List[object]]$Hunts, [System.Collections.Generic.List[string]]$Warnings)
+    $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if (@(@($Rules) + @($Hunts) | Where-Object { $_ -and $_.PSObject.Properties['FromPackage'] }).Count -eq 0) { return }
+    foreach ($r in $Rules) { if (-not $r.PSObject.Properties['FromPackage']) { [void]$ids.Add((Resolve-DroverRuleId $r)) } }
+    foreach ($h in $Hunts) { if (-not $h.PSObject.Properties['FromPackage']) { [void]$names.Add([string]$h.DisplayName) } }
+    $n = 0
+    for ($i = $Rules.Count - 1; $i -ge 0; $i--) { if ($Rules[$i].PSObject.Properties['FromPackage'] -and $ids.Contains((Resolve-DroverRuleId $Rules[$i]))) { $Rules.RemoveAt($i); $n++ } }
+    for ($i = $Hunts.Count - 1; $i -ge 0; $i--) { if ($Hunts[$i].PSObject.Properties['FromPackage'] -and $names.Contains([string]$Hunts[$i].DisplayName)) { $Hunts.RemoveAt($i); $n++ } }
+    if ($n -gt 0) { $Warnings.Add("$n item(s) in solution packages were left out, because their own files are here as well.") }
+}
+
 function Add-DroverNothingFound {
     <# A folder can hold other files as well. A file that is named itself and holds nothing is more likely a mistake, so nothing is pruned. #>
     param([string]$BaseDir, [string]$Spec, [System.Collections.Generic.List[string]]$Files, [string]$What, [string]$Type, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
@@ -934,6 +950,8 @@ function Load-DroverBundle {
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'hunting queries' -Type 'HuntingQuery'
     }
+
+    Remove-DroverPackageCopies -Rules $rules -Hunts $hunts -Warnings $warnings
 
     $unavailableFeeds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($src in (Get-DroverDictList $Manifest @('threatIntel'))) {

@@ -40,6 +40,8 @@ function Import-DroverAnalyticRule {
             $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Specify either -Enable or -Disable, not both.'), 'ConflictingEnableFlags', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))))
         }
         $collected = [System.Collections.Generic.List[object]]::new()
+        # The IDs of rules read from their own files, also of those that could not be used
+        $ownIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $seenFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     }
 
@@ -124,6 +126,10 @@ function Import-DroverAnalyticRule {
                     $fileErrors.Add([PSCustomObject]@{ ErrorId = $errId; DisplayName = $disp; Message = $msg; SourcePath = $src })
                 }
 
+            if ($fileErrors.Count -gt 0 -and $full -match '\.ya?ml$') {
+                $idLine = [regex]::Match([System.IO.File]::ReadAllText($full), '(?m)^id:\s*[''"]?([^\s''"#]+)')
+                if ($idLine.Success) { [void]$ownIds.Add($idLine.Groups[1].Value) }
+            }
             foreach ($fe in $fileErrors) {
                 $fullMsg = "Cannot import analytic rule from '$($fe.SourcePath)': $($fe.Message)"
                 $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), $fe.ErrorId, [System.Management.Automation.ErrorCategory]::InvalidData, $fe.SourcePath))))
@@ -132,6 +138,7 @@ function Import-DroverAnalyticRule {
 
             foreach ($r in @($loaded)) {
                 if ($null -eq $r) { continue }
+                if (-not $r.PSObject.Properties['FromPackage']) { [void]$ownIds.Add((Resolve-DroverRuleId $r)) }
                 $valRep = New-DroverValidationReport
                 Invoke-DroverValidateAnalyticRule -Rule $r -Report $valRep
                 $errIssues = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
@@ -170,9 +177,10 @@ function Import-DroverAnalyticRule {
         foreach ($rule in $collected) {
             $own = Resolve-DroverRuleId $rule
             $srcPath = [string](Get-DroverDictValue $rule @('SourcePath') '')
-            if ($read.ContainsKey($own)) {
-                # A solution has its rules as files and, switched off, in its package
-                $note = "Another rule with the same ID was read first$(if ($read[$own]) { ", from '$($read[$own])'" }), so this one was left out."
+            # A solution has its rules as files and, switched off, in its package
+            $note = if ($rule.PSObject.Properties['FromPackage'] -and $ownIds.Contains($own)) { 'The rule has its own file here, so its copy in the package was left out.' }
+                    elseif ($read.ContainsKey($own)) { 'Another rule with the same ID was read first, so this one was left out.' }
+            if ($note) {
                 Write-DroverWarning "$($rule.DisplayName): $note"
                 Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $own $rule.DisplayName $true 'Skipped' $note ([timespan]::Zero) $srcPath)
                 continue

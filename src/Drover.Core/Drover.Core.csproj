@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Drover.Core.Tests" />
+    <InternalsVisibleTo Include="Drover.PowerShell" />
     <PackageReference Include="Azure.Core" Version="1.45.0" />
     <PackageReference Include="Azure.Identity" Version="1.13.2" />
     <PackageReference Include="Microsoft.Azure.Kusto.Language" Version="12.4.1" />

@@ -2622,10 +2622,31 @@ rule YaraCommentSafety {
             @((Invoke-DroverValidateBundle -Bundle (& $load './c')).Issues | Where-Object Code -eq 'DR-HQ-004').Message | Should -BeLike '*Each one is deployed*'
             # Also when another entry led to the file before, and for an empty YAML file
             [System.IO.File]::WriteAllText("$Dir/c/empty.yaml", "# nothing`n")
+            [System.IO.File]::WriteAllText("$Dir/c/list.yaml", "- a`n- b`n"); [System.IO.File]::WriteAllText("$Dir/c/sigma.yaml", "title: S`nlogsource: {product: windows}`ndetection: {condition: x}`n")
+            foreach ($name in 'list.yaml', 'sigma.yaml') { @((Load-DroverBundle -Manifest @{ analyticRules = @("./c/$name") } -BaseDir $Dir).UnresolvedContent) -join ',' | Should -Be 'AnalyticRule' -Because $name }
+            Remove-Item "$Dir/c/list.yaml", "$Dir/c/sigma.yaml"
             foreach ($name in 'other.json', 'empty.yaml') {
                 $both = Load-DroverBundle -Manifest @{ analyticRules = @('./c', "./c/$name"); huntingQueries = @('./c', "./c/$name") } -BaseDir $Dir
                 @($both.UnresolvedContent | Sort-Object) -join ',' | Should -Be 'AnalyticRule,HuntingQuery' -Because $name
             }
+        }
+    }
+
+    It 'Does not take a hunting query in YAML for a rule' {
+        InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'hunt/X/Hunting Queries/sub')).FullName; Root = (Join-Path $TestDrive 'hunt') } {
+            param($Dir, $Root)
+            [System.IO.File]::WriteAllText("$Dir/a.yaml", "id: a`nname: Hunt`nseverity: Medium`ntactics: [Execution]`nquery: T`n")
+            [System.IO.File]::WriteAllText("$Dir/b.yaml", "id: b`nname: Rule`nseverity: Low`nqueryFrequency: 1h`nqueryPeriod: 1h`nquery: T`n")
+            [System.IO.File]::WriteAllText("$Root/X/plain.yaml", "name: Plain`nquery: T`n")
+            $bundle = Load-DroverBundle -Manifest @{ analyticRules = @('./X'); huntingQueries = @('./X/Hunting Queries') } -BaseDir $Root
+            @($bundle.AnalyticRules | ForEach-Object { $_.DisplayName } | Sort-Object) -join ',' | Should -Be 'Plain,Rule'
+            @($bundle.HuntingQueries | ForEach-Object { $_.DisplayName }) | Should -Contain 'Hunt'
+            $bundle.LoadWarnings | Should -Contain "1 file(s) in './X' hold no analytic rules, for example 'a.yaml'."
+            $mock = New-DroverMockClient -WorkspaceName 'ws-hunt'; Set-DroverTestClient $mock
+            $failed = @(Import-DroverAnalyticRule -Path "$Dir/a.yaml" -ErrorAction SilentlyContinue -ErrorVariable said)
+            $failed[0].Succeeded | Should -BeFalse
+            "$said" | Should -BeLike '*DR-YAML-016*Import-DroverHuntingQuery*'
+            $mock.AnalyticRules.Count | Should -Be 0
         }
     }
 
@@ -2645,15 +2666,28 @@ rule YaraCommentSafety {
             # A live rule keeps settings this version does not know
             (ConvertFrom-DroverArmAnalyticRule -ArmObject @{ name = 'r'; properties = @{ displayName = 'R'; alertDetailsOverride = @{ newer = 1 } } }).AlertDetailsOverride['newer'] | Should -Be 1
 
-            # The package of a solution has the same rule, switched off
+            # The package of a solution has the same rule, switched off. The rule's own file counts, whatever is read first.
             $id = '11111111-1111-1111-1111-111111111111'
-            New-Item -ItemType Directory -Path "$Dir/x/Analytic Rules", "$Dir/x/Package" | Out-Null
-            [System.IO.File]::WriteAllText("$Dir/x/Analytic Rules/a.yaml", "id: $id`nname: R`nseverity: Low`nquery: T`n")
-            [System.IO.File]::WriteAllText("$Dir/x/Package/mainTemplate.json", "{`"resources`":[{`"type`":`"Microsoft.SecurityInsights/AlertRuleTemplates`",`"name`":`"$id`",`"kind`":`"Scheduled`",`"properties`":{`"displayName`":`"R`",`"enabled`":false,`"query`":`"T`"}}]}")
-            $mock = New-DroverMockClient -WorkspaceName 'ws-once'; Set-DroverTestClient $mock
-            $said = @(Import-DroverAnalyticRule -Path "$Dir/x" -WarningAction SilentlyContinue)
-            ($said | ForEach-Object { $_.Action }) -join ',' | Should -Be 'Upserted,Skipped'
-            "$($mock.AnalyticRules.Count)|$($mock.AnalyticRules[0].Enabled)" | Should -Be '1|True'
+            foreach ($files in 'Analytic Rules', 'Rules') {
+                New-Item -ItemType Directory -Path "$Dir/$files x/$files", "$Dir/$files x/Package" | Out-Null
+                $own = "$Dir/$files x/$files/a.yaml"
+                [System.IO.File]::WriteAllText($own, "id: $id`nname: R`nseverity: Low`nquery: T`n")
+                [System.IO.File]::WriteAllText("$Dir/$files x/Package/mainTemplate.json", "{`"resources`":[{`"type`":`"x/contentTemplates`",`"properties`":{`"mainTemplate`":{`"resources`":[{`"type`":`"Microsoft.SecurityInsights/AlertRuleTemplates`",`"name`":`"$id`",`"kind`":`"Scheduled`",`"properties`":{`"displayName`":`"R`",`"enabled`":false,`"query`":`"T`"}}]}}}]}")
+                $mock = New-DroverMockClient -WorkspaceName 'ws-once'; Set-DroverTestClient $mock
+                $said = @(Import-DroverAnalyticRule -Path "$Dir/$files x" -WarningAction SilentlyContinue)
+                ($said | ForEach-Object { $_.Action } | Sort-Object) -join ',' | Should -Be 'Skipped,Upserted' -Because $files
+                "$($mock.AnalyticRules.Count)|$($mock.AnalyticRules[0].Enabled)" | Should -Be '1|True' -Because $files
+                $bundle = Load-DroverBundle -Manifest @{ analyticRules = @("./$files x") } -BaseDir $Dir
+                "$(@($bundle.AnalyticRules).Count)|$($bundle.AnalyticRules[0].Enabled)" | Should -Be '1|True' -Because $files
+                $bundle.LoadWarnings | Should -Contain '1 item(s) in solution packages were left out, because their own files are here as well.'
+                # An own file that cannot be used must not let the copy switch the live rule off
+                foreach ($bad in "id: $id`nname: R`nseverity: Low`nquery: T`ntriggerThreshold: many`n", "id: $id`nname: R`nseverity: Nope`nquery: T`n", "id: '$id'`nname: [R`n") {
+                    [System.IO.File]::WriteAllText($own, $bad)
+                    $said = @(Import-DroverAnalyticRule -Path "$Dir/$files x" -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
+                    ($said | ForEach-Object { $_.Action } | Sort-Object) -join ',' | Should -Be 'Failed,Skipped' -Because $bad
+                    $mock.AnalyticRules[0].Enabled | Should -BeTrue
+                }
+            }
         }
     }
 

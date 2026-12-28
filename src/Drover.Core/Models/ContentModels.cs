@@ -9,6 +9,7 @@ public sealed class HuntingQueryDefinition : Services.IDeployable
     public string Version { get; set; } = "1.0.0"; public string? Author { get; set; } public Dictionary<string, string> Tags { get; set; } = []; public string? SourcePath { get; set; }
     public List<string> Warnings { get => _warnings ??= []; set => _warnings = value; }
     internal bool HasWarnings => _warnings is { Count: > 0 };
+    internal bool FromPackage { get; set; }
     public string ResolveSearchId() => Deployed?.Name ?? (!string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-hunt-{DeterministicGuid.FromString($"hunting:{DisplayName}"):N}");
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }

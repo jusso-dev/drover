@@ -262,6 +262,16 @@ function Get-DroverNonAnalyticYamlDiagnostic {
         }
     }
 
+    # Many hunting queries only say so by their folder. Without a schedule, one there is not a rule, and as a rule it would raise alerts
+    if ($hasQuery -and -not $keySet.Contains('queryFrequency') -and -not $keySet.Contains('triggerOperator') -and $FilePath -and
+        @([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($FilePath)).Split([char[]]'/\') | Where-Object { $_ -match '^hunting[ _-]?quer(y|ies)$' }).Count -gt 0) {
+        return [PSCustomObject]@{
+            Code    = 'DR-YAML-016'
+            ErrorId = 'YamlNotAnalyticRule'
+            Message = "File is a hunting query: it is in a folder for them and has no schedule. Use 'Import-DroverHuntingQuery -Path `"$FilePath`"' instead, or give it a queryFrequency to make it an analytic rule."
+        }
+    }
+
     # 8. Unrecognized YAML schema (no analytic rule fields at all)
     $analyticKeys = @(
         'query', 'kind', 'severity', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold',
@@ -493,7 +503,7 @@ function Get-DroverArmResources {
     foreach ($res in $resources) {
         if ($res -isnot [System.Collections.IDictionary]) { continue }
         $type = [string](Get-DroverDictValue $res @('type') '')
-        $out.Add(@{ Resource = $res; Type = $type; Parameters = $params; Variables = $vars })
+        $out.Add(@{ Resource = $res; Type = $type; Parameters = $params; Variables = $vars; Nested = $Depth -gt 0 })
         if ($type -notlike '*contentTemplates') { continue }
         $inner = Get-DroverDictValue (Get-DroverDictValue $res @('properties')) @('mainTemplate')
         if ($inner -isnot [System.Collections.IDictionary]) { continue }
@@ -547,10 +557,10 @@ function Load-DroverAnalyticRulesFromFile {
             # One rule or a list of them, with or without 'properties' around the settings
             foreach ($one in @($doc)) {
                 if ($one -isnot [System.Collections.IDictionary]) { continue }
-                $props = Get-DroverDictValue $one @('properties')
+                $props = Get-DroverDictValue $one @('properties'); $type = [string](Get-DroverDictValue $one @('type') '')
                 if ($props -isnot [System.Collections.IDictionary]) { $props = $one; $one = @{ name = [string](Get-DroverDictValue $one @('id', 'name') ''); kind = [string](Get-DroverDictValue $one @('kind') 'Scheduled'); properties = $props } }
                 # Hunting queries and parsers have a query too, but as a rule they would raise alerts
-                if ((Get-DroverDictValue $props @('functionAlias')) -or [string](Get-DroverDictValue $props @('category') '') -ieq 'Hunting Queries' -or [string](Get-DroverDictValue $one @('type') '') -like '*savedSearches*') { continue }
+                if ((Get-DroverDictValue $props @('functionAlias')) -or [string](Get-DroverDictValue $props @('category') '') -ieq 'Hunting Queries' -or $type -like '*savedSearches*') { continue }
                 # Workbooks and files of parameters are not rules. The CLI looks for the same names.
                 if (@($props.Keys | Where-Object { $_ -in 'query', 'severity', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'productFilter', 'alertRuleTemplateName' }).Count -eq 0) { continue }
                 $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true
@@ -572,6 +582,8 @@ function Load-DroverAnalyticRulesFromFile {
                 # Solution packages call them AlertRuleTemplates
                 if ($f.Type -notlike '*alertRule*' -or $f.Type -like '*/actions') { continue }
                 $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $f.Resource -SourcePath $full -DefaultEnabled $true -Parameters $f.Parameters -Variables $f.Variables
+                # Rules are switched off in a package, so a rule's own file comes before it
+                if ($r -and $f.Nested) { $r | Add-Member -NotePropertyName 'FromPackage' -NotePropertyValue $true }
                 if ($r) { $out.Add($r) }
             }
         }
@@ -614,8 +626,10 @@ function Load-DroverAnalyticRulesFromFile {
             return ,$out.ToArray()
         }
 
+        $notRules = 0
         foreach ($doc in $docs) {
             if (-not ($doc -is [System.Collections.IDictionary]) -or $doc.Count -eq 0) {
+                $notRules++
                 if ($OnError) {
                     $actualType = if ($null -eq $doc) { 'null' } else { $doc.GetType().Name }
                     & $OnError 'InvalidAnalyticRuleYamlStructure' $fileName "[DR-YAML-003] Expected a YAML mapping (key: value object) at document root, got '$actualType'." $full
@@ -623,9 +637,15 @@ function Load-DroverAnalyticRulesFromFile {
                 continue
             }
 
+            if (-not $OnError -and $OnNothing) {
+                $other = Get-DroverNonAnalyticYamlDiagnostic -Doc $doc -FilePath $full
+                if ($other) { $notRules++ }
+                if ($other -and $other.Code -eq 'DR-YAML-016') { continue }
+            }
             $r = ConvertFrom-DroverYamlAnalyticRuleDoc -Doc $doc -FilePath $full -OnWarning $OnWarning -OnError $OnError
             if ($null -ne $r) { $out.Add($r) }
         }
+        if ($out.Count -eq 0 -and $notRules -gt 0 -and -not $OnError -and $OnNothing) { & $OnNothing $full }
     }
     else {
         if ($OnError) {
@@ -747,8 +767,9 @@ function Load-DroverHuntingQueriesFromFile {
 
     if ($ext -eq '.json') {
         $doc = ConvertFrom-DroverJson $text
-        $isList = $doc -is [System.Collections.IList]
-        $found = if (-not $isList -and (Get-DroverDictValue $doc @('resources'))) { Get-DroverArmResources $doc } else { , @(foreach ($one in @($doc)) { if ($one -is [System.Collections.IDictionary]) { @{ Resource = $one; Type = [string](Get-DroverDictValue $one @('type') ''); Parameters = @{}; Variables = @{} } } }) }
+        # PowerShell turns a list of one into its item
+        $isList = $text -match '\A\s*\['
+        $found = if (-not $isList -and (Get-DroverDictValue $doc @('resources'))) { Get-DroverArmResources $doc } else { , @(foreach ($one in @($doc)) { if ($one -is [System.Collections.IDictionary]) { @{ Resource = $one; Type = [string](Get-DroverDictValue $one @('type') ''); Parameters = @{}; Variables = @{}; Nested = $false; Flat = $true } } }) }
         foreach ($f in $found) {
             if ($f.Type -and $f.Type -notlike '*savedSearches') { continue }
             $res = $f.Resource; $params = $f.Parameters; $vars = $f.Variables
@@ -757,7 +778,7 @@ function Load-DroverHuntingQueriesFromFile {
             if (-not ($p -is [System.Collections.IDictionary])) {
                 # Drover's own layout as JSON. A list can hold rules as well, so only what says it is a hunting query is taken from one
                 if ($isList -and [string](Get-DroverDictValue $res @('category') '') -ine 'Hunting Queries') { continue }
-                if ((-not $res.Contains('type') -or $isList) -and (Get-DroverDictValue $res @('query', 'displayName'))) { $out.Add((New-DroverHuntFromDocument $res $full)) }
+                if ($f['Flat'] -and (Get-DroverDictValue $res @('query', 'displayName'))) { $out.Add((New-DroverHuntFromDocument $res $full)) }
                 continue
             }
             # Templates can hold other saved searches as well, with another category or none
@@ -778,6 +799,7 @@ function Load-DroverHuntingQueriesFromFile {
                 Tags        = $info.Tags
                 SourcePath  = $full
             }
+            if ($f.Nested) { $hunt | Add-Member -NotePropertyName 'FromPackage' -NotePropertyValue $true }
             $out.Add((Add-DroverFormerArmId $hunt $armId.FormerId))
         }
     }
