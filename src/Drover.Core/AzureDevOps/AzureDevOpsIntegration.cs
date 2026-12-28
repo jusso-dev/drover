@@ -165,36 +165,36 @@ public static class AzureDevOpsReporter
             var redactTi = sensitiveThreatIntelNames is { Count: > 0 } && issue.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && sensitiveThreatIntelNames.Contains(issue.ResourceName);
             var resName = redactTi ? "[REDACTED - sensitive TLP]" : issue.ResourceName;
             var msg = redactTi ? $"[REDACTED sensitive indicator finding ({issue.Code})]" : issue.Message;
-            output.WriteLine($"##vso[task.logissue type={(issue.Severity == ValidationSeverity.Error ? "error" : "warning")};code={EscapeVsoValue(issue.Code)}{src}]{EscapeVsoData($"{issue.ResourceType}/{resName}: {msg}")}");
+            PipelineOutput.WriteCommand(output, $"##vso[task.logissue type={(issue.Severity == ValidationSeverity.Error ? "error" : "warning")};code={EscapeVsoValue(issue.Code)}{src}]{EscapeVsoData($"{issue.ResourceType}/{resName}: {msg}")}");
         }
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_ERROR_COUNT;isOutput=true]{errs}");
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_WARNING_COUNT;isOutput=true]{warns}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_ERROR_COUNT;isOutput=true]{errs}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_WARNING_COUNT;isOutput=true]{warns}");
     }
 
     public static void WritePlanLoggingCommands(DeploymentPlan plan, TextWriter output, string? summaryMarkdownPath = null, bool redactKql = false, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
     {
         WriteValidationLoggingCommands(plan.Validation, output, sensitiveThreatIntelNames);
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_CREATE_COUNT;isOutput=true]{plan.CreateCount}");
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_UPDATE_COUNT;isOutput=true]{plan.UpdateCount}");
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_REPLACE_COUNT;isOutput=true]{plan.ReplaceCount}");
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_DELETE_COUNT;isOutput=true]{plan.DeleteCount}");
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_UPLOAD_COUNT;isOutput=true]{plan.UploadCount}");
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_UNCHANGED_COUNT;isOutput=true]{plan.UnchangedCount}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_CREATE_COUNT;isOutput=true]{plan.CreateCount}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_UPDATE_COUNT;isOutput=true]{plan.UpdateCount}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_REPLACE_COUNT;isOutput=true]{plan.ReplaceCount}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_DELETE_COUNT;isOutput=true]{plan.DeleteCount}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_UPLOAD_COUNT;isOutput=true]{plan.UploadCount}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_UNCHANGED_COUNT;isOutput=true]{plan.UnchangedCount}");
         WriteSummary(summaryMarkdownPath, () => RenderPlanMarkdown(plan, redactKql, sensitiveThreatIntelNames), output);
     }
 
     public static void WriteDeploymentLoggingCommands(DeploymentSummary summary, TextWriter output, string? summaryMarkdownPath = null)
     {
-        foreach (var r in summary.Results.Where(x => !x.Succeeded)) output.WriteLine($"##vso[task.logissue type=error]{EscapeVsoData($"{r.ResourceType}/{r.DisplayName}: {r.Message ?? "Deployment failed"}")}");
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_SUCCEEDED_COUNT;isOutput=true]{summary.SucceededCount}");
-        output.WriteLine($"##vso[task.setvariable variable=DROVER_FAILED_COUNT;isOutput=true]{summary.FailedCount}");
+        foreach (var r in summary.Results.Where(x => !x.Succeeded)) PipelineOutput.WriteCommand(output, $"##vso[task.logissue type=error]{EscapeVsoData($"{r.ResourceType}/{r.DisplayName}: {r.Message ?? "Deployment failed"}")}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_SUCCEEDED_COUNT;isOutput=true]{summary.SucceededCount}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_FAILED_COUNT;isOutput=true]{summary.FailedCount}");
         WriteSummary(summaryMarkdownPath, () => RenderDeploymentMarkdown(summary), output);
     }
 
     /// <summary>One set of pipeline messages and variables for the whole rollout. Findings shared by several workspaces are reported once.</summary>
     public static void WriteFleetLoggingCommands(string bundleName, IReadOnlyList<WorkspaceRolloutOutcome> outcomes, bool planOnly, TextWriter output, string? summaryMarkdownPath = null, bool redactKql = false, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
     {
-        foreach (var o in outcomes.Where(x => !x.Succeeded)) output.WriteLine($"##vso[task.logissue type=error]{EscapeVsoData($"{o.TargetName} ({o.WorkspaceName}): {o.ErrorMessage ?? "Rollout failed"}")}");
+        foreach (var o in outcomes.Where(x => !x.Succeeded)) PipelineOutput.WriteCommand(output, $"##vso[task.logissue type=error]{EscapeVsoData($"{o.TargetName} ({o.WorkspaceName}): {o.ErrorMessage ?? "Rollout failed"}")}");
         if (planOnly)
         {
             var plans = outcomes.Where(o => o.Plan is not null).Select(o => o.Plan!).ToList();
@@ -202,13 +202,13 @@ public static class AzureDevOpsReporter
             findings.Issues.AddRange(plans.SelectMany(p => p.Validation.Issues).DistinctBy(i => (i.Severity, i.Code, i.ResourceType, i.ResourceName, i.Message)));
             WriteValidationLoggingCommands(findings, output, sensitiveThreatIntelNames);
             foreach (var (name, count) in new[] { ("CREATE", plans.Sum(p => p.CreateCount)), ("UPDATE", plans.Sum(p => p.UpdateCount)), ("REPLACE", plans.Sum(p => p.ReplaceCount)), ("DELETE", plans.Sum(p => p.DeleteCount)), ("UPLOAD", plans.Sum(p => p.UploadCount)), ("UNCHANGED", plans.Sum(p => p.UnchangedCount)) })
-                output.WriteLine($"##vso[task.setvariable variable=DROVER_{name}_COUNT;isOutput=true]{count}");
+                PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_{name}_COUNT;isOutput=true]{count}");
         }
         else
         {
-            output.WriteLine($"##vso[task.setvariable variable=DROVER_SUCCEEDED_COUNT;isOutput=true]{outcomes.Sum(o => o.Summary?.SucceededCount ?? 0)}");
+            PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_SUCCEEDED_COUNT;isOutput=true]{outcomes.Sum(o => o.Summary?.SucceededCount ?? 0)}");
             // A workspace that was never deployed to counts as one failure, so the variable is not 0 when the rollout stopped early.
-            output.WriteLine($"##vso[task.setvariable variable=DROVER_FAILED_COUNT;isOutput=true]{outcomes.Sum(o => o.Summary?.FailedCount ?? (o.Succeeded ? 0 : 1))}");
+            PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_FAILED_COUNT;isOutput=true]{outcomes.Sum(o => o.Summary?.FailedCount ?? (o.Succeeded ? 0 : 1))}");
         }
         WriteSummary(summaryMarkdownPath, () => RenderFleetMarkdown(bundleName, outcomes, planOnly, redactKql, sensitiveThreatIntelNames), output);
     }
@@ -231,7 +231,7 @@ public static class AzureDevOpsReporter
     {
         if (string.IsNullOrWhiteSpace(path)) return;
         var full = Path.GetFullPath(path); DroverInternal.AtomicWriteAllText(full, render());
-        output.WriteLine($"##vso[task.uploadsummary]{EscapeVsoData(full)}");
+        PipelineOutput.WriteCommand(output, $"##vso[task.uploadsummary]{EscapeVsoData(full)}");
     }
 
     public static string RenderPlanMarkdown(DeploymentPlan plan, bool redactKql = false, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
@@ -358,35 +358,56 @@ public static class AzureDevOpsReporter
             (!parsedCol.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
              !(parsedCol.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && parsedCol.IsLoopback)))
             throw new InvalidOperationException($"Azure DevOps collection URI must use https (got '{env.CollectionUri}').");
+        markdownContent = FitPullRequestComment(markdownContent);
         var owns = httpClient is null; var http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         try
         {
             var prBase = $"{env.CollectionUri!.TrimEnd('/')}/{Uri.EscapeDataString(env.TeamProject!)}/_apis/git/repositories/{Uri.EscapeDataString(env.RepositoryId!)}/pullRequests/{Uri.EscapeDataString(env.PullRequestId!)}/threads";
             using var getResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Get, $"{prBase}?api-version=7.1", env.AccessToken!), ct);
+            // Posting without knowing what is there would add a second comment. With a token it does not accept, Azure DevOps can answer with its sign-in page.
             JsonNode? threadsRoot = null;
             if (getResp.IsSuccessStatusCode)
-            {
                 try { threadsRoot = JsonNode.Parse(await getResp.Content.ReadAsStringAsync(ct)); }
-                catch (JsonException) { threadsRoot = null; }
+                catch (JsonException) { }
+            if ((threadsRoot as JsonObject)?["value"] is not JsonArray threads)
+                throw new InvalidOperationException($"Azure DevOps did not return the comments of PR #{env.PullRequestId} (HTTP {(int)getResp.StatusCode}), so the plan was not posted. Check that the build service may contribute to pull requests.");
+            foreach (var thread in threads.OfType<JsonObject>())
+            {
+                if (thread["id"] is not JsonValue tidVal || !tidVal.TryGetValue<int>(out var tid) || thread["comments"] is not JsonArray comments) continue;
+                var match = comments.OfType<JsonObject>().FirstOrDefault(c => (c["content"] is JsonValue cv && cv.TryGetValue<string>(out var cs) ? cs : "").Contains(PrCommentMarker, StringComparison.Ordinal));
+                if (match is null) continue;
+                var cid = match["id"] is JsonValue cidVal && cidVal.TryGetValue<int>(out var parsedCid) ? parsedCid : 1;
+                var patchBody = new JsonObject { ["content"] = markdownContent }.ToJsonString();
+                using var patchResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Patch, $"{prBase}/{tid}/comments/{cid}?api-version=7.1", env.AccessToken!, patchBody), ct);
+                patchResp.EnsureSuccessStatusCode();
+                return $"Updated PR thread #{tid}";
             }
-            if (threadsRoot?["value"] is JsonArray threads)
-                foreach (var thread in threads.OfType<JsonObject>())
-                {
-                    if (thread["id"] is not JsonValue tidVal || !tidVal.TryGetValue<int>(out var tid) || thread["comments"] is not JsonArray comments) continue;
-                    var match = comments.OfType<JsonObject>().FirstOrDefault(c => (c["content"] is JsonValue cv && cv.TryGetValue<string>(out var cs) ? cs : "").Contains(PrCommentMarker, StringComparison.Ordinal));
-                    if (match is null) continue;
-                    var cid = match["id"] is JsonValue cidVal && cidVal.TryGetValue<int>(out var parsedCid) ? parsedCid : 1;
-                    var patchBody = new JsonObject { ["content"] = markdownContent }.ToJsonString();
-                    using var patchResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Patch, $"{prBase}/{tid}/comments/{cid}?api-version=7.1", env.AccessToken!, patchBody), ct);
-                    patchResp.EnsureSuccessStatusCode();
-                    return $"Updated PR thread #{tid}";
-                }
             var postBody = new JsonObject { ["comments"] = new JsonArray { new JsonObject { ["parentCommentId"] = 0, ["content"] = markdownContent, ["commentType"] = 1 } }, ["status"] = 1 }.ToJsonString();
             using var postResp = await AzureDevOpsOidcTokenProvider.SendWithRetryAsync(http, () => AuthReq(HttpMethod.Post, $"{prBase}?api-version=7.1", env.AccessToken!, postBody), ct);
             postResp.EnsureSuccessStatusCode();
             return "Created PR comment thread";
         }
         finally { if (owns) http.Dispose(); }
+    }
+
+    /// <summary>Azure DevOps refuses a comment that is too long, and the plan is then not shown at all.</summary>
+    private const int MaxPullRequestCommentLength = 140_000;
+
+    public static string FitPullRequestComment(string markdown, int maxLength = MaxPullRequestCommentLength)
+    {
+        if (markdown.Length <= maxLength) return markdown;
+        var kept = markdown[..Math.Max(0, markdown.LastIndexOf('\n', Math.Max(0, maxLength - 500)))].TrimEnd();
+        string? fence = null; var inDetails = false;
+        foreach (var line in kept.Split('\n').Select(l => l.TrimEnd('\r')))
+        {
+            if (fence is not null) { if (line == fence) fence = null; }
+            else if (line.StartsWith("```", StringComparison.Ordinal)) fence = new string('`', line.TakeWhile(c => c == '`').Count());
+            else if (line.StartsWith("<details>", StringComparison.Ordinal)) inDetails = true;
+            else if (line.StartsWith("</details>", StringComparison.Ordinal)) inDetails = false;
+        }
+        if (fence is not null) kept += "\n" + fence;
+        if (inDetails) kept += "\n\n</details>";
+        return kept + "\n\n**This is not the whole plan.** It is too long for one comment, so the rest was left out. Run Drover's plan command with differences shown to see all of it.\n";
     }
 
     private static string MarkdownFenceFor(string content)

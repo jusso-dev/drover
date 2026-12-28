@@ -1050,11 +1050,11 @@ function Invoke-DroverValidateAnalyticRule {
         }
         $fms = Get-DroverDictList $em @('fieldMappings')
         if ($VerbosePreference -ne 'SilentlyContinue') {
-            Write-Verbose "Entity mapping type: $($em.GetType().FullName)"
-            Write-Verbose "Field mappings count: $($fms.Count)"
+            Write-DroverVerbose "Entity mapping type: $($em.GetType().FullName)"
+            Write-DroverVerbose "Field mappings count: $($fms.Count)"
             foreach ($fm in $fms) {
-                Write-Verbose "Field mapping type: $($fm.GetType().FullName)"
-                Write-Verbose "Field mapping contents: $($fm | ConvertTo-Json -Depth 5 -Compress)"
+                Write-DroverVerbose "Field mapping type: $($fm.GetType().FullName)"
+                Write-DroverVerbose "Field mapping contents: $($fm | ConvertTo-Json -Depth 5 -Compress)"
             }
         }
         if ($fms.Count -eq 0) {
@@ -1558,7 +1558,7 @@ function Invoke-DroverDefenderReadinessCheck {
         $pending = [System.Collections.Generic.Queue[object]]::new()
         foreach ($cond in (Get-DroverDictList $auto @('Conditions'))) {
             $raw = [string](Get-DroverDictValue $cond @('RawJson') '')
-            if ($raw.Trim()) { try { $pending.Enqueue((ConvertFrom-DroverJson $raw)) } catch { Write-Verbose "Unreadable condition on '$name': $($_.Exception.Message)" } }
+            if ($raw.Trim()) { try { $pending.Enqueue((ConvertFrom-DroverJson $raw)) } catch { Write-DroverVerbose "Unreadable condition on '$name': $($_.Exception.Message)" } }
             else { $pending.Enqueue($cond) }
         }
         while ($pending.Count -gt 0) {

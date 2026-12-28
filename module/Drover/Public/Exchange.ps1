@@ -219,7 +219,7 @@ function Send-DroverExchangeEntries {
             $live = @(Get-DroverExchangeBlockedDomain -ListType $Parameters.ListType | ForEach-Object { if ($_.PSObject.Properties['Value']) { [string]$_.Value } elseif ($_.PSObject.Properties['Entry']) { [string]$_.Entry } })
             foreach ($v in @($failed.Keys)) { if (($live -contains $v) -eq ($CmdletName -like 'New-*')) { $failed.Remove($v) } }
         }
-        catch { Write-Verbose "Could not read the block list again: $($_.Exception.Message)" }
+        catch { Write-DroverVerbose "Could not read the block list again: $($_.Exception.Message)" }
     }
     return $failed
 }
@@ -376,7 +376,7 @@ function Import-DroverExchangeBlockedDomain {
     )
     $files = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.txt', '.list', '.domains', '.csv')
     if ($files.Count -eq 0) {
-        Write-Warning "No block list files (.txt, .list, .domains, .csv) matched: $($Path -join ', '). Lists in YAML or JSON need the Drover CLI."
+        Write-DroverWarning "No block list files (.txt, .list, .domains, .csv) matched: $($Path -join ', '). Lists in YAML or JSON need the Drover CLI."
         return
     }
     $defaultExpiry = if ($ExpiresDays -gt 0) { [DateTimeOffset]::UtcNow.AddDays($ExpiresDays) } else { $null }
@@ -408,7 +408,7 @@ function Import-DroverExchangeBlockedDomain {
             $err = Test-DroverExchangeEntry -Value $e.Value -ListType $e.ListType -ProtectedSet $protectedSet
             if ($err) {
                 $fullMsg = "Rejected Exchange $($e.ListType) entry '$($e.Value)': $err"
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ExchangeEntryValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $e.Value))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ExchangeEntryValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $e.Value))))
                 Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' $id $e.Value $false 'Failed' $fullMsg)
                 continue
             }
@@ -417,8 +417,8 @@ function Import-DroverExchangeBlockedDomain {
     }
 
     $sample = { param($list) "$(@($list | Select-Object -First 5 -Wait) -join ', ')$(if ($list.Count -gt 5) { ', ...' })" }
-    if ($removals.Count -gt 0) { Write-Warning "$($removals.Count) entry/entries marked for removal were not blocked: $(& $sample $removals). To unblock them, use Remove-DroverExchangeBlockedDomain." }
-    if ($expired.Count -gt 0) { Write-Warning "$($expired.Count) expired entry/entries were not blocked: $(& $sample $expired)." }
+    if ($removals.Count -gt 0) { Write-DroverWarning "$($removals.Count) entry/entries marked for removal were not blocked: $(& $sample $removals). To unblock them, use Remove-DroverExchangeBlockedDomain." }
+    if ($expired.Count -gt 0) { Write-DroverWarning "$($expired.Count) expired entry/entries were not blocked: $(& $sample $expired)." }
 
     # Each request carries one list type, note and expiry
     $groups = [ordered]@{}
@@ -445,7 +445,7 @@ function Import-DroverExchangeBlockedDomain {
             $failed = Send-DroverExchangeEntries -CmdletName 'New-TenantAllowBlockListItems' -Parameters $params -Values $g.Values.ToArray()
             foreach ($d in $g.Values) {
                 if (-not $failed.ContainsKey($d)) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${type}:${d}" $d $true 'Blocked' $g.Notes); continue }
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Could not block '$d': $($failed[$d])"), 'ExchangeBlockFailed', [System.Management.Automation.ErrorCategory]::WriteError, $d))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Could not block '$d': $($failed[$d])"), 'ExchangeBlockFailed', [System.Management.Automation.ErrorCategory]::WriteError, $d))))
                 Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${type}:${d}" $d $false 'Failed' $failed[$d])
             }
         }
@@ -467,7 +467,7 @@ function Remove-DroverExchangeBlockedDomain {
     $failed = Send-DroverExchangeEntries -CmdletName 'Remove-TenantAllowBlockListItems' -Parameters @{ ListType = $ListType } -Values $clean
     foreach ($d in $clean) {
         if (-not $failed.ContainsKey($d)) { Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${ListType}:${d}" $d $true 'Unblocked' $null); continue }
-        $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Could not unblock '$d': $($failed[$d])"), 'ExchangeUnblockFailed', [System.Management.Automation.ErrorCategory]::WriteError, $d))
+        $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Could not unblock '$d': $($failed[$d])"), 'ExchangeUnblockFailed', [System.Management.Automation.ErrorCategory]::WriteError, $d))))
         Write-Output (New-DroverItemDeploymentResult 'ExchangeBlockDomain' "${ListType}:${d}" $d $false 'Failed' $failed[$d])
     }
 }

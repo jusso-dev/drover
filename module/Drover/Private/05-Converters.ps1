@@ -1644,7 +1644,7 @@ function Parse-DroverThreatIntel {
     if ($skipped.Count -gt 0) {
         $shown = @($skipped | Select-Object -First 3 -Wait | ForEach-Object { "'$(if ($_.Length -gt 60) { $_.Substring(0, 60) + '...' } else { $_ })'" }) -join ', '
         $note = "Skipped $($skipped.Count) threat intelligence $(if ($effFmt -ieq 'Csv') { 'row' } else { 'line' })(s) from '$Source' that are not an IP, CIDR, domain, URL, hash$(if ($KnownFilenames) { ', email or file name' } else { ' or email' }): $shown$(if ($skipped.Count -gt 3) { ', ...' })"
-        if ($null -ne $Warnings) { $Warnings.Add($note) } else { Write-Warning $note }
+        if ($null -ne $Warnings) { $Warnings.Add($note) } else { Write-DroverWarning $note }
     }
 
     # Deduplicate by Pattern while preserving Revoked=$true regardless of input order

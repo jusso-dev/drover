@@ -26,7 +26,7 @@ function Install-DroverContentHubSolution {
     )
     process {
         foreach ($id in $ContentId) {
-            if (-not $PSCmdlet.ShouldProcess($id, 'Install Sentinel Content Hub Solution')) {
+            if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText $id), 'Install Sentinel Content Hub Solution')) {
                 Write-Output (New-DroverItemDeploymentResult 'ContentHubSolution' $id $id $true 'WhatIf' 'Skipped by -WhatIf')
                 continue
             }
@@ -95,7 +95,7 @@ function Test-DroverContent {
                     foreach ($p in $item.Parsers) { $prss.Add($p) }
                 }
                 default {
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Unsupported input type '$tn' passed to Test-DroverContent."), 'UnsupportedContentType', [System.Management.Automation.ErrorCategory]::InvalidData, $item))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Unsupported input type '$tn' passed to Test-DroverContent."), 'UnsupportedContentType', [System.Management.Automation.ErrorCategory]::InvalidData, $item))))
                 }
             }
         }
@@ -138,7 +138,7 @@ function Get-DroverPlan {
     $client = if ($Offline) { $null } else { $script:DroverSession.Client }
     $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath) $(if ($client) { $client.Target })
     $state  = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Load-DroverState (Resolve-DroverPath $StatePath) } else { $null }
-    if ($Prune -and -not $state) { Write-Warning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
+    if ($Prune -and -not $state) { Write-DroverWarning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
     $plan   = Build-DroverDeploymentPlan -Bundle $bundle -Client $client -State $state -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
     if (-not [string]::IsNullOrWhiteSpace($PlanOut)) {
         Save-DroverSignedPlan -Plan $plan -BundleName $bundle.Name -WorkspaceKey (Build-DroverWorkspaceKey $(if ($client) { $client.Target } else { $null })) -OutputPath (Resolve-DroverPath $PlanOut) -Content $bundle
@@ -174,7 +174,7 @@ function Import-DroverBundle {
     if ($found.Count -gt 0 -and $st -and -not $found.Target -and -not $ForceTarget) {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Target mismatch: the active session is connected to '$($st.SubscriptionId)/$($st.ResourceGroupName)/$($st.WorkspaceName)', which is not in the 'targets' list of manifest '$ManifestPath'. Pass -ForceTarget to deploy there anyway."), 'WorkspaceTargetMismatch', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null))
     }
-    if ($found.Note) { Write-Warning $(if ($found.Count -gt 1) { "$($found.Note) To deploy to every workspace in the list, use the CLI ('drover apply')." } else { $found.Note }) }
+    if ($found.Note) { Write-DroverWarning $(if ($found.Count -gt 1) { "$($found.Note) To deploy to every workspace in the list, use the CLI ('drover apply')." } else { $found.Note }) }
     $bundle   = Load-DroverBundle -Manifest $manifest -BaseDir $baseDir -Settings (Get-DroverDictValue $found.Target @('overlays'))
 
     $mw = Get-DroverDictValue $manifest @('workspace')
@@ -190,20 +190,20 @@ function Import-DroverBundle {
     if (-not $SkipValidation) {
         $val = Invoke-DroverValidateBundle -Bundle $bundle
         foreach ($warnIss in ($val.Issues | Where-Object Severity -eq 'Warning')) {
-            Write-Warning "[$($warnIss.Code)] $($warnIss.ResourceType)/$($warnIss.ResourceName): $($warnIss.Message)"
+            Write-DroverWarning "[$($warnIss.Code)] $($warnIss.ResourceType)/$($warnIss.ResourceName): $($warnIss.Message)"
         }
         if (-not $val.IsValid) {
             foreach ($iss in ($val.Issues | Where-Object Severity -eq 'Error')) {
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("[$($iss.Code)] $($iss.ResourceType)/$($iss.ResourceName): $($iss.Message)"), $iss.Code, [System.Management.Automation.ErrorCategory]::InvalidData, $iss))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("[$($iss.Code)] $($iss.ResourceType)/$($iss.ResourceName): $($iss.Message)"), $iss.Code, [System.Management.Automation.ErrorCategory]::InvalidData, $iss))))
             }
             return
         }
     }
 
     $sp = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Resolve-DroverPath $StatePath } else { $null }
-    if (-not $sp -and $Prune) { Write-Warning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
-    if (-not $sp -and $SyncRevocations) { Write-Warning '-SyncRevocations has no effect without -StatePath: the state file lists the indicators each feed had before.' }
-    if (-not $PSCmdlet.ShouldProcess($bundle.Name, 'Deploy Drover Bundle to Microsoft Sentinel')) {
+    if (-not $sp -and $Prune) { Write-DroverWarning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
+    if (-not $sp -and $SyncRevocations) { Write-DroverWarning '-SyncRevocations has no effect without -StatePath: the state file lists the indicators each feed had before.' }
+    if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText $bundle.Name), 'Deploy Drover Bundle to Microsoft Sentinel')) {
         $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $script:DroverSession.Client -State $(if ($sp) { Load-DroverState $sp } else { $null }) -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
         $res = @($plan.Items | ForEach-Object { New-DroverItemDeploymentResult $_.ResourceType $_.ResourceId $_.DisplayName $true "Would$($_.Operation)" $_.Reason })
         Write-Output (New-DroverDeploymentSummary -DryRun $true -Results $res)
@@ -249,7 +249,7 @@ function Find-DroverAnalyticRule {
         Write-Output (Invoke-DroverRuleDiscovery -RootDirectory $root -ManifestPath $mp)
         return
     }
-    $dry = -not $PSCmdlet.ShouldProcess($mp, 'Add discovered analytic rule folders to Drover manifest')
+    $dry = -not $PSCmdlet.ShouldProcess((Protect-DroverLogText $mp), 'Add discovered analytic rule folders to Drover manifest')
     Write-Output (Invoke-DroverRuleDiscoveryAndAdd -RootDirectory $root -ManifestPath $mp -DryRun $dry -BundleName $Name)
 }
 
@@ -262,7 +262,7 @@ function New-DroverBundleScaffold {
     $root = Resolve-DroverPath $Path
     $dirs = @('analytic-rules', 'sigma', 'yara', 'hunting-queries', 'threat-intel', 'watchlists', 'automation-rules', 'workbooks', 'parsers')
     $manifestPath = Join-Path $root 'drover.yaml'
-    if ($PSCmdlet.ShouldProcess($root, 'Scaffold Drover Sentinel bundle')) {
+    if ($PSCmdlet.ShouldProcess((Protect-DroverLogText $root), 'Scaffold Drover Sentinel bundle')) {
         foreach ($d in $dirs) { New-Item -ItemType Directory -Path (Join-Path $root $d) -Force | Out-Null }
         if (-not (Test-Path -LiteralPath $manifestPath)) {
             $manifest = @"
@@ -322,7 +322,7 @@ function Show-DroverPlan {
     process {
         $mode = if ($Plan.OfflineMode) { 'OFFLINE' } else { "WORKSPACE: $($Plan.WorkspaceName)" }
         Write-Host ''
-        Write-Host "Drover Deployment Plan ($mode)" -ForegroundColor Cyan
+        Write-Host (Protect-DroverLogText "Drover Deployment Plan ($mode)") -ForegroundColor Cyan
         Write-Host ('=' * 60) -ForegroundColor DarkGray
         foreach ($item in $Plan.Items) {
             $op = $item.Operation.ToString()
@@ -335,7 +335,7 @@ function Show-DroverPlan {
                 'Unchanged' { '=', 'DarkGray' }
                 default     { '.', 'Gray' }
             }
-            Write-Host ("  {0} [{1,-18}] {2} -- {3}" -f $symbol, $item.ResourceType, $item.DisplayName, $item.Reason) -ForegroundColor $color
+            Write-Host (Protect-DroverLogText ("  {0} [{1,-18}] {2} -- {3}" -f $symbol, $item.ResourceType, $item.DisplayName, $item.Reason)) -ForegroundColor $color
             $changesProp = $item.PSObject.Properties['Changes']
             if (($ShowDiff -or $op -in 'Replace', 'Delete') -and $changesProp -and $changesProp.Value) {
                 foreach ($ch in @($changesProp.Value)) {
@@ -343,7 +343,7 @@ function Show-DroverPlan {
                         Write-Host ("      {0}: [REDACTED KQL]" -f $ch.Field) -ForegroundColor DarkGray
                     }
                     else {
-                        Write-Host ("      {0}: '{1}' -> '{2}'" -f $ch.Field, $ch.Before, $ch.After) -ForegroundColor DarkGray
+                        Write-Host (Protect-DroverLogText ("      {0}: '{1}' -> '{2}'" -f $ch.Field, $ch.Before, $ch.After)) -ForegroundColor DarkGray
                     }
                 }
             }

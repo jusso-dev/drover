@@ -249,7 +249,7 @@ public static partial class Program
         }
         if (!json && adoMode)
             foreach (var i in report.Items.Where(i => i.Kind is DriftKind.Modified or DriftKind.Missing or DriftKind.Replaced))
-                outWriter.WriteLine($"##vso[task.logissue type=warning]{Core.AzureDevOps.AzureDevOpsReporter.EscapeVsoData($"Drift ({i.Kind}) {i.ResourceType}/{i.DisplayName}: {i.Detail}")}");
+                Core.AzureDevOps.PipelineOutput.WriteCommand(outWriter, $"##vso[task.logissue type=warning]{Core.AzureDevOps.AzureDevOpsReporter.EscapeVsoData($"Drift ({i.Kind}) {i.ResourceType}/{i.DisplayName}: {i.Detail}")}");
         var drifted = report.DriftCount > 0 || (opts.ContainsKey("fail-on-unmanaged") && report.UnmanagedCount > 0);
         return drifted ? ExitDrift : 0;
     }

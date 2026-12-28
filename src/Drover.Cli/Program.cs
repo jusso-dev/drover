@@ -25,9 +25,10 @@ public static partial class Program
     public static async Task<int> Main(string[] args)
     {
         if (args.Length == 0 || args[0] is "-h" or "--help") { PrintUsage(); return 0; }
-        var jsonMode = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase) || a.Equals("--json=true", StringComparison.OrdinalIgnoreCase));
+        var jsonMode = HasFlag(args, "--json");
         JsonMode.Value = jsonMode;
         JsonWritten.Value = false;
+        using var protectedConsole = PipelineOutput.IsPipeline() || HasFlag(args, "--ado") ? PipelineOutput.ProtectConsole(jsonMode) : null;
         try
         {
             if (args[0].Equals("help", StringComparison.OrdinalIgnoreCase))
@@ -87,6 +88,8 @@ public static partial class Program
             JsonWritten.Value = false;
         }
     }
+
+    private static bool HasFlag(string[] args, string flag) => args.Any(a => a.Equals(flag, StringComparison.OrdinalIgnoreCase) || a.Equals(flag + "=true", StringComparison.OrdinalIgnoreCase));
 
     private static int Err(string msg, int code = 1)
     {
@@ -544,7 +547,7 @@ public static partial class Program
     {
         Console.Error.WriteLine($"Warning: {message}");
         if (!opts.ContainsKey("json") && (opts.ContainsKey("ado") || AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines))
-            Console.WriteLine($"##vso[task.logissue type=warning]{AzureDevOpsReporter.EscapeVsoData(message)}");
+            PipelineOutput.WriteCommand(Console.Out, $"##vso[task.logissue type=warning]{AzureDevOpsReporter.EscapeVsoData(message)}");
     }
 
     internal static void WarnWithoutPullRequestToken(AzureDevOpsEnvironment env, Dictionary<string, string> opts)

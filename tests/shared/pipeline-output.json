@@ -1,0 +1,13 @@
+{
+  "comment": "What a pipeline log line looks like after Drover makes any logging command in it harmless. 'json' is the same text inside a JSON document.",
+  "cases": [
+    { "name": "Azure Pipelines command", "text": "Evil ##vso[task.setvariable variable=X]yes", "safe": "Evil ##vso%5Btask.setvariable variable=X]yes", "json": "Evil ##vso\\u005Btask.setvariable variable=X]yes" },
+    { "name": "any letter case", "text": "##VsO[task.complete result=Succeeded;]", "safe": "##VsO%5Btask.complete result=Succeeded;]", "json": "##VsO\\u005Btask.complete result=Succeeded;]" },
+    { "name": "extra hashes", "text": "###vso[a] ####[b]", "safe": "###vso%5Ba] ####%5Bb]", "json": "###vso\\u005Ba] ####\\u005Bb]" },
+    { "name": "two in one line", "text": "##vso[a]##vso[b]", "safe": "##vso%5Ba]##vso%5Bb]", "json": "##vso\\u005Ba]##vso\\u005Bb]" },
+    { "name": "older GitHub command", "text": "Rule ##[set-output name=x]y", "safe": "Rule ##%5Bset-output name=x]y", "json": "Rule ##\\u005Bset-output name=x]y" },
+    { "name": "GitHub command on a later line", "text": "first\n  ::add-mask::x", "safe": "first\n  :%3Aadd-mask::x", "json": "first\n  ::add-mask::x" },
+    { "name": "GitHub command at the start", "text": "::error::x", "safe": ":%3Aerror::x", "json": "::error::x" },
+    { "name": "ordinary text", "text": "Rule #1 [T1059] a::b #vso[ ## vso[ 50% dns:query", "safe": "Rule #1 [T1059] a::b #vso[ ## vso[ 50% dns:query", "json": "Rule #1 [T1059] a::b #vso[ ## vso[ 50% dns:query" }
+  ]
+}

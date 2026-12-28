@@ -32,6 +32,12 @@ $script:DroverValueFlags = [System.Collections.Generic.HashSet[string]]::new([st
     'out', 'storage-account', 'container', 'prefix', 'keep', 'kinds', 'navigator'
 ), [StringComparer]::OrdinalIgnoreCase)
 
+# Private to the module: see Protect-DroverLogText
+$script:ProtectText, $script:InPipeline = & (Get-Module Drover) { ${function:Protect-DroverLogText}, (Test-DroverInPipeline) }
+function Write-DroverJson { process { & $script:ProtectText ([string]$_) -Json } }
+function Write-DroverText { end { if ($script:InPipeline) { $input | Out-String -Stream | ForEach-Object { & $script:ProtectText $_ } } else { $input } } }
+function Write-DroverStdErr { param([string]$Text) [Console]::Error.WriteLine((& $script:ProtectText $Text)) }
+
 function Parse-CliFlags {
     param([string[]]$ArgsList)
     $pos = [System.Collections.Generic.List[string]]::new()
@@ -188,7 +194,7 @@ try {
     switch ($cmdLower) {
         { $_ -in 'version', '-v', '--version' } {
             if ($f['json']) {
-                [PSCustomObject]@{ version = '0.3.0'; runtime = "PowerShell $($PSVersionTable.PSVersion)" } | ConvertTo-Json -Compress
+                [PSCustomObject]@{ version = '0.3.0'; runtime = "PowerShell $($PSVersionTable.PSVersion)" } | ConvertTo-Json -Compress | Write-DroverJson
             } else {
                 Write-Output "drover 0.3.0 (native PowerShell $($PSVersionTable.PSVersion))"
             }
@@ -197,13 +203,13 @@ try {
         'init' {
             $dir = if ($pos.Count -gt 0) { $pos[0] } else { '.' }
             $res = if ($f['discover']) { Find-DroverAnalyticRule -Path $dir -Add -WhatIf:([bool]$f['dry-run']) } else { New-DroverBundleScaffold -Path $dir -WhatIf:([bool]$f['dry-run']) }
-            if ($f['json']) { $res | ConvertTo-Json -Depth 10 } else { $res | Format-List }
+            if ($f['json']) { $res | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $res | Format-List | Write-DroverText }
             exit 0
         }
         'discover' {
             $dir = if ($pos.Count -gt 0) { $pos[0] } else { '.' }
             $res = Find-DroverAnalyticRule -Path $dir -Add:([bool]$f['add']) -WhatIf:([bool]$f['dry-run'])
-            if ($f['json']) { $res | ConvertTo-Json -Depth 10 } else { $res | Format-List }
+            if ($f['json']) { $res | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $res | Format-List | Write-DroverText }
             exit 0
         }
         'validate' {
@@ -213,7 +219,7 @@ try {
             $rep = Test-DroverContent @valParams
             if ($f['junit']) { Export-DroverJUnitReport -ManifestPath $mp -OutputPath $f['junit'] -RedactThreatIntel:([bool]$f['redact-ti']) | Out-Null }
             if ($f['html'])  { Export-DroverHtmlReport -ManifestPath $mp -ReportType Validation -OutputPath $f['html'] -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
-            if ($f['json'])  { $rep | ConvertTo-Json -Depth 10 } else { Write-Host "Validation: $($rep.ErrorCount) error(s), $($rep.WarningCount) warning(s)" }
+            if ($f['json'])  { $rep | ConvertTo-Json -Depth 10 | Write-DroverJson } else { Write-Host "Validation: $($rep.ErrorCount) error(s), $($rep.WarningCount) warning(s)" }
             exit $(if ($rep.IsValid) { 0 } else { 2 })
         }
         'plan' {
@@ -229,7 +235,7 @@ try {
             if ($f['plan-out']) { $planParams['PlanOut'] = [string]$f['plan-out'] }
             $plan = Get-DroverPlan @planParams
             if ($f['html']) { Export-DroverHtmlReport -ManifestPath $mp -OutputPath $f['html'] -Offline:([bool]$f['offline']) -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
-            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) -RedactKql:([bool]$f['redact-kql']) }
+            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) -RedactKql:([bool]$f['redact-kql']) }
             exit $(if ($plan.Validation.IsValid) { 0 } else { 2 })
         }
         'apply' {
@@ -253,14 +259,14 @@ try {
                             deleteCount = $preview.DeleteCount; replaceCount = $preview.ReplaceCount
                             message = "Destructive changes detected ($($preview.DeleteCount) delete(s), $($preview.ReplaceCount) replace(s)). Defaulting to safe dry-run preview; pass --yes to confirm."
                             destructiveItems = $destructive
-                        } | ConvertTo-Json -Depth 10
+                        } | ConvertTo-Json -Depth 10 | Write-DroverJson
                     }
                     else {
-                        [Console]::Error.WriteLine("Destructive changes detected ($($preview.DeleteCount) delete(s), $($preview.ReplaceCount) replace(s)). Defaulting to safe dry-run preview (no workspace changes made):")
+                        Write-DroverStdErr "Destructive changes detected ($($preview.DeleteCount) delete(s), $($preview.ReplaceCount) replace(s)). Defaulting to safe dry-run preview (no workspace changes made):"
                         foreach ($dItem in $destructive) {
-                            [Console]::Error.WriteLine("  [$($dItem.Operation)] $($dItem.ResourceType)/$($dItem.DisplayName) -- $($dItem.Reason)")
+                            Write-DroverStdErr "  [$($dItem.Operation)] $($dItem.ResourceType)/$($dItem.DisplayName) -- $($dItem.Reason)"
                         }
-                        [Console]::Error.WriteLine('Re-run with --yes to confirm destructive changes.')
+                        Write-DroverStdErr 'Re-run with --yes to confirm destructive changes.'
                     }
                     exit 6
                 }
@@ -286,17 +292,17 @@ try {
             }
             $sum = Import-DroverBundle @applyParams
             if ($null -eq $sum) {
-                if ($f['json']) { [PSCustomObject]@{ error = 'Bundle validation failed.'; exitCode = 2 } | ConvertTo-Json -Compress }
+                if ($f['json']) { [PSCustomObject]@{ error = 'Bundle validation failed.'; exitCode = 2 } | ConvertTo-Json -Compress | Write-DroverJson }
                 exit 2
             }
-            if ($f['json']) { $sum | ConvertTo-Json -Depth 10 } else { $sum.Results | Format-Table }
+            if ($f['json']) { $sum | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $sum.Results | Format-Table | Write-DroverText }
             exit $(if ($sum.AllSucceeded) { 0 } else { 1 })
         }
         'export' {
             if ($pos.Count -eq 0) { Show-DroverPsHelp 'export'; exit 1 }
             Connect-FromCliFlags $f
             $manifestOut = Export-DroverBundle -OutputDirectory $pos[0] -EnabledOnly:([bool]$f['enabled-only']) -AnalyticRulesOnly:([bool]$f['analytic-rules-only'])
-            if ($f['json']) { [PSCustomObject]@{ manifestPath = $manifestOut } | ConvertTo-Json } else { Write-Host "Exported bundle -> $manifestOut" }
+            if ($f['json']) { [PSCustomObject]@{ manifestPath = $manifestOut } | ConvertTo-Json | Write-DroverJson } else { Write-Host "Exported bundle -> $manifestOut" }
             exit 0
         }
         'backup' {
@@ -316,7 +322,7 @@ try {
             elseif ($f['out']) { $bp['OutputPath'] = $f['out'] }
             else { Show-DroverPsHelp 'backup'; exit 1 }
             $manifest = Backup-DroverWorkspace @bp
-            if ($f['json']) { $manifest | ConvertTo-Json -Depth 10 } else { $manifest | Format-List }
+            if ($f['json']) { $manifest | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $manifest | Format-List | Write-DroverText }
             exit 0
         }
         'restore' {
@@ -325,41 +331,41 @@ try {
             $rp = @{ Path = $pos[0]; Overwrite = [bool]$f['overwrite']; DisableRules = [bool]$f['disable-rules']; WhatIf = [bool]$f['dry-run'] }
             if ($f['kinds']) { $rp['Kind'] = @($f['kinds'].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
             $res = @(Restore-DroverWorkspace @rp)
-            if ($f['json']) { $res | ConvertTo-Json -Depth 10 } else { $res | Format-Table }
+            if ($f['json']) { $res | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $res | Format-Table | Write-DroverText }
             exit $(if (@($res | Where-Object { -not $_.Succeeded }).Count -eq 0) { 0 } else { 1 })
         }
         'drift' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { 'drover.yaml' }
             Connect-FromCliFlags $f
             $d = Get-DroverDrift -ManifestPath $mp -IncludeUnmanaged:([bool]$f['unmanaged']) -Absorb:([bool]$f['absorb']) -Attribute:([bool]$f['attribute'])
-            if ($f['json']) { $d | ConvertTo-Json -Depth 10 } else { $d | Format-List }
+            if ($f['json']) { $d | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $d | Format-List | Write-DroverText }
             exit $(if ($d.HasDrift) { 5 } else { 0 })
         }
         'coverage' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { $null }
             if (-not $mp) { Connect-FromCliFlags $f }
             $cov = Export-DroverCoverage -ManifestPath $mp -NavigatorLayerPath:($f['navigator']) -EnabledOnly:([bool]$f['enabled-only'])
-            if ($f['json']) { $cov | ConvertTo-Json -Depth 10 } else { $cov | Format-Table }
+            if ($f['json']) { $cov | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $cov | Format-Table | Write-DroverText }
             exit 0
         }
         'lint' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { $null }
             if (-not $mp) { Connect-FromCliFlags $f }
             $rep = Test-DroverDefenderReadiness -ManifestPath $mp
-            if ($f['json']) { $rep | ConvertTo-Json -Depth 10 } else { $rep.Issues | Format-Table }
+            if ($f['json']) { $rep | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $rep.Issues | Format-Table | Write-DroverText }
             exit $(if ($rep.IsValid) { 0 } else { 2 })
         }
         'tuning' {
             $entries = Get-DroverFalsePositiveFix -ExportPath:($f['out']) -WhatIf:([bool]$f['dry-run'])
-            if ($f['json']) { $entries | ConvertTo-Json -Depth 10 } else { $entries | Format-Table Id, Rule, CheckedVersion }
+            if ($f['json']) { $entries | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $entries | Format-Table Id, Rule, CheckedVersion | Write-DroverText }
             exit 0
         }
         default {
             $msg = "Unknown command '$Command'. Run './drover.ps1 --help' for usage."
             if ($f['json']) {
-                [PSCustomObject]@{ error = $msg; exitCode = 1 } | ConvertTo-Json -Compress
+                [PSCustomObject]@{ error = $msg; exitCode = 1 } | ConvertTo-Json -Compress | Write-DroverJson
             } else {
-                [Console]::Error.WriteLine($msg)
+                Write-DroverStdErr $msg
             }
             exit 1
         }
@@ -367,9 +373,9 @@ try {
 }
 catch {
     if ($f['json'] -or ($Rest -contains '--json')) {
-        [PSCustomObject]@{ error = $_.Exception.Message; exitCode = 1 } | ConvertTo-Json -Compress
+        [PSCustomObject]@{ error = $_.Exception.Message; exitCode = 1 } | ConvertTo-Json -Compress | Write-DroverJson
     } else {
-        [Console]::Error.WriteLine("Error: $($_.Exception.Message)")
+        Write-DroverStdErr "Error: $($_.Exception.Message)"
     }
     exit 1
 }

@@ -52,7 +52,7 @@ function Import-DroverAnalyticRule {
                 if ($o -is [System.IO.DirectoryInfo]) {
                     if ($o.Name -ieq '.git') { continue }
                     $matched = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns @($o.FullName) -Extensions @('.yaml', '.yml', '.json') -Recurse:$Recurse -RecurseFilenameWildcards:$Recurse
-                    Write-Verbose "Resolved directory '$($o.FullName)' -> $($matched.Count) analytic rule file(s)."
+                    Write-DroverVerbose "Resolved directory '$($o.FullName)' -> $($matched.Count) analytic rule file(s)."
                     foreach ($f in $matched) { $batchFiles.Add($f) }
                 }
                 elseif ($o -is [System.IO.FileInfo]) {
@@ -63,7 +63,7 @@ function Import-DroverAnalyticRule {
                 }
                 else {
                     if ($null -eq $o -or [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $o @('DisplayName') ''))) {
-                        $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Analytic rule input object is null or missing DisplayName.'), 'MalformedAnalyticRule', [System.Management.Automation.ErrorCategory]::InvalidData, $o))
+                        $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Analytic rule input object is null or missing DisplayName.'), 'MalformedAnalyticRule', [System.Management.Automation.ErrorCategory]::InvalidData, $o))))
                         continue
                     }
                     $valRep = New-DroverValidationReport
@@ -74,7 +74,7 @@ function Import-DroverAnalyticRule {
                         $srcPath = [string](Get-DroverDictValue $o @('SourcePath') '')
                         $srcNote = if ($srcPath) { " from '$srcPath'" } else { '' }
                         $fullMsg = "Cannot import analytic rule '$($o.DisplayName)'${srcNote}: $reasons."
-                        $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AnalyticRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $o))
+                        $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AnalyticRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $o))))
                         Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' (Resolve-DroverRuleId $o) $o.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $srcPath)
                         continue
                     }
@@ -97,17 +97,17 @@ function Import-DroverAnalyticRule {
             if ($missingList.Count -gt 0) {
                 foreach ($mp in $missingList) {
                     $msg = "Cannot import analytic rules from '$($mp.Original)' (resolved to '$($mp.Resolved)'): path does not exist."
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([System.IO.FileNotFoundException]::new($msg, $mp.Resolved), 'PathNotFound', [System.Management.Automation.ErrorCategory]::ObjectNotFound, $mp.Original))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([System.IO.FileNotFoundException]::new($msg, $mp.Resolved), 'PathNotFound', [System.Management.Automation.ErrorCategory]::ObjectNotFound, $mp.Original))))
                     Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' '' $mp.Original $false 'Failed' $msg ([timespan]::Zero) $mp.Resolved)
                 }
                 continue
             }
             if ($matched.Count -eq 0) {
                 $scopeNote = if ($Recurse) { 'searched all child directories recursively' } else { 'top-level directory only; omit -Recurse:$false to search child directories' }
-                Write-Warning "No analytic rule files (.yaml, .yml, .json) matched '$rawPattern' ($scopeNote)."
+                Write-DroverWarning "No analytic rule files (.yaml, .yml, .json) matched '$rawPattern' ($scopeNote)."
                 continue
             }
-            Write-Verbose "Resolved '$rawPattern' -> $($matched.Count) analytic rule file(s)."
+            Write-DroverVerbose "Resolved '$rawPattern' -> $($matched.Count) analytic rule file(s)."
             foreach ($f in $matched) { $batchFiles.Add($f) }
         }
 
@@ -117,7 +117,7 @@ function Import-DroverAnalyticRule {
 
             $fileErrors = [System.Collections.Generic.List[object]]::new()
             $loaded = Load-DroverAnalyticRulesFromFile -FilePath $full `
-                -OnWarning { param($w) Write-Warning $w } `
+                -OnWarning { param($w) Write-DroverWarning $w } `
                 -OnError {
                     param($errId, $disp, $msg, $src)
                     $fileErrors.Add([PSCustomObject]@{ ErrorId = $errId; DisplayName = $disp; Message = $msg; SourcePath = $src })
@@ -125,7 +125,7 @@ function Import-DroverAnalyticRule {
 
             foreach ($fe in $fileErrors) {
                 $fullMsg = "Cannot import analytic rule from '$($fe.SourcePath)': $($fe.Message)"
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), $fe.ErrorId, [System.Management.Automation.ErrorCategory]::InvalidData, $fe.SourcePath))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), $fe.ErrorId, [System.Management.Automation.ErrorCategory]::InvalidData, $fe.SourcePath))))
                 Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' '' $fe.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $fe.SourcePath)
             }
 
@@ -138,12 +138,12 @@ function Import-DroverAnalyticRule {
                     $disp = if (-not [string]::IsNullOrWhiteSpace($r.DisplayName)) { $r.DisplayName } else { [System.IO.Path]::GetFileName($full) }
                     $reasons = ($errIssues | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
                     $fullMsg = "Cannot import analytic rule '$disp' from '$full': $reasons."
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AnalyticRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $full))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AnalyticRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $full))))
                     Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' (Resolve-DroverRuleId $r) $disp $false 'Failed' $fullMsg ([timespan]::Zero) $full)
                     continue
                 }
                 foreach ($warnIss in @($valRep.Issues | Where-Object { $_.Severity -eq 'Warning' })) {
-                    Write-Verbose "Validation warning for '$($r.DisplayName)' ($full): [$($warnIss.Code)] $($warnIss.Message)"
+                    Write-DroverVerbose "Validation warning for '$($r.DisplayName)' ($full): [$($warnIss.Code)] $($warnIss.Message)"
                 }
                 if ($Enable) { $r.Enabled = $true }
                 elseif ($Disable) { $r.Enabled = $false }
@@ -171,7 +171,7 @@ function Import-DroverAnalyticRule {
                 Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'Skipped' 'Already enabled in workspace' ([timespan]::Zero) $srcPath)
                 continue
             }
-            if (-not $PSCmdlet.ShouldProcess("$($rule.DisplayName) ($id)", 'Upsert Sentinel Analytic Rule')) {
+            if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText "$($rule.DisplayName) ($id)"), 'Upsert Sentinel Analytic Rule')) {
                 Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'WhatIf' 'Skipped by -WhatIf' ([timespan]::Zero) $srcPath)
                 continue
             }
@@ -183,7 +183,7 @@ function Import-DroverAnalyticRule {
                     $errMsg = if ($srcPath) { "Failed to upsert analytic rule '$($rule.DisplayName)' from '$srcPath': $($callRes.Exception.Message)" } else { $callRes.Exception.Message }
                     $wrappedEx = if ($srcPath) { [InvalidOperationException]::new($errMsg, $callRes.Exception) } else { $callRes.Exception }
                     $errRec = [System.Management.Automation.ErrorRecord]::new($wrappedEx, 'UpsertAnalyticRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $rule)
-                    $PSCmdlet.WriteError($errRec)
+                    $PSCmdlet.WriteError((Protect-DroverError $errRec))
                     Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $false 'Failed' $errMsg $sw.Elapsed $srcPath)
                 }
                 else {
@@ -194,7 +194,7 @@ function Import-DroverAnalyticRule {
                 $errMsg = if ($srcPath) { "Failed to upsert analytic rule '$($rule.DisplayName)' from '$srcPath': $($_.Exception.Message)" } else { $_.Exception.Message }
                 $wrappedEx = if ($srcPath) { [InvalidOperationException]::new($errMsg, $_.Exception) } else { $_.Exception }
                 $errRec = [System.Management.Automation.ErrorRecord]::new($wrappedEx, 'UpsertAnalyticRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $rule)
-                $PSCmdlet.WriteError($errRec)
+                $PSCmdlet.WriteError((Protect-DroverError $errRec))
                 Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $false 'Failed' $errMsg $sw.Elapsed $srcPath)
             }
         }
@@ -220,11 +220,11 @@ function Import-DroverHuntingQuery {
             $loaded = [System.Collections.Generic.List[object]]::new()
             foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.kql', '.yaml', '.yml', '.json'))) {
                 try {
-                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-Warning $w })) { $loaded.Add($h) }
+                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w })) { $loaded.Add($h) }
                 }
                 catch {
                     $fullMsg = "Cannot import hunting query from '$f': $($_.Exception.Message)"
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'HuntingQueryLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'HuntingQueryLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
                     Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
                 }
             }
@@ -232,20 +232,20 @@ function Import-DroverHuntingQuery {
         }
         foreach ($h in $items) {
             if ($null -eq $h -or [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $h @('DisplayName') ''))) {
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('HuntingQuery input object is missing DisplayName.'), 'MalformedHuntingQuery', [System.Management.Automation.ErrorCategory]::InvalidData, $h))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('HuntingQuery input object is missing DisplayName.'), 'MalformedHuntingQuery', [System.Management.Automation.ErrorCategory]::InvalidData, $h))))
                 continue
             }
             if (-not $SkipValidation) {
                 $valRep = New-DroverValidationReport
                 Invoke-DroverValidateHuntingQuery -Hunt $h -Report $valRep
                 foreach ($warnIss in @($valRep.Issues | Where-Object { $_.Severity -eq 'Warning' })) {
-                    Write-Warning "[$($warnIss.Code)] $($h.DisplayName): $($warnIss.Message)"
+                    Write-DroverWarning "[$($warnIss.Code)] $($h.DisplayName): $($warnIss.Message)"
                 }
                 $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
                 if ($errs.Count -gt 0) {
                     $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
                     $fullMsg = "Cannot import hunting query '$($h.DisplayName)': $reasons."
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'HuntingQueryValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $h))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'HuntingQueryValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $h))))
                     Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName $false 'Failed' $fullMsg)
                     continue
                 }
@@ -256,7 +256,7 @@ function Import-DroverHuntingQuery {
     end {
         foreach ($h in $hunts) {
             $id = Resolve-DroverImportId $h 'HuntingQuery'
-            if (-not $PSCmdlet.ShouldProcess("$($h.DisplayName) ($id)", 'Upsert Sentinel Hunting Query')) {
+            if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText "$($h.DisplayName) ($id)"), 'Upsert Sentinel Hunting Query')) {
                 Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' $id $h.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
                 continue
             }
@@ -265,7 +265,7 @@ function Import-DroverHuntingQuery {
                 Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' $id $h.DisplayName $true 'Upserted')
             }
             catch {
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertHuntingQueryFailed', [System.Management.Automation.ErrorCategory]::WriteError, $h))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertHuntingQueryFailed', [System.Management.Automation.ErrorCategory]::WriteError, $h))))
                 Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' $id $h.DisplayName $false 'Failed' $_.Exception.Message)
             }
         }
@@ -291,7 +291,7 @@ function Import-DroverThreatIntel {
         if ($PSCmdlet.ParameterSetName -eq 'Object') {
             foreach ($i in $InputObject) {
                 if ($null -eq $i -or [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $i @('Pattern') ''))) {
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('ThreatIntelIndicator is missing Pattern.'), 'MalformedThreatIntel', [System.Management.Automation.ErrorCategory]::InvalidData, $i))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('ThreatIntelIndicator is missing Pattern.'), 'MalformedThreatIntel', [System.Management.Automation.ErrorCategory]::InvalidData, $i))))
                 } else { $inds.Add($i) }
             }
         }
@@ -302,7 +302,7 @@ function Import-DroverThreatIntel {
                 }
                 catch {
                     $fullMsg = "Cannot import threat intelligence from '$f': $($_.Exception.Message)"
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'ThreatIntelLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'ThreatIntelLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
                     Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
                 }
             }
@@ -323,7 +323,7 @@ function Import-DroverThreatIntel {
                     $indName = [string](Get-DroverDictValue $ind @('Name', 'RawValue') '(unnamed)')
                     $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
                     $fullMsg = "Cannot import threat indicator '$indName': $reasons."
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ThreatIntelValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $ind))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ThreatIntelValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $ind))))
                     Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' '' $indName $false 'Failed' $fullMsg)
                     continue
                 }
@@ -340,7 +340,7 @@ function Import-DroverThreatIntel {
             Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($validInds.Count) indicator(s)" $true 'Uploaded')
         }
         catch {
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UploadThreatIntelFailed', [System.Management.Automation.ErrorCategory]::WriteError, $validInds))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UploadThreatIntelFailed', [System.Management.Automation.ErrorCategory]::WriteError, $validInds))))
             Write-Output (New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($validInds.Count) indicator(s)" $false 'Failed' $_.Exception.Message)
         }
     }
@@ -360,12 +360,12 @@ function Import-DroverWatchlist {
     )
     $files = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.csv', '.json')
     if ($files.Count -eq 0) {
-        Write-Warning "No watchlist files (.csv, .json) matched: $($Path -join ', ')"
+        Write-DroverWarning "No watchlist files (.csv, .json) matched: $($Path -join ', ')"
         return
     }
     $providerSpecified = $PSBoundParameters.ContainsKey('Provider')
     foreach ($resolved in $files) {
-        $sidecar = Get-DroverWatchlistSidecar $resolved { param([string]$Text) Write-Warning $Text }
+        $sidecar = Get-DroverWatchlistSidecar $resolved { param([string]$Text) Write-DroverWarning $Text }
 
         $effAlias = if ($files.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($Alias)) { $Alias }
                     elseif ($sidecar -and (Get-DroverDictValue $sidecar @('alias'))) { [string](Get-DroverDictValue $sidecar @('alias')) }
@@ -393,7 +393,7 @@ function Import-DroverWatchlist {
         }
         catch {
             $fullMsg = "Cannot import watchlist from '$resolved': $($_.Exception.Message)"
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'WatchlistLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $resolved))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'WatchlistLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $resolved))))
             if (-not $effAlias) { $effAlias = Get-DroverWatchlistAlias $resolved }
             Write-Output (New-DroverItemDeploymentResult 'Watchlist' $effAlias $(if ($effDisplay) { $effDisplay } else { $effAlias }) $false 'Failed' $fullMsg ([timespan]::Zero) $resolved)
             continue
@@ -411,15 +411,15 @@ function Import-DroverWatchlist {
             if ($errs.Count -gt 0) {
                 $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
                 $fullMsg = "Cannot import watchlist '$($wl.Alias)' from '$resolved': $reasons."
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'WatchlistValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $resolved))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'WatchlistValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $resolved))))
                 Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $resolved)
                 continue
             }
             foreach ($warnIss in @($valRep.Issues | Where-Object { $_.Severity -eq 'Warning' })) {
-                Write-Warning "Watchlist '$($wl.Alias)': [$($warnIss.Code)] $($warnIss.Message)"
+                Write-DroverWarning "Watchlist '$($wl.Alias)': [$($warnIss.Code)] $($warnIss.Message)"
             }
         }
-        if (-not $PSCmdlet.ShouldProcess("$($wl.Alias) ($($wl.Items.Count) items)", 'Upsert Sentinel Watchlist')) {
+        if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText "$($wl.Alias) ($($wl.Items.Count) items)"), 'Upsert Sentinel Watchlist')) {
             Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
             continue
         }
@@ -428,7 +428,7 @@ function Import-DroverWatchlist {
             Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $true "Upserted ($($wl.Items.Count) items)")
         }
         catch {
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertWatchlistFailed', [System.Management.Automation.ErrorCategory]::WriteError, $wl))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertWatchlistFailed', [System.Management.Automation.ErrorCategory]::WriteError, $wl))))
             Write-Output (New-DroverItemDeploymentResult 'Watchlist' $wl.Alias $wl.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $resolved)
         }
     }
@@ -446,7 +446,7 @@ function Import-DroverAutomationRule {
         }
         catch {
             $fullMsg = "Cannot import automation rule from '$f': $($_.Exception.Message)"
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'AutomationRuleLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'AutomationRuleLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
             Write-Output (New-DroverItemDeploymentResult 'AutomationRule' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
             continue
         }
@@ -459,12 +459,12 @@ function Import-DroverAutomationRule {
                 if ($errs.Count -gt 0) {
                     $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
                     $fullMsg = "Cannot import automation rule '$($r.DisplayName)' from '$f': $reasons."
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AutomationRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'AutomationRuleValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
                     Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $f)
                     continue
                 }
             }
-            if (-not $PSCmdlet.ShouldProcess("$($r.DisplayName) ($id)", 'Upsert Sentinel Automation Rule')) {
+            if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText "$($r.DisplayName) ($id)"), 'Upsert Sentinel Automation Rule')) {
                 Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
                 continue
             }
@@ -473,7 +473,7 @@ function Import-DroverAutomationRule {
                 Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $true 'Upserted')
             }
             catch {
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertAutomationRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertAutomationRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))))
                 Write-Output (New-DroverItemDeploymentResult 'AutomationRule' $id $r.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
             }
         }
@@ -492,7 +492,7 @@ function Import-DroverWorkbook {
         }
         catch {
             $fullMsg = "Cannot import workbook from '$f': $($_.Exception.Message)"
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'WorkbookLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'WorkbookLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
             Write-Output (New-DroverItemDeploymentResult 'Workbook' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
             continue
         }
@@ -505,12 +505,12 @@ function Import-DroverWorkbook {
                 if ($errs.Count -gt 0) {
                     $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
                     $fullMsg = "Cannot import workbook '$($wb.DisplayName)' from '$f': $reasons."
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'WorkbookValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'WorkbookValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
                     Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $f)
                     continue
                 }
             }
-            if (-not $PSCmdlet.ShouldProcess("$($wb.DisplayName) ($id)", 'Upsert Sentinel Workbook')) {
+            if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText "$($wb.DisplayName) ($id)"), 'Upsert Sentinel Workbook')) {
                 Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
                 continue
             }
@@ -519,7 +519,7 @@ function Import-DroverWorkbook {
                 Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'Upserted')
             }
             catch {
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertWorkbookFailed', [System.Management.Automation.ErrorCategory]::WriteError, $wb))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertWorkbookFailed', [System.Management.Automation.ErrorCategory]::WriteError, $wb))))
                 Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
             }
         }
@@ -538,7 +538,7 @@ function Import-DroverParser {
         }
         catch {
             $fullMsg = "Cannot import KQL parser from '$f': $($_.Exception.Message)"
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'ParserLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'ParserLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
             Write-Output (New-DroverItemDeploymentResult 'KqlParser' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
             continue
         }
@@ -550,12 +550,12 @@ function Import-DroverParser {
             if ($errs.Count -gt 0) {
                 $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
                 $fullMsg = "Cannot import KQL parser '$($p.FunctionAlias)' from '$f': $reasons."
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ParserValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'ParserValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
                 Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $false 'Failed' $fullMsg ([timespan]::Zero) $f)
                 continue
             }
         }
-        if (-not $PSCmdlet.ShouldProcess("$($p.FunctionAlias) ($id)", 'Upsert Sentinel KQL Parser')) {
+        if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText "$($p.FunctionAlias) ($id)"), 'Upsert Sentinel KQL Parser')) {
             Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $true 'WhatIf' 'Skipped by -WhatIf')
             continue
         }
@@ -564,7 +564,7 @@ function Import-DroverParser {
             Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $true 'Upserted')
         }
         catch {
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertParserFailed', [System.Management.Automation.ErrorCategory]::WriteError, $p))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertParserFailed', [System.Management.Automation.ErrorCategory]::WriteError, $p))))
             Write-Output (New-DroverItemDeploymentResult 'KqlParser' $id $p.FunctionAlias $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
         }
     }

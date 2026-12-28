@@ -5222,4 +5222,86 @@ rule YaraCommentSafety {
             { Invoke-DroverTableMigrationScan -Client $mock -ExtraCatalogPaths @('/no/such.yaml') } | Should -Throw '*catalogue not found*'
         }
     }
+
+    It 'Makes logging commands in names and messages harmless in a pipeline' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/pipeline-output.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $saved = $env:TF_BUILD, $env:GITHUB_ACTIONS
+        try {
+            InModuleScope Drover -Parameters @{ Cases = $shared.cases } {
+                param($Cases)
+                $env:TF_BUILD = $null; $env:GITHUB_ACTIONS = $null
+                Protect-DroverLogText $Cases[0].text | Should -BeExactly $Cases[0].text -Because 'nothing runs log lines outside a pipeline'
+                foreach ($name in 'TF_BUILD', 'GITHUB_ACTIONS') {
+                    $env:TF_BUILD = $null; $env:GITHUB_ACTIONS = $null
+                    Set-Item "Env:$name" 'True'
+                    foreach ($c in $Cases) {
+                        Protect-DroverLogText $c.text | Should -BeExactly $c.safe -Because $c.name
+                        Protect-DroverLogText $c.text -Json | Should -BeExactly $c.json -Because $c.name
+                    }
+                }
+                $evil = $Cases[0]
+                (Write-DroverWarning $evil.text 3>&1).Message | Should -BeExactly $evil.safe
+                $err = Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([Exception]::new($evil.text), 'Id', 'InvalidData', $null))
+                "$err" | Should -BeExactly $evil.safe
+                $err.Exception.Message | Should -BeExactly $evil.text -Because 'scripts that read the error still get the real name'
+            }
+        }
+        finally { $env:TF_BUILD, $env:GITHUB_ACTIONS = $saved }
+    }
+
+    It 'Prints warnings and errors only through the functions that protect the pipeline log' {
+        $bare = foreach ($f in Get-ChildItem -Path (Join-Path $script:RepoRoot 'module/Drover') -Recurse -Filter '*.ps1') {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            foreach ($cmd in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in 'Write-Warning', 'Write-Verbose', 'Write-Error' }, $true)) {
+                $fn = $cmd.Parent; while ($fn -and $fn -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $fn = $fn.Parent }
+                if (-not $fn -or $fn.Name -notin 'Write-DroverWarning', 'Write-DroverVerbose') { "$($f.Name):$($cmd.Extent.StartLineNumber) $($cmd.GetCommandName())" }
+            }
+            foreach ($call in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($n.Member)" -eq 'WriteError' }, $true)) {
+                if ($call.Arguments[0].Extent.Text -notlike '(Protect-DroverError *') { "$($f.Name):$($call.Extent.StartLineNumber) WriteError" }
+            }
+        }
+        @($bare) | Should -BeNullOrEmpty
+    }
+
+    It 'Does not let a rule name run a pipeline command from drover.ps1' {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "drover-inject-$([guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $saved = $env:TF_BUILD
+        try {
+            $evil = 'Evil ##vso[task.setvariable variable=INJECTED]yes'
+            $manifest = Join-Path $dir 'drover.yaml'
+            Set-Content -LiteralPath $manifest -Value "name: demo`nanalyticRules:`n  - rule.yaml"
+            Set-Content -LiteralPath (Join-Path $dir 'rule.yaml') -Value "id: 11111111-1111-4111-8111-111111111111`nname: '$evil'`nseverity: High`nqueryFrequency: 1h`nqueryPeriod: 1h`ntriggerOperator: gt`ntriggerThreshold: 0`ntactics: [Execution]`nquery: SigninLogs | take 1"
+            $env:TF_BUILD = 'True'
+            $cli = Join-Path $script:RepoRoot 'drover.ps1'
+            $text = (& $cli plan $manifest --offline *>&1 | Out-String -Width 400)
+            $text | Should -Match 'Evil ##vso%5Btask\.setvariable'
+            $text | Should -Not -Match '##vso\['
+            $json = (& $cli plan $manifest --offline --json) -join "`n"
+            $json | Should -Not -Match '##vso\['
+            ($json | ConvertFrom-Json).Items[0].DisplayName | Should -BeExactly $evil
+        }
+        finally { $env:TF_BUILD = $saved; Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
+
+    It 'Cuts a long pull request comment at a line and does not post when the comments cannot be read' {
+        InModuleScope Drover {
+            Limit-DroverPrComment 'short' | Should -BeExactly 'short'
+            $long = "<!-- drover-sentinel-plan -->`n<details><summary>Diffs</summary>`n`n````````diff`n" + ((0..399 | ForEach-Object { "+ line $_" }) -join "`n") + "`n````````n</details>`n"
+            $cut = Limit-DroverPrComment $long 2000
+            $cut.Length | Should -BeLessOrEqual 2000
+            $cut | Should -Match '\+ line \d+\n````\n\n</details>\n\n\*\*This is not the whole plan\.\*\*'
+
+            $names = 'SYSTEM_COLLECTIONURI', 'SYSTEM_TEAMPROJECT', 'BUILD_REPOSITORY_ID', 'SYSTEM_PULLREQUEST_PULLREQUESTID', 'SYSTEM_ACCESSTOKEN'
+            $saved = @{}; foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+            try {
+                foreach ($n in $names) { Set-Item "Env:$n" '7' }
+                $env:SYSTEM_COLLECTIONURI = 'https://dev.azure.com/contoso/'
+                Mock Invoke-RestMethod { '<html>Sign in</html>' }
+                { Invoke-DroverAdoPrComment -Markdown 'plan' } | Should -Throw '*PR #7*not posted*'
+                Should -Invoke Invoke-RestMethod -Times 1 -Exactly
+            }
+            finally { foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) } }
+        }
+    }
 }

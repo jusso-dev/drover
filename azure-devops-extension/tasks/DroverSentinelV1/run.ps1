@@ -2,6 +2,13 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# An error can quote names from content files, and Azure Pipelines runs any logging command it finds in the log
+trap {
+    $text = $_.Exception.Message.Replace('%', '%AZP25').Replace("`r", '%0D').Replace("`n", '%0A') -replace '##vso\[', '##vso%5B'
+    Write-Host "##vso[task.logissue type=error]$text"
+    exit 1
+}
+
 # Azure Pipelines leaves $(name) as it is when the variable does not exist
 foreach ($entry in Get-ChildItem Env: | Where-Object { $_.Name -like 'INPUT_*' -and $_.Value -match '^\s*\$\([^()]+\)\s*$' }) {
     throw "Input '$($entry.Name.Substring(6).ToLowerInvariant())' is '$($entry.Value.Trim())', but that pipeline variable is not defined."

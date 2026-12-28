@@ -18,6 +18,58 @@ function ConvertTo-DroverVsoData {
     return ([Regex]::Replace($InputString.Replace('%', '%AZP25').Replace("`r", '%0D').Replace("`n", '%0A'), '##vso\[', '##vso%5B', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))
 }
 
+function Test-DroverInPipeline { return $env:TF_BUILD -ieq 'true' -or $env:GITHUB_ACTIONS -ieq 'true' }
+
+# A pipeline runs any log line that holds a logging command, such as ##vso[task.setvariable ...]. Names and messages come from content
+# files, so without this a rule title in a pull request could set variables for the steps that follow.
+function Protect-DroverLogText {
+    param([Parameter(Position = 0)][AllowNull()][AllowEmptyString()][string]$Text, [switch]$Json)
+    if ([string]::IsNullOrEmpty($Text) -or -not (Test-DroverInPipeline)) { return $Text }
+    # GitHub Actions takes ##[ anywhere in a line, and :: where a line starts
+    $safe = [regex]::Replace($Text, '(?i)##(vso)?\[', $(if ($Json) { '##$1\u005B' } else { '##$1%5B' }))
+    if ($Json) { return $safe }
+    return [regex]::Replace($safe, '(?<=^|[\r\n])([^\S\r\n]*)::', '$1:%3A')
+}
+
+function Protect-DroverError {
+    param([Parameter(Mandatory, Position = 0)][System.Management.Automation.ErrorRecord]$ErrorRecord)
+    $message = if ($ErrorRecord.ErrorDetails -and $ErrorRecord.ErrorDetails.Message) { $ErrorRecord.ErrorDetails.Message } else { $ErrorRecord.Exception.Message }
+    $safe = Protect-DroverLogText $message
+    if ($safe -cne $message) { $ErrorRecord.ErrorDetails = [System.Management.Automation.ErrorDetails]::new($safe) }
+    return $ErrorRecord
+}
+
+function Write-DroverWarning {
+    param([Parameter(Mandatory, Position = 0)][AllowEmptyString()][string]$Message)
+    Write-Warning (Protect-DroverLogText $Message)
+}
+
+function Write-DroverVerbose {
+    param([Parameter(Mandatory, Position = 0)][AllowEmptyString()][string]$Message)
+    Write-Verbose (Protect-DroverLogText $Message)
+}
+
+# Azure DevOps refuses a comment that is too long, and the plan is then not shown at all
+$script:DroverMaxPrCommentLength = 140000
+
+function Limit-DroverPrComment {
+    param([string]$Markdown, [int]$MaxLength = $script:DroverMaxPrCommentLength)
+    if ($Markdown.Length -le $MaxLength) { return $Markdown }
+    $cut = $Markdown.LastIndexOf("`n", [Math]::Max(0, $MaxLength - 500))
+    $kept = $Markdown.Substring(0, [Math]::Max(0, $cut)).TrimEnd()
+    $fence = $null; $inDetails = $false
+    foreach ($text in $kept.Split("`n")) {
+        $line = $text.TrimEnd("`r")
+        if ($fence) { if ($line -ceq $fence) { $fence = $null } }
+        elseif ($line -match '^`{3,}') { $fence = $Matches[0] }
+        elseif ($line.StartsWith('<details>')) { $inDetails = $true }
+        elseif ($line.StartsWith('</details>')) { $inDetails = $false }
+    }
+    if ($fence) { $kept += "`n$fence" }
+    if ($inDetails) { $kept += "`n`n</details>" }
+    return "$kept`n`n**This is not the whole plan.** It is too long for one comment, so the rest was left out. Run Drover's plan command with differences shown to see all of it.`n"
+}
+
 function Get-DroverSensitiveThreatIntelNames {
     param([PSCustomObject]$Bundle)
     $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -334,12 +386,15 @@ function Invoke-DroverAdoPrComment {
     if (-not ([Uri]::TryCreate($coll, [UriKind]::Absolute, [ref]$parsedColl) -and ($parsedColl.Scheme -ieq 'https' -or ($parsedColl.Scheme -ieq 'http' -and $parsedColl.IsLoopback)))) {
         throw "Refusing to send Azure DevOps access token to insecure SYSTEM_COLLECTIONURI '$coll' (HTTPS required)."
     }
+    $Markdown = Limit-DroverPrComment $Markdown
     $headers = @{ Authorization = "Bearer $tok" }
     $escProj = [Uri]::EscapeDataString($proj)
     $escRepo = [Uri]::EscapeDataString($repo)
     $escPrId = [Uri]::EscapeDataString($prId)
     $baseUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads?api-version=7.1"
     $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers -TimeoutSec 30
+    # With a token it does not accept, Azure DevOps can answer with its sign-in page instead of an error
+    if ($threads -isnot [PSCustomObject] -or -not $threads.PSObject.Properties['value']) { throw "Azure DevOps did not return the comments of PR #$prId, so the plan was not posted. Check that the build service may contribute to pull requests." }
     $existing = $threads.value | Where-Object { $_.comments -and ($_.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) } | Select-Object -First 1 -Wait
     if ($existing) {
         $markerComment = @($existing.comments | Where-Object { $_.content -like '*<!-- drover-sentinel-plan -->*' }) | Select-Object -First 1 -Wait

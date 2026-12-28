@@ -24,7 +24,7 @@ function Backup-DroverWorkspace {
     )
     $client = Get-DroverRequiredClient
     $res = Invoke-DroverBackupCreate -Client $client
-    foreach ($w in $res.Manifest.Warnings) { Write-Warning $w }
+    foreach ($w in $res.Manifest.Warnings) { Write-DroverWarning $w }
     if ($PSCmdlet.ParameterSetName -eq 'File') {
         $p = Resolve-DroverPath $OutputPath
         if ($PSCmdlet.ShouldProcess($p, 'Write Sentinel workspace backup zip')) {
@@ -38,8 +38,8 @@ function Backup-DroverWorkspace {
         if ($PSCmdlet.ShouldProcess("$StorageAccount/$Container/$blobName", 'Upload Sentinel workspace backup zip')) {
             [void](Invoke-DroverBlobRequest -Client $client -Method 'PUT' -StorageAccount $StorageAccount -Container $Container -BlobName $blobName -Content $res.ZipBytes)
             # An incomplete backup must not push out complete ones
-            if ($null -ne $Keep -and @(Get-DroverBackupGaps -Warnings $res.Manifest.Warnings).Count -gt 0) { Write-Warning 'Older backups were kept: this one is incomplete, so -Keep was not applied.' }
-            elseif ($null -ne $Keep) { foreach ($gone in (Remove-DroverOldBackups -Client $client -StorageAccount $StorageAccount -Container $Container -Folder $folder -Keep $Keep)) { Write-Verbose "Deleted old backup $gone" } }
+            if ($null -ne $Keep -and @(Get-DroverBackupGaps -Warnings $res.Manifest.Warnings).Count -gt 0) { Write-DroverWarning 'Older backups were kept: this one is incomplete, so -Keep was not applied.' }
+            elseif ($null -ne $Keep) { foreach ($gone in (Remove-DroverOldBackups -Client $client -StorageAccount $StorageAccount -Container $Container -Folder $folder -Keep $Keep)) { Write-DroverVerbose "Deleted old backup $gone" } }
         }
     }
     Write-Output $res.Manifest
@@ -59,7 +59,7 @@ function Restore-DroverWorkspace {
     $dry = -not $PSCmdlet.ShouldProcess($client.Target.WorkspaceName, 'Restore Sentinel content from backup')
     foreach ($r in (Invoke-DroverBackupRestore -ZipBytes $zipBytes -Client $client -DryRun $dry -Overwrite:$Overwrite -DisableRules:$DisableRules -Kinds $Kind -Rewrites $Rewrite)) {
         if (-not $r.Succeeded) {
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Could not restore $($r.ResourceType) '$($r.DisplayName)': $($r.Message)"), 'RestoreFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Could not restore $($r.ResourceType) '$($r.DisplayName)': $($r.Message)"), 'RestoreFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))))
         }
         Write-Output $r
     }
@@ -73,7 +73,7 @@ function Get-DroverRuleHealth {
         [switch]$FlaggedOnly
     )
     $rep = Invoke-DroverRuleHealth -Client (Get-DroverRequiredClient) -Days $Days -CheckDependencies (-not $SkipDependencies)
-    foreach ($w in $rep.Warnings) { Write-Warning $w }
+    foreach ($w in $rep.Warnings) { Write-DroverWarning $w }
     foreach ($r in $rep.Rules) { if (-not $FlaggedOnly -or $r.Flags.Count -gt 0) { Write-Output $r } }
 }
 
@@ -175,7 +175,7 @@ function Set-DroverAnalyticRule {
     if ($RemoveTactic.Count -gt 0) { $edit['removeTactics'] = $RemoveTactic }
     if (-not [string]::IsNullOrWhiteSpace($AppendQuery)) { $edit['queryAppend'] = $AppendQuery }
 
-    if ($targets.Count -eq 0) { Write-Warning 'No analytic rules matched, so nothing was changed.'; return }
+    if ($targets.Count -eq 0) { Write-DroverWarning 'No analytic rules matched, so nothing was changed.'; return }
     $dry = -not $PSCmdlet.ShouldProcess("$($targets.Count) analytic rule(s)", 'Update analytic rule properties')
     foreach ($r in $targets) {
         $id = Resolve-DroverRuleId $r
@@ -187,7 +187,7 @@ function Set-DroverAnalyticRule {
         }
         $problem = Get-DroverEditProblem -Rule $r -Properties $preview
         if ($problem) {
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("'$($r.DisplayName)' was not changed: $problem"), 'EditAnalyticRuleBlocked', [System.Management.Automation.ErrorCategory]::InvalidData, $r))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("'$($r.DisplayName)' was not changed: $problem"), 'EditAnalyticRuleBlocked', [System.Management.Automation.ErrorCategory]::InvalidData, $r))))
             Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $false 'Blocked' "Not changed: $problem")
             continue
         }
@@ -200,7 +200,7 @@ function Set-DroverAnalyticRule {
             Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $true 'Updated' ($fields -join ', '))
         }
         catch {
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'EditAnalyticRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'EditAnalyticRuleFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))))
             Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $false 'Failed' $_.Exception.Message)
         }
     }
@@ -212,7 +212,7 @@ function Update-DroverRuleTemplate {
     $client = Get-DroverRequiredClient
     $overlayWarnings = [System.Collections.Generic.List[string]]::new()
     $overlays = if (-not [string]::IsNullOrWhiteSpace($OverlayPath)) { Load-DroverOverlayFiles -Paths @((Resolve-DroverPath $OverlayPath)) -Warnings $overlayWarnings } else { $null }
-    foreach ($w in $overlayWarnings) { Write-Warning $w }
+    foreach ($w in $overlayWarnings) { Write-DroverWarning $w }
     $live = @(Invoke-DroverClient -Client $client -Action 'ListAnalyticRules')
     $templates = @(Invoke-DroverClient -Client $client -Action 'ListContentTemplates' | Where-Object ContentKind -ieq 'AnalyticsRule')
     $tplById = @{}
@@ -252,7 +252,7 @@ function Update-DroverRuleTemplate {
         if ($liveKind -ine $newKind) {
             # Taking only the query would mark the rule as current while it ran as a kind the query was not written for
             $why = "The template is now a $newKind rule, and Sentinel cannot turn a $liveKind rule into one. Create a new rule from the template, then delete this one."
-            Write-Warning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $why"
+            Write-DroverWarning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $why"
             & $report 'Blocked' @('kind') $false $why
             continue
         }
@@ -263,22 +263,22 @@ function Update-DroverRuleTemplate {
             if ($null -eq $gate) { $gate = Get-DroverUpgradeGate -Client $client }
             $broken = Test-DroverUpgradeGate -Gate $gate -Rule $merge.Rule -Gcc:$Gcc
             if ($broken) {
-                Write-Warning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $broken"
+                Write-DroverWarning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $broken"
                 & $report 'GateFailed' $merge.Changes $merge.QueryConflict $broken
                 continue
             }
         }
         if ($merge.QueryConflict -and -not $AcceptTemplateQuery) {
-            Write-Warning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $($merge.Note)"
+            Write-DroverWarning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $($merge.Note)"
             & $report 'SkippedQueryConflict' $merge.Changes $true $merge.Note
             continue
         }
         $note = $null; $wanted = [TimeSpan]::Zero; $kept = [TimeSpan]::Zero
         if ($newKind -ieq 'Scheduled' -and $merge.Changes -contains 'query' -and (TryParse-DroverIsoDuration $fresh.QueryPeriod ([ref]$wanted)) -and (TryParse-DroverIsoDuration $merge.Rule.QueryPeriod ([ref]$kept)) -and $wanted -gt $kept) {
             $note = "The new query was written to look back $($fresh.QueryPeriod), but this rule keeps its queryPeriod of $($merge.Rule.QueryPeriod), so it may miss detections. Set queryPeriod in an overlay, or change it afterwards."
-            Write-Warning "'$($r.DisplayName)': $note"
+            Write-DroverWarning "'$($r.DisplayName)': $note"
         }
-        if (-not $PSCmdlet.ShouldProcess($r.DisplayName, "Upgrade template v$oldVersion -> v$($tpl.Version)")) {
+        if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText $r.DisplayName), "Upgrade template v$oldVersion -> v$($tpl.Version)")) {
             & $report 'WouldUpgrade' $merge.Changes $merge.QueryConflict $note
             continue
         }
@@ -287,7 +287,7 @@ function Update-DroverRuleTemplate {
             & $report 'Upgraded' $merge.Changes $merge.QueryConflict $note
         }
         catch {
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'TemplateUpgradeFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))
+            $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'TemplateUpgradeFailed', [System.Management.Automation.ErrorCategory]::WriteError, $r))))
             & $report 'Failed' $merge.Changes $merge.QueryConflict $_.Exception.Message
         }
     }
@@ -330,7 +330,7 @@ function Get-DroverSourceHealth {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-Days ($Days) must be greater than -NewSinceDays ($NewSinceDays), otherwise every table looks new."), 'InvalidLookbackWindow', [System.Management.Automation.ErrorCategory]::InvalidArgument, $Days))
     }
     $rep = Invoke-DroverSourceHealth -Client (Get-DroverRequiredClient) -Tables $Table -NewSinceDays $NewSinceDays -Days $Days -DeepAll:$DeepAll -IncludeConnectors:$IncludeConnectors
-    foreach ($w in $rep.Warnings) { Write-Warning $w }
+    foreach ($w in $rep.Warnings) { Write-DroverWarning $w }
     foreach ($s in $rep.Sources) { if ($Table.Count -eq 0 -or $Table -contains $s.Table) { Write-Output $s } }
     if ($IncludeConnectors) { foreach ($c in $rep.Connectors) { Write-Output $c } }
 }
@@ -346,16 +346,16 @@ function Test-DroverUpstreamContent {
     )
     $schema = if (-not [string]::IsNullOrWhiteSpace($SchemaPath)) { Import-DroverSchemaFile $SchemaPath }
               else { Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'ExportSchema' }
-    if (@(Get-DroverSchemaTableNames $schema).Count -eq 0) { Write-Warning 'The workspace schema export returned no tables, so table and column checks are skipped.' }
+    if (@(Get-DroverSchemaTableNames $schema).Count -eq 0) { Write-DroverWarning 'The workspace schema export returned no tables, so table and column checks are skipped.' }
     # Parsers called by bare name look like tables
     $functions = @()
     if ($script:DroverSession.Client) {
         try { $functions = @(Invoke-DroverClient -Client $script:DroverSession.Client -Action 'ListParsers' | ForEach-Object { $_.FunctionAlias } | Where-Object { $_ }) }
-        catch { Write-Warning "Workspace functions unavailable: $(($_.Exception.Message -split "`n")[0])" }
+        catch { Write-DroverWarning "Workspace functions unavailable: $(($_.Exception.Message -split "`n")[0])" }
     }
     $rules = [System.Collections.Generic.List[object]]::new()
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {
-        foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) Write-Warning $w })) { $rules.Add($r) }
+        foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w })) { $rules.Add($r) }
     }
     $verdicts = Invoke-DroverUpstreamCheck -Rules $rules.ToArray() -SchemaCache $schema -Gcc:$Gcc -Functions $functions -StrictTables:$StrictTables
     if (-not [string]::IsNullOrWhiteSpace($SkipListPath)) {

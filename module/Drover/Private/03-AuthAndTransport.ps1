@@ -923,7 +923,7 @@ function Resolve-DroverImportId {
     param([object]$Item, [string]$Kind)
     if ($script:DroverSession.Client) {
         try { return Resolve-DroverUpsertId -Client $script:DroverSession.Client -Item $Item -Kind $Kind }
-        catch { Write-Verbose "Could not look up the deployed ID for '$($Item.DisplayName)': $($_.Exception.Message)" }
+        catch { Write-DroverVerbose "Could not look up the deployed ID for '$($Item.DisplayName)': $($_.Exception.Message)" }
     }
     return Resolve-DroverResourceId -Item $Item -Kind $Kind
 }

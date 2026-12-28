@@ -657,7 +657,7 @@ function Invoke-DroverBackupRestore {
                             $liveRows = @(Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = "watchlistItems:$name" }).Count
                             if ($liveRows -ne $watchlist.Items.Count) { $detail = "Already exists with $liveRows row(s), and the backup has $($watchlist.Items.Count) (pass -Overwrite to replace)" }
                         }
-                        catch { Write-Verbose "Could not count the rows of watchlist '$name': $($_.Exception.Message)" }
+                        catch { Write-DroverVerbose "Could not count the rows of watchlist '$name': $($_.Exception.Message)" }
                     }
                     $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Skipped' $detail))
                     continue
@@ -900,7 +900,7 @@ function Get-DroverUpgradeGate {
     catch { $gate.Problem = ($_.Exception.Message -split "`n")[0].Trim(); return $gate }
     # A saved function called by its bare name looks like a missing table, which is only a warning, so the check can go on without them
     try { $gate.Functions = @(Invoke-DroverClient -Client $Client -Action 'ListParsers' | ForEach-Object { $_.FunctionAlias } | Where-Object { $_ }) }
-    catch { Write-Verbose "Workspace functions unavailable: $($_.Exception.Message)" }
+    catch { Write-DroverVerbose "Workspace functions unavailable: $($_.Exception.Message)" }
     return $gate
 }
 
@@ -1481,7 +1481,7 @@ function Invoke-DroverTableUsage {
     $workbooks = @(Invoke-DroverClient -Client $Client -Action 'ListWorkbooks')
     $wsTables = @(); $volume = @{}
     try { $wsTables = @(Invoke-DroverClient -Client $Client -Action 'ListTables') }
-    catch { Write-Warning "Workspace table list unavailable, so missing tables are not reported: $(($_.Exception.Message -split "`n")[0])" }
+    catch { Write-DroverWarning "Workspace table list unavailable, so missing tables are not reported: $(($_.Exception.Message -split "`n")[0])" }
     try {
         $kql = "Usage | where TimeGenerated > ago(${Days}d) | summarize Mb = sum(Quantity), Last = max(TimeGenerated) by DataType"
         $res = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $kql; Timespan = [TimeSpan]::FromDays($Days + 1) }
@@ -1490,7 +1490,7 @@ function Invoke-DroverTableUsage {
             if ($name) { $volume[$name] = @{ MbPerDay = [Math]::Round((ConvertTo-DroverNumber (Get-DroverDictValue $row @('Mb'))) / $Days, 2); LastSeen = ConvertTo-DroverUtcTime (Get-DroverDictValue $row @('Last')) } }
         }
     }
-    catch { Write-Warning "Table volumes unavailable: $(($_.Exception.Message -split "`n")[0])" }
+    catch { Write-DroverWarning "Table volumes unavailable: $(($_.Exception.Message -split "`n")[0])" }
 
     $known = @($wsTables | ForEach-Object { $_.Name })
     $info = @{}; foreach ($t in $wsTables) { $info[$t.Name] = $t }
@@ -1655,7 +1655,7 @@ function Invoke-DroverTableMigrationScan {
     }
     $classic = @()
     try { $classic = @(Invoke-DroverClient -Client $Client -Action 'ListTables' | Where-Object { $_.SubType -ieq 'Classic' -and $_.Name -like '*_CL' } | ForEach-Object { $_.Name }) }
-    catch { Write-Warning "Table list unavailable, so Classic custom logs are not checked: $(($_.Exception.Message -split "`n")[0])" }
+    catch { Write-DroverWarning "Table list unavailable, so Classic custom logs are not checked: $(($_.Exception.Message -split "`n")[0])" }
 
     $content = [System.Collections.Generic.List[object]]::new()
     foreach ($r in (Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')) { $content.Add(@{ Type = 'AnalyticRule'; Id = Resolve-DroverRuleId $r; Name = $r.DisplayName; Query = $r.Query }) }
@@ -1699,7 +1699,7 @@ function Invoke-DroverTableMigrationScan {
     foreach ($rg in @($PlaybookResourceGroups | Where-Object { $_ } | Select-Object -Unique)) {
         $scope = if ($rg.StartsWith('/')) { $rg.TrimEnd('/') } else { "/subscriptions/$($Client.Target.SubscriptionId)/resourceGroups/$rg" }
         try { $apps = @(Invoke-DroverClient -Client $Client -Action 'ListLogicApps' -Payload @{ Scope = $scope }) }
-        catch { Write-Warning "Could not read Logic Apps in '$rg': $($_.Exception.Message)"; continue }
+        catch { Write-DroverWarning "Could not read Logic Apps in '$rg': $($_.Exception.Message)"; continue }
         foreach ($app in $apps) {
             $types = Get-DroverDataCollectorLogTypes (Get-DroverDictValue (Get-DroverDictValue $app @('properties')) @('definition')) (Get-DroverLogicAppConnections (Get-DroverDictValue $app @('properties')))
             if ($types.Count -eq 0) { continue }
@@ -1795,7 +1795,7 @@ function Invoke-DroverBacktest {
     $tablesOf = @{}
     if ($RequireData) {
         $parsers = @()
-        try { $parsers = @(Invoke-DroverClient -Client $Client -Action 'ListParsers' | ForEach-Object { $_.FunctionAlias }) } catch { Write-Verbose "Parsers unavailable: $($_.Exception.Message)" }
+        try { $parsers = @(Invoke-DroverClient -Client $Client -Action 'ListParsers' | ForEach-Object { $_.FunctionAlias }) } catch { Write-DroverVerbose "Parsers unavailable: $($_.Exception.Message)" }
         for ($i = 0; $i -lt $Rules.Count; $i++) {
             $tablesOf[$i] = @((Resolve-DroverLocalTables (Get-DroverKqlDependencies ([string]$Rules[$i].Query)) $null $parsers).Present)
         }

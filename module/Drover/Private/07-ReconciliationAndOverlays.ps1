@@ -356,7 +356,7 @@ function Compare-DroverWorkbook {
     param([object]$Current, [object]$Desired)
     $sides = foreach ($wb in $Current, $Desired) {
         $data = [string]$wb.SerializedData
-        try { $data = ConvertTo-DroverCanonicalText (ConvertFrom-DroverJson $data) -Ordered } catch { Write-Verbose "Workbook '$($wb.DisplayName)' content is not JSON; comparing it as text." }
+        try { $data = ConvertTo-DroverCanonicalText (ConvertFrom-DroverJson $data) -Ordered } catch { Write-DroverVerbose "Workbook '$($wb.DisplayName)' content is not JSON; comparing it as text." }
         [ordered]@{ displayName = $wb.DisplayName; category = if ($wb.Category) { ([string]$wb.Category).ToLowerInvariant() } else { 'sentinel' }; serializedData = $data }
     }
     $diff = Compare-DroverPayload $sides[0] $sides[1]
@@ -602,7 +602,7 @@ function Close-DroverStateLock {
     param([object]$Lock)
     if ($null -eq $Lock) { return }
     # Outside Windows an open file can be deleted. Doing so before letting go means no other run can have it open
-    if ([System.IO.Path]::DirectorySeparatorChar -ne '\') { try { [System.IO.File]::Delete($Lock.Name) } catch { Write-Verbose "Could not delete '$($Lock.Name)': $($_.Exception.Message)" } }
+    if ([System.IO.Path]::DirectorySeparatorChar -ne '\') { try { [System.IO.File]::Delete($Lock.Name) } catch { Write-DroverVerbose "Could not delete '$($Lock.Name)': $($_.Exception.Message)" } }
     $Lock.Dispose()
 }
 
@@ -744,7 +744,7 @@ function Load-DroverBundleFromManifest {
     $manifest = Load-DroverManifest $full
     $baseDir = [System.IO.Path]::GetDirectoryName($full)
     $found = Find-DroverManifestTarget -Manifest $manifest -Workspace $Workspace
-    if ($found.Note) { Write-Warning $found.Note }
+    if ($found.Note) { Write-DroverWarning $found.Note }
     return Load-DroverBundle -Manifest $manifest -BaseDir $baseDir -Settings (Get-DroverDictValue $found.Target @('overlays'))
 }
 
@@ -1514,7 +1514,7 @@ function Invoke-DroverLockedDeployment {
         }
         if (-not $finished -and -not $DryRun) {
             $made = @($results | Where-Object { $_.Succeeded -and $_.Action -ne 'Skipped' }).Count
-            Write-Warning "The deployment was stopped before it finished: $made change(s) made. Run it again to do the rest."
+            Write-DroverWarning "The deployment was stopped before it finished: $made change(s) made. Run it again to do the rest."
         }
     }
 
@@ -1573,7 +1573,7 @@ function Invoke-DroverExportBundle {
         foreach ($w in @(Invoke-DroverClient -Client $Client -Action 'ListWatchlists')) {
             $rows = @(Invoke-DroverClient -Client $Client -Action 'ListWatchlistItems' -Payload @{ Alias = $w.Alias } | Where-Object { $_ })
             # A file without rows cannot be loaded again
-            if ($rows.Count -eq 0) { Write-Warning "Watchlist '$($w.Alias)' has no rows, so it was not exported. A backup does include it."; continue }
+            if ($rows.Count -eq 0) { Write-DroverWarning "Watchlist '$($w.Alias)' has no rows, so it was not exported. A backup does include it."; continue }
             $columns = [System.Collections.Generic.List[string]]::new()
             foreach ($row in $rows) { foreach ($c in @($row.Keys)) { if (-not ([string]$c).StartsWith('_') -and $columns -notcontains $c) { $columns.Add([string]$c) } } }
             $lines = @(($columns | ForEach-Object { Format-DroverCsvCell $_ }) -join ',') + @(foreach ($row in $rows) { ($columns | ForEach-Object { Format-DroverCsvCell (Get-DroverDictValue $row @($_) '') }) -join ',' })
@@ -1599,7 +1599,7 @@ function Invoke-DroverExportBundle {
     foreach ($folder in @(@('analytic-rules') + @($written | ForEach-Object { $_.Split('/')[0] }) | Select-Object -Unique)) {
         $dir = Join-Path $root $folder
         $old = @([System.IO.Directory]::GetFiles($dir, '*', [System.IO.SearchOption]::AllDirectories) | ForEach-Object { $_.Substring($dir.Length + 1) } | Where-Object { $_ -match '\.(ya?ml|json|kql)$' -and -not $written.Contains("$folder/$($_ -replace '\\', '/')") } | Sort-Object)
-        if ($old.Count -gt 0) { Write-Warning "$($old.Count) file(s) in '$folder' are not part of this export, for example '$($old[0])'. The exported manifest deploys the whole folder, so they would be deployed too. Remove them, or export to an empty folder." }
+        if ($old.Count -gt 0) { Write-DroverWarning "$($old.Count) file(s) in '$folder' are not part of this export, for example '$($old[0])'. The exported manifest deploys the whole folder, so they would be deployed too. Remove them, or export to an empty folder." }
     }
 
     $manifestPath = Join-Path $root 'drover.yaml'

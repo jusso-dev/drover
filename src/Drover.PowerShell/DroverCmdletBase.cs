@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Management.Automation;
+using Drover.Core.AzureDevOps;
 using Drover.Core.Models;
 using Drover.Core.Services;
 
@@ -57,8 +58,20 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
         }
     }
 
+    // Names and messages come from content files, and a pipeline runs any logging command it finds in the log
+    private static string ForLog(string text) => PipelineOutput.IsPipeline() ? PipelineOutput.Neutralise(text) : text;
+    protected new void WriteWarning(string text) => base.WriteWarning(ForLog(text));
+    protected new void WriteVerbose(string text) => base.WriteVerbose(ForLog(text));
+    protected new bool ShouldProcess(string target, string action) => base.ShouldProcess(ForLog(target), ForLog(action));
+    protected new void WriteError(ErrorRecord record)
+    {
+        var message = record.ErrorDetails?.Message ?? record.Exception.Message;
+        if (ForLog(message) is var safe && safe != message) record.ErrorDetails = new ErrorDetails(safe);
+        base.WriteError(record);
+    }
+
     /// <summary>Progress line shown by default (information stream, PSHOST tag); silence with -InformationAction Ignore.</summary>
-    protected void WriteHostInfo(string message) => WriteInformation(new HostInformationMessage { Message = message }, ["PSHOST"]);
+    protected void WriteHostInfo(string message) => WriteInformation(new HostInformationMessage { Message = ForLog(message) }, ["PSHOST"]);
 
     protected static void WriteFileEnsuringDir(string path, string content)
     {

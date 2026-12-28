@@ -53,7 +53,7 @@ function ConvertFrom-SigmaRule {
                     }
                 }
                 catch {
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'SigmaConvertFailed', [System.Management.Automation.ErrorCategory]::ReadError, $f))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'SigmaConvertFailed', [System.Management.Automation.ErrorCategory]::ReadError, $f))))
                 }
             }
         }
@@ -77,7 +77,7 @@ function ConvertFrom-SigmaRule {
 
         foreach ($r in $rules) {
             if ($r.PSObject.Properties['Warnings'] -and $r.Warnings) {
-                foreach ($w in @($r.Warnings)) { Write-Warning "$($r.DisplayName): $w" }
+                foreach ($w in @($r.Warnings)) { Write-DroverWarning "$($r.DisplayName): $w" }
             }
             Write-Output $r
         }
@@ -132,7 +132,7 @@ function ConvertFrom-YaraRule {
                     $results.Add((Convert-DroverYaraSource -Source ([System.IO.File]::ReadAllText($f)) -TargetMode $TargetMode -OutputKind $OutputKind -ExtractThreatIntel:$IncludeExtractedThreatIntel -Enabled (-not $Disabled) -QueryFrequency $normFreq -QueryPeriod $normPeriod -NamePrefix $NamePrefix -SourcePath $f))
                 }
                 catch {
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'YaraConvertFailed', [System.Management.Automation.ErrorCategory]::ReadError, $f))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'YaraConvertFailed', [System.Management.Automation.ErrorCategory]::ReadError, $f))))
                 }
             }
         }
@@ -166,12 +166,12 @@ function ConvertFrom-YaraRule {
         foreach ($res in $results) {
             foreach ($a in $res.AnalyticRules) {
                 if ($a.PSObject.Properties['Warnings'] -and $a.Warnings) {
-                    foreach ($w in @($a.Warnings)) { Write-Warning "$($a.DisplayName): $w" }
+                    foreach ($w in @($a.Warnings)) { Write-DroverWarning "$($a.DisplayName): $w" }
                 }
             }
             foreach ($h in $res.HuntingQueries) {
                 if ($h.PSObject.Properties['Warnings'] -and $h.Warnings) {
-                    foreach ($w in @($h.Warnings)) { Write-Warning "$($h.DisplayName): $w" }
+                    foreach ($w in @($h.Warnings)) { Write-DroverWarning "$($h.DisplayName): $w" }
                 }
             }
             if ($IncludeExtractedThreatIntel) { Write-Output $res }
@@ -221,7 +221,7 @@ function ConvertTo-DroverThreatIntel {
                     }
                 }
                 catch {
-                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'ThreatIntelParseFailed', [System.Management.Automation.ErrorCategory]::ReadError, $f))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new($_.Exception, 'ThreatIntelParseFailed', [System.Management.Automation.ErrorCategory]::ReadError, $f))))
                 }
             }
         }
