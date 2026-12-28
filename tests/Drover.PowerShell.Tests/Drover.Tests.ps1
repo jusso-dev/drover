@@ -1661,7 +1661,8 @@ rule Yara_Count_Op {
             # 5. Test-DroverRuleBacktest rejects NaN and handles empty-query rules under StrictMode
             { (New-DroverAnalyticRule -DisplayName 'R1' -Query 'SecurityEvent') | Test-DroverRuleBacktest -MaxAlertsPerDay ([double]::NaN) } | Should -Throw '*finite non-negative*'
             $bt = (New-DroverAnalyticRule -DisplayName 'EmptyQ' -Query '') | Test-DroverRuleBacktest
-            $bt.Verdict | Should -Be 'skipped'
+            # Not 'skipped', which would let a check before switching the rule on pass
+            $bt.Verdict | Should -Be 'error'
             $bt.HasData | Should -BeFalse
 
             # 6. Import-DroverBundle rejects negative MaxChanges & Exchange rejects negative ExpiresDays
