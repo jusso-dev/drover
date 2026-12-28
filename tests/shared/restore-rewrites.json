@@ -1,0 +1,10 @@
+{"from": "/subscriptions/s1/resourceGroups/rg-a/providers/Microsoft.OperationalInsights/workspaces/ws",
+ "to": "/subscriptions/s2/resourceGroups/rg-b/providers/Microsoft.OperationalInsights/workspaces/ws-new",
+ "cases": [
+  {"name": "subscription and workspace", "rewrites": {"/subscriptions/s1": "/subscriptions/s2"}, "text": "/subscriptions/s1/resourceGroups/rg-a/providers/Microsoft.OperationalInsights/workspaces/ws/x and /subscriptions/s1/resourceGroups/rg-play", "expected": "/subscriptions/s2/resourceGroups/rg-b/providers/Microsoft.OperationalInsights/workspaces/ws-new/x and /subscriptions/s2/resourceGroups/rg-play"},
+  {"name": "another workspace with a longer name", "rewrites": {}, "text": "/SUBSCRIPTIONS/S1/RESOURCEGROUPS/RG-A/PROVIDERS/MICROSOFT.OPERATIONALINSIGHTS/WORKSPACES/WS/x, /subscriptions/s1/resourceGroups/rg-a/providers/Microsoft.OperationalInsights/workspaces/ws-dev/x", "expected": "/subscriptions/s2/resourceGroups/rg-b/providers/Microsoft.OperationalInsights/workspaces/ws-new/x, /subscriptions/s1/resourceGroups/rg-a/providers/Microsoft.OperationalInsights/workspaces/ws-dev/x"},
+  {"name": "replacements do not chain", "rewrites": {"a1": "b1", "b1": "c1"}, "text": "a1 b1 A1", "expected": "b1 c1 b1"},
+  {"name": "longest first", "rewrites": {"pb": "X", "pb-old": "pb-new"}, "text": "pb-old pb", "expected": "pb-new X"},
+  {"name": "special characters", "rewrites": {"workspace('ws')": "$1\\0"}, "text": "workspace('ws').T", "expected": "$1\\0.T"},
+  {"name": "your own replacement for the workspace wins", "rewrites": {"/subscriptions/s1/resourceGroups/rg-a/providers/Microsoft.OperationalInsights/workspaces/ws": "/elsewhere"}, "text": "/subscriptions/s1/resourceGroups/rg-a/providers/Microsoft.OperationalInsights/workspaces/ws/x", "expected": "/elsewhere/x"}
+ ]}

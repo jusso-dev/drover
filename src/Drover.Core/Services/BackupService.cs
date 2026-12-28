@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Drover.Core.Client;
 using Drover.Core.Models;
 
@@ -30,9 +31,12 @@ public sealed class RestoreOptions
 public static class BackupService
 {
     public const string ManifestName = "backup.json";
-    public const int MaxEntries = 20_000;
-    public const long MaxEntryBytes = 50L * 1024 * 1024;
-    public const long MaxTotalUncompressedBytes = 256L * 1024 * 1024;
+    /// <summary>What a restore agrees to unpack, which guards against zip bombs. A backup never holds more, or nothing could restore it.</summary>
+    internal sealed record Limits(int Entries, long EntryBytes, long TotalBytes)
+    {
+        public static readonly Limits Default = new(100_000, 500L * 1024 * 1024, 1024L * 1024 * 1024);
+        public static string Megabytes(long bytes) => (bytes / (1024d * 1024)).ToString("0.#", CultureInfo.InvariantCulture) + " MB";
+    }
     public static readonly string[] DefaultRestoreKinds = [RawResourceKinds.ContentPackages, RawResourceKinds.SavedSearches, RawResourceKinds.Watchlists, RawResourceKinds.AlertRules, RawResourceKinds.AutomationRules, RawResourceKinds.Workbooks];
 
     /// <summary>
@@ -63,10 +67,11 @@ public static class BackupService
     }
 
     /// <summary>Reads every content collection from the workspace into an in-memory zip. Collections the caller cannot read are skipped with a warning.</summary>
-    public static async Task<(byte[] Zip, BackupManifest Manifest)> CreateAsync(ISentinelClient client, string droverVersion, Action<string>? log = null, CancellationToken ct = default)
+    public static Task<(byte[] Zip, BackupManifest Manifest)> CreateAsync(ISentinelClient client, string droverVersion, Action<string>? log = null, CancellationToken ct = default) => CreateAsync(client, droverVersion, Limits.Default, log, ct);
+    internal static async Task<(byte[] Zip, BackupManifest Manifest)> CreateAsync(ISentinelClient client, string droverVersion, Limits limits, Action<string>? log = null, CancellationToken ct = default)
     {
         var manifest = new BackupManifest { DroverVersion = droverVersion, SubscriptionId = client.Target.SubscriptionId, ResourceGroupName = client.Target.ResourceGroupName, WorkspaceName = client.Target.WorkspaceName, Location = client.Target.Location };
-        var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal); var rowFiles = new Dictionary<string, (string Alias, int Rows)>(StringComparer.Ordinal);
         void Add(string kindDir, string name, JsonObject obj) => files[$"raw/{kindDir}/{SafeSegment(name)}.json"] = Encoding.UTF8.GetBytes(obj.ToJsonString(DroverInternal.JsonIndented));
 
         foreach (var kind in RawResourceKinds.All)
@@ -101,6 +106,7 @@ public static class BackupService
                         var seg = SafeSegment(alias);
                         var fileName = seenWlItems.Add(seg) ? seg : $"{seg}-{DeterministicGuid.FromString(alias).ToString("N")[..6]}";
                         files[$"raw/watchlistItems/{fileName}.json"] = Encoding.UTF8.GetBytes(new JsonObject { ["alias"] = alias, ["items"] = arr }.ToJsonString(DroverInternal.JsonIndented));
+                        rowFiles[$"raw/watchlistItems/{fileName}.json"] = (alias, rows.Count);
                         total += rows.Count;
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException) { manifest.Warnings.Add($"watchlist '{alias}' items: not backed up ({FirstLine(ex.Message)})"); }
@@ -109,6 +115,17 @@ public static class BackupService
                 log?.Invoke($"  {"watchlistItems",-16} {total}");
             }
         }
+
+        // Leave out rows that no restore would unpack, and say so, instead of writing a file that nothing can restore
+        foreach (var (path, row) in rowFiles.OrderByDescending(r => files[r.Key].Length).ThenBy(r => r.Key, StringComparer.Ordinal))
+        {
+            if (files[path].Length <= limits.EntryBytes && files.Values.Sum(f => (long)f.Length) <= limits.TotalBytes) break;
+            manifest.Warnings.Add($"watchlist '{row.Alias}' items: not backed up ({row.Rows} rows take {Limits.Megabytes(files[path].Length)}, and a restore unpacks at most {Limits.Megabytes(limits.EntryBytes)} per file and {Limits.Megabytes(limits.TotalBytes)} in all)");
+            manifest.Counts["watchlistItems"] -= row.Rows;
+            files.Remove(path);
+        }
+        if (files.Count >= limits.Entries || files.Values.Any(f => f.Length > limits.EntryBytes) || files.Values.Sum(f => (long)f.Length) > limits.TotalBytes)
+            throw new InvalidOperationException($"This workspace is too large to back up: a restore unpacks at most {limits.Entries} files, {Limits.Megabytes(limits.EntryBytes)} per file and {Limits.Megabytes(limits.TotalBytes)} in all.");
 
         foreach (var (path, data) in files) manifest.Files[path] = Sha256(data);
         using var ms = new MemoryStream();
@@ -130,11 +147,12 @@ public static class BackupService
     private static string FirstLine(string s) { var i = s.IndexOfAny(['\r', '\n']); var l = i < 0 ? s : s[..i]; return l.Length > 240 ? l[..240] + "..." : l; }
 
     /// <summary>Opens a backup zip and verifies every file against the manifest. Throws on tampering, truncation, unsafe paths, or decompression-bomb limits.</summary>
-    public static (BackupManifest Manifest, Dictionary<string, byte[]> Files) Open(byte[] zipBytes)
+    public static (BackupManifest Manifest, Dictionary<string, byte[]> Files) Open(byte[] zipBytes) => Open(zipBytes, Limits.Default);
+    internal static (BackupManifest Manifest, Dictionary<string, byte[]> Files) Open(byte[] zipBytes, Limits limits)
     {
         using var zip = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read);
-        if (zip.Entries.Count > MaxEntries)
-            throw new InvalidDataException($"Backup archive contains {zip.Entries.Count} entries, exceeding the maximum allowed ({MaxEntries}).");
+        if (zip.Entries.Count > limits.Entries)
+            throw new InvalidDataException($"Backup archive contains {zip.Entries.Count} entries, exceeding the maximum allowed ({limits.Entries}).");
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         long totalBytes = 0;
         var buffer = new byte[81920];
@@ -153,10 +171,10 @@ public static class BackupService
             {
                 entryBytes += read;
                 totalBytes += read;
-                if (entryBytes > MaxEntryBytes)
-                    throw new InvalidDataException($"Backup entry '{e.FullName}' exceeds maximum allowed uncompressed size ({MaxEntryBytes / (1024 * 1024)} MB).");
-                if (totalBytes > MaxTotalUncompressedBytes)
-                    throw new InvalidDataException($"Backup archive exceeds maximum allowed total uncompressed size ({MaxTotalUncompressedBytes / (1024 * 1024)} MB).");
+                if (entryBytes > limits.EntryBytes)
+                    throw new InvalidDataException($"Backup entry '{e.FullName}' exceeds maximum allowed uncompressed size ({Limits.Megabytes(limits.EntryBytes)}).");
+                if (totalBytes > limits.TotalBytes)
+                    throw new InvalidDataException($"Backup archive exceeds maximum allowed total uncompressed size ({Limits.Megabytes(limits.TotalBytes)}).");
                 ms.Write(buffer, 0, read);
             }
             files[e.FullName] = ms.ToArray();
@@ -198,29 +216,44 @@ public static class BackupService
         return o;
     }
 
-    /// <summary>Literal, case-insensitive replacement in every string value of the JSON tree.</summary>
-    internal static void Rewrite(JsonNode? node, IReadOnlyList<KeyValuePair<string, string>> rewrites, int depth = 0)
+    /// <summary>
+    /// Literal, case-insensitive replacements made in one pass, longest match first, so no replacement can change or hide the text
+    /// another one looks for: rewriting a subscription ID must not stop the workspace path that contains it from matching.
+    /// </summary>
+    internal sealed class TextRewriter
     {
-        if (rewrites.Count == 0 || node is null || depth > 64) return;
+        private readonly Dictionary<string, string> _map = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Regex? _pattern;
+
+        /// <param name="workspace">The old and new workspace resource path. Matches the whole name only, so <c>ws</c> does not match in <c>ws-dev</c>.</param>
+        public TextRewriter(IEnumerable<KeyValuePair<string, string>> rewrites, (string From, string To)? workspace = null)
+        {
+            foreach (var (from, to) in rewrites) if (!string.IsNullOrEmpty(from)) _map.TryAdd(from, to);
+            var whole = workspace is { } w && _map.TryAdd(w.From, w.To) ? w.From : null;
+            if (_map.Count > 0)
+                _pattern = new(string.Join('|', _map.Keys.OrderByDescending(k => k.Length).Select(k => Regex.Escape(k) + (k == whole ? "(?![A-Za-z0-9-])" : ""))), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
+        public string Apply(string s) => _pattern is null ? s : _pattern.Replace(s, m => _map[m.Value]);
+    }
+
+    /// <summary>Applies the rewrites to every string value of the JSON tree.</summary>
+    internal static void Rewrite(JsonNode? node, TextRewriter rewrites, int depth = 0)
+    {
+        if (node is null || depth > 64) return;
         switch (node)
         {
             case JsonObject obj:
                 foreach (var k in obj.Select(x => x.Key).ToList())
-                    if (obj[k] is JsonValue v && v.TryGetValue<string>(out var s)) obj[k] = ApplyRewrites(s, rewrites);
+                    if (obj[k] is JsonValue v && v.TryGetValue<string>(out var s)) obj[k] = rewrites.Apply(s);
                     else Rewrite(obj[k], rewrites, depth + 1);
                 break;
             case JsonArray arr:
                 for (var i = 0; i < arr.Count; i++)
-                    if (arr[i] is JsonValue v && v.TryGetValue<string>(out var s)) arr[i] = ApplyRewrites(s, rewrites);
+                    if (arr[i] is JsonValue v && v.TryGetValue<string>(out var s)) arr[i] = rewrites.Apply(s);
                     else Rewrite(arr[i], rewrites, depth + 1);
                 break;
         }
-    }
-
-    private static string ApplyRewrites(string s, IReadOnlyList<KeyValuePair<string, string>> rewrites)
-    {
-        foreach (var (from, to) in rewrites) if (!string.IsNullOrEmpty(from) && s.Contains(from, StringComparison.OrdinalIgnoreCase)) s = s.Replace(from, to, StringComparison.OrdinalIgnoreCase);
-        return s;
     }
 
     /// <summary>Restores (or migrates, when the target differs from the backup's source workspace) a verified backup.</summary>
@@ -229,13 +262,9 @@ public static class BackupService
         var (manifest, files) = Open(zipBytes);
         var kinds = options.Kinds ?? new HashSet<string>(DefaultRestoreKinds, StringComparer.OrdinalIgnoreCase);
         var results = new List<ItemDeploymentResult>();
-        var rewrites = new List<KeyValuePair<string, string>>(options.Rewrites);
         var crossWorkspace = !string.Equals(manifest.SourceWorkspaceResourcePath, client.Target.WorkspaceResourcePath, StringComparison.OrdinalIgnoreCase);
-        if (crossWorkspace)
-        {
-            rewrites.Add(new(manifest.SourceWorkspaceResourcePath, client.Target.WorkspaceResourcePath));
-            log?.Invoke($"Migrating content from '{manifest.WorkspaceName}' to '{client.Target.WorkspaceName}' (workspace resource ids rewritten).");
-        }
+        var rewrites = new TextRewriter(options.Rewrites, crossWorkspace ? (manifest.SourceWorkspaceResourcePath, client.Target.WorkspaceResourcePath) : null);
+        if (crossWorkspace) log?.Invoke($"Migrating content from '{manifest.WorkspaceName}' to '{client.Target.WorkspaceName}' (workspace resource ids rewritten).");
 
         List<(string Name, JsonObject Body)> Load(string kind)
         {
@@ -344,7 +373,7 @@ public static class BackupService
         catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new(type, id, name, false, "Failed", FirstLine(ex.Message))); }
     }
 
-    private static WatchlistDefinition ToWatchlist(JsonObject rawBody, Dictionary<string, byte[]> files, IReadOnlyList<KeyValuePair<string, string>> rewrites)
+    private static WatchlistDefinition ToWatchlist(JsonObject rawBody, Dictionary<string, byte[]> files, TextRewriter rewrites)
     {
         var body = (JsonObject)rawBody.DeepClone();
         var origAlias = TryStr((rawBody["properties"] as JsonObject)?["watchlistAlias"]) ?? TryStr(rawBody["name"]) ?? "";
@@ -406,7 +435,7 @@ public static class BackupService
     private sealed class WatchlistRowsMissingException(string alias) : Exception($"The backup has no rows for watchlist '{alias}' (see the warnings in its manifest), so it was not restored.");
 
     /// <summary>Cross-workspace only: flags playbooks the target cannot see and KQL that still names the source workspace.</summary>
-    private static async Task WarnOnUnresolvedReferencesAsync(Dictionary<string, byte[]> files, BackupManifest manifest, ISentinelClient client, List<ItemDeploymentResult> results, IReadOnlyList<KeyValuePair<string, string>> rewrites, CancellationToken ct)
+    private static async Task WarnOnUnresolvedReferencesAsync(Dictionary<string, byte[]> files, BackupManifest manifest, ISentinelClient client, List<ItemDeploymentResult> results, TextRewriter rewrites, CancellationToken ct)
     {
         var playbooks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         static JsonNode? TryParseNode(byte[] data) { try { return JsonNode.Parse(data); } catch (JsonException) { return null; } }
@@ -414,7 +443,7 @@ public static class BackupService
             if (TryParseNode(data)?["properties"]?["actions"] is JsonArray acts)
                 foreach (var a in acts.OfType<JsonObject>())
                     if (TryStr(a["actionConfiguration"]?["logicAppResourceId"]) is { Length: > 0 } la)
-                        playbooks.Add(ApplyRewrites(la, rewrites));
+                        playbooks.Add(rewrites.Apply(la));
         foreach (var pb in playbooks)
         {
             try
@@ -431,7 +460,7 @@ public static class BackupService
         {
             foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/alertRules/", StringComparison.Ordinal) || f.Key.StartsWith("raw/savedSearches/", StringComparison.Ordinal)))
             {
-                var q = TryStr(TryParseNode(data)?["properties"]?["query"]) is { } text ? ApplyRewrites(text, rewrites) : null;
+                var q = TryStr(TryParseNode(data)?["properties"]?["query"]) is { } text ? rewrites.Apply(text) : null;
                 if (q is not null && (q.Contains($"workspace(\"{manifest.WorkspaceName}\")", StringComparison.OrdinalIgnoreCase) || q.Contains($"workspace('{manifest.WorkspaceName}')", StringComparison.OrdinalIgnoreCase)))
                     results.Add(new("Query", path, path, true, "Warning", $"KQL still references source workspace('{manifest.WorkspaceName}'); review cross-workspace queries."));
             }

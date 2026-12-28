@@ -2707,6 +2707,49 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Moves a backup to another workspace with the same replacements as the CLI' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/restore-rewrites.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared } {
+            param($Shared)
+            foreach ($c in $Shared.cases) {
+                $map = @{}; foreach ($p in $c.rewrites.PSObject.Properties) { $map[$p.Name] = $p.Value }
+                $rewriter = New-DroverTextRewriter $map $Shared.from $Shared.to
+                Update-DroverRestoreText $c.text $rewriter | Should -BeExactly $c.expected -Because $c.name
+                (Update-DroverRestoreText @{ a = @($c.text, @{ b = $c.text }) } $rewriter).a[1].b | Should -BeExactly $c.expected -Because $c.name
+            }
+            $none = Update-DroverRestoreText @{ a = @('x') } (New-DroverTextRewriter)
+            , $none.a | Should -BeOfType [array]
+        }
+    }
+
+    It 'Leaves out of a backup what no restore would unpack, and still restores the rest' {
+        InModuleScope Drover {
+            $source = New-DroverMockClient -WorkspaceName 'ws-big'
+            Invoke-DroverClient -Client $source -Action 'PutRawResource' -Payload @{ Kind = 'savedSearches'; Name = 'h1'; Body = @{ properties = @{ category = 'Hunting Queries'; displayName = 'H'; query = 'T' } } }
+            foreach ($w in @{ Alias = 'Small'; Rows = 2 }, @{ Alias = 'Huge'; Rows = 400 }) {
+                Invoke-DroverClient -Client $source -Action 'PutRawResource' -Payload @{ Kind = 'watchlists'; Name = $w.Alias; Body = @{ properties = @{ watchlistAlias = $w.Alias; displayName = $w.Alias; itemsSearchKey = 'K' } } }
+                $source.RawResources["watchlistItems:$($w.Alias)"] = @(1..$w.Rows | ForEach-Object { @{ name = "$_"; properties = @{ itemsKeyValue = @{ K = "$_" } } } })
+            }
+            $before = $script:DroverBackupLimits
+            try {
+                foreach ($limits in @{ Entries = 100; EntryBytes = 5000; TotalBytes = 1MB }, @{ Entries = 100; EntryBytes = 1MB; TotalBytes = 15000 }) {
+                    $script:DroverBackupLimits = $limits
+                    $backup = Invoke-DroverBackupCreate -Client $source
+                    @(Get-DroverBackupGaps -Warnings $backup.Manifest.Warnings).Count | Should -Be 1
+                    $backup.Manifest.Warnings[0] | Should -BeLike "watchlist 'Huge' items: not backed up (400 rows take *"
+                    $backup.Manifest.Counts['watchlistItems'] | Should -Be 2
+                    $target = New-DroverMockClient -WorkspaceName 'ws-big'
+                    $results = Invoke-DroverBackupRestore -ZipBytes $backup.ZipBytes -Client $target
+                    @($results | Where-Object { -not $_.Succeeded }).Message | Should -BeLike "*no rows for watchlist 'Huge'*"
+                    @($results | Where-Object { $_.Succeeded } | ForEach-Object { $_.ResourceType }) -join ',' | Should -Be 'savedSearches,watchlists'
+                }
+                $script:DroverBackupLimits = @{ Entries = 100; EntryBytes = 10; TotalBytes = 1MB }
+                { Invoke-DroverBackupCreate -Client $source } | Should -Throw '*too large to back up*'
+            }
+            finally { $script:DroverBackupLimits = $before }
+        }
+    }
+
     It 'Reads threat feeds as the CLI does, and takes only an emptied one as empty' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/threat-feeds.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared; Root = (Join-Path $TestDrive 'feeds') } {

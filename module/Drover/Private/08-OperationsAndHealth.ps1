@@ -305,11 +305,17 @@ function Invoke-DroverDriftDetect {
     }
 }
 
+function Format-DroverMegabytes {
+    param([double]$Bytes)
+    return ($Bytes / 1MB).ToString('0.#', [System.Globalization.CultureInfo]::InvariantCulture) + ' MB'
+}
+
 function Invoke-DroverBackupCreate {
     param([object]$Client)
     $files = [ordered]@{}
     $counts = [ordered]@{}
     $warnings = [System.Collections.Generic.List[string]]::new()
+    $rowFiles = @{}
 
     function Resolve-BackupEntryKey([string]$Prefix, [string]$RawSafe) {
         $base = if ([string]::IsNullOrEmpty($RawSafe)) { 'item' } else { $RawSafe }
@@ -344,18 +350,34 @@ function Invoke-DroverBackupCreate {
                         $safe = ($alias -replace '[^A-Za-z0-9._-]', '_').Trim('.')
                         $entryKey = Resolve-BackupEntryKey 'raw/watchlistItems' $safe
                         $files[$entryKey] = [System.Text.Encoding]::UTF8.GetBytes((@{ alias = $alias; items = $rows } | ConvertTo-Json -Depth 40))
+                        $rowFiles[$entryKey] = @{ Alias = $alias; Rows = $rows.Count }
                         $wlTotal += $rows.Count
                     }
                     catch {
-                        $warnings.Add("watchlist '$alias' items: not backed up ($($_.Exception.Message))")
+                        $warnings.Add("watchlist '$alias' items: not backed up ($(($_.Exception.Message -split "`n")[0].Trim()))")
                     }
                 }
                 $counts['watchlistItems'] = $wlTotal
             }
         }
         catch {
-            $warnings.Add("${kind}: not backed up ($($_.Exception.Message))")
+            $warnings.Add("${kind}: not backed up ($(($_.Exception.Message -split "`n")[0].Trim()))")
         }
+    }
+
+    # Leave out rows that no restore would unpack, and say so, instead of writing a file that nothing can restore
+    $limits = $script:DroverBackupLimits
+    [long]$total = 0; foreach ($f in $files.Values) { $total += $f.Length }
+    foreach ($path in @($rowFiles.Keys | Sort-Object @{ Expression = { $files[$_].Length }; Descending = $true }, @{ Expression = { $_ } })) {
+        $size = $files[$path].Length; $row = $rowFiles[$path]
+        if ($size -le $limits.EntryBytes -and $total -le $limits.TotalBytes) { break }
+        $warnings.Add("watchlist '$($row.Alias)' items: not backed up ($($row.Rows) rows take $(Format-DroverMegabytes $size), and a restore unpacks at most $(Format-DroverMegabytes $limits.EntryBytes) per file and $(Format-DroverMegabytes $limits.TotalBytes) in all)")
+        $counts['watchlistItems'] -= $row.Rows
+        $total -= $size
+        $files.Remove($path)
+    }
+    if ($files.Count -ge $limits.Entries -or $total -gt $limits.TotalBytes -or @($files.Values | Where-Object { $_.Length -gt $limits.EntryBytes }).Count -gt 0) {
+        throw "This workspace is too large to back up: a restore unpacks at most $($limits.Entries) files, $(Format-DroverMegabytes $limits.EntryBytes) per file and $(Format-DroverMegabytes $limits.TotalBytes) in all."
     }
 
     $manifestFiles = [ordered]@{}
@@ -393,21 +415,37 @@ function Invoke-DroverBackupCreate {
     return @{ ZipBytes = $ms.ToArray(); Manifest = $manifest }
 }
 
+function New-DroverTextRewriter {
+    <#
+    Literal, case-insensitive replacements made in one pass, longest match first, so no replacement can change or hide the text
+    another one looks for: rewriting a subscription ID must not stop the workspace path that contains it from matching.
+    The workspace path matches the whole name only, so ws does not match in ws-dev.
+    #>
+    param([System.Collections.IDictionary]$Rewrites = @{}, [string]$OldWorkspace, [string]$NewWorkspace)
+    $map = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($from in $Rewrites.Keys) { if (-not [string]::IsNullOrEmpty([string]$from)) { $map[[string]$from] = [string]$Rewrites[$from] } }
+    $whole = if ($OldWorkspace -and -not $map.ContainsKey($OldWorkspace)) { $map[$OldWorkspace] = $NewWorkspace; $OldWorkspace } else { $null }
+    $parts = @($map.Keys | Sort-Object Length -Descending | ForEach-Object { [Regex]::Escape($_) + $(if ($_ -ceq $whole) { '(?![A-Za-z0-9-])' }) })
+    return @{ Map = $map; Pattern = $(if ($parts.Count -gt 0) { [Regex]::new($parts -join '|', 'IgnoreCase, CultureInvariant') } else { $null }) }
+}
+
 function Update-DroverRestoreText {
-    <# Applies literal, case-insensitive replacements to every string value, so a rewrite can never break the JSON around it. #>
-    param([object]$Node, [hashtable]$Rewrites)
+    <# Applies the replacements of New-DroverTextRewriter to every string value, so a rewrite can never break the JSON around it. #>
+    param([object]$Node, [hashtable]$Rewriter)
+    if ($null -eq $Rewriter.Pattern) { if ($Node -is [System.Collections.IList]) { return , $Node } else { return $Node } }
     if ($Node -is [string]) {
-        foreach ($from in $Rewrites.Keys) {
-            if (-not [string]::IsNullOrEmpty([string]$from)) { $Node = [Regex]::Replace($Node, [Regex]::Escape([string]$from), ([string]$Rewrites[$from]).Replace('$', '$$'), 'IgnoreCase') }
-        }
-        return $Node
+        $found = $Rewriter.Pattern.Matches($Node)
+        if ($found.Count -eq 0) { return $Node }
+        $sb = [System.Text.StringBuilder]::new(); $at = 0
+        foreach ($m in $found) { [void]$sb.Append($Node, $at, $m.Index - $at).Append($Rewriter.Map[$m.Value]); $at = $m.Index + $m.Length }
+        return $sb.Append($Node, $at, $Node.Length - $at).ToString()
     }
     if ($Node -is [System.Collections.IDictionary]) {
-        foreach ($k in @($Node.Keys)) { $Node[$k] = Update-DroverRestoreText $Node[$k] $Rewrites }
+        foreach ($k in @($Node.Keys)) { $Node[$k] = Update-DroverRestoreText $Node[$k] $Rewriter }
         return $Node
     }
     if ($Node -is [System.Collections.IList]) {
-        for ($i = 0; $i -lt $Node.Count; $i++) { $Node[$i] = Update-DroverRestoreText $Node[$i] $Rewrites }
+        for ($i = 0; $i -lt $Node.Count; $i++) { $Node[$i] = Update-DroverRestoreText $Node[$i] $Rewriter }
         return , $Node
     }
     return $Node
@@ -415,13 +453,13 @@ function Update-DroverRestoreText {
 
 function ConvertTo-DroverRestoreWatchlist {
     <# Rebuilds a watchlist with its rows from a backup. Throws when the rows were not backed up, because restoring it empty would lose them silently. #>
-    param([System.Collections.IDictionary]$Body, [object[]]$RowDocs, [hashtable]$Rewrites)
+    param([System.Collections.IDictionary]$Body, [object[]]$RowDocs, [hashtable]$Rewriter)
     $origProps = Get-DroverDictValue $Body @('properties')
     $origAlias = [string](Get-DroverDictValue $origProps @('watchlistAlias') (Get-DroverDictValue $Body @('name') ''))
     $doc = $RowDocs | Where-Object { [string](Get-DroverDictValue $_ @('alias') '') -ieq $origAlias } | Select-Object -First 1 -Wait
     if ($null -eq $doc) { throw "The backup has no rows for watchlist '$origAlias' (see the warnings in its manifest), so it was not restored." }
 
-    $props = Get-DroverDictValue (Update-DroverRestoreText $Body $Rewrites) @('properties')
+    $props = Get-DroverDictValue (Update-DroverRestoreText $Body $Rewriter) @('properties')
     $alias = [string](Get-DroverDictValue $props @('watchlistAlias') $origAlias)
     $rows = [System.Collections.Generic.List[object]]::new()
     $columns = [System.Collections.Generic.List[string]]::new()
@@ -434,7 +472,7 @@ function ConvertTo-DroverRestoreWatchlist {
             $text = if ($v -is [DateTime]) { $v.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK", [System.Globalization.CultureInfo]::InvariantCulture) }
                     elseif ($v -is [System.Collections.IEnumerable] -and -not ($v -is [string])) { ConvertTo-Json -InputObject $v -Depth 20 -Compress }
                     else { ConvertTo-DroverCellText $v }
-            $row[[string]$k] = Update-DroverRestoreText $text $Rewrites
+            $row[[string]$k] = Update-DroverRestoreText $text $Rewriter
             if ($columns -notcontains [string]$k) { $columns.Add([string]$k) }
         }
         $rows.Add($row)
@@ -496,9 +534,9 @@ function Invoke-DroverBackupRestore {
         [hashtable]$Rewrites = @{}
     )
 
-    $maxEntries = 20000
-    [long]$maxEntryBytes = 50L * 1024L * 1024L
-    [long]$maxTotalBytes = 256L * 1024L * 1024L
+    $maxEntries = $script:DroverBackupLimits.Entries
+    [long]$maxEntryBytes = $script:DroverBackupLimits.EntryBytes
+    [long]$maxTotalBytes = $script:DroverBackupLimits.TotalBytes
     $ms = [System.IO.MemoryStream]::new($ZipBytes)
     $zip = [System.IO.Compression.ZipArchive]::new($ms, [System.IO.Compression.ZipArchiveMode]::Read)
     $entries = @{}
@@ -526,8 +564,8 @@ function Invoke-DroverBackupRestore {
                 while (($n = $es.Read($chunk, 0, $chunk.Length)) -gt 0) {
                     $entryBytes += $n
                     $totalBytes += $n
-                    if ($entryBytes -gt $maxEntryBytes) { throw "Backup entry '$($e.FullName)' exceeds maximum allowed uncompressed size (50 MB)." }
-                    if ($totalBytes -gt $maxTotalBytes) { throw "Backup archive exceeds maximum allowed total uncompressed size (256 MB)." }
+                    if ($entryBytes -gt $maxEntryBytes) { throw "Backup entry '$($e.FullName)' exceeds maximum allowed uncompressed size ($(Format-DroverMegabytes $maxEntryBytes))." }
+                    if ($totalBytes -gt $maxTotalBytes) { throw "Backup archive exceeds maximum allowed total uncompressed size ($(Format-DroverMegabytes $maxTotalBytes))." }
                     $buf.Write($chunk, 0, $n)
                 }
                 $entries[$e.FullName] = $buf.ToArray()
@@ -566,8 +604,7 @@ function Invoke-DroverBackupRestore {
 
     $source = "/subscriptions/$(Get-DroverDictValue $manifest @('subscriptionId'))/resourceGroups/$(Get-DroverDictValue $manifest @('resourceGroupName'))/providers/Microsoft.OperationalInsights/workspaces/$(Get-DroverDictValue $manifest @('workspaceName'))"
     $crossWorkspace = $source -ine $Client.Target.WorkspaceResourcePath
-    $effective = $Rewrites.Clone()
-    if ($crossWorkspace) { $effective[$source] = $Client.Target.WorkspaceResourcePath }
+    $effective = if ($crossWorkspace) { New-DroverTextRewriter $Rewrites $source $Client.Target.WorkspaceResourcePath } else { New-DroverTextRewriter $Rewrites }
 
     $readOnlyTop = @('id', 'etag', 'systemData', 'type', 'name')
     $readOnlyProps = @('lastModifiedUtc', 'lastModifiedTimeUtc', 'createdTimeUtc', 'createdBy', 'lastModifiedBy', 'provisioningState', 'created', 'updated', 'timeModified', 'userId', 'revision', 'watchlistId', 'uploadStatus', 'watchlistItemId', 'tenantId', 'isDeleted', 'createdByInformation', 'lastModifiedByInformation')
@@ -602,7 +639,7 @@ function Invoke-DroverBackupRestore {
             $name = $origName
             try {
                 if ($kind -eq 'watchlists') {
-                    $watchlist = ConvertTo-DroverRestoreWatchlist -Body $obj -RowDocs $rowDocs -Rewrites $effective
+                    $watchlist = ConvertTo-DroverRestoreWatchlist -Body $obj -RowDocs $rowDocs -Rewriter $effective
                     $name = $watchlist.Alias
                 }
                 # Workbook names are unique per resource group, so a copy for another workspace needs its own
@@ -626,7 +663,7 @@ function Invoke-DroverBackupRestore {
                     continue
                 }
                 if ($DryRun) {
-                    $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'WouldRestore'))
+                    $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'WouldRestore' $(if ($existingNames.Contains($name)) { 'Replaces what is there now' } else { 'Not there yet' })))
                     continue
                 }
 
@@ -660,7 +697,7 @@ function Invoke-DroverBackupRestore {
         }
     }
     if ($crossWorkspace) {
-        foreach ($warning in (Get-DroverRestoreWarnings -Client $Client -SourceName ([string](Get-DroverDictValue $manifest @('workspaceName') '')) -Rewrites $effective `
+        foreach ($warning in (Get-DroverRestoreWarnings -Client $Client -SourceName ([string](Get-DroverDictValue $manifest @('workspaceName') '')) -Rewriter $effective `
             -Rules @(foreach ($fp in (& $entriesFor 'automationRules')) { & $readEntry $fp }) -Queries @(foreach ($dir in 'alertRules', 'savedSearches') { foreach ($fp in (& $entriesFor $dir)) { @{ Path = $fp; Body = & $readEntry $fp } } }))) { $results.Add($warning) }
     }
     return ,$results.ToArray()
@@ -668,11 +705,11 @@ function Invoke-DroverBackupRestore {
 
 function Get-DroverRestoreWarnings {
     <# What a restore into another workspace cannot carry over: playbooks the target cannot reach, and queries that name the old workspace #>
-    param([object]$Client, [string]$SourceName, [hashtable]$Rewrites, [object[]]$Rules = @(), [object[]]$Queries = @())
+    param([object]$Client, [string]$SourceName, [hashtable]$Rewriter, [object[]]$Rules = @(), [object[]]$Queries = @())
     $playbooks = @(foreach ($rule in $Rules) {
         foreach ($action in (Get-DroverDictList (Get-DroverDictValue $rule @('properties')) @('actions'))) {
             $id = [string](Get-DroverDictValue (Get-DroverDictValue $action @('actionConfiguration')) @('logicAppResourceId') '')
-            if ($id) { Update-DroverRestoreText $id $Rewrites }
+            if ($id) { Update-DroverRestoreText $id $Rewriter }
         }
     }) | Sort-Object -Unique
     foreach ($id in $playbooks) {
@@ -686,7 +723,7 @@ function Get-DroverRestoreWarnings {
     }
     if (-not $SourceName.Trim()) { return }
     foreach ($q in $Queries) {
-        $text = Update-DroverRestoreText ([string](Get-DroverDictValue (Get-DroverDictValue $q.Body @('properties')) @('query') '')) $Rewrites
+        $text = Update-DroverRestoreText ([string](Get-DroverDictValue (Get-DroverDictValue $q.Body @('properties')) @('query') '')) $Rewriter
         if ($text -match "workspace\((['`"])$([Regex]::Escape($SourceName))\1\)") {
             New-DroverItemDeploymentResult 'Query' $q.Path $q.Path $true 'Warning' "The query still names the old workspace, workspace('$SourceName'). Check it, or pass -Rewrite @{ old = new }."
         }

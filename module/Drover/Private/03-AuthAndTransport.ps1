@@ -11,6 +11,8 @@ $script:DroverRawResourceKinds = @(
     'automationRules', 'workbooks', 'settings', 'metadata', 'dataConnectors'
 )
 # The rest are backed up for reference only, and restored when asked for by name
+# What a restore agrees to unpack, which guards against zip bombs. A backup never holds more, or nothing could restore it.
+$script:DroverBackupLimits = @{ Entries = 100000; EntryBytes = 500L * 1024 * 1024; TotalBytes = 1024L * 1024 * 1024 }
 $script:DroverDefaultRestoreKinds = @('contentPackages', 'savedSearches', 'watchlists', 'alertRules', 'automationRules', 'workbooks')
 
 function New-DroverWorkspaceTarget {
@@ -1214,7 +1216,7 @@ function Invoke-DroverClient {
                 # watchlist as an empty one, so the old version is read first, and put back when the new one cannot be created.
                 $oldRows = Invoke-DroverArmPagedList -Client $Client -Url "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/watchlists/$([Uri]::EscapeDataString($wl.Alias))/watchlistItems?api-version=$($t.SecurityInsightsApiVersion)"
                 $known = @{ name = $wl.Alias; properties = @{} + $current['properties'] }; $known.properties['watchlistAlias'] = $wl.Alias
-                $old = ConvertTo-DroverRestoreWatchlist -Body $known -RowDocs @(@{ alias = $wl.Alias; items = @($oldRows) }) -Rewrites @{}
+                $old = ConvertTo-DroverRestoreWatchlist -Body $known -RowDocs @(@{ alias = $wl.Alias; items = @($oldRows) }) -Rewriter (New-DroverTextRewriter)
                 if (@($wl.Items | Where-Object { $_ }).Count -eq 0 -and @($oldRows).Count -gt 0) {
                     # As in an update, a file without rows says nothing about them, so the live ones move to the new watchlist
                     if (@($old.Items | Where-Object { [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $_ @($wl.ItemsSearchKey) '')) }).Count -gt 0) {

@@ -50,16 +50,16 @@ public sealed class ServiceHardeningTests
     [Fact]
     public void BackupOpen_RejectsOversizedEntryDecompressionBomb()
     {
-        // Compress > MaxEntryBytes of zeros (compresses to ~50 KB in zip, expands past 50 MB limit)
+        // Zeros compress to almost nothing and expand past the limit
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
             var e = zip.CreateEntry("raw/alertRules/bomb.json", CompressionLevel.SmallestSize);
             using var s = e.Open();
             var chunk = new byte[1024 * 1024];
-            for (var i = 0; i < 52; i++) s.Write(chunk, 0, chunk.Length);
+            for (var i = 0; i < 6; i++) s.Write(chunk, 0, chunk.Length);
         }
-        var ex = Assert.Throws<InvalidDataException>(() => BackupService.Open(ms.ToArray()));
+        var ex = Assert.Throws<InvalidDataException>(() => BackupService.Open(ms.ToArray(), BackupService.Limits.Default with { EntryBytes = 5 * 1024 * 1024 }));
         Assert.Contains("exceeds maximum allowed uncompressed size", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -1150,7 +1150,7 @@ public sealed class ServiceHardeningTests
         // 2. BackupService handles deeply nested JSON rewrite (> 64 levels) and case-colliding watchlist row keys
         JsonObject deepObj = new() { ["val"] = "old-ws" };
         for (var i = 0; i < 80; i++) deepObj = new JsonObject { ["nested"] = deepObj };
-        BackupService.Rewrite(deepObj, [new("old-ws", "new-ws")]);
+        BackupService.Rewrite(deepObj, new([new("old-ws", "new-ws")]));
 
         var src = new InMemorySentinelClient("sub-a", "rg-a", "ws-a");
         src.RawResources[RawResourceKinds.Watchlists] = new(StringComparer.OrdinalIgnoreCase)
