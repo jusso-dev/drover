@@ -28,10 +28,11 @@ public sealed class ThreatIntelParser
     private static readonly SearchValues<char> DefangChars = SearchValues.Create("[({");
     private static readonly SearchValues<char> StixEscChars = SearchValues.Create("\\'");
     private static readonly SearchValues<char> WhitespaceChars = SearchValues.Create(" \t\r\n");
+    // Not "pl": Perl scripts are rare in feeds, and Polish domains are not
     private static readonly HashSet<string> FileExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         "exe", "dll", "sys", "bat", "cmd", "ps1", "vbs", "js", "hta", "scr", "msi", "msp", "jar", "apk", "elf", "bin",
-        "sh", "py", "rb", "pl", "doc", "docx", "docm", "xls", "xlsx", "xlsm", "ppt", "pptx", "pdf", "rtf", "zip", "rar",
+        "sh", "py", "rb", "doc", "docx", "docm", "xls", "xlsx", "xlsm", "ppt", "pptx", "pdf", "rtf", "zip", "rar",
         "7z", "tar", "gz", "iso", "img", "lnk", "cab", "vhd", "vhdx", "txt", "log", "cfg", "ini", "yaml", "yml", "json", "xml"
     };
     private static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> FileExtSpan = FileExtensions.GetAlternateLookup<ReadOnlySpan<char>>();
@@ -96,7 +97,16 @@ public sealed class ThreatIntelParser
     {
         options ??= new ThreatIntelParseOptions();
         var fmt = format.Equals("Auto", StringComparison.OrdinalIgnoreCase) ? DetectFormat(content, "") : format;
-        if (fmt.Equals("csv", StringComparison.OrdinalIgnoreCase)) return ParseCsvFastAndDedup(content, options);
+        if (fmt.Equals("csv", StringComparison.OrdinalIgnoreCase))
+        {
+            var parsed = ParseCsvFastAndDedup(content, options); List<string>? unknown = null;
+            foreach (var i in parsed)
+                if (i.IndicatorKind == Unrecognised) { i.IndicatorKind = "filename"; if (options.Warn is not null) (unknown ??= []).Add(i.RawValue); }
+            if (unknown is null) return parsed;
+            WarnSkipped(unknown, "row", options);
+            var names = unknown.ToHashSet(StringComparer.Ordinal);
+            return parsed.Where(i => i.IndicatorKind != "filename" || !names.Contains(i.RawValue)).ToList();
+        }
         var raw = fmt.ToLowerInvariant() switch
         {
             "stix" => ParseStixJson(content, options),
@@ -104,6 +114,34 @@ public sealed class ThreatIntelParser
             _ => ParsePlainText(content, options)
         };
         return Deduplicate(raw);
+    }
+
+    /// <summary>Marks a CSV value that is none of the kinds Drover knows, until the caller decides what to do with it.</summary>
+    private const string Unrecognised = "unrecognised";
+
+    private static void WarnSkipped(List<string> skipped, string what, ThreatIntelParseOptions options) =>
+        options.Warn!($"Skipped {skipped.Count} threat intelligence {what}(s) from '{options.Source}' that are not an IP, CIDR, domain, URL, hash, email or file name: {string.Join(", ", skipped.Take(3).Select(x => $"'{(x.Length > 60 ? x[..60] + "..." : x)}'"))}{(skipped.Count > 3 ? ", ..." : "")}");
+
+    /// <summary>
+    /// Whether a file without indicators is a feed that has been emptied, rather than something Drover could not read, such as an
+    /// error page saved in its place. Only the first may lead to revocations.
+    /// </summary>
+    public static bool IsEmptyFeed(string content, string filePath)
+    {
+        var text = content.AsSpan().Trim().Trim('\uFEFF').Trim();
+        if (text.IsEmpty) return true;
+        if (text[0] is '{' or '[')
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(text.ToString());
+                static bool Known(JsonElement e) => e.ValueKind == JsonValueKind.Object && e.EnumerateObject() is var props && (!props.Any() || props.Any(p => p.Name is "objects" or "indicators" or "Event" or "response" or "Attribute" or "pattern" or "to_ids" || p.Name == "id" && p.Value.ValueKind == JsonValueKind.String && p.Value.GetString()!.Contains("--")));
+                return doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement.EnumerateArray().All(Known) : Known(doc.RootElement);
+            }
+            catch (JsonException) { return false; }
+        }
+        var lines = content.Split('\n').Select(l => l.Trim().Trim('\uFEFF')).Count(l => l.Length > 0 && !l.StartsWith('#') && !l.StartsWith("//"));
+        return lines <= (DetectFormat(content, Path.GetExtension(filePath).ToLowerInvariant()).Equals("csv", StringComparison.OrdinalIgnoreCase) ? 1 : 0);
     }
 
     public static List<ThreatIntelIndicator> Deduplicate(List<ThreatIntelIndicator> raw)
@@ -623,12 +661,13 @@ public sealed class ThreatIntelParser
     private static ThreatIntelIndicator BuildCsvIndicator(ReadOnlySpan<char> rawVal, ReadOnlySpan<char> typeSpan, ReadOnlySpan<char> confSpan, ReadOnlySpan<char> tlpSpan, ReadOnlySpan<char> srcSpan, ReadOnlySpan<char> descSpan, ReadOnlySpan<char> nameSpan, ReadOnlySpan<char> vfSpan, ReadOnlySpan<char> vuSpan, ReadOnlySpan<char> tagSpan, ReadOnlySpan<char> revokedSpan, ThreatIntelParseOptions options, DateTimeOffset now, DateTimeOffset defaultUntil, out int patternHash)
     {
         var refanged = RefangSpan(rawVal); var (kind, pattern) = InferStixPatternRefanged(refanged, typeSpan, out patternHash);
+        if (kind == "filename" && !typeSpan.StartsWith("file", StringComparison.OrdinalIgnoreCase) && !LooksLikeFileName(refanged)) kind = Unrecognised;
         var src = srcSpan.IsEmpty ? options.Source : srcSpan.ToString();
         var vf = !vfSpan.IsEmpty && DateTimeOffset.TryParse(vfSpan, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var vfp) ? vfp : now;
         var vu = !vuSpan.IsEmpty && DateTimeOffset.TryParse(vuSpan, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var vup) ? vup : (vf == now ? defaultUntil : vf.AddDays(options.DefaultValidDays));
         var ind = new ThreatIntelIndicator(now, vf, vu, kind, refanged, pattern,
             nameSpan.IsEmpty ? refanged : nameSpan.ToString(),
-            descSpan.IsEmpty ? $"Imported {kind} indicator from {src}" : descSpan.ToString(),
+            descSpan.IsEmpty ? $"Imported {(kind == Unrecognised ? "filename" : kind)} indicator from {src}" : descSpan.ToString(),
             !confSpan.IsEmpty && TryParseFastInt(confSpan, out var cv) ? cv : options.DefaultConfidence,
             src, options.FeedName, tlpSpan.IsEmpty ? options.TlpLevel : InternTlp(tlpSpan));
         if (!revokedSpan.IsEmpty && (revokedSpan.Equals("true", StringComparison.OrdinalIgnoreCase) || revokedSpan.Equals("1", StringComparison.Ordinal) || revokedSpan.Equals("yes", StringComparison.OrdinalIgnoreCase)))
@@ -696,7 +735,7 @@ public sealed class ThreatIntelParser
             results.Add(ind);
         }
         if (skipped.Count > 0)
-            options.Warn!($"Skipped {skipped.Count} threat intelligence line(s) from '{options.Source}' that are not an IP, CIDR, domain, URL, hash, email or file name: {string.Join(", ", skipped.Take(3).Select(x => $"'{(x.Length > 60 ? x[..60] + "..." : x)}'"))}{(skipped.Count > 3 ? ", ..." : "")}");
+            WarnSkipped(skipped, "line", options);
         return results;
     }
 

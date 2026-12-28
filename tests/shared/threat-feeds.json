@@ -1,0 +1,13 @@
+[
+  {"name": "a list of domains, including Polish ones, and file names", "file": "a.txt", "text": "evil.pl\nupdate.exe\n// note\n# note\nevil.example # seen in case 5\nsome words\n", "indicators": ["[domain-name:value = 'evil.example']|evil.example|seen in case 5|TLP:AMBER|x", "[domain-name:value = 'evil.pl']|evil.pl|Imported domain indicator from Src|TLP:AMBER|x", "[file:name = 'update.exe']|update.exe|Imported filename indicator from Src|TLP:AMBER|x"], "warning": "'some words'"},
+  {"name": "every column of a CSV", "file": "a.csv", "text": "indicator,type,tlp,name,description,labels\nevil.example,domain,TLP:RED,Nm,Ds,a;b\n203.0.113.9,,,,,\nbad,ipv4,,,,\nmimikatz,filename,,,,\n", "indicators": ["[domain-name:value = 'evil.example']|Nm|Ds|TLP:RED|x,a,b", "[file:name = 'mimikatz']|mimikatz|Imported filename indicator from Src|TLP:AMBER|x", "[ipv4-addr:value = '203.0.113.9']|203.0.113.9|Imported ipv4 indicator from Src|TLP:AMBER|x"], "warning": "'bad'"},
+  {"name": "an emptied text feed", "file": "a.txt", "text": "# nothing today\n", "indicators": []},
+  {"name": "an emptied CSV", "file": "a.csv", "text": "indicator,type\n", "indicators": []},
+  {"name": "an emptied STIX bundle", "file": "a.json", "text": "{\"type\":\"bundle\",\"id\":\"bundle--1\",\"objects\":[]}", "indicators": []},
+  {"name": "a STIX bundle without indicators", "file": "a.json", "text": "{\"type\":\"bundle\",\"id\":\"bundle--1\",\"objects\":[{\"type\":\"identity\",\"id\":\"identity--1\",\"name\":\"n\"}]}", "indicators": []},
+  {"name": "an emptied list", "file": "a.json", "text": "[]", "indicators": []},
+  {"name": "an error page instead of a list", "file": "a.txt", "text": "<html>\n<body>Access denied</body>\n</html>\n", "indicators": [], "unavailable": true, "warning": "No indicators were recognised"},
+  {"name": "an error message as JSON", "file": "a.json", "text": "{\"error\":\"unauthorised\"}", "indicators": [], "unavailable": true, "warning": "No indicators were recognised"},
+  {"name": "JSON in a layout Drover does not know", "file": "a.json", "text": "[{\"indicator\":\"evil.example\",\"type\":\"domain\"}]", "indicators": [], "unavailable": true, "warning": "No indicators were recognised"},
+  {"name": "a CSV where no value is an indicator", "file": "a.csv", "text": "indicator,type\nzz,ipv4\nyy,\n", "indicators": [], "unavailable": true, "warning": "No indicators were recognised"}
+]

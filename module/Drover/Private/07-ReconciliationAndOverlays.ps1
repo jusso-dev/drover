@@ -849,9 +849,13 @@ function Load-DroverBundle {
             if ($feed) { [void]$unavailableFeeds.Add($feed) }
         }
         foreach ($f in $tiFiles) {
-            foreach ($ind in (Parse-DroverThreatIntel -FeedName $feed -Warnings $warnings -Content ([System.IO.File]::ReadAllText($f)) -Format $fmt -Source $sName -TlpLevel $tlp -Confidence $conf -ValidDays $days -Labels $lbls -SourcePath $f)) {
-                $tis.Add($ind)
+            $text = [System.IO.File]::ReadAllText($f)
+            $found = @(Parse-DroverThreatIntel -KnownFilenames $true -FeedName $feed -Warnings $warnings -Content $text -Format $fmt -Source $sName -TlpLevel $tlp -Confidence $conf -ValidDays $days -Labels $lbls -SourcePath $f | ForEach-Object { $_ })
+            if ($found.Count -eq 0 -and -not (Test-DroverEmptyFeed -Content $text -Path $f)) {
+                $warnings.Add("No indicators were recognised in '$f', so nothing its feed sent before is revoked.")
+                if ($feed) { [void]$unavailableFeeds.Add($feed) }
             }
+            foreach ($ind in $found) { $tis.Add($ind) }
         }
     }
 

@@ -2677,6 +2677,27 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Reads threat feeds as the CLI does, and takes only an emptied one as empty' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/threat-feeds.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared; Root = (Join-Path $TestDrive 'feeds') } {
+            param($Shared, $Root)
+            $number = 0
+            foreach ($c in $Shared) {
+                $number++; $dir = (New-Item -ItemType Directory -Path (Join-Path $Root "$number") -Force).FullName
+                [System.IO.File]::WriteAllText((Join-Path $dir $c.file), $c.text)
+                [System.IO.File]::WriteAllText((Join-Path $dir 'drover.yaml'), "name: t`nthreatIntel:`n  - path: ./$($c.file)`n    source: Src`n    labels: [x]`n")
+                $bundle = Load-DroverBundleFromManifest (Join-Path $dir 'drover.yaml')
+                $found = [string[]]@($bundle.ThreatIntelIndicators | ForEach-Object { "$($_.Pattern)|$($_.Name)|$($_.Description)|$($_.TlpLevel)|$($_.Labels -join ',')" })
+                [Array]::Sort($found, [StringComparer]::Ordinal)
+                $found -join "`n" | Should -BeExactly (@($c.indicators) -join "`n") -Because $c.name
+                # Nothing may be revoked from a feed that could not be read
+                (@($bundle.UnavailableThreatFeeds) -contains 'Src') | Should -Be ([bool](Get-DroverDictValue $c @('unavailable') $false)) -Because $c.name
+                $warning = [string](Get-DroverDictValue $c @('warning') '')
+                if ($warning) { "$($bundle.LoadWarnings)" | Should -Match ([regex]::Escape($warning)) -Because $c.name } else { @($bundle.LoadWarnings).Count | Should -Be 0 -Because $c.name }
+            }
+        }
+    }
+
     It 'Plans no change for a parser whose file gives no category' {
         $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'parser-plan')).FullName
         [System.IO.File]::WriteAllText((Join-Path $dir 'p.yaml'), "id: p1`nfunctionAlias: imX`nquery: T`n")

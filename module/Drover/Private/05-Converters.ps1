@@ -1102,8 +1102,30 @@ function Convert-DroverRefangIndicator {
     return $v.Trim()
 }
 
+# Endings that make a value a file name, as in the CLI. Not 'pl': Perl scripts are rare in feeds, and Polish domains are not
+$script:DroverFileNamePattern = '\.(exe|dll|sys|bat|cmd|ps1|vbs|js|hta|scr|msi|msp|jar|apk|elf|bin|sh|py|rb|doc|docx|docm|xls|xlsx|xlsm|ppt|pptx|pdf|rtf|zip|rar|7z|tar|gz|iso|img|lnk|cab|vhd|vhdx|txt|log|cfg|ini|yaml|yml|json|xml)$'
+
+function Test-DroverEmptyFeed {
+    <#
+    Whether a file without indicators is a feed that has been emptied, rather than something Drover could not read, such as an error
+    page saved in its place. Only the first may lead to revocations.
+    #>
+    param([string]$Content, [string]$Path)
+    $text = $Content.Trim().Trim([char]0xFEFF).Trim()
+    if (-not $text) { return $true }
+    if ($text[0] -in '{', '[') {
+        try { $doc = ConvertFrom-DroverJson $text } catch { return $false }
+        $known = { param($Node) $Node -is [System.Collections.IDictionary] -and ($Node.Count -eq 0 -or @($Node.Keys | Where-Object { $_ -cin 'objects', 'indicators', 'Event', 'response', 'Attribute', 'pattern', 'to_ids' -or ($_ -ceq 'id' -and "$($Node[$_])" -like '*--*') }).Count -gt 0) }
+        return @(@($doc) | Where-Object { $null -ne $_ -and -not (& $known $_) }).Count -eq 0
+    }
+    $lines = @($text.Split("`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') -and -not $_.StartsWith('//') })
+    $isCsv = $Path -like '*.csv' -or $text -match '(?m)^indicator,'
+    return $lines.Count -le $(if ($isCsv) { 1 } else { 0 })
+}
+
 function Resolve-DroverIndicatorPattern {
-    param([string]$RawValue, [string]$Hint = $null, [bool]$AllowFilenames = $false)
+    # -AllowFilenames takes anything left over as a file name, and -KnownFilenames only what ends like one
+    param([string]$RawValue, [string]$Hint = $null, [bool]$AllowFilenames = $false, [bool]$KnownFilenames = $false)
     $val = Convert-DroverRefangIndicator $RawValue
     $h = if ($Hint) { $Hint.Trim().ToLowerInvariant() } else { '' }
     $esc = $val.Replace('\', '\\').Replace("'", "\'")
@@ -1146,14 +1168,14 @@ function Resolve-DroverIndicatorPattern {
     if ($h -in 'filename', 'file', 'file:name') {
         return @{ Kind = 'filename'; Value = $val; Pattern = "[file:name = '$esc']" }
     }
-    if ($h -eq 'domain' -or ($val -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9](?:[A-Za-z0-9-]{0,57}[A-Za-z0-9])?)$' -and -not ($val -match '\.(exe|dll|sys|bat|cmd|ps1|vbs|js|hta|scr|msi|jar|apk|bin|sh|py|doc|docx|xls|xlsx|ppt|pptx|pdf|zip|rar|7z|iso|lnk|txt|log|yaml|yml|json|xml)$'))) {
+    if ($h -eq 'domain' -or ($val -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9](?:[A-Za-z0-9-]{0,57}[A-Za-z0-9])?)$' -and $val -notmatch $script:DroverFileNamePattern)) {
         $lv = $val.ToLowerInvariant()
         return @{ Kind = 'domain'; Value = $lv; Pattern = "[domain-name:value = '$lv']" }
     }
     if ($h -eq 'email' -or $val -match '^[^@\s]+@[^@\s]+\.[^@\s]+$') {
         return @{ Kind = 'email'; Value = $val.ToLowerInvariant(); Pattern = "[email-addr:value = '$($val.ToLowerInvariant())']" }
     }
-    if ($AllowFilenames -or $h -eq 'filename') {
+    if ($AllowFilenames -or ($KnownFilenames -and $val -match $script:DroverFileNamePattern -and $val -match '^[^\\/:*?"<>|]+$')) {
         return @{ Kind = 'filename'; Value = $val; Pattern = "[file:name = '$esc']" }
     }
     return $null
@@ -1171,6 +1193,7 @@ function Parse-DroverThreatIntel {
         [string]$SourcePath = $null,
         [string]$FeedName = $null,
         [bool]$AllowFilenames = $false,
+        [bool]$KnownFilenames = $false,
         [System.Collections.Generic.List[string]]$Warnings = $null
     )
 
@@ -1185,6 +1208,7 @@ function Parse-DroverThreatIntel {
 
     $rawList = [System.Collections.Generic.List[object]]::new()
     $now = [DateTimeOffset]::UtcNow
+    $skipped = [System.Collections.Generic.List[string]]::new()
 
     if ($effFmt -ieq 'Csv') {
         $normCsv = $Content -replace "`r`n", "`n" -replace "`r", "`n"
@@ -1199,13 +1223,16 @@ function Parse-DroverThreatIntel {
             $val = [string](Get-DroverDictValue $r $valueColumns '')
             if ([string]::IsNullOrWhiteSpace($val)) { continue }
             $typeHint = [string](Get-DroverDictValue $r @('type', 'indicator_type', 'kind') '')
-            $resolved = Resolve-DroverIndicatorPattern -RawValue $val -Hint $typeHint -AllowFilenames $AllowFilenames
-            if (-not $resolved) { continue }
+            $resolved = Resolve-DroverIndicatorPattern -RawValue $val -Hint $typeHint -AllowFilenames $AllowFilenames -KnownFilenames $KnownFilenames
+            if (-not $resolved) { $skipped.Add($val.Trim()); continue }
             $rawConf = [string](Get-DroverDictValue $r @('confidence') '')
             $parsedConf = 0
             $conf = if (-not [string]::IsNullOrWhiteSpace($rawConf) -and [int]::TryParse($rawConf.Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedConf)) { $parsedConf } else { $Confidence }
-            $tlp = [string](Get-DroverDictValue $r @('tlp', 'tlpLevel', 'tlp_level') $TlpLevel)
-            $desc = [string](Get-DroverDictValue $r @('description', 'comment', 'notes') '')
+            $tlp = ([string](Get-DroverDictValue $r @('tlp', 'tlpLevel', 'tlp_level') '')).Trim()
+            if (-not $tlp) { $tlp = $TlpLevel }
+            $desc = ([string](Get-DroverDictValue $r @('description', 'comment', 'notes') '')).Trim()
+            if (-not $desc) { $desc = "Imported $($resolved.Kind) indicator from $Source" }
+            $title = ([string](Get-DroverDictValue $r @('name', 'title') '')).Trim()
             $vfRaw = [string](Get-DroverDictValue $r @('valid_from', 'validFrom') '')
             $vfParsed = [DateTimeOffset]::MinValue
             $vf = if ($vfRaw -and [DateTimeOffset]::TryParse($vfRaw, [System.Globalization.CultureInfo]::InvariantCulture, ([System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal), [ref]$vfParsed)) { $vfParsed } else { $now }
@@ -1214,7 +1241,7 @@ function Parse-DroverThreatIntel {
             $vu = if ($vuRaw -and [DateTimeOffset]::TryParse($vuRaw, [System.Globalization.CultureInfo]::InvariantCulture, ([System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal), [ref]$vuParsed)) { $vuParsed } else { $vf.AddDays($ValidDays) }
             $rowRevoked = ConvertTo-DroverBool (Get-DroverDictValue $r @('revoked')) $false
             $rowTags = [string](Get-DroverDictValue $r @('tags', 'labels') '')
-            $allLabels = @($Labels) + @($rowTags.Split(@(';', ','), [StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { $_.Trim() })
+            $allLabels = @($Labels) + @($rowTags -split '[;|,]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
             $rawList.Add([PSCustomObject]@{
                 PSTypeName    = 'Drover.ThreatIntelIndicator'
@@ -1222,7 +1249,7 @@ function Parse-DroverThreatIntel {
                 IndicatorKind = $resolved.Kind
                 RawValue      = $resolved.Value
                 Pattern       = $resolved.Pattern
-                Name          = $resolved.Value
+                Name          = if ($title) { $title } else { $resolved.Value }
                 Description   = $desc
                 Source        = $Source
                 FeedName      = (Get-DroverCoalesce $FeedName $Source)
@@ -1331,7 +1358,7 @@ function Parse-DroverThreatIntel {
                     'email-dst' { 'email' }
                     default     { $null }
                 }
-                $resolved = Resolve-DroverIndicatorPattern -RawValue $mVal -Hint $mHint -AllowFilenames $AllowFilenames
+                $resolved = Resolve-DroverIndicatorPattern -RawValue $mVal -Hint $mHint -AllowFilenames $AllowFilenames -KnownFilenames $KnownFilenames
                 if ($resolved) {
                     $mEvent = [string]$o['_event']
                     $mComment = [string]$o['comment']
@@ -1358,11 +1385,11 @@ function Parse-DroverThreatIntel {
         }
     }
     else {
-        $skipped = [System.Collections.Generic.List[string]]::new()
         foreach ($line in (($Content -replace "`r`n", "`n" -replace "`r", "`n").Split("`n"))) {
             $stripped = ($line -replace '\s+#.*$', '').Trim()
-            if ([string]::IsNullOrWhiteSpace($stripped) -or $stripped.StartsWith('#')) { continue }
-            $resolved = Resolve-DroverIndicatorPattern -RawValue (Remove-DroverIndicatorPort (Convert-DroverRefangIndicator $stripped)) -AllowFilenames $AllowFilenames
+            if ([string]::IsNullOrWhiteSpace($stripped) -or $stripped.StartsWith('#') -or $stripped.StartsWith('//')) { continue }
+            $comment = if ($line -match '\s#(.*)$') { $Matches[1].Trim() } else { '' }
+            $resolved = Resolve-DroverIndicatorPattern -RawValue (Remove-DroverIndicatorPort (Convert-DroverRefangIndicator $stripped)) -AllowFilenames $AllowFilenames -KnownFilenames $KnownFilenames
             if (-not $resolved) { $skipped.Add($stripped); continue }
             $rawList.Add([PSCustomObject]@{
                 PSTypeName    = 'Drover.ThreatIntelIndicator'
@@ -1371,7 +1398,7 @@ function Parse-DroverThreatIntel {
                 RawValue      = $resolved.Value
                 Pattern       = $resolved.Pattern
                 Name          = $resolved.Value
-                Description   = ''
+                Description   = if ($comment) { $comment } else { "Imported $($resolved.Kind) indicator from $Source" }
                 Source        = $Source
                 FeedName      = (Get-DroverCoalesce $FeedName $Source)
                 TlpLevel      = $TlpLevel.ToUpperInvariant()
@@ -1385,9 +1412,9 @@ function Parse-DroverThreatIntel {
         }
     }
 
-    if ($effFmt -notin 'Csv', 'Stix', 'Misp' -and $skipped.Count -gt 0) {
+    if ($skipped.Count -gt 0) {
         $shown = @($skipped | Select-Object -First 3 -Wait | ForEach-Object { "'$(if ($_.Length -gt 60) { $_.Substring(0, 60) + '...' } else { $_ })'" }) -join ', '
-        $note = "Skipped $($skipped.Count) threat intelligence line(s) from '$Source' that are not an IP, CIDR, domain, URL, hash or email: $shown$(if ($skipped.Count -gt 3) { ', ...' })"
+        $note = "Skipped $($skipped.Count) threat intelligence $(if ($effFmt -ieq 'Csv') { 'row' } else { 'line' })(s) from '$Source' that are not an IP, CIDR, domain, URL, hash$(if ($KnownFilenames) { ', email or file name' } else { ' or email' }): $shown$(if ($skipped.Count -gt 3) { ', ...' })"
         if ($null -ne $Warnings) { $Warnings.Add($note) } else { Write-Warning $note }
     }
 

@@ -119,7 +119,12 @@ public sealed class BundleOrchestrator
             {
                 var files = ResolveFiles(baseDir, src.Path, ".json", ".csv", ".txt", ".stix", ".ioc");
                 if (files.Count == 0) { bundle.LoadWarnings.Add($"No threat intelligence files matched '{src.Path}'."); bundle.UnavailableThreatFeeds.Add(opts.FeedName); }
-                foreach (var f in files) bundle.ThreatIntelIndicators.AddRange(_ti.ParseFile(f, opts));
+                foreach (var f in files)
+                {
+                    var found = _ti.ParseFile(f, opts);
+                    if (found.Count == 0 && !ThreatIntelParser.IsEmptyFeed(File.ReadAllText(f), f)) { bundle.LoadWarnings.Add($"No indicators were recognised in '{f}', so nothing its feed sent before is revoked."); bundle.UnavailableThreatFeeds.Add(opts.FeedName); }
+                    bundle.ThreatIntelIndicators.AddRange(found);
+                }
             }
         }
         foreach (var wl in manifest.Watchlists)
