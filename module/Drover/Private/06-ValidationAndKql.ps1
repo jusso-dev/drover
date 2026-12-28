@@ -624,7 +624,8 @@ function Test-DroverKqlStatic {
         [string]$SourcePath,
         [PSCustomObject]$Report,
         [object]$SchemaCache = $null,
-        [object[]]$EntityMappings = @()
+        [object[]]$EntityMappings = @(),
+        [string]$FunctionParameters = ''
     )
 
     $clean = Strip-DroverKqlCommentsAndStrings $Query
@@ -700,7 +701,9 @@ function Test-DroverKqlStatic {
         foreach ($bad in (Find-DroverColumnCaseMismatch $Query $SchemaCache $local.Present)) {
             Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "The name '$($bad.Name)' does not refer to any known column. Did you mean '$($bad.Column)' ($($bad.Table))?" $SourcePath
         }
-        foreach ($tbl in $local.Missing) {
+        # A function can take a table as a parameter
+        $given = @([regex]::Matches($FunctionParameters, '(?:^|,)\s*(\w+)\s*:') | ForEach-Object { $_.Groups[1].Value })
+        foreach ($tbl in @($local.Missing | Where-Object { $given -cnotcontains $_ })) {
             Add-DroverValidationIssue $Report 'Error' 'DR-KQL-006' $ResourceType $ResourceName "Table '$tbl' not found in workspace schema cache." $SourcePath
         }
     }
@@ -1454,7 +1457,7 @@ function Invoke-DroverValidateParser {
         Add-DroverValidationIssue $Report 'Error' 'DR-KP-004' 'KqlParser' $disp "Duplicate parser functionAlias '$alias' in bundle." $pSrc
     }
     if ([string]::IsNullOrWhiteSpace($pQuery)) { Add-DroverValidationIssue $Report 'Error' 'DR-KP-002' 'KqlParser' $disp 'Parser query is required.' $pSrc }
-    else { Test-DroverKqlStatic -Query $pQuery -ResourceType 'KqlParser' -ResourceName $disp -SourcePath $pSrc -Report $Report -SchemaCache $SchemaCache }
+    else { Test-DroverKqlStatic -Query $pQuery -ResourceType 'KqlParser' -ResourceName $disp -SourcePath $pSrc -Report $Report -SchemaCache $SchemaCache -FunctionParameters ([string](Get-DroverDictValue $Parser @('FunctionParameters') '')) }
 }
 
 function Invoke-DroverValidateBundle {

@@ -511,7 +511,7 @@ public sealed partial class ContentValidator
         if (string.IsNullOrWhiteSpace(p.FunctionAlias)) Add(r, ValidationSeverity.Error, "DR-KP-001", "KqlParser", name, "KQL parser functionAlias is required.", p.SourcePath);
         else if (!KqlIdentifierRegex().IsMatch(p.FunctionAlias.Trim())) Add(r, ValidationSeverity.Error, "DR-KP-003", "KqlParser", name, $"Invalid KQL parser functionAlias '{p.FunctionAlias}'. Must start with an ASCII letter or underscore and contain only letters, digits, or underscores (max 128 chars).", p.SourcePath);
         if (string.IsNullOrWhiteSpace(p.Query)) Add(r, ValidationSeverity.Error, "DR-KP-002", "KqlParser", name, "KQL parser query is required.", p.SourcePath);
-        else KustoSchemaValidator.ValidateKqlWithSchema(p.Query, "KqlParser", name, p.SourcePath, r, schema);
+        else KustoSchemaValidator.ValidateKqlWithSchema(p.Query, "KqlParser", name, p.SourcePath, r, schema, functionParameters: p.FunctionParameters);
         return r;
     }
 

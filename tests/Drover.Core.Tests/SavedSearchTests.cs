@@ -28,6 +28,11 @@ public sealed class SavedSearchTests : IDisposable
             File.WriteAllText(file, (string)c["text"]!);
             if ((string)c["type"]! == "KqlParser")
             {
+                if (c["error"] is { } error)
+                {
+                    Assert.Contains((string)error!, Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadParser(file)).Message);
+                    continue;
+                }
                 var parser = ContentLoaders.LoadParser(file);
                 Assert.Equal((string)c["category"]!, parser.Category);
                 Assert.Equal((string)c["alias"]!, parser.FunctionAlias);
@@ -53,7 +58,20 @@ public sealed class SavedSearchTests : IDisposable
     public void TextInYaml_IsReadAsThePowerShellModuleReadsIt()
     {
         foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "yaml-text.json"))))!.AsArray())
-            Assert.Equal(((string)c!["name"]!, (string)c["query"]!), ((string)c["name"]!, (string?)DroverInternal.ParseYamlMap((string)c["yaml"]!)["query"]));
+        {
+            var read = DroverInternal.ParseYamlMap((string)c!["yaml"]!)["query"];
+            Assert.Equal(((string)c["name"]!, (string)c["query"]!), ((string)c["name"]!, (read is List<object?> list ? Assert.Single(list) : read) as string));
+        }
+    }
+
+    [Fact]
+    public void AParserMayUseItsParameters_InASchemaCheck()
+    {
+        var validator = new ContentValidator { SchemaCache = new() { WorkspaceName = "ws", Tables = [new() { Name = "SigninLogs", Columns = [new() { Name = "UserPrincipalName", Type = "string" }] }] } };
+        string[] Problems(string parameters, string query) => [.. validator.ValidateParser(new() { FunctionAlias = "imX", FunctionParameters = parameters, Query = query }).Issues.Select(i => i.Message)];
+        Assert.Empty(Problems("disabled:bool=false,user:string='*',T:(*),U:(Extra:string)", "union SigninLogs, T | where not(disabled) and UserPrincipalName has user | union (U | where Extra == 'a')"));
+        Assert.Contains(Problems("", "SigninLogs | where not(disabled)"), m => m.Contains("'disabled'"));
+        Assert.Contains(Problems("users:string", "SigninLogs | where UserPrincipalName has user"), m => m.Contains("'user'"));
     }
 
     private static JsonArray KqlFiles() =>

@@ -102,11 +102,14 @@ public static partial class KustoSchemaValidator
         => ValidateKqlWithSchema(query, resourceType, resourceName, sourcePath, report, GetCachedSchema(schemaCache), entityMappings);
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    internal static void ValidateKqlWithSchema(string query, string resourceType, string resourceName, string? sourcePath, ValidationReport report, SchemaBundle? schema, List<EntityMappingDefinition>? entityMappings = null)
+    internal static void ValidateKqlWithSchema(string query, string resourceType, string resourceName, string? sourcePath, ValidationReport report, SchemaBundle? schema, List<EntityMappingDefinition>? entityMappings = null, string? functionParameters = null)
     {
         if (string.IsNullOrWhiteSpace(query) || TryVerifySimpleLinearKql(query, schema, entityMappings)) return;
 
         var globals = schema?.GetOrBuildGlobalState();
+        // The parameters of a function are known names inside it
+        if (globals is not null && !string.IsNullOrWhiteSpace(functionParameters))
+            globals = globals.WithParameters([.. AsimLinter.ParseFunctionParameters(functionParameters).Select(p => new ParameterSymbol(p.Name, p.Type.StartsWith('(') ? ParameterTable(p.Type) : MapKustoType(p.Type), null))]);
         var hasSchema = globals is not null;
         KustoCode code;
         try { code = hasSchema ? KustoCode.ParseAndAnalyze(query, globals!) : KustoCode.Parse(query); }
@@ -358,6 +361,10 @@ public static partial class KustoSchemaValidator
         try { _ = new Regex(pattern, RegexOptions.None, TimeSpan.FromMilliseconds(200)); } catch (ArgumentException ex) { return $"invalid regex syntax: {ex.Message}"; }
         return null;
     }
+
+    /// <summary>A table a function takes, written as its columns or as (*). It can have more columns than those.</summary>
+    private static TableSymbol ParameterTable(string columns) =>
+        (columns.Replace(" ", "", StringComparison.Ordinal) == "(*)" ? new TableSymbol() : TableSymbol.From(columns)).WithIsOpen(true);
 
     private static ScalarSymbol MapKustoType(string t) => t.Trim().ToLowerInvariant() switch { "int" or "int32" => ScalarTypes.Int, "long" or "int64" => ScalarTypes.Long, "real" or "double" or "float" => ScalarTypes.Real, "bool" or "boolean" => ScalarTypes.Bool, "datetime" or "date" => ScalarTypes.DateTime, "timespan" => ScalarTypes.TimeSpan, "guid" or "uniqueidentifier" => ScalarTypes.Guid, "dynamic" or "object" => ScalarTypes.Dynamic, "decimal" => ScalarTypes.Decimal, _ => ScalarTypes.String };
 }

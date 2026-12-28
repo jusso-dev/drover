@@ -73,5 +73,35 @@
     "name": "folded",
     "yaml": "query: >\n  a\n  b\n\n  c\n",
     "query": "a b\nc\n"
+  },
+  {
+    "name": "escaped space at the end of the first line",
+    "yaml": "query: \"abc\\ \n  def\"\n",
+    "query": "abc  def"
+  },
+  {
+    "name": "escaped space at the end of a later line",
+    "yaml": "query: \"x\n  abc\\ \n  def\"\n",
+    "query": "x abc  def"
+  },
+  {
+    "name": "wrapped in a list",
+    "yaml": "query: [\"abc\\\n  def\"]\n",
+    "query": "abcdef"
+  },
+  {
+    "name": "wrapped in a list with an escaped space",
+    "yaml": "query: [\"abc\\ \n  def\"]\n",
+    "query": "abc  def"
+  },
+  {
+    "name": "version",
+    "yaml": "query: 1.10\n",
+    "query": "1.10"
+  },
+  {
+    "name": "version that ends in zero",
+    "yaml": "query: 1.0\n",
+    "query": "1.0"
   }
 ]

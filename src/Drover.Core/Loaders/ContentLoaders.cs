@@ -938,6 +938,8 @@ public static partial class ContentLoaders
             throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}': {ex.Message}", ex);
         }
         if (doc.Count == 0) throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}'.");
+        foreach (var n in new[] { "id", "functionAlias", "alias", "functionName", "parserName", "name", "displayName", "category", "description", "query", "functionQuery", "parserQuery" })
+            if (doc.GetValueOrDefault(n) is Dictionary<string, object?> or List<object?>) throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}': '{n}' must be text.");
         // Drover's own names come first, then those of the two layouts in the Azure-Sentinel repository: Function* in solutions and Parser* for ASIM
         string? First(params string[] names) => names.Select(n => GetStr(doc, n)).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
         var about = (doc.GetValueOrDefault("function") ?? doc.GetValueOrDefault("parser")) as Dictionary<string, object?> ?? [];
@@ -954,6 +956,7 @@ public static partial class ContentLoaders
     /// <summary>Function parameters the way Log Analytics takes them, such as <c>since:timespan=1d,user:string='*'</c>, from that text or from a list.</summary>
     private static string? FormatFunctionParameters(object? value, string filePath)
     {
+        if (value is Dictionary<string, object?>) throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}': the function parameters must be text or a list.");
         if (value is not List<object?> list) return value?.ToString();
         var parts = new List<string>();
         foreach (var item in list)

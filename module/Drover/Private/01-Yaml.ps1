@@ -81,14 +81,20 @@ function Parse-DroverYamlSingle {
     return $result
 }
 
+$script:DroverYamlAsText = $false
+
 function ConvertFrom-DroverYaml {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, ValueFromPipeline)]
         [AllowEmptyString()]
-        [string]$Yaml
+        [string]$Yaml,
+        # Keeps numbers, true and false as they are written
+        [switch]$AsText
     )
-    return (Parse-DroverYamlSingle -Yaml $Yaml)
+    $script:DroverYamlAsText = [bool]$AsText
+    try { return (Parse-DroverYamlSingle -Yaml $Yaml) }
+    finally { $script:DroverYamlAsText = $false }
 }
 
 function ConvertFrom-DroverYamlDocuments {
@@ -385,6 +391,7 @@ function Parse-DroverYamlScalar {
         return $sb.ToString()
     }
 
+    if ($script:DroverYamlAsText) { return $s }
     if ($s -ceq 'true' -or $s -ceq 'True' -or $s -ceq 'TRUE') { return $true }
     if ($s -ceq 'false' -or $s -ceq 'False' -or $s -ceq 'FALSE') { return $false }
 
@@ -398,7 +405,8 @@ function Parse-DroverYamlScalar {
     if ($s -match '^-?(?:0|[1-9][0-9]*)\.[0-9]+$') {
         $dblVal = 0.0
         if ([double]::TryParse($s, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$dblVal) -and -not [double]::IsNaN($dblVal) -and -not [double]::IsInfinity($dblVal)) {
-            return $dblVal
+            # A version such as 1.10 is not the number 1.1
+            return $(if ($dblVal.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture) -ceq $s) { $dblVal } else { $s })
         }
     }
 
@@ -548,7 +556,8 @@ function Read-DroverYamlInlineValue {
                 [void]$sb.Append($kept)
                 $joined
             }
-            $joined = & $append $ValPart
+            # The value comes without the spaces at the end of its line, which matter after a backslash
+            $joined = & $append "$ValPart$(if ($State.RawLines[$HeaderRawIndex] -match '\s\z') { ' ' })"
             $rawIdx = $HeaderRawIndex + 1
             $blankRun = 0
             $found = $false
@@ -645,11 +654,18 @@ function Read-DroverYamlInlineValue {
                 Set-DroverYamlStateError $State "YAML syntax error at line ${startLine}: unterminated flow collection ('$openChar')${keyHint}."
                 return $null
             }
+            $joined = $false
+            if ($esc) {
+                # A backslash at the end of a line joins it to the next one, unless a space follows
+                $esc = $false
+                if ($State.RawLines[$curLineNo - 1] -match '\s\z') { [void]$sb.Append(' ') }
+                else { $joined = $true; $sb.Length-- }
+            }
             $nextLine = $State.Lines[$State.Pos]
             $State.Pos++
             $curText = $nextLine.Text
             $curLineNo = $nextLine.Index + 1
-            [void]$sb.Append(' ')
+            if (-not $joined) { [void]$sb.Append(' ') }
         }
 
         return , (Parse-DroverYamlScalar $sb.ToString().Trim())

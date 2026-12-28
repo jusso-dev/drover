@@ -744,7 +744,7 @@ function Build-DroverHuntingQueryPayload {
 function Build-DroverParserPayload {
     param([object]$Parser, [string]$LiveCategory = '')
     $props = [ordered]@{
-        category      = if ($Parser.Category) { $Parser.Category } elseif ($LiveCategory) { $LiveCategory } else { 'Parsers' }
+        category      = if ($Parser.Category) { $Parser.Category } elseif ($LiveCategory) { $LiveCategory } else { 'ASIM Parsers' }
         displayName   = if ($Parser.DisplayName) { $Parser.DisplayName } else { $Parser.FunctionAlias }
         functionAlias = $Parser.FunctionAlias
         query         = $Parser.Query

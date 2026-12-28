@@ -216,11 +216,12 @@ function Get-DroverNonAnalyticYamlDiagnostic {
     }
 
     # 4. KQL parser
-    if ($keySet.Contains('functionAlias')) {
+    $parserKey = @('functionAlias', 'functionName', 'functionQuery', 'parserName', 'parserQuery') | Where-Object { $keySet.Contains($_) } | Select-Object -First 1 -Wait
+    if ($parserKey) {
         return [PSCustomObject]@{
             Code    = 'DR-YAML-013'
             ErrorId = 'YamlNotAnalyticRule'
-            Message = "File is a KQL parser definition (detected 'functionAlias'), not an analytic rule. Use 'Import-DroverParser -Path `"$FilePath`"' instead."
+            Message = "File is a KQL parser definition (detected '$parserKey'), not an analytic rule. Use 'Import-DroverParser -Path `"$FilePath`"' instead."
         }
     }
 
@@ -1198,10 +1199,16 @@ function Load-DroverParserFromFile {
             SourcePath         = $full
         }
     }
-    $doc = ConvertFrom-DroverYaml $text
+    $doc = ConvertFrom-DroverYaml $text -AsText
+    foreach ($n in 'id', 'functionAlias', 'alias', 'functionName', 'parserName', 'name', 'displayName', 'category', 'description', 'query', 'functionQuery', 'parserQuery') {
+        $v = Get-DroverDictValue $doc @($n)
+        if ($null -ne $v -and $v -isnot [string]) { throw (Protect-DroverLogText "Invalid KQL parser YAML '$full': '$n' must be text.") }
+    }
     # Drover's own names come first, then those of the two layouts in the Azure-Sentinel repository: Function* in solutions and Parser* for ASIM
     $first = { param([string[]]$Names, [string]$Default) foreach ($n in $Names) { $v = [string](Get-DroverDictValue $doc @($n) ''); if (-not [string]::IsNullOrWhiteSpace($v)) { return $v } }; $Default }
     $about = Get-DroverDictValue $doc @('function'); if ($null -eq $about) { $about = Get-DroverDictValue $doc @('parser') }
+    $parameters = $null
+    foreach ($n in 'functionParameters', 'functionParams', 'parserParams') { if ($null -eq $parameters) { $parameters = Get-DroverDictValue $doc @($n) } }
     $title = if ($about -is [System.Collections.IDictionary]) { [string](Get-DroverDictValue $about @('title') '') } else { '' }
     $alias = & $first @('functionAlias', 'alias', 'functionName', 'parserName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full))
     [PSCustomObject]@{
@@ -1209,7 +1216,7 @@ function Load-DroverParserFromFile {
         Id                 = [string](Get-DroverDictValue $doc @('id') '')
         DisplayName        = & $first @('displayName') $(if ($title) { $title } else { & $first @('name') $alias })
         FunctionAlias      = $alias
-        FunctionParameters = Format-DroverFunctionParameters (Get-DroverDictValue $doc @('functionParameters', 'functionParams', 'parserParams')) $full
+        FunctionParameters = Format-DroverFunctionParameters $parameters $full
         Category           = [string](Get-DroverDictValue $doc @('category') '')
         Description        = [string](Get-DroverDictValue $doc @('description') '')
         Query              = & $first @('query', 'functionQuery', 'parserQuery') ''
@@ -1221,6 +1228,7 @@ function Format-DroverFunctionParameters {
     <# Function parameters the way Log Analytics takes them, such as since:timespan=1d,user:string='*', from that text or from a list #>
     param([object]$Parameters, [string]$FilePath)
     if ($null -eq $Parameters -or $Parameters -is [string]) { return [string]$Parameters }
+    if ($Parameters -is [System.Collections.IDictionary]) { throw (Protect-DroverLogText "Invalid KQL parser YAML '$FilePath': the function parameters must be text or a list.") }
     $parts = foreach ($p in @($Parameters)) {
         $name = if ($p -is [System.Collections.IDictionary]) { ([string](Get-DroverDictValue $p @('name') '')).Trim() } else { '' }
         if (-not $name) { throw (Protect-DroverLogText "Invalid KQL parser YAML '$FilePath': every function parameter needs a name.") }

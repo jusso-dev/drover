@@ -2560,6 +2560,10 @@ rule YaraCommentSafety {
                 $file = Join-Path $Dir $c.file
                 [System.IO.File]::WriteAllText($file, $c.text)
                 if ($c.type -eq 'KqlParser') {
+                    if ($c.PSObject.Properties['error']) {
+                        { Load-DroverParserFromFile -FilePath $file } | Should -Throw "*$($c.error)*" -Because $c.file
+                        continue
+                    }
                     $parser = Load-DroverParserFromFile -FilePath $file
                     $parser.Category | Should -BeExactly $c.category -Because $c.file
                     $parser.FunctionAlias | Should -BeExactly $c.alias -Because $c.file
@@ -2583,13 +2587,22 @@ rule YaraCommentSafety {
 
             $script:Sent = $null
             $client = @{ Kind = 'Rest'; Target = [PSCustomObject]@{ ManagementEndpoint = 'https://management.azure.com'; WorkspaceResourcePath = '/ws'; OperationalInsightsApiVersion = 'v'; SubscriptionId = 's'; ResourceGroupName = 'r'; WorkspaceName = 'w' } }
-            foreach ($case in @{ Own = ''; Live = 'Team parsers'; Sent = 'Team parsers' }, @{ Own = 'Mine'; Live = 'Team parsers'; Sent = 'Mine' }, @{ Own = ''; Live = $null; Sent = 'Parsers' }) {
+            foreach ($case in @{ Own = ''; Live = 'Team parsers'; Sent = 'Team parsers' }, @{ Own = 'Mine'; Live = 'Team parsers'; Sent = 'Mine' }, @{ Own = ''; Live = $null; Sent = 'ASIM Parsers' }) {
                 $script:LiveParser = if ($case.Live) { @{ properties = @{ category = $case.Live } } } else { $null }
                 Mock Invoke-DroverHttp { if ($Method -eq 'PUT') { $script:Sent = $Body } else { $script:LiveParser } }
                 $parser = [PSCustomObject]@{ Id = 'p1'; DisplayName = 'X'; FunctionAlias = 'imX'; FunctionParameters = ''; Description = ''; Query = 'T'; Category = $case.Own }
                 Invoke-DroverClient -Client $client -Action 'UpsertParser' -Payload @{ Parser = $parser }
                 $script:Sent.properties.category | Should -BeExactly $case.Sent
             }
+
+            # A table given as a parameter is not a table of the workspace
+            $schema = [PSCustomObject]@{ Tables = @([PSCustomObject]@{ Name = 'SigninLogs'; Columns = @([PSCustomObject]@{ Name = 'UserPrincipalName'; Type = 'string' }) }) }
+            foreach ($case in @{ Parameters = 'disabled:bool=false,T:(*)'; Missing = 0 }, @{ Parameters = 'disabled:bool=false'; Missing = 1 }) {
+                $report = New-DroverValidationReport
+                Invoke-DroverValidateParser -Parser ([PSCustomObject]@{ FunctionAlias = 'imX'; DisplayName = 'X'; SourcePath = ''; Query = 'T | where not(disabled)'; FunctionParameters = $case.Parameters }) -Report $report -SchemaCache $schema
+                @($report.Issues).Count | Should -Be $case.Missing -Because $case.Parameters
+            }
+            (Get-DroverNonAnalyticYamlDiagnostic -Doc @{ ParserName = 'imX'; ParserQuery = 'T' } -FilePath 'x.yaml').Code | Should -Be 'DR-YAML-013'
         }
     }
 
