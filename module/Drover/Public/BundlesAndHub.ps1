@@ -170,7 +170,8 @@ function Import-DroverBundle {
         [string]$PlanIn,
         [Nullable[int]]$MaxChanges = $null,
         [switch]$SyncRevocations,
-        [switch]$SkipExistingEnabled
+        [switch]$SkipExistingEnabled,
+        [switch]$RedactThreatIntel
     )
 
     if ($null -ne $MaxChanges -and [int]$MaxChanges -lt 0) {
@@ -200,11 +201,12 @@ function Import-DroverBundle {
 
     if (-not $SkipValidation) {
         $val = Invoke-DroverValidateBundle -Bundle $bundle
-        foreach ($warnIss in ($val.Issues | Where-Object Severity -eq 'Warning')) {
+        $shown = @(Hide-DroverThreatIntelIssues @($val.Issues) $RedactThreatIntel)
+        foreach ($warnIss in ($shown | Where-Object Severity -eq 'Warning')) {
             Write-DroverWarning "[$($warnIss.Code)] $($warnIss.ResourceType)/$($warnIss.ResourceName): $($warnIss.Message)"
         }
         if (-not $val.IsValid) {
-            foreach ($iss in ($val.Issues | Where-Object Severity -eq 'Error')) {
+            foreach ($iss in ($shown | Where-Object Severity -eq 'Error')) {
                 $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("[$($iss.Code)] $($iss.ResourceType)/$($iss.ResourceName): $($iss.Message)"), $iss.Code, [System.Management.Automation.ErrorCategory]::InvalidData, $iss))))
             }
             return
@@ -332,7 +334,9 @@ function Show-DroverPlan {
     param(
         [Parameter(Mandatory, ValueFromPipeline)][object]$Plan,
         [switch]$ShowDiff,
-        [switch]$RedactKql
+        [switch]$RedactKql,
+        [switch]$RedactThreatIntel,
+        [switch]$NoFindings
     )
     process {
         $mode = if ($Plan.OfflineMode) { 'OFFLINE' } else { "WORKSPACE: $($Plan.WorkspaceName)" }
@@ -365,12 +369,12 @@ function Show-DroverPlan {
         }
         Write-Host ('-' * 60) -ForegroundColor DarkGray
         # Every error, and the first warnings: a large bundle can have hundreds
-        $issues = @($Plan.Validation.Issues | Where-Object { $_ })
+        $issues = @(if (-not $NoFindings) { Hide-DroverThreatIntelIssues @($Plan.Validation.Issues) $RedactThreatIntel })
         $warnings = @($issues | Where-Object { $_.Severity -eq 'Warning' })
         foreach ($i in @($issues | Where-Object { $_.Severity -eq 'Error' }) + @($warnings | Select-Object -First 20 -Wait)) {
             Write-Host (Protect-DroverLogText "  [$($i.Severity)] $($i.Code) ($($i.ResourceType)/$($i.ResourceName)): $($i.Message)") -ForegroundColor $(if ($i.Severity -eq 'Error') { 'Red' } else { 'Yellow' })
         }
-        if ($warnings.Count -gt 20) { Write-Host "  ... and $($warnings.Count - 20) more warning(s). Test-DroverContent lists them all." -ForegroundColor Yellow }
+        if ($warnings.Count -gt 20) { Write-Host "  ... and $($warnings.Count - 20) more warning(s). The plan's Validation.Issues has them all." -ForegroundColor Yellow }
         Write-Host ("Summary: +{0} create, ~{1} update, !{2} replace, -{3} delete, ^{4} upload, ={5} unchanged | Validation: {6} error(s), {7} warning(s)" -f `
             $Plan.CreateCount, $Plan.UpdateCount, $Plan.ReplaceCount, $Plan.DeleteCount, $Plan.UploadCount, $Plan.UnchangedCount, `
             $Plan.Validation.ErrorCount, $Plan.Validation.WarningCount) -ForegroundColor Cyan

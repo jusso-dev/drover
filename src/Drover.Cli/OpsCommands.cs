@@ -438,7 +438,7 @@ public static partial class Program
         var manifestPath = args.Length > 0 && !args[0].StartsWith("--") ? args[0] : null;
         var opts = ParseOptions(args[(manifestPath is null ? 0 : 1)..], ["json", "enabled-only"], [.. WsOpts, "navigator", "summary"]);
         List<AnalyticRuleDefinition> rules; string title; List<string> warnings = [];
-        if (manifestPath is not null) { var bundle = LoadForReading(manifestPath); rules = bundle.AnalyticRules; warnings = bundle.LoadWarnings; title = manifestPath; }
+        if (manifestPath is not null) { var bundle = LoadForReading(manifestPath); rules = bundle.AnalyticRules; warnings = [.. bundle.ReadingWarnings()]; title = manifestPath; }
         else
         {
             var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Usage: drover coverage [<drover.yaml>] [--navigator <layer.json>] [--summary <file.md>] [--enabled-only] [--json]  (no manifest = live workspace)");
@@ -509,7 +509,7 @@ public static partial class Program
     {
         var json = opts.ContainsKey("json");
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(bundle, report), json ? null : "JUnit lint report");
-        if (json) PrintJson(new { errors = report.ErrorCount, warnings = report.WarningCount, issues = report.Issues });
+        if (json) PrintJson(new { errors = report.ErrorCount, warnings = report.WarningCount, issues = report.Issues, loadWarnings = bundle.ReadingWarnings() });
         else
         {
             foreach (var i in report.Issues.OrderByDescending(i => i.Severity)) Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{i.ResourceName}): {i.Message}");

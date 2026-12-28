@@ -33,7 +33,7 @@ $script:DroverValueFlags = [System.Collections.Generic.HashSet[string]]::new([st
 ), [StringComparer]::OrdinalIgnoreCase)
 
 # Private to the module: see Protect-DroverLogText
-$script:ProtectText, $script:InPipeline = & (Get-Module Drover) { ${function:Protect-DroverLogText}, (Test-DroverInPipeline) }
+$script:ProtectText, $script:InPipeline, $script:HideIndicators = & (Get-Module Drover) { ${function:Protect-DroverLogText}, (Test-DroverInPipeline), ${function:Hide-DroverThreatIntelIssues} }
 function Write-DroverJson { process { & $script:ProtectText ([string]$_) -Json } }
 function Write-DroverText { end { if ($script:InPipeline) { $input | Out-String -Stream | ForEach-Object { & $script:ProtectText $_ } } else { $input } } }
 function Write-DroverStdErr { param([string]$Text) [Console]::Error.WriteLine((& $script:ProtectText $Text)) }
@@ -219,6 +219,7 @@ try {
             $rep = Test-DroverContent @valParams
             if ($f['junit']) { Export-DroverJUnitReport -ManifestPath $mp -OutputPath $f['junit'] -RedactThreatIntel:([bool]$f['redact-ti']) | Out-Null }
             if ($f['html'])  { Export-DroverHtmlReport -ManifestPath $mp -ReportType Validation -OutputPath $f['html'] -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
+            if ($f['redact-ti']) { $rep.Issues = @(& $script:HideIndicators @($rep.Issues) $true) }
             if ($f['json'])  { $rep | ConvertTo-Json -Depth 10 | Write-DroverJson } else { Write-Host "Validation: $($rep.ErrorCount) error(s), $($rep.WarningCount) warning(s)" }
             exit $(if ($rep.IsValid) { 0 } else { 2 })
         }
@@ -235,7 +236,8 @@ try {
             if ($f['plan-out']) { $planParams['PlanOut'] = [string]$f['plan-out'] }
             $plan = Get-DroverPlan @planParams
             if ($f['html']) { Export-DroverHtmlReport -ManifestPath $mp -OutputPath $f['html'] -Offline:([bool]$f['offline']) -RedactThreatIntel:([bool]$f['redact-ti']) -RedactKql:([bool]$f['redact-kql']) | Out-Null }
-            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) -RedactKql:([bool]$f['redact-kql']) }
+            if ($f['redact-ti']) { $plan.Validation.Issues = @(& $script:HideIndicators @($plan.Validation.Issues) $true) }
+            if ($f['json']) { $plan | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $plan | Show-DroverPlan -ShowDiff:([bool]$f['diff']) -RedactKql:([bool]$f['redact-kql']) -RedactThreatIntel:([bool]$f['redact-ti']) }
             exit $(if ($plan.Validation.IsValid) { 0 } else { 2 })
         }
         'apply' {
@@ -344,14 +346,19 @@ try {
         'coverage' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { $null }
             if (-not $mp) { Connect-FromCliFlags $f }
-            $cov = Export-DroverCoverage -ManifestPath $mp -NavigatorLayerPath:($f['navigator']) -EnabledOnly:([bool]$f['enabled-only'])
+            # On stderr, because pwsh prints warnings on stdout, where they would come before the JSON
+            $said = $null
+            $cov = Export-DroverCoverage -ManifestPath $mp -NavigatorLayerPath:($f['navigator']) -EnabledOnly:([bool]$f['enabled-only']) -WarningVariable said -WarningAction SilentlyContinue
+            foreach ($w in @($said | Where-Object { $_ })) { Write-DroverStdErr "warning: $w" }
             if ($f['json']) { $cov | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $cov | Format-Table | Write-DroverText }
             exit 0
         }
         'lint' {
             $mp = if ($pos.Count -gt 0) { $pos[0] } else { $null }
             if (-not $mp) { Connect-FromCliFlags $f }
-            $rep = Test-DroverDefenderReadiness -ManifestPath $mp
+            $said = $null
+            $rep = Test-DroverDefenderReadiness -ManifestPath $mp -WarningVariable said -WarningAction SilentlyContinue
+            foreach ($w in @($said | Where-Object { $_ })) { Write-DroverStdErr "warning: $w" }
             if ($f['json']) { $rep | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $rep.Issues | Format-Table | Write-DroverText }
             exit $(if ($rep.IsValid) { 0 } else { 2 })
         }

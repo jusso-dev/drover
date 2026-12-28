@@ -74,7 +74,7 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
     protected DroverBundle LoadForReading(string manifestPath)
     {
         var bundle = new BundleOrchestrator().LoadBundleFromManifest(ResolvePsPath(manifestPath));
-        foreach (var w in bundle.LoadWarnings) WriteWarning(w);
+        foreach (var w in bundle.ReadingWarnings()) WriteWarning(w);
         return bundle;
     }
 

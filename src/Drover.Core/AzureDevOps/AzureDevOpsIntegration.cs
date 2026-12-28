@@ -161,6 +161,17 @@ public static class AzureDevOpsReporter
         return names;
     }
 
+    /// <summary>The findings without the values of sensitive indicators, for everything that is printed or saved as it is.</summary>
+    public static ValidationReport Redact(ValidationReport report, IReadOnlySet<string>? sensitiveThreatIntelNames)
+    {
+        if (sensitiveThreatIntelNames is not { Count: > 0 }) return report;
+        return new()
+        {
+            Issues = [.. report.Issues.Select(i => i.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && sensitiveThreatIntelNames.Contains(i.ResourceName)
+                ? i with { ResourceName = "[REDACTED - sensitive TLP]", Message = $"[REDACTED sensitive indicator finding ({i.Code})]" } : i)]
+        };
+    }
+
     public static void WriteValidationLoggingCommands(ValidationReport report, TextWriter output, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
     {
         int errs = 0, warns = 0;

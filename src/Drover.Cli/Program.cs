@@ -207,20 +207,19 @@ public static partial class Program
     private static void PrintIssues(ValidationReport report, IReadOnlySet<string>? sensitiveThreatIntel)
     {
         const int most = 20;
-        var warnings = report.Issues.Where(i => i.Severity == ValidationSeverity.Warning).ToList();
-        foreach (var i in report.Issues.Where(i => i.Severity == ValidationSeverity.Error).Concat(warnings.Take(most)))
-        {
-            var hide = i.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && sensitiveThreatIntel?.Contains(i.ResourceName) == true;
-            Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{(hide ? "[REDACTED - sensitive TLP]" : i.ResourceName)}): {(hide ? "[REDACTED]" : i.Message)}");
-        }
-        if (warnings.Count > most) Console.WriteLine($"  ... and {warnings.Count - most} more warning(s). 'drover validate' lists them all.");
+        var shown = AzureDevOpsReporter.Redact(report, sensitiveThreatIntel).Issues;
+        var warnings = shown.Where(i => i.Severity == ValidationSeverity.Warning).ToList();
+        foreach (var i in shown.Where(i => i.Severity == ValidationSeverity.Error).Concat(warnings.Take(most)))
+            Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{i.ResourceName}): {i.Message}");
+        if (warnings.Count > most) Console.WriteLine($"  ... and {warnings.Count - most} more warning(s). --json lists them all.");
     }
 
     /// <summary>Loads a manifest for a command that only reads it. What could not be found is said, because the answer leaves it out.</summary>
-    private static DroverBundle LoadForReading(string manifestPath)
+    /// <param name="overlayProblems">False for a command that shows those itself.</param>
+    private static DroverBundle LoadForReading(string manifestPath, bool overlayProblems = true)
     {
         var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifestPath);
-        foreach (var w in bundle.LoadWarnings) Console.Error.WriteLine($"  warning: {w}");
+        foreach (var w in bundle.ReadingWarnings()) if (overlayProblems || !w.StartsWith("Overlay '", StringComparison.Ordinal)) Console.Error.WriteLine($"  warning: {w}");
         return bundle;
     }
 
@@ -525,13 +524,13 @@ public static partial class Program
                     parsers = bundle.Parsers.Count,
                     exchangeBlockedDomains = bundle.ExchangeBlockedDomains.Count
                 },
-                issues = report.Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath })
+                issues = AzureDevOpsReporter.Redact(report, sensitiveTi).Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath })
             });
             return report.IsValid ? 0 : 2;
         }
         var exPart = bundle.ExchangeBlockedDomains.Count > 0 ? $", {bundle.ExchangeBlockedDomains.Count} Exchange blocked domain(s)" : "";
         Console.WriteLine($"Validated bundle '{bundle.Name}': {bundle.AnalyticRules.Count} analytic rules, {bundle.HuntingQueries.Count} hunting queries, {bundle.ThreatIntelIndicators.Count} TI indicators, {bundle.Watchlists.Count} watchlists, {bundle.AutomationRules.Count} automation rules, {bundle.Workbooks.Count} workbooks, {bundle.Parsers.Count} parsers{exPart}.");
-        foreach (var i in report.Issues) Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{i.ResourceName}): {i.Message}");
+        foreach (var i in AzureDevOpsReporter.Redact(report, sensitiveTi).Issues) Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{i.ResourceName}): {i.Message}");
         Console.WriteLine($"Result: {(report.IsValid ? "VALID" : "FAILED")} ({report.ErrorCount} error(s), {report.WarningCount} warning(s))");
         return report.IsValid ? 0 : 2;
     }
@@ -564,7 +563,7 @@ public static partial class Program
 
         var htmlOpts = HtmlOpts(opts, adoMode);
         var sensitiveTi = htmlOpts.RedactThreatIntel ? AzureDevOpsReporter.CollectSensitiveThreatIntelNames(bundle) : null;
-        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po, content: bundle); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
+        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(new() { GeneratedAt = plan.GeneratedAt, WorkspaceName = plan.WorkspaceName, OfflineMode = plan.OfflineMode, Items = plan.Items, Validation = AzureDevOpsReporter.Redact(plan.Validation, sensitiveTi) }, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po, content: bundle); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, htmlOpts), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
@@ -582,7 +581,7 @@ public static partial class Program
                 hasDestructiveChanges = plan.HasDestructiveChanges,
                 create = plan.CreateCount, update = plan.UpdateCount, replace = plan.ReplaceCount, delete = plan.DeleteCount, upload = plan.UploadCount, unchanged = plan.UnchangedCount,
                 items = plan.Items.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, sourcePath = i.SourcePath, changes = RedactChanges(i.Changes, htmlOpts.RedactKql) }),
-                issues = plan.Validation.Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath })
+                issues = AzureDevOpsReporter.Redact(plan.Validation, sensitiveTi).Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath })
             });
             return await PostPullRequestCommentAsync(adoEnv, () => AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi), opts, plan.Validation.IsValid ? 0 : 2, true, ct);
         }
@@ -748,20 +747,21 @@ public static partial class Program
         var sensitiveTi = htmlOpts.RedactThreatIntel ? AzureDevOpsReporter.CollectSensitiveThreatIntelNames(bundle) : null;
         var report = new ContentValidator { SchemaCache = opts.TryGetValue("schema", out var sp) ? KustoSchemaValidator.LoadSchemaCache(sp) : null }.ValidateBundle(bundle);
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
+        var shown = AzureDevOpsReporter.Redact(report, sensitiveTi);
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
             NoteInvalid(report, sensitiveTi);
             if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, outWriter, sensitiveTi);
-            if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
+            if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = shown.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
             else
             {
                 errWriter.WriteLine($"Validation failed with {report.ErrorCount} error(s):");
-                foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) errWriter.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}");
+                foreach (var i in shown.Issues.Where(x => x.Severity == ValidationSeverity.Error)) errWriter.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}");
             }
             return 2;
         }
         if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, outWriter, sensitiveTi);
-        var warnings = report.Issues.Where(x => x.Severity == ValidationSeverity.Warning).ToList();
+        var warnings = shown.Issues.Where(x => x.Severity == ValidationSeverity.Warning).ToList();
         if (warnings.Count > 0 && !json) { errWriter.WriteLine($"{warnings.Count} warning(s):"); foreach (var i in warnings) errWriter.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"); }
         if (opts.TryGetValue("plan-in", out var pi))
         {
@@ -882,8 +882,10 @@ public static partial class Program
         if (adoMode && !json) AzureDevOpsReporter.WriteFleetLoggingCommands(manifest.Name, outcomes, planOnly, Console.Out, summaryPath, htmlOpts.RedactKql, sensitiveTi);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi));
         WarnWithoutPullRequestToken(adoEnv, opts);
+        // Several workspaces share most findings, so each is given once
+        var findings = AzureDevOpsReporter.Redact(new() { Issues = [.. outcomes.Where(o => o.Plan is not null).SelectMany(o => o.Plan!.Validation.Issues).Distinct()] }, sensitiveTi);
         if (json)
-            PrintJson(new { bundleName = manifest.Name, planOnly, warnings, confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, errorMessage = o.ErrorMessage }) });
+            PrintJson(new { bundleName = manifest.Name, planOnly, warnings, issues = findings.Issues, confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, errorMessage = o.ErrorMessage }) });
         else
             foreach (var o in outcomes)
             {
@@ -894,6 +896,7 @@ public static partial class Program
                     foreach (var line in ReconciliationEngine.FormatFieldDiffLines(item.Changes!, redactKql: htmlOpts.RedactKql)) Console.WriteLine(line);
                 }
             }
+        if (planOnly && !json && !adoMode) PrintIssues(findings, null);
         if (ct.IsCancellationRequested)
         {
             Console.Error.WriteLine($"The rollout was stopped before it finished: {outcomes.Count(o => o.Succeeded)} of {outcomes.Count} workspace(s) done. Run it again to do the rest.");

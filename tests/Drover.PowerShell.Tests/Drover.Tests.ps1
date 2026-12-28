@@ -5611,6 +5611,35 @@ a"
         "$said" | Should -Match './rulez'
         [void](Test-DroverDefenderReadiness -ManifestPath $manifest -WarningVariable said -WarningAction SilentlyContinue)
         "$said" | Should -Match './rulez'
+        # The JSON is not mixed with warnings
+        $cli = Join-Path $script:RepoRoot 'drover.ps1'
+        foreach ($name in 'coverage', 'lint') { (& $cli $name $manifest --json 3>&1) -join "`n" | Should -Not -Match 'rulez' }
         (Get-DroverPlan -ManifestPath $manifest -Offline | Show-DroverPlan 6>&1 | Out-String) | Should -Match '\[Warning\] DR-LD-001 .*\./rulez'
+    }
+
+    It 'Shows no indicator when threat intelligence is redacted' {
+        $dir = Join-Path $TestDrive 'redact'
+        [void][System.IO.Directory]::CreateDirectory($dir)
+        [System.IO.File]::WriteAllText((Join-Path $dir 'feed.csv'), "indicator,type,tlp,confidence`nsecret-one.example,domain,TLP:RED,80`nsecret-two.example,domain,TLP:RED,500`n")
+        $manifest = Join-Path $dir 'drover.yaml'
+        [System.IO.File]::WriteAllText($manifest, "name: demo`nthreatIntel:`n  - path: ./feed.csv`n")
+        $plan = Get-DroverPlan -ManifestPath $manifest -Offline
+        ($plan | Show-DroverPlan 6>&1 | Out-String -Width 400) | Should -Match 'secret-two' -Because 'nothing is hidden unless asked'
+        $shown = $plan | Show-DroverPlan -RedactThreatIntel 6>&1 | Out-String -Width 400
+        $shown | Should -Not -Match 'secret-'
+        $shown | Should -Match 'DR-TI-002'
+        ($plan | Show-DroverPlan -NoFindings 6>&1 | Out-String -Width 400) | Should -Not -Match 'DR-TI-002'
+        $plan.Validation.Issues[0].ResourceName | Should -Match 'secret-two' -Because 'the plan itself is not changed'
+
+        Set-DroverTestClient -Client (New-DroverMockClient -WorkspaceName 'ws-redact')
+        $errs = $null; $said = $null
+        [void](Import-DroverBundle -ManifestPath $manifest -RedactThreatIntel -ErrorAction SilentlyContinue -ErrorVariable errs -WarningVariable said -WarningAction SilentlyContinue)
+        @($errs).Count | Should -BeGreaterThan 0
+        "$errs $said" | Should -Not -Match 'secret-'
+
+        $cli = Join-Path $script:RepoRoot 'drover.ps1'
+        foreach ($cliArgs in @('validate', $manifest, '--redact-ti', '--json'), @('plan', $manifest, '--offline', '--redact-ti', '--json'), @('plan', $manifest, '--offline', '--redact-ti')) {
+            (& $cli @cliArgs *>&1 | Out-String -Width 400) | Should -Not -Match 'secret-' -Because ($cliArgs -join ' ')
+        }
     }
 }

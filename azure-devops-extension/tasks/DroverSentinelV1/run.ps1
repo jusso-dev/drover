@@ -141,7 +141,8 @@ switch ($command.ToLowerInvariant()) {
         if ($statePath) { $planParams['StatePath'] = $statePath }
         if ($planOut) { $planParams['PlanOut'] = $planOut }
         $plan = Get-DroverPlan @planParams
-        $plan | Show-DroverPlan -ShowDiff
+        # Publish-DroverAdoSummary reports the findings
+        $plan | Show-DroverPlan -ShowDiff -NoFindings
         if ($junitReportPath) {
             Export-DroverJUnitReport -ManifestPath $manifestPath -OutputPath $junitReportPath -RedactThreatIntel:$redactThreatIntel | Out-Null
         }
@@ -160,12 +161,12 @@ switch ($command.ToLowerInvariant()) {
             if ($statePath) { $previewParams['StatePath'] = $statePath }
             $preview = Get-DroverPlan @previewParams
             if ($preview.HasDestructiveChanges) {
-                $preview | Show-DroverPlan -ShowDiff
+                $preview | Show-DroverPlan -ShowDiff -RedactThreatIntel:$redactThreatIntel
                 Write-Host '##vso[task.logissue type=warning]Destructive changes (Delete/Replace) were previewed safely without modifying Azure. Set confirmDestructive: true or supply a reviewed planIn artifact.'
                 exit 6
             }
         }
-        $applyParams = @{ ManifestPath = $manifestPath; WhatIf = $dryRun; Force = $force; Prune = $prune; SyncRevocations = $syncRevocations; SkipExistingEnabled = $skipExisting }
+        $applyParams = @{ ManifestPath = $manifestPath; WhatIf = $dryRun; Force = $force; Prune = $prune; SyncRevocations = $syncRevocations; SkipExistingEnabled = $skipExisting; RedactThreatIntel = $redactThreatIntel }
         if ($statePath) { $applyParams['StatePath'] = $statePath }
         if ($planIn) { $applyParams['PlanIn'] = $planIn }
         if ($maxChanges) { $applyParams['MaxChanges'] = ConvertTo-DroverSafeInt -Raw $maxChanges -Name 'maxChanges' -Min 0 -Max 100000 }

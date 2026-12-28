@@ -743,7 +743,10 @@ function Read-DroverBundle {
     <# Loads a manifest for a cmdlet that only reads it, and says what could not be found: the answer leaves it out. #>
     param([string]$ManifestPath)
     $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
-    foreach ($w in @($bundle.LoadWarnings | Where-Object { $_ })) { Write-DroverWarning $w }
+    # Rules left out by a skip list are meant to be, so they are counted
+    $skipped = 0
+    foreach ($w in @($bundle.LoadWarnings | Where-Object { $_ })) { if ($w -clike "Skipped '*): listed in *") { $skipped++ } else { Write-DroverWarning $w } }
+    if ($skipped -gt 0) { Write-DroverWarning "$skipped rule(s) are left out by a skip list." }
     return $bundle
 }
 

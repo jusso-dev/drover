@@ -107,6 +107,14 @@ public sealed class DroverBundle
     public List<ThreatIntelIndicator> ThreatIntelIndicators { get; set; } = []; public List<WatchlistDefinition> Watchlists { get; set; } = [];
     public List<AutomationRuleDefinition> AutomationRules { get; set; } = []; public List<WorkbookDefinition> Workbooks { get; set; } = [];
     public List<KqlParserDefinition> Parsers { get; set; } = []; public List<ExchangeBlockEntry> ExchangeBlockedDomains { get; set; } = []; public List<string> LoadWarnings { get; set; } = [];
+
+    /// <summary>The load warnings for a command that only reads the bundle. Rules left out by a skip list are meant to be, so they are counted.</summary>
+    public IEnumerable<string> ReadingWarnings()
+    {
+        static bool Skipped(string w) => w.StartsWith("Skipped '", StringComparison.Ordinal) && w.Contains("): listed in ", StringComparison.Ordinal);
+        foreach (var w in LoadWarnings) if (!Skipped(w)) yield return w;
+        if (LoadWarnings.Count(Skipped) is var skipped and > 0) yield return $"{skipped} rule(s) are left out by a skip list.";
+    }
     /// <summary>The manifest pulls indicators from a TAXII server, so they can differ between two loads.</summary>
     public bool HasLiveThreatFeeds { get; set; }
     /// <summary>Threat feeds the manifest names that could not be read this time. Their indicators are unknown, not gone, so nothing is revoked.</summary>

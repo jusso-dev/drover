@@ -70,6 +70,15 @@ function Limit-DroverPrComment {
     return "$kept`n`n**This is not the whole plan.** It is too long for one comment, so the rest was left out. Run Drover's plan command with differences shown to see all of it.`n"
 }
 
+function Hide-DroverThreatIntelIssues {
+    <# The findings without the values of indicators, for everything that is printed or saved as it is #>
+    param([object[]]$Issues, [bool]$Redact)
+    foreach ($i in @($Issues | Where-Object { $_ })) {
+        if ($Redact -and $i.ResourceType -ieq 'ThreatIntel') { $i = $i.PSObject.Copy(); $i.ResourceName = '[REDACTED]'; $i.Message = "[REDACTED indicator finding ($($i.Code))]" }
+        $i
+    }
+}
+
 function Get-DroverSensitiveThreatIntelNames {
     param([PSCustomObject]$Bundle)
     $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

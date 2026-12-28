@@ -169,6 +169,23 @@ public sealed class FleetRolloutTests : IDisposable
         Assert.Contains("0 of 2 workspace(s) done", stderr.ToString());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APlanForSeveralWorkspaces_NamesEachFindingOnce(bool json)
+    {
+        var (oldOut, stdout) = (Console.Out, new StringWriter());
+        Console.SetOut(stdout);
+        try
+        {
+            await Program.RunFleetAsync(new() { Name = "fleet", AnalyticRules = [WriteRule(), "./rulez"] }, "drover.yaml", _dir, [Target("a"), Target("b")], json ? new() { ["json"] = "true" } : [], true, new DeployOptions(), default,
+                t => new InMemorySentinelClient(t.SubscriptionId, t.ResourceGroupName, t.WorkspaceName));
+        }
+        finally { Console.SetOut(oldOut); }
+        Assert.Equal(2, stdout.ToString().Split("./rulez").Length);
+        if (json) System.Text.Json.JsonDocument.Parse(stdout.ToString());
+    }
+
     [Fact]
     public async Task ATimeoutInOneWorkspace_DoesNotEndTheRollout()
     {

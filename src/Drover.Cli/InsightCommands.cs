@@ -360,7 +360,7 @@ public static partial class Program
         {
             if (args.Length < 2 || args[1].StartsWith("--")) return Err(usage);
             var opts = ParseOptions(args[2..], ["json", "full"], []);
-            var bundle = LoadForReading(args[1]);
+            var bundle = LoadForReading(args[1], overlayProblems: false);
             var rows = bundle.OverlayResults;
             if (opts.ContainsKey("json")) { PrintJson(rows.Select(r => new { r.RuleId, r.DisplayName, r.OverlayKey, r.Changes, r.Problem, query = bundle.AnalyticRules.FirstOrDefault(a => string.Equals(a.ResolveRuleId(), r.RuleId, StringComparison.OrdinalIgnoreCase))?.Query })); return rows.Any(r => r.Problem is not null) ? 2 : 0; }
             foreach (var r in rows)

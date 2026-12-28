@@ -187,11 +187,11 @@ public static partial class Program
         {
             NoteInvalid(report, sensitiveTi);
             if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out, sensitiveTi);
-            if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
+            if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = AzureDevOpsReporter.Redact(report, sensitiveTi).Issues.Where(x => x.Severity == ValidationSeverity.Error) });
             else
             {
                 Console.Error.WriteLine($"Validation failed with {report.ErrorCount} error(s):");
-                foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}");
+                foreach (var i in AzureDevOpsReporter.Redact(report, sensitiveTi).Issues.Where(x => x.Severity == ValidationSeverity.Error)) Console.Error.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}");
             }
             return 2;
         }

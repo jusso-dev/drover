@@ -134,7 +134,24 @@ public sealed class FailureSummaryTests : IDisposable
         var (_, stdout, stderr) = await Run([.. command.Split(' '), manifest, .. options]);
         Assert.Contains("./rulez", stdout + stderr);
         if (command == "plan") Assert.Contains("  [Error] ", stdout);
+        if (command == "lint")
+            Assert.Contains("./rulez", System.Text.Json.JsonDocument.Parse((await Run(["lint", manifest, .. options, "--json"])).Out).RootElement.GetProperty("loadWarnings")[0].GetString());
         if (options.Contains("--json")) Assert.Contains("./rulez", System.Text.Json.JsonDocument.Parse(stdout).RootElement.GetProperty("warnings")[0].GetString());
+    }
+
+    [Fact]
+    public async Task RulesOnASkipListAreCounted_AndOverlayProblemsAreShownOnce()
+    {
+        foreach (var n in new[] { 1, 2 }) Write($"r{n}.yaml", $"id: 11111111-1111-4111-8111-11111111111{n}\nname: Rule {n}\nkind: Scheduled\nseverity: High\nquery: T | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\n");
+        Write("skip.txt", "11111111-1111-4111-8111-111111111111\n11111111-1111-4111-8111-111111111112\n");
+        Write("overlays.yaml", "rules:\n  no-such-rule:\n    severity: Low\n");
+        var manifest = Write("drover.yaml", "name: demo\nanalyticRules: [./r1.yaml, ./r2.yaml]\nskipLists: [./skip.txt]\noverlays: [./overlays.yaml]\n");
+        var coverage = await Run("coverage", manifest);
+        Assert.Contains("2 rule(s) are left out by a skip list.", coverage.Error);
+        Assert.DoesNotContain("Skipped 'Rule 1'", coverage.Error);
+        var tuning = await Run("tuning", "show", manifest);
+        Assert.Contains("PROBLEM", tuning.Out);
+        Assert.DoesNotContain("no-such-rule", tuning.Error);
     }
 
     [Fact]

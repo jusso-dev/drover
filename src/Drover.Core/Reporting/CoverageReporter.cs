@@ -71,7 +71,7 @@ public static partial class CoverageReporter
     {
         static string EscCell(string s) => (s ?? "").Replace('\r', ' ').Replace('\n', ' ').Replace("|", "\\|");
         var sb = new StringBuilder($"## MITRE ATT&CK coverage: {EscCell(title)}\n\n");
-        var enabled = rules.Count(r => r.Enabled); var unmapped = rules.Count(r => r.Enabled && r.Tactics.Count == 0 && r.Techniques.Count == 0 && r.SubTechniques.Count == 0);
+        var enabled = rules.Count(r => r.Enabled); var unmapped = rules.Count(r => r.Enabled && r.Tactics.Count == 0 && !TechniquesOf(r).Any());
         var covered = ByTechnique(rules.Where(r => r.Enabled)); var subs = covered.Count(c => c.Technique.Contains('.'));
         sb.AppendLine($"{enabled} enabled of {rules.Count} rules; {covered.Count - subs} techniques and {subs} sub-techniques covered by enabled rules; {unmapped} enabled rule(s) have no MITRE mapping.\n");
         sb.AppendLine("| Tactic | Enabled rules | Disabled rules |").AppendLine("|---|---:|---:|");
