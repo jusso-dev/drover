@@ -211,7 +211,7 @@
             <tr data-surface="ps" data-search="import-droverautomationrule automation playbook whatif">
               <td data-label="Command"><span class="cmd-name">Import-DroverAutomationRule</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
-              <td data-label="Purpose">Upsert declarative Sentinel Automation Rules from YAML or JSON files.</td>
+              <td data-label="Purpose">Upsert Sentinel automation rules from YAML or JSON files, including the JSON the Sentinel portal exports.</td>
               <td data-label="Key flags"><code>-Path -WhatIf</code></td>
             </tr>
             <tr data-surface="ps" data-search="import-droverworkbook workbook gallery arm json whatif">
@@ -231,8 +231,8 @@
             <tr data-surface="ps" data-search="convertfrom-sigmarule sigma kql defenderxdr asim sentinelnative">
               <td data-label="Command"><span class="cmd-name">ConvertFrom-SigmaRule</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
-              <td data-label="Purpose">Compile Sigma YAML files or raw YAML strings into Sentinel Scheduled Analytic Rules. Rules with an aggregation (<code>| count() by ...</code>) need <code>drover convert sigma</code>.</td>
-              <td data-label="Key flags"><code>-Path -Profile DefenderXDR|ASIM|SentinelNative -MappingFile -NamePrefix -OutputDirectory</code></td>
+              <td data-label="Purpose">Compile Sigma YAML files or raw YAML strings into Sentinel Scheduled Analytic Rules. Rules with an aggregation (<code>| count() by ...</code>) need <code>drover convert sigma</code>. In <code>-OutputDirectory</code>, only earlier conversions of the same rule are replaced.</td>
+              <td data-label="Key flags"><code>-Path -Profile DefenderXDR|ASIM|SentinelNative -MappingFile -NamePrefix -OutputDirectory -OutputFormat</code></td>
             </tr>
             <tr data-surface="ps" data-search="convertfrom-yararule yara kql stix threat intel hash">
               <td data-label="Command"><span class="cmd-name">ConvertFrom-YaraRule</span></td>
@@ -268,6 +268,12 @@
               <td data-label="Purpose">Create a clean GitOps folder layout and starter <code>drover.yaml</code> manifest.</td>
               <td data-label="Key flags"><code>-Path -Name</code></td>
             </tr>
+            <tr data-surface="ps" data-search="find-droveranalyticrule discover add folders manifest drover.yaml">
+              <td data-label="Command"><span class="cmd-name">Find-DroverAnalyticRule</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Find analytic rules in subfolders that <code>drover.yaml</code> does not cover, and add them with <code>-Add</code>. The rest of the file, comments included, stays as it is. A folder that also holds other content gets its rules added one by one.</td>
+              <td data-label="Key flags"><code>-Path -ManifestPath -Add -Name -WhatIf</code></td>
+            </tr>
             <tr data-surface="ps" data-search="test-drovercontent validate kql lint schema testquery">
               <td data-label="Command"><span class="cmd-name">Test-DroverContent</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
@@ -301,8 +307,8 @@
             <tr data-surface="ps" data-search="export-droverbundle enabledonly analyticrulesonly backup baseline">
               <td data-label="Command"><span class="cmd-name">Export-DroverBundle</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
-              <td data-label="Purpose">Snapshot a live Sentinel workspace (or only enabled analytic rules) into GitOps YAML + <code>drover.yaml</code>.</td>
-              <td data-label="Key flags"><code>-OutputDirectory -EnabledOnly -AnalyticRulesOnly</code></td>
+              <td data-label="Purpose">Snapshot a live Sentinel workspace (or only enabled analytic rules) into GitOps YAML + <code>drover.yaml</code>. Stops if that folder has a <code>drover.yaml</code> edited by hand, unless <code>-Force</code> is given.</td>
+              <td data-label="Key flags"><code>-OutputDirectory -EnabledOnly -AnalyticRulesOnly -Force</code></td>
             </tr>
 
             <!-- PowerShell: Reporting & Azure DevOps (4) -->
@@ -324,10 +330,34 @@
               <td data-label="Purpose">Emit <code>##vso[task.logissue]</code>, output variables, and uploaded Markdown build summaries from piped Drover results.</td>
               <td data-label="Key flags"><code>-Plan|-Deployment|-Validation -SummaryMarkdownPath -RedactKql</code></td>
             </tr>
+            <tr data-surface="ps" data-search="connect-droverexchange exchange online tenant sign in">
+              <td data-label="Command"><span class="cmd-name">Connect-DroverExchange</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Connect to an Exchange Online tenant for the block list commands.</td>
+              <td data-label="Key flags"><code>-TenantId -Organization -Cloud -AccessToken</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="get-droverexchangeblockeddomain exchange tenant allow block list">
+              <td data-label="Command"><span class="cmd-name">Get-DroverExchangeBlockedDomain</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">List blocked senders, domains or URLs in the Tenant Allow/Block List.</td>
+              <td data-label="Key flags"><code>-ListType -Filter</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="import-droverexchangeblockeddomain exchange block domains senders urls">
+              <td data-label="Command"><span class="cmd-name">Import-DroverExchangeBlockedDomain</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Block senders, domains or URLs from text or CSV lists. Lists in YAML or JSON need the CLI.</td>
+              <td data-label="Key flags"><code>-Path -ListType -Notes -ExpiresDays -ProtectedDomains -WhatIf</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="remove-droverexchangeblockeddomain exchange unblock domains">
+              <td data-label="Command"><span class="cmd-name">Remove-DroverExchangeBlockedDomain</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Remove entries from the Tenant Allow/Block List.</td>
+              <td data-label="Key flags"><code>-Domain -ListType -WhatIf</code></td>
+            </tr>
             <tr data-surface="ps" data-search="publish-droveradoprcomment pr comment azure repos whatif redact kql">
               <td data-label="Command"><span class="cmd-name">Publish-DroverAdoPrComment</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
-              <td data-label="Purpose">Post or update a single idempotent Markdown plan/deployment comment on an Azure Repos Pull Request.</td>
+              <td data-label="Purpose">Post or update a Markdown plan or deployment comment on an Azure Repos pull request. Each pipeline job keeps its own comment.</td>
               <td data-label="Key flags"><code>-Plan|-Deployment|-Markdown -RedactKql -WhatIf</code></td>
             </tr>
 
@@ -419,10 +449,22 @@
             <tr data-surface="ps" data-search="get-droverfalsepositivefix false positive catalog overlay">
               <td data-label="Command"><span class="cmd-name">Get-DroverFalsePositiveFix</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
-              <td data-label="Purpose">Community false-positive fixes as overlays, each linked to its upstream issue.</td>
-              <td data-label="Key flags"><code>-Id -ExportPath</code></td>
+              <td data-label="Purpose">Community false-positive fixes as overlays, each linked to its upstream issue. An export does not replace a file with other content unless <code>-Force</code> is given.</td>
+              <td data-label="Key flags"><code>-Id -ExportPath -Force</code></td>
             </tr>
             <!-- C# CLI (20) -->
+            <tr data-surface="cli" data-search="drover init discover scaffold add folders manifest">
+              <td data-label="Command"><span class="cmd-name">drover init / discover</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Start a bundle, or find analytic rules in subfolders and add them to <code>drover.yaml</code> with <code>--add</code>. The rest of the file, comments included, stays as it is.</td>
+              <td data-label="Key flags"><code>--discover --add --manifest --name --dry-run --json</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover convert sigma yara ti stix misp">
+              <td data-label="Command"><span class="cmd-name">drover convert</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Convert Sigma, YARA or threat intel files without deploying them. In the <code>--out</code> folder, only earlier conversions of the same rule are replaced, never the source files or your own rules.</td>
+              <td data-label="Key flags"><code>sigma | yara | ti --profile --mapping --kind --extract-ti --out --format --strict --json</code></td>
+            </tr>
             <tr data-surface="cli" data-search="drover validate kql lint html junit">
               <td data-label="Command"><span class="cmd-name">drover validate</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
@@ -450,8 +492,20 @@
             <tr data-surface="cli" data-search="drover export enabled-only analytic-rules-only pull baseline json cloud">
               <td data-label="Command"><span class="cmd-name">drover export</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Pull live workspace content (or only existing enabled analytic rules) into GitOps YAML files.</td>
-              <td data-label="Key flags"><code>--enabled-only --analytic-rules-only --subscription --rg --workspace --cloud --json</code></td>
+              <td data-label="Purpose">Pull live workspace content (or only existing enabled analytic rules) into GitOps YAML files. Stops if the folder has a <code>drover.yaml</code> edited by hand, unless <code>--force</code> is given.</td>
+              <td data-label="Key flags"><code>--enabled-only --analytic-rules-only --force --subscription --rg --workspace --cloud --json</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover hub content hub solutions install list">
+              <td data-label="Command"><span class="cmd-name">drover hub</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">List Content Hub solutions, or install one with its analytic rules.</td>
+              <td data-label="Key flags"><code>list | install --filter --installed --version --deploy-rules --enable-rules --dry-run --json</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover exchange block unblock domains senders urls tenant allow block list">
+              <td data-label="Command"><span class="cmd-name">drover exchange</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Plan, block, unblock or list senders, domains and URLs in the Exchange Online Tenant Allow/Block List.</td>
+              <td data-label="Key flags"><code>plan | block-domains | unblock-domains | list-blocked --list-type --expires-days --protect --state --prune --yes --dry-run --json</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover rules list show enable disable delete incident response agent json">
               <td data-label="Command"><span class="cmd-name">drover rules</span></td>
@@ -468,7 +522,7 @@
             <tr data-surface="cli" data-search="drover schema export pr-comment json cloud">
               <td data-label="Command"><span class="cmd-name">drover schema export / pr-comment</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Export workspace table schemas for offline KQL linting, or post an isolated Azure Repos PR comment from a Markdown summary.</td>
+              <td data-label="Purpose">Export workspace table schemas for offline KQL linting, or post a Markdown summary as an Azure Repos pull request comment. Each pipeline job keeps its own comment.</td>
               <td data-label="Key flags"><code>schema export &lt;out.json&gt; [--json] [--cloud] / pr-comment &lt;file.md&gt;</code></td>
             </tr>
 
@@ -513,7 +567,7 @@
               <td data-label="Command"><span class="cmd-name">drover tuning</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
               <td data-label="Purpose">Show overlay effects; list and export community false-positive fixes.</td>
-              <td data-label="Key flags"><code>show | catalog list | catalog export --out</code></td>
+              <td data-label="Key flags"><code>show | catalog list | catalog export --out --force</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover doctor unified install playbook trigger role">
               <td data-label="Command"><span class="cmd-name">drover doctor</span></td>
@@ -531,13 +585,13 @@
               <td data-label="Command"><span class="cmd-name">drover backtest</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
               <td data-label="Purpose">Estimate alerts/day before enabling; pairs with rules enable --from-solution.</td>
-              <td data-label="Key flags"><code>--days --max-per-day --profile baseline</code></td>
+              <td data-label="Key flags"><code>--days --max-per-day --max-windows --allow-no-data --json</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover adopt promote portal git dev prod">
               <td data-label="Command"><span class="cmd-name">drover adopt / promote</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Bring portal rules into Git; copy rules between workspaces with overlays.</td>
-              <td data-label="Key flags"><code>--into --to-workspace --overlays --dry-run</code></td>
+              <td data-label="Purpose">Bring portal rules into Git; copy rules between workspaces with overlays. <code>promote</code> says what it would replace, and holds rules whose query does not run in the target.</td>
+              <td data-label="Key flags"><code>--into --to-workspace --overlays --no-gate --dry-run</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover coverage mitre navigator">
               <td data-label="Command"><span class="cmd-name">drover coverage</span></td>

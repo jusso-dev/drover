@@ -179,6 +179,7 @@
               <li><strong>PowerShell inspect</strong>: <code>Get-DroverAnalyticRule -EnabledOnly</code></li>
               <li><strong>PowerShell export</strong>: <code>Export-DroverBundle -OutputDirectory ./baseline -EnabledOnly -AnalyticRulesOnly</code></li>
               <li><strong>C# CLI export</strong>: <code>drover export ./baseline --enabled-only --analytic-rules-only</code></li>
+              <li><strong>Exporting again</strong>: use the same folder to refresh an export. If its <code>drover.yaml</code> was edited by hand, the export stops unless you pass <code>--force</code> (<code>-Force</code> in PowerShell).</li>
               <li><strong>Azure DevOps task</strong>: <code>command: export</code> with <code>enabledOnly: true</code> and <code>analyticRulesOnly: true</code>.</li>
             </ul>
           </div>

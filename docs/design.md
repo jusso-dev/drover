@@ -189,7 +189,7 @@ STIX 2.1 Threat Intelligence indicators resolve canonical `indicator--<UUID>` ID
 
 ### Multi-Subfolder Rule Discovery (`Private/RuleDiscovery.ps1`)
 
-`Find-DroverAnalyticRule` recursively scans repositories organized by framework, tactic, or customer (e.g., `frameworks/*/sentinel/analytics/*.yaml`), skipping `.git`, `node_modules`, and hidden folders. Candidate YAML files are classified via structural marker keys (`severity`, `queryFrequency`, `triggerOperator`, `kind`, `productFilter`) while excluding `drover.yaml`, overlays, Sigma rules, CI pipelines, automation rules, parsers, hunting queries, and retired stubs. With `-Add`, it appends only uncovered relative subfolder globs to `drover.yaml` idempotently.
+`Find-DroverAnalyticRule` recursively scans repositories organized by framework, tactic, or customer (e.g., `frameworks/*/sentinel/analytics/*.yaml`), skipping `.git`, `node_modules`, and hidden folders. Candidate YAML files are classified via structural marker keys (`severity`, `queryFrequency`, `triggerOperator`, `kind`, `productFilter`) while excluding `drover.yaml`, overlays, Sigma rules, CI pipelines, automation rules, parsers, hunting queries, and retired stubs. With `-Add`, it adds only uncovered folders to the `analyticRules` list and leaves the rest of `drover.yaml`, comments included, as it is. A folder that also holds other content, such as Sigma rules or overlays, gets its rules added one by one.
 
 ### Sigma → Sentinel Compiler (`Private/SigmaCompiler.ps1`)
 

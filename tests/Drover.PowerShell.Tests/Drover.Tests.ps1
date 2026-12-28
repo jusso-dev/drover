@@ -5420,4 +5420,36 @@ rule YaraCommentSafety {
         [System.IO.File]::ReadAllText($converted) | Should -BeExactly $text
         @([System.IO.Directory]::GetFiles($dir)).Count | Should -Be 4
     }
+
+    It 'Has a reference page that covers every command and only names options that exist' {
+        $html = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'docs/reference.html'))
+        $rows = @([regex]::Matches($html, '(?s)<tr data-surface="(ps|cli)".*?</tr>') | ForEach-Object {
+            [PSCustomObject]@{
+                Surface = $_.Groups[1].Value
+                Name    = [regex]::Match($_.Value, 'cmd-name">([^<]+)').Groups[1].Value
+                Flags   = [regex]::Match($_.Value, '(?s)data-label="Key flags">(.*?)</td>').Groups[1].Value
+            }
+        })
+        $problems = [System.Collections.Generic.List[string]]::new()
+        $cmdlets = @($rows | Where-Object Surface -eq 'ps' | ForEach-Object { $flags = $_.Flags; $_.Name -split '\s*/\s*' | ForEach-Object { [PSCustomObject]@{ Name = $_.Trim(); Flags = $flags } } })
+        $testHelpers = 'New-DroverMockClient', 'Set-DroverTestClient', 'New-DroverAnalyticRule'
+        foreach ($c in (Get-Command -Module Drover -CommandType Function)) { if ($c.Name -notin $testHelpers -and $c.Name -notin $cmdlets.Name) { $problems.Add("$($c.Name) is not in the reference") } }
+        foreach ($c in $cmdlets) {
+            $found = Get-Command $c.Name -Module Drover -ErrorAction SilentlyContinue
+            if (-not $found) { $problems.Add("$($c.Name) does not exist"); continue }
+            $known = @($found.Parameters.Keys) + @($found.Parameters.Values | ForEach-Object { $_.Aliases })
+            foreach ($m in [regex]::Matches($c.Flags, '(?<![\w-])-([A-Z]\w+)')) { if ($known -notcontains $m.Groups[1].Value) { $problems.Add("$($c.Name) has no $($m.Value)") } }
+        }
+
+        $program = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'src/Drover.Cli/Program.cs'))
+        $listed = ' ' + ((@($rows | Where-Object Surface -eq 'cli').Name -replace '[^\w-]+', ' ') -join ' ') + ' '
+        $commands = @([regex]::Matches($program, '"([a-z-]+)" => (?:await )?Run\w+\(args') | ForEach-Object { $_.Groups[1].Value })
+        $commands.Count | Should -BeGreaterThan 20
+        foreach ($name in $commands) { if (-not $listed.Contains(" $name ")) { $problems.Add("drover $name is not in the reference") } }
+        $source = ([System.IO.Directory]::GetFiles((Join-Path $script:RepoRoot 'src/Drover.Cli'), '*.cs') | ForEach-Object { [System.IO.File]::ReadAllText($_) }) -join "`n"
+        foreach ($r in @($rows | Where-Object Surface -eq 'cli')) {
+            foreach ($m in [regex]::Matches($r.Flags, '(?<![\w-])--([a-z][a-z-]+)')) { if (-not $source.Contains("`"$($m.Groups[1].Value)`"")) { $problems.Add("$($r.Name) names $($m.Value), which the CLI does not read") } }
+        }
+        $problems -join '; ' | Should -BeExactly ''
+    }
 }

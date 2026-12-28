@@ -461,6 +461,7 @@
 <span class="tok-c"># Copy rules from dev to prod, applying prod's overlays and checking prod's tables first</span>
 <span class="tok-k">drover</span> promote "Brute force*" --all-matches --to-workspace law-sentinel-prod --overlays overlays/prod.yaml --dry-run</code></pre>
         </div>
+        <p><code>adopt</code> leaves out rules the repo already holds, even when a workspace excludes them. <code>promote</code> lists each rule it would create, replace or leave unchanged, and holds a rule whose query does not run in the target workspace. Pass <code>--no-gate</code> to skip that check.</p>
       </section>
 
       <section class="doc-block" id="schedule">

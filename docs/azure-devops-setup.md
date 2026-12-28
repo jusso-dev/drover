@@ -119,6 +119,8 @@ Get-DroverAnalyticRule -EnabledOnly | Format-Table DisplayName, Kind, Severity, 
 Export-DroverBundle -OutputDirectory ./enabled-baseline -EnabledOnly -AnalyticRulesOnly
 ```
 
+Exporting to the same folder again refreshes it. If its `drover.yaml` was edited by hand, the export stops, unless you pass `--force` (`-Force` in PowerShell). The Azure DevOps task has no such input, so give it a folder of its own.
+
 ```yaml
 # Azure DevOps Task: scheduled backup of enabled analytic rules
 - task: DroverSentinel@1
@@ -206,7 +208,7 @@ stages:
 | `subscriptionId` / `resourceGroupName` / `workspaceName` | `''` | Workspace to diff against. |
 | `cloud` | `''` | Optional sovereign cloud (`AzureCloud`, `AzureUSGovernment`, `AzureChinaCloud`). |
 | `skipExistingEnabled` | `false` | Report rules already enabled in Sentinel as skipped. |
-| `postPrComment` | `true` | Post/update one plan comment on Azure Repos PRs. |
+| `postPrComment` | `true` | Post/update a plan comment on Azure Repos PRs. Each pipeline job keeps its own comment. |
 | `extraArgs` | `''` | Extra `drover` flags, e.g. `--redact-kql`. |
 | `vmImage`, `droverVersion`, `droverSourcePath` | `ubuntu-latest`, `main`, `''` | Agent image; Drover branch/tag to build; or build from a local checkout instead. |
 
@@ -299,6 +301,7 @@ To run Drover automatically on every Pull Request and post/update a single drift
 `azure-pipelines/templates/drover-validate-plan.yml` isolates PR evaluation from Azure Repos write tokens:
 - **`Validate and plan`** reads the PR's content but never receives `SYSTEM_ACCESSTOKEN`. In pipeline mode (`--ado`) the HTML report redacts TLP:RED/AMBER indicators by default.
 - **`Post plan as PR comment`** is the only step that receives `SYSTEM_ACCESSTOKEN`, and only runs `drover pr-comment <summary.md>` on the generated Markdown file. The token is passed as an environment variable and never printed.
+- **Rule text cannot run pipeline commands.** Azure Pipelines acts on any log line that holds `##vso[...]`. In a pipeline, Drover prints that text from rule names and messages as `##vso%5B...`, so a pull request cannot set variables through a rule title.
 
 ---
 
