@@ -823,7 +823,7 @@ function Load-DroverHuntingQueriesFromFile {
             if (-not ($p -is [System.Collections.IDictionary])) {
                 # Drover's own layout as JSON. A list can hold rules as well, so only what says it is a hunting query is taken from one
                 if ($isList -and [string](Get-DroverDictValue $res @('category') '') -ine 'Hunting Queries') { continue }
-                if ($f['Flat'] -and (Get-DroverDictValue $res @('query', 'displayName'))) { $out.Add((New-DroverHuntFromDocument $res $full)) }
+                if ($f['Flat'] -and ((Get-DroverDictValue $res @('query')) -or (Get-DroverDictValue $res @('displayName')))) { $out.Add((New-DroverHuntFromDocument $res $full)) }
                 continue
             }
             # Templates can hold other saved searches as well, with another category or none

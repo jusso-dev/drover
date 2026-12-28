@@ -2716,6 +2716,21 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
         }
     }
 
+    It 'Imports the other hunting queries of a JSON file when one has no query' {
+        InModuleScope Drover -Parameters @{ File = (Join-Path $TestDrive 'hunts.json') } {
+            param($File)
+            $resource = { param($Name, $Query) @{ type = 'x/savedSearches'; name = $Name; properties = @{ displayName = $Name; category = 'Hunting Queries'; query = $Query } } }
+            foreach ($json in (ConvertTo-Json @{ resources = @((& $resource 'A' 'T'), (& $resource 'Empty' ''), (& $resource 'B' 'T')) } -Depth 6), '[{"displayName":"A","category":"Hunting Queries","query":"T"},{"displayName":"Empty","category":"Hunting Queries","query":""},{"displayName":"B","category":"Hunting Queries","query":"T"}]') {
+                [System.IO.File]::WriteAllText($File, $json)
+                $mock = New-DroverMockClient -WorkspaceName 'ws-some'; Set-DroverTestClient $mock
+                $all = @(Import-DroverHuntingQuery -Path $File 3>&1)
+                $said = @($all | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+                @($all | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] } | ForEach-Object { "$($_.DisplayName)=$($_.Action)" }) -join ',' | Should -Be 'A=Upserted,B=Upserted'
+                "$said" | Should -BeLike "*Skipped hunting query 'Empty'*"
+            }
+        }
+    }
+
     It 'Leaves out the copy in a package when the rule''s own file cannot be used' {
         $cases = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/unusable-rule-files.json') -Raw
         InModuleScope Drover -Parameters @{ Cases = $cases; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'unusable')).FullName } {

@@ -244,17 +244,17 @@ function Import-DroverHuntingQuery {
         $missing = [System.Collections.Generic.List[object]]::new()
         $items = if ($PSCmdlet.ParameterSetName -eq 'Object') { $InputObject } else {
             $loaded = [System.Collections.Generic.List[object]]::new()
-            foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.kql', '.yaml', '.yml', '.json') -What 'hunting query' -ResourceType 'HuntingQuery' -Failures $missing)) {
+            foreach ($huntFile in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.kql', '.yaml', '.yml', '.json') -What 'hunting query' -ResourceType 'HuntingQuery' -Failures $missing)) {
                 try {
-                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w } -OnNothing { param($file) if ($file -match '\.ya?ml$' -and @(Get-DroverFileNames $file).Count -eq 0) { [void]$unusedNames.Add('*') }; Write-DroverWarning "No hunting queries were found in '$file'." } -OnUnused { param($name) [void]$unusedNames.Add($(if ([System.IO.File]::ReadAllText($f).Trim()) { $name } else { '*' })) })) { $loaded.Add($h) }
+                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $huntFile -OnWarning { param($w) Write-DroverWarning $w } -OnNothing { param($file) if ($file -match '\.ya?ml$' -and @(Get-DroverFileNames $file).Count -eq 0) { [void]$unusedNames.Add('*') }; Write-DroverWarning "No hunting queries were found in '$file'." } -OnUnused { param($name) [void]$unusedNames.Add($(if ([System.IO.File]::ReadAllText($huntFile).Trim()) { $name } else { '*' })) })) { $loaded.Add($h) }
                 }
                 catch {
-                    $fullMsg = "Cannot import hunting query from '$f': $($_.Exception.Message)"
-                    $found = @(Get-DroverFileNames $f)
+                    $fullMsg = "Cannot import hunting query from '$huntFile': $($_.Exception.Message)"
+                    $found = @(Get-DroverFileNames $huntFile)
                     if ($found.Count -eq 0) { [void]$unusedNames.Add('*') }
                     foreach ($n in $found) { [void]$unusedNames.Add($n.Value) }
-                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'HuntingQueryLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
-                    $missing.Add((New-DroverItemDeploymentResult 'HuntingQuery' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f))
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'HuntingQueryLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $huntFile))))
+                    $missing.Add((New-DroverItemDeploymentResult 'HuntingQuery' '' ([System.IO.Path]::GetFileName($huntFile)) $false 'Failed' $fullMsg ([timespan]::Zero) $huntFile))
                 }
             }
             $loaded
