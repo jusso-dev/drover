@@ -155,7 +155,7 @@ function ConvertFrom-DroverArmAnalyticRule {
         -SubTechniques (ConvertTo-DroverStringList (Get-DroverDictValue $props @('subTechniques'))) `
         -EntityMappings (Get-DroverDictList $props @('entityMappings')) `
         -CustomDetails $(if ($props['customDetails'] -is [System.Collections.IDictionary]) { $props['customDetails'] } else { @{} }) `
-        -AlertDetailsOverride (Get-DroverDictValue $props @('alertDetailsOverride')) `
+        -AlertDetailsOverride (ConvertTo-DroverAlertDetails (Get-DroverDictValue $props @('alertDetailsOverride'))) `
         -IncidentConfiguration $incCfg `
         -ProductFilter ([string](Get-DroverDictValue $props @('productFilter') $null)) `
         -SeveritiesFilter (ConvertTo-DroverStringList (Get-DroverDictValue $props @('severitiesFilter'))) `
@@ -165,6 +165,9 @@ function ConvertFrom-DroverArmAnalyticRule {
         -TemplateVersion ([string](Get-DroverDictValue $props @('templateVersion') $null)) `
         -SourceFormat 'ArmJson' `
         -SourcePath $SourcePath
+    # A live rule can have settings that are newer than this version of Drover, and those are no mistake
+    $ignored = @(if ($SourcePath) { Get-DroverIgnoredSettings $props })
+    if ($ignored.Count -gt 0) { $rule | Add-Member -NotePropertyName 'IgnoredSettings' -NotePropertyValue $ignored }
     return Add-DroverFormerArmId $rule $armId.FormerId 'analytic-rule'
 }
 
@@ -393,7 +396,7 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
     }
 
     $evGrp = Get-DroverDictValue $Doc @('eventGroupingSettings')
-    $agg = [string](Get-DroverDictValue $Doc @('eventGroupingAggregationKind') (Get-DroverDictValue $evGrp @('aggregationKind') 'SingleAlert'))
+    $agg = [string](Get-DroverDictValue $evGrp @('aggregationKind') (Get-DroverDictValue $Doc @('eventGroupingAggregationKind') 'SingleAlert'))
 
     $rawId = Get-DroverDictValue $Doc @('id')
     $idStr = if ($null -ne $rawId) { [string]$rawId } else { '' }
@@ -413,17 +416,6 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
     $techSeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($t in ((ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('relevantTechniques'))) + (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('techniques'))))) {
         if ($techSeen.Add($t)) { $mergedTechs.Add($t) }
-    }
-
-    # Sentinel is only sent the settings it has
-    $details = Get-DroverDictValue $Doc @('alertDetailsOverride'); $override = $null
-    if ($details -is [System.Collections.IDictionary]) {
-        $override = [ordered]@{}
-        foreach ($setting in $script:DroverRuleParts['alertDetailsOverride']) {
-            $v = Get-DroverDictValue $details @($setting)
-            if ($null -ne $v -and -not ($v -is [string] -and [string]::IsNullOrWhiteSpace($v))) { $override[$setting] = $v }
-        }
-        if ($override.Count -eq 0) { $override = $null }
     }
 
     $r = New-DroverAnalyticRuleObject `
@@ -446,7 +438,7 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
         -SubTechniques (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('subTechniques'))) `
         -EntityMappings $entityMappings.ToArray() `
         -CustomDetails $customDetails `
-        -AlertDetailsOverride $override `
+        -AlertDetailsOverride (ConvertTo-DroverAlertDetails (Get-DroverDictValue $Doc @('alertDetailsOverride'))) `
         -IncidentConfiguration (Get-DroverDictValue $Doc @('incidentConfiguration')) `
         -ProductFilter ([string](Get-DroverDictValue $Doc @('productFilter') $null)) `
         -SeveritiesFilter (ConvertTo-DroverStringList (Get-DroverDictValue $Doc @('severitiesFilter'))) `

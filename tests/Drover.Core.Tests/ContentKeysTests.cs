@@ -14,10 +14,10 @@ public sealed class ContentKeysTests : IDisposable
     private readonly string _dir = Directory.CreateTempSubdirectory("drover-keys-").FullName;
     public void Dispose() => Directory.Delete(_dir, true);
     private string Write(string name, string text) { var p = Path.Combine(_dir, name); File.WriteAllText(p, text); return p; }
-    private List<ValidationIssue> Validate(string section, string yaml)
+    private List<ValidationIssue> Validate(string section, string yaml, string file = "c.yaml")
     {
-        Write("c.yaml", yaml);
-        return new ContentValidator().ValidateBundle(new BundleOrchestrator().LoadBundleFromManifest(Write("drover.yaml", $"name: t\n{section}: [./c.yaml]\n"))).Issues;
+        Write(file, yaml);
+        return new ContentValidator().ValidateBundle(new BundleOrchestrator().LoadBundleFromManifest(Write("drover.yaml", $"name: t\n{section}: [./{file}]\n"))).Issues;
     }
 
     /// <summary>The PowerShell module runs the same settings and cases.</summary>
@@ -46,10 +46,13 @@ public sealed class ContentKeysTests : IDisposable
     {
         foreach (var c in JsonDocument.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "ignored-settings.json")))).RootElement.EnumerateArray())
         {
-            var issues = Validate("analyticRules", c.GetProperty("yaml").GetString()!);
+            var file = c.TryGetProperty("file", out var f) ? f.GetString()! : "c.yaml";
+            var issues = Validate("analyticRules", c.GetProperty("yaml").GetString()!, file);
             Assert.All(issues.Where(i => i.Code == "DR-LD-003"), i => Assert.Equal(ValidationSeverity.Warning, i.Severity));
             Assert.Equal(c.GetProperty("ignored").EnumerateArray().Select(i => i.GetString()!), issues.Where(i => i.Code.StartsWith("DR-LD")).Select(i => i.Message));
-            var sent = SentinelPayloadBuilder.BuildAnalyticRulePayload(ContentLoaders.ParseAnalyticRuleYaml(c.GetProperty("yaml").GetString()!))["properties"]!["alertDetailsOverride"];
+            var props = SentinelPayloadBuilder.BuildAnalyticRulePayload(Assert.Single(ContentLoaders.LoadAnalyticRules(Path.Combine(_dir, file))))["properties"]!;
+            var sent = props["alertDetailsOverride"];
+            if (c.TryGetProperty("grouping", out var grouping)) Assert.Equal(grouping.GetString(), (string?)props["eventGroupingSettings"]!["aggregationKind"]);
             Assert.Equal(c.GetProperty("sent").ValueKind == JsonValueKind.Null ? null : JsonSerializer.Serialize(c.GetProperty("sent")), sent?.ToJsonString());
         }
     }

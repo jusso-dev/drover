@@ -354,8 +354,17 @@ public static partial class ContentLoaders
                 g.GroupByEntities = Arr(grp["groupByEntities"]); g.GroupByAlertDetails = Arr(grp["groupByAlertDetails"]); g.GroupByCustomDetails = Arr(grp["groupByCustomDetails"]);
             }
         }
+        // A live rule can have settings that are newer than this version of Drover, and those are no mistake
+        if (sourcePath is not null) rule.IgnoredSettings = Validation.ContentKeys.IgnoredInParts((Dictionary<string, object?>)ToPlain(props)!);
         return rule;
     }
+
+    private static object? ToPlain(JsonNode? node) => node switch
+    {
+        JsonObject o => o.GroupBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => ToPlain(g.Last().Value), StringComparer.OrdinalIgnoreCase),
+        JsonArray a => a.Select(ToPlain).ToList(),
+        _ => node?.ToString()
+    };
 
     public static HuntingQueryDefinition LoadHuntingQuery(string filePath) => LoadHuntingQueries(filePath) is [{ } first, ..] ? first : throw new InvalidOperationException($"No hunting query found in '{filePath}'.");
 

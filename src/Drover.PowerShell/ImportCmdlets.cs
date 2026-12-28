@@ -52,6 +52,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
                 WriteObject(new ItemDeploymentResult("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Failed", fullMsg));
                 continue;
             }
+            foreach (var ignored in val.Issues.Where(i => i.Code == "DR-LD-003")) WriteWarning($"{r.DisplayName}: {ignored.Message}");
             if (Enable.IsPresent) r.Enabled = true; else if (Disable.IsPresent) r.Enabled = false;
             _rules.Add(r);
         }

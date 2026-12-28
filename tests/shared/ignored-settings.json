@@ -45,5 +45,69 @@
       "alertDetailsOverride: 'alertSeverity' is not a setting, so it was ignored. The settings here are alertDisplayNameFormat, alertDescriptionFormat, alertTacticsColumnName, alertSeverityColumnName, alertDynamicProperties."
     ],
     "sent": null
+  },
+  {
+    "name": "not a map",
+    "yaml": "name: N\nseverity: Low\nquery: T\nalertDetailsOverride:\n  - alertDisplayNameFormat: A\neventGroupingSettings: AlertPerResult\n",
+    "ignored": [
+      "alertDetailsOverride needs settings with names under it, so it was ignored.",
+      "eventGroupingSettings needs settings with names under it, so it was ignored."
+    ],
+    "sent": null
+  },
+  {
+    "name": "valid in two places",
+    "yaml": "name: N\nseverity: Low\nquery: T\neventGroupingSettings:\n  enabled: false\n",
+    "ignored": [
+      "eventGroupingSettings: 'enabled' does not belong here, so it was ignored. It goes in groupingConfiguration or at the top level of the rule."
+    ],
+    "sent": null
+  },
+  {
+    "name": "dynamic properties",
+    "yaml": "name: N\nseverity: Low\nquery: T\nalertDetailsOverride:\n  alertDynamicProperties:\n    - alertProprty: AlertLink\n      value: Url\n    - alertProperty: ProductName\n      value: P\n",
+    "ignored": [
+      "alertDynamicProperties[0]: 'alertProprty' is not a setting, so it was ignored. The settings here are alertProperty, value."
+    ],
+    "sent": {
+      "alertDynamicProperties": [
+        {
+          "alertProperty": "",
+          "value": "Url"
+        },
+        {
+          "alertProperty": "ProductName",
+          "value": "P"
+        }
+      ]
+    }
+  },
+  {
+    "name": "dynamic properties without a list",
+    "yaml": "name: N\nseverity: Low\nquery: T\nalertDetailsOverride:\n  alertDynamicProperties:\n    alertProperty: AlertLink\n",
+    "ignored": [
+      "alertDynamicProperties must be a list, so it was ignored."
+    ],
+    "sent": null
+  },
+  {
+    "name": "event grouping twice",
+    "yaml": "name: N\nseverity: Low\nquery: T\neventGroupingAggregationKind: SingleAlert\neventGroupingSettings:\n  aggregationKind: AlertPerResult\n",
+    "ignored": [
+      "'eventGroupingAggregationKind' has no effect, because eventGroupingSettings has an aggregationKind as well."
+    ],
+    "sent": null,
+    "grouping": "AlertPerResult"
+  },
+  {
+    "name": "template",
+    "file": "c.json",
+    "yaml": "{\"resources\": [{\"type\": \"Microsoft.SecurityInsights/alertRules\", \"name\": \"r\", \"kind\": \"Scheduled\", \"properties\": {\"displayName\": \"N\", \"severity\": \"Low\", \"query\": \"T\", \"alertDetailsOverride\": {\"alertTactics\": \"Tactics\", \"alertDisplayNameFormat\": \"A\"}}}]}",
+    "ignored": [
+      "alertDetailsOverride: 'alertTactics' is not a setting, so it was ignored. The settings here are alertDisplayNameFormat, alertDescriptionFormat, alertTacticsColumnName, alertSeverityColumnName, alertDynamicProperties."
+    ],
+    "sent": {
+      "alertDisplayNameFormat": "A"
+    }
   }
 ]

@@ -34,6 +34,9 @@ internal static partial class ContentKeys
         ("eventGroupingSettings", ["aggregationKind"])
     ];
 
+    private static readonly string[] DynamicProperty = ["alertProperty", "value"];
+    private static string NoSuchSetting(string part, string key, string[] known) => $"{part}: '{key}' is not a setting, so it was ignored. The settings here are {string.Join(", ", known)}.";
+
     /// <summary>Whether a name is only a setting inside one of the parts of a rule.</summary>
     internal static bool BelongsInPart(string key) => !Settings["AnalyticRule"].Known.Contains(key, StringComparer.OrdinalIgnoreCase) && RuleParts.Any(p => p.Known.Contains(key, StringComparer.OrdinalIgnoreCase));
 
@@ -45,12 +48,22 @@ internal static partial class ContentKeys
         foreach (var (part, known) in RuleParts)
         {
             var parent = part == "groupingConfiguration" ? rule.GetValueOrDefault("incidentConfiguration") as Dictionary<string, object?> : rule;
-            if (parent?.GetValueOrDefault(part) is not Dictionary<string, object?> settings) continue;
+            if (parent?.GetValueOrDefault(part) is not { } value) continue;
+            if (value is not Dictionary<string, object?> settings) { (found ??= []).Add($"{part} needs settings with names under it, so it was ignored."); continue; }
             foreach (var key in settings.Keys.Where(k => !known.Contains(k, StringComparer.OrdinalIgnoreCase)))
-                (found ??= []).Add(RuleParts.FirstOrDefault(p => p.Known.Contains(key, StringComparer.OrdinalIgnoreCase)).Part is { } home ? $"{part}: '{key}' does not belong here, so it was ignored. It goes in {home}."
-                    : Settings["AnalyticRule"].Known.Contains(key, StringComparer.OrdinalIgnoreCase) ? $"{part}: '{key}' does not belong here, so it was ignored. It goes at the top level of the rule."
-                    : $"{part}: '{key}' is not a setting, so it was ignored. The settings here are {string.Join(", ", known)}.");
+            {
+                var places = RuleParts.Where(p => p.Known.Contains(key, StringComparer.OrdinalIgnoreCase)).Select(p => $"in {p.Part}").ToList();
+                if (Settings["AnalyticRule"].Known.Contains(key, StringComparer.OrdinalIgnoreCase)) places.Add("at the top level of the rule");
+                (found ??= []).Add(places.Count > 0 ? $"{part}: '{key}' does not belong here, so it was ignored. It goes {string.Join(" or ", places)}." : NoSuchSetting(part, key, known));
+            }
+            if (settings.GetValueOrDefault("alertDynamicProperties") is not { } dynamic) continue;
+            if (dynamic is not List<object?> entries) { (found ??= []).Add("alertDynamicProperties must be a list, so it was ignored."); continue; }
+            for (var i = 0; i < entries.Count; i++)
+                foreach (var key in (entries[i] as Dictionary<string, object?>)?.Keys.Where(k => !DynamicProperty.Contains(k, StringComparer.OrdinalIgnoreCase)) ?? [])
+                    (found ??= []).Add(NoSuchSetting($"alertDynamicProperties[{i}]", key, DynamicProperty));
         }
+        if (rule.GetValueOrDefault("eventGroupingAggregationKind") is { } flat && (rule.GetValueOrDefault("eventGroupingSettings") as Dictionary<string, object?>)?.GetValueOrDefault("aggregationKind") is { } nested && !string.Equals(flat.ToString(), nested.ToString(), StringComparison.OrdinalIgnoreCase))
+            (found ??= []).Add("'eventGroupingAggregationKind' has no effect, because eventGroupingSettings has an aggregationKind as well.");
         return found;
     }
 

@@ -961,7 +961,7 @@ function Convert-DroverObjectToOrderedDict {
     foreach ($p in $Obj.PSObject.Properties) {
         if ($p.MemberType -in 'NoteProperty', 'Property') {
             $name = $p.Name
-            if ($name.Length -gt 0 -and $name -notin 'DeployedAs', 'FormerIds', 'SharedFormerIds') {
+            if ($name.Length -gt 0 -and $name -notin 'DeployedAs', 'FormerIds', 'SharedFormerIds', 'IgnoredSettings') {
                 $camel = [char]::ToLowerInvariant($name[0]) + $name.Substring(1)
                 $d[$camel] = $p.Value
             }

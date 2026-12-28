@@ -2525,16 +2525,20 @@ rule YaraCommentSafety {
                 }
 
                 $validate = {
-                    param([string]$Section, [string]$Yaml)
-                    [System.IO.File]::WriteAllText((Join-Path $Dir 'c.yaml'), $Yaml); [System.IO.File]::WriteAllText((Join-Path $Dir 'drover.yaml'), "name: t`n${Section}: [./c.yaml]`n")
+                    param([string]$Section, [string]$Yaml, [string]$File = 'c.yaml')
+                    [System.IO.File]::WriteAllText((Join-Path $Dir $File), $Yaml); [System.IO.File]::WriteAllText((Join-Path $Dir 'drover.yaml'), "name: t`n${Section}: [./$File]`n")
                     @((Test-DroverContent -ManifestPath (Join-Path $Dir 'drover.yaml')).Issues | ForEach-Object { "$($_.Code) $($_.Message)" }) -join '|'
                 }
                 foreach ($c in $Ignored) {
-                    (& $validate 'analyticRules' $c.yaml) | Should -BeExactly (@($c.ignored | ForEach-Object { "DR-LD-003 $_" }) -join '|') -Because $c.name
-                    $rules = Load-DroverAnalyticRulesFromFile (Join-Path $Dir 'c.yaml')
+                    $file = if ($c.PSObject.Properties['file']) { $c.file } else { 'c.yaml' }
+                    (& $validate 'analyticRules' $c.yaml $file) | Should -BeExactly (@($c.ignored | ForEach-Object { "DR-LD-003 $_" }) -join '|') -Because $c.name
+                    $rules = Load-DroverAnalyticRulesFromFile (Join-Path $Dir $file)
+                    # A warning is not part of the rule, so it must not end up in a file
+                    (Convert-DroverObjectToOrderedDict $rules[0]).Keys | Should -Not -Contain 'ignoredSettings'
                     $props = (Build-DroverAnalyticRulePayload $rules[0]).properties
-                    $sent = if ($props.Contains('alertDetailsOverride')) { $props['alertDetailsOverride'] | ConvertTo-Json -Compress } else { 'null' }
-                    $sent | Should -BeExactly ($c.sent | ConvertTo-Json -Compress) -Because $c.name
+                    $sent = if ($props.Contains('alertDetailsOverride')) { $props['alertDetailsOverride'] | ConvertTo-Json -Compress -Depth 5 } else { 'null' }
+                    $sent | Should -BeExactly ($c.sent | ConvertTo-Json -Compress -Depth 5) -Because $c.name
+                    if ($c.PSObject.Properties['grouping']) { $props.eventGroupingSettings.aggregationKind | Should -BeExactly $c.grouping }
                 }
                 $auto = "displayName: A`norder: 1`nconditions:`n  - propertyName: IncidentSeverity`n    operator: Equals`n    propertyValues: [High]`nactions:`n  - order: 1`n    actionType: ModifyProperties`n    status: Closed`n    classification: Undetermined`n"
                 & $validate 'automationRules' $auto | Should -BeNullOrEmpty

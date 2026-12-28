@@ -930,23 +930,50 @@ function Get-DroverIgnoredSettings {
     <# Names in the parts of an analytic rule that have no effect there, as messages. #>
     param([System.Collections.IDictionary]$Rule)
     $top = $script:DroverContentKeys['AnalyticRule'].Known; $parts = $script:DroverRuleParts
-    $homeOf = { param([string]$Key) foreach ($n in $parts.Keys) { if ($parts[$n] -contains $Key) { return $n } } }
+    $homesOf = { param([string]$Key) foreach ($n in $parts.Keys) { if ($parts[$n] -contains $Key) { "in $n" } } }
     foreach ($key in $Rule.Keys) {
-        $place = if ($top -notcontains $key) { & $homeOf $key }
-        if ($place) { "'$key' does not belong at the top level of a rule, so it was ignored. It goes in $place." }
+        $places = @(if ($top -notcontains $key) { & $homesOf $key })
+        if ($places.Count -gt 0) { "'$key' does not belong at the top level of a rule, so it was ignored. It goes $($places[0])." }
     }
     foreach ($part in $parts.Keys) {
         $parent = if ($part -eq 'groupingConfiguration') { Get-DroverDictValue $Rule @('incidentConfiguration') } else { $Rule }
         $settings = if ($parent -is [System.Collections.IDictionary]) { Get-DroverDictValue $parent @($part) }
-        if ($settings -isnot [System.Collections.IDictionary]) { continue }
+        if ($null -eq $settings) { continue }
+        if ($settings -isnot [System.Collections.IDictionary]) { "$part needs settings with names under it, so it was ignored."; continue }
         foreach ($key in $settings.Keys) {
             if ($parts[$part] -contains $key) { continue }
-            $place = & $homeOf $key
-            if ($place) { "${part}: '$key' does not belong here, so it was ignored. It goes in $place." }
-            elseif ($top -contains $key) { "${part}: '$key' does not belong here, so it was ignored. It goes at the top level of the rule." }
+            $places = @(& $homesOf $key; if ($top -contains $key) { 'at the top level of the rule' })
+            if ($places.Count -gt 0) { "${part}: '$key' does not belong here, so it was ignored. It goes $($places -join ' or ')." }
             else { "${part}: '$key' is not a setting, so it was ignored. The settings here are $($parts[$part] -join ', ')." }
         }
+        $dynamic = Get-DroverDictValue $settings @('alertDynamicProperties')
+        if ($null -eq $dynamic) { continue }
+        if ($dynamic -isnot [System.Collections.IList]) { 'alertDynamicProperties must be a list, so it was ignored.'; continue }
+        for ($i = 0; $i -lt $dynamic.Count; $i++) {
+            if ($dynamic[$i] -isnot [System.Collections.IDictionary]) { continue }
+            foreach ($key in $dynamic[$i].Keys) { if ($key -notin 'alertProperty', 'value') { "alertDynamicProperties[$i]: '$key' is not a setting, so it was ignored. The settings here are alertProperty, value." } }
+        }
     }
+    $flat = Get-DroverDictValue $Rule @('eventGroupingAggregationKind')
+    $grouping = Get-DroverDictValue $Rule @('eventGroupingSettings')
+    $nested = if ($grouping -is [System.Collections.IDictionary]) { Get-DroverDictValue $grouping @('aggregationKind') }
+    if ($null -ne $flat -and $null -ne $nested -and [string]$flat -ine [string]$nested) { "'eventGroupingAggregationKind' has no effect, because eventGroupingSettings has an aggregationKind as well." }
+}
+
+function ConvertTo-DroverAlertDetails {
+    <# The alertDetailsOverride of a rule with only the settings Sentinel has, or nothing. #>
+    param([object]$Details)
+    if ($Details -isnot [System.Collections.IDictionary]) { return }
+    $kept = [ordered]@{}
+    foreach ($setting in $script:DroverRuleParts['alertDetailsOverride']) {
+        $v = Get-DroverDictValue $Details @($setting)
+        if ($setting -eq 'alertDynamicProperties') {
+            if ($v -isnot [System.Collections.IList]) { continue }
+            $kept[$setting] = @(foreach ($d in $v) { if ($d -is [System.Collections.IDictionary]) { [ordered]@{ alertProperty = [string](Get-DroverDictValue $d @('alertProperty') ''); value = [string](Get-DroverDictValue $d @('value') '') } } })
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace([string]$v)) { $kept[$setting] = [string]$v }
+    }
+    if ($kept.Count -gt 0) { return $kept }
 }
 
 function Get-DroverEditDistance {

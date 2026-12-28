@@ -143,6 +143,7 @@ function Import-DroverAnalyticRule {
                     continue
                 }
                 foreach ($warnIss in @($valRep.Issues | Where-Object { $_.Severity -eq 'Warning' })) {
+                    if ($warnIss.Code -eq 'DR-LD-003') { Write-DroverWarning "$($r.DisplayName): $($warnIss.Message)"; continue }
                     Write-DroverVerbose "Validation warning for '$($r.DisplayName)' ($full): [$($warnIss.Code)] $($warnIss.Message)"
                 }
                 if ($Enable) { $r.Enabled = $true }
