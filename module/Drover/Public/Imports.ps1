@@ -126,10 +126,7 @@ function Import-DroverAnalyticRule {
                     $fileErrors.Add([PSCustomObject]@{ ErrorId = $errId; DisplayName = $disp; Message = $msg; SourcePath = $src })
                 }
 
-            if ($fileErrors.Count -gt 0 -and $full -match '\.ya?ml$') {
-                $idLine = [regex]::Match([System.IO.File]::ReadAllText($full), '(?m)^id:\s*[''"]?([^\s''"#]+)')
-                if ($idLine.Success) { [void]$ownIds.Add($idLine.Groups[1].Value) }
-            }
+            if ($fileErrors.Count -gt 0 -or @($loaded).Count -eq 0) { $unused = Get-DroverFileId $full; if ($unused) { [void]$ownIds.Add($unused) } }
             foreach ($fe in $fileErrors) {
                 $fullMsg = "Cannot import analytic rule from '$($fe.SourcePath)': $($fe.Message)"
                 $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), $fe.ErrorId, [System.Management.Automation.ErrorCategory]::InvalidData, $fe.SourcePath))))
@@ -257,6 +254,7 @@ function Import-DroverHuntingQuery {
                 $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('HuntingQuery input object is missing DisplayName.'), 'MalformedHuntingQuery', [System.Management.Automation.ErrorCategory]::InvalidData, $h))))
                 continue
             }
+            if (-not $h.PSObject.Properties['FromPackage'] -and -not $names.Add([string]$h.DisplayName)) { Write-DroverWarning "[DR-HQ-004] $($h.DisplayName): Another hunting query with this name is being imported as well." }
             if (-not $SkipValidation) {
                 $valRep = New-DroverValidationReport
                 Invoke-DroverValidateHuntingQuery -Hunt $h -Report $valRep
@@ -272,12 +270,15 @@ function Import-DroverHuntingQuery {
                     continue
                 }
             }
-            if (-not $names.Add([string]$h.DisplayName)) { Write-DroverWarning "[DR-HQ-004] $($h.DisplayName): Another hunting query with this name is being imported as well." }
             $hunts.Add($h)
         }
     }
     end {
         foreach ($h in $hunts) {
+            if ($h.PSObject.Properties['FromPackage'] -and $names.Contains([string]$h.DisplayName)) {
+                Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName $true 'Skipped' 'The hunting query has its own file here, so its copy in the package was left out.')
+                continue
+            }
             $id = Resolve-DroverImportId $h 'HuntingQuery'
             if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText "$($h.DisplayName) ($id)"), 'Upsert Sentinel Hunting Query')) {
                 Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' $id $h.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')

@@ -18,25 +18,51 @@ public static partial class ContentLoaders
             : [ParseAnalyticRuleYaml(content, filePath)];
     }
 
-    /// <summary>
-    /// Whether a YAML file is a hunting query or a parser and not a rule. They have a name and a query too, and many hunting queries have a
-    /// severity as well, so one is taken for a hunting query when its folder says so and it has no schedule. As a rule it would raise alerts.
-    /// </summary>
+    /// <summary>Whether a YAML file is a hunting query or a parser and not a rule.</summary>
     internal static bool IsOtherContent(string filePath, string content)
     {
-        var inHuntingFolder = (Path.GetDirectoryName(Path.GetFullPath(filePath)) ?? "").Split(['/', '\\']).Any(s => HuntingFolder().IsMatch(s));
-        if (!inHuntingFolder && !content.Contains("functionAlias", StringComparison.OrdinalIgnoreCase) && !content.Contains("Hunting Queries", StringComparison.OrdinalIgnoreCase)) return false;
-        try
-        {
-            var doc = DroverInternal.ParseYamlMap(content);
-            var scheduled = doc.ContainsKey("queryFrequency") || doc.ContainsKey("triggerOperator");
-            return doc.ContainsKey("functionAlias") || (!scheduled && doc.ContainsKey("query") && (inHuntingFolder || "Hunting Queries".Equals(GetStr(doc, "category"), StringComparison.OrdinalIgnoreCase)));
-        }
+        if (!content.Contains("functionAlias", StringComparison.OrdinalIgnoreCase) && !content.Contains("hunting", StringComparison.OrdinalIgnoreCase) && !InHuntingFolder(filePath)) return false;
+        try { var doc = DroverInternal.ParseYamlMap(content); return doc.Count > 0 && !IsRuleContent(doc.ContainsKey, k => GetStr(doc, k), GetStr(doc, "kind"), null, filePath); }
         catch (YamlDotNet.Core.YamlException) { return false; }
     }
 
-    [System.Text.RegularExpressions.GeneratedRegex(@"^hunting[ _-]?quer(y|ies)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
-    private static partial System.Text.RegularExpressions.Regex HuntingFolder();
+    /// <summary>
+    /// Tells a rule from a hunting query or a parser, which have a name and a query too and would raise alerts as a rule. A rule's kind or a
+    /// schedule decides first: leaving out a real rule could delete it. Many published hunting queries only say what they are by their
+    /// folder. The PowerShell module has the same function.
+    /// </summary>
+    private static bool IsRuleContent(Func<string, bool> has, Func<string, string?> text, string? kind, string? type, string? filePath)
+    {
+        if (has("functionAlias") || type?.Contains("savedSearches", StringComparison.OrdinalIgnoreCase) == true) return false;
+        if (kind is not null && RuleKinds.Contains(kind.Trim())) return true;
+        if (new[] { "queryFrequency", "queryPeriod", "triggerOperator", "triggerThreshold" }.Any(has)) return true;
+        if (kind?.Trim().StartsWith("hunting", StringComparison.OrdinalIgnoreCase) == true || "Hunting Queries".Equals(text("category")?.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+        return !(has("query") && InHuntingFolder(filePath));
+    }
+    private static readonly HashSet<string> RuleKinds = new(StringComparer.OrdinalIgnoreCase) { "Scheduled", "NRT", "NearRealTime", "Fusion", "ThreatIntelligence", "MicrosoftSecurityIncidentCreation", "MLBehaviorAnalytics" };
+
+    /// <summary>The nearest folder that says what it holds counts, so rules in a repository for hunting stay rules.</summary>
+    private static bool InHuntingFolder(string? filePath)
+    {
+        if (string.IsNullOrEmpty(filePath)) return false;
+        foreach (var folder in (Path.GetDirectoryName(Path.GetFullPath(filePath)) ?? "").Split(['/', '\\']).Reverse())
+        {
+            if (HuntingFolder().IsMatch(folder)) return true;
+            if (RuleFolder().IsMatch(folder)) return false;
+        }
+        return false;
+    }
+
+    /// <summary>The ID a YAML file gives, also when the rest of it cannot be used.</summary>
+    public static string? ReadIdLine(string filePath)
+    {
+        try { return IdLine().Match(File.ReadAllText(filePath)) is { Success: true } m ? m.Groups[1].Value : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?m)^id:\s*['""]?([^\s'""#]+)")] private static partial System.Text.RegularExpressions.Regex IdLine();
+    [System.Text.RegularExpressions.GeneratedRegex(@"^(analytic[ _-]?)?(rules?|detections?)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)] private static partial System.Text.RegularExpressions.Regex RuleFolder();
+    [System.Text.RegularExpressions.GeneratedRegex(@"^hunting[ _-]?quer(y|ies)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)] private static partial System.Text.RegularExpressions.Regex HuntingFolder();
 
     /// <summary>
     /// Loads analytic rules but drops Scheduled/NRT rules that carry no KQL query (e.g. Azure-Sentinel "retired" stubs that only
@@ -297,16 +323,11 @@ public static partial class ContentLoaders
     }
 
     /// <summary>Whether a JSON object without resources is a rule, and not a workbook or a file of parameters. The PowerShell module looks for the same names.</summary>
-    private static bool IsRule(JsonObject o)
+    private static bool IsRule(JsonObject o, string? filePath)
     {
         var props = o["properties"] as JsonObject ?? o;
-        return RuleSettings.Any(props.ContainsKey) && !IsSavedSearch(o);
-    }
-    /// <summary>Hunting queries and parsers have a query too, but as a rule they would raise alerts.</summary>
-    private static bool IsSavedSearch(JsonObject o)
-    {
-        var props = o["properties"] as JsonObject ?? o;
-        return props.ContainsKey("functionAlias") || HuntingCategory(props) || (GetJsonStr(o["type"], null, null) ?? "").Contains("savedSearches", StringComparison.OrdinalIgnoreCase);
+        string? S(JsonNode? n) => GetJsonStr(n, null, null);
+        return RuleSettings.Any(props.ContainsKey) && IsRuleContent(props.ContainsKey, k => S(props[k]), S(o["kind"]) ?? S(props["kind"]), S(o["type"]), filePath);
     }
     private static bool HuntingCategory(JsonObject props) => (GetJsonStr(props["category"], null, null) ?? "").Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase);
     private static readonly string[] RuleSettings = ["query", "severity", "queryFrequency", "queryPeriod", "triggerOperator", "productFilter", "alertRuleTemplateName"];
@@ -320,7 +341,7 @@ public static partial class ContentLoaders
         {
             throw new InvalidDataException($"Invalid analytic rule JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
         }
-        if (node is JsonArray arr) foreach (var item in arr.OfType<JsonObject>().Where(IsRule)) results.Add(ParseAnalyticRuleJsonObject(item, sourcePath));
+        if (node is JsonArray arr) foreach (var item in arr.OfType<JsonObject>().Where(o => IsRule(o, sourcePath))) results.Add(ParseAnalyticRuleJsonObject(item, sourcePath));
         else if (node is JsonObject obj)
         {
             if (obj["resources"] is JsonArray)
@@ -331,7 +352,7 @@ public static partial class ContentLoaders
                     var rule = ParseAnalyticRuleJsonObject(res, sourcePath, true, p, v); rule.FromPackage = nested; results.Add(rule);
                 }
             }
-            else if (IsRule(obj)) results.Add(ParseAnalyticRuleJsonObject(obj, sourcePath));
+            else if (IsRule(obj, sourcePath)) results.Add(ParseAnalyticRuleJsonObject(obj, sourcePath));
         }
         return results;
     }

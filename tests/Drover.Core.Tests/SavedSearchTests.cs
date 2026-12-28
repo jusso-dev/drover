@@ -127,9 +127,27 @@ public sealed class SavedSearchTests : IDisposable
             """.Replace("RULE-ID", id));
         var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: [./s]\nhuntingQueries: ['./s/**/*.json', './s/**/*.kql']\n");
         var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+        // A file that lost its query must not let the copy switch the live rule off
+        var own = Path.Combine(_dir, "s", files, "a.yaml"); var good = File.ReadAllText(own); File.WriteAllText(own, $"id: {id}\nname: R\nseverity: Low\n");
+        Assert.Equal(["Only here"], new BundleOrchestrator().LoadBundleFromManifest(manifest).AnalyticRules.Select(r => r.DisplayName));
+        File.WriteAllText(own, good);
         Assert.Equal(["Only here/False", "R/True"], bundle.AnalyticRules.Select(r => $"{r.DisplayName}/{r.Enabled}").Order());
         Assert.False(Assert.Single(bundle.HuntingQueries).FromPackage);
         Assert.Contains(bundle.LoadWarnings, w => w.StartsWith("2 item(s) in solution packages were left out"));
+    }
+
+    /// <summary>The PowerShell module gives the same answers. JSON is YAML too, so the content is written the same way for both.</summary>
+    [Fact]
+    public void ARuleIsToldFromAHuntingQuery()
+    {
+        var n = 0;
+        foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "rule-or-not.json"))))!.AsArray())
+        {
+            var file = Path.Combine(_dir, $"case{n++}", (string)c!["file"]!); Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            var content = c["content"]!.AsObject();
+            File.WriteAllText(file, file.EndsWith(".json") ? content.ToJsonString() : string.Concat(content.Select(kv => $"{kv.Key}: \"{kv.Value}\"\n")));
+            Assert.Equal((n, (string)c["file"]!, (bool)c["rule"]!), (n, (string)c["file"]!, ContentLoaders.LoadAnalyticRules(file).Count == 1));
+        }
     }
 
     [Fact]

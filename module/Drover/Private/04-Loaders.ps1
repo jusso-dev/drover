@@ -174,6 +174,36 @@ function ConvertFrom-DroverArmAnalyticRule {
     return Add-DroverFormerArmId $rule $armId.FormerId 'analytic-rule'
 }
 
+function Test-DroverRuleContent {
+    <#
+    Tells a rule from a hunting query or a parser, which have a name and a query too and would raise alerts as a rule. A rule's kind or a
+    schedule decides first: leaving out a real rule could delete it. Many published hunting queries only say what they are by their
+    folder. The CLI has the same function.
+    #>
+    param([System.Collections.IDictionary]$Settings, [string]$Kind, [string]$Type, [string]$Path)
+    $keys = @($Settings.Keys)
+    if ($keys -contains 'functionAlias' -or $Type -like '*savedSearches*') { return $false }
+    if ($Kind.Trim() -in 'Scheduled', 'NRT', 'NearRealTime', 'Fusion', 'ThreatIntelligence', 'MicrosoftSecurityIncidentCreation', 'MLBehaviorAnalytics') { return $true }
+    foreach ($k in 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold') { if ($keys -contains $k) { return $true } }
+    if ($Kind.Trim() -like 'hunting*' -or ([string](Get-DroverDictValue $Settings @('category') '')).Trim() -ieq 'Hunting Queries') { return $false }
+    if (-not $Path -or $keys -notcontains 'query') { return $true }
+    # The nearest folder that says what it holds counts, so rules in a repository for hunting stay rules
+    $folders = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($Path)).Split([char[]]'\/')
+    for ($i = $folders.Count - 1; $i -ge 0; $i--) {
+        if ($folders[$i] -match '^hunting[ _-]?quer(y|ies)$') { return $false }
+        if ($folders[$i] -match '^(analytic[ _-]?)?(rules?|detections?)$') { return $true }
+    }
+    return $true
+}
+
+function Get-DroverFileId {
+    <# The ID a YAML file gives, also when the rest of it cannot be used #>
+    param([string]$Path)
+    if ($Path -notmatch '\.ya?ml$') { return }
+    try { $line = [regex]::Match([System.IO.File]::ReadAllText($Path), '(?m)^id:\s*[''"]?([^\s''"#]+)') } catch { return }
+    if ($line.Success) { $line.Groups[1].Value }
+}
+
 function Get-DroverNonAnalyticYamlDiagnostic {
     param(
         [System.Collections.IDictionary]$Doc,
@@ -252,23 +282,11 @@ function Get-DroverNonAnalyticYamlDiagnostic {
     }
 
     # 7. Sentinel hunting query YAML
-    $cat = [string](Get-DroverDictValue $Doc @('category') '')
-    $hasRuleScheduling = $hasSeverity -or $hasKind -or $keySet.Contains('queryFrequency') -or $keySet.Contains('queryPeriod') -or $keySet.Contains('triggerOperator') -or $keySet.Contains('triggerThreshold')
-    if ($cat -ieq 'Hunting Queries' -and -not $hasRuleScheduling) {
+    if (-not (Test-DroverRuleContent -Settings $Doc -Kind ([string](Get-DroverDictValue $Doc @('kind') '')) -Path $FilePath)) {
         return [PSCustomObject]@{
             Code    = 'DR-YAML-016'
             ErrorId = 'YamlNotAnalyticRule'
-            Message = "File is a Sentinel hunting query (category: 'Hunting Queries'), not an analytic rule. Use 'Import-DroverHuntingQuery -Path `"$FilePath`"' instead."
-        }
-    }
-
-    # Many hunting queries only say so by their folder. Without a schedule, one there is not a rule, and as a rule it would raise alerts
-    if ($hasQuery -and -not $keySet.Contains('queryFrequency') -and -not $keySet.Contains('triggerOperator') -and $FilePath -and
-        @([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($FilePath)).Split([char[]]'/\') | Where-Object { $_ -match '^hunting[ _-]?quer(y|ies)$' }).Count -gt 0) {
-        return [PSCustomObject]@{
-            Code    = 'DR-YAML-016'
-            ErrorId = 'YamlNotAnalyticRule'
-            Message = "File is a hunting query: it is in a folder for them and has no schedule. Use 'Import-DroverHuntingQuery -Path `"$FilePath`"' instead, or give it a queryFrequency to make it an analytic rule."
+            Message = "File is a Sentinel hunting query, by its category, its kind or its folder, and not an analytic rule. Use 'Import-DroverHuntingQuery -Path `"$FilePath`"' instead. To make it a rule, give it a rule's kind, such as Scheduled."
         }
     }
 
@@ -558,9 +576,10 @@ function Load-DroverAnalyticRulesFromFile {
             foreach ($one in @($doc)) {
                 if ($one -isnot [System.Collections.IDictionary]) { continue }
                 $props = Get-DroverDictValue $one @('properties'); $type = [string](Get-DroverDictValue $one @('type') '')
+                $kindText = [string](Get-DroverDictValue $one @('kind') '')
                 if ($props -isnot [System.Collections.IDictionary]) { $props = $one; $one = @{ name = [string](Get-DroverDictValue $one @('id', 'name') ''); kind = [string](Get-DroverDictValue $one @('kind') 'Scheduled'); properties = $props } }
                 # Hunting queries and parsers have a query too, but as a rule they would raise alerts
-                if ((Get-DroverDictValue $props @('functionAlias')) -or [string](Get-DroverDictValue $props @('category') '') -ieq 'Hunting Queries' -or $type -like '*savedSearches*') { continue }
+                if (-not (Test-DroverRuleContent -Settings $props -Kind $kindText -Type $type -Path $full)) { continue }
                 # Workbooks and files of parameters are not rules. The CLI looks for the same names.
                 if (@($props.Keys | Where-Object { $_ -in 'query', 'severity', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'productFilter', 'alertRuleTemplateName' }).Count -eq 0) { continue }
                 $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true

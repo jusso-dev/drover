@@ -1,0 +1,170 @@
+[
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "name": "A",
+      "query": "T"
+    },
+    "rule": true
+  },
+  {
+    "file": "Hunting Queries/a.yaml",
+    "content": {
+      "name": "A",
+      "query": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "Hunting Queries/a.yaml",
+    "content": {
+      "name": "A",
+      "severity": "Low",
+      "query": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "Hunting Queries/a.yaml",
+    "content": {
+      "name": "A",
+      "kind": "NRT",
+      "query": "T"
+    },
+    "rule": true
+  },
+  {
+    "file": "Hunting Queries/a.yaml",
+    "content": {
+      "name": "A",
+      "kind": "HuntingQuery",
+      "query": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "Hunting Queries/a.yaml",
+    "content": {
+      "name": "A",
+      "queryFrequency": "1h",
+      "query": "T"
+    },
+    "rule": true
+  },
+  {
+    "file": "hunting-queries/analytic-rules/a.yaml",
+    "content": {
+      "name": "A",
+      "query": "T"
+    },
+    "rule": true
+  },
+  {
+    "file": "rules/hunting_queries/sub/a.yaml",
+    "content": {
+      "name": "A",
+      "query": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "hunting/a.yaml",
+    "content": {
+      "name": "A",
+      "query": "T"
+    },
+    "rule": true
+  },
+  {
+    "file": "Hunting Queries/Custom Detections/a.yaml",
+    "content": {
+      "name": "A",
+      "query": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "name": "A",
+      "severity": "Medium",
+      "category": "Hunting Queries",
+      "query": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "name": "A",
+      "kind": "Scheduled",
+      "category": "Hunting Queries",
+      "query": "T"
+    },
+    "rule": true
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "name": "A",
+      "kind": "Hunting",
+      "query": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "rules/a.yaml",
+    "content": {
+      "name": "A",
+      "functionAlias": "",
+      "query": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "Hunting Queries/a.json",
+    "content": {
+      "displayName": "A",
+      "query": "T"
+    },
+    "rule": false
+  },
+  {
+    "file": "Hunting Queries/a.json",
+    "content": {
+      "displayName": "A",
+      "kind": "NRT",
+      "query": "T"
+    },
+    "rule": true
+  },
+  {
+    "file": "Hunting Queries/a.json",
+    "content": {
+      "kind": "NRT",
+      "properties": {
+        "displayName": "A",
+        "query": "T"
+      }
+    },
+    "rule": true
+  },
+  {
+    "file": "rules/a.json",
+    "content": {
+      "displayName": "A",
+      "query": "T"
+    },
+    "rule": true
+  },
+  {
+    "file": "rules/a.json",
+    "content": {
+      "displayName": "A",
+      "category": "My searches",
+      "functionAlias": "",
+      "query": "T"
+    },
+    "rule": false
+  }
+]

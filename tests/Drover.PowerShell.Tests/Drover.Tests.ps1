@@ -2647,6 +2647,27 @@ rule YaraCommentSafety {
             $failed[0].Succeeded | Should -BeFalse
             "$said" | Should -BeLike '*DR-YAML-016*Import-DroverHuntingQuery*'
             $mock.AnalyticRules.Count | Should -Be 0
+
+            # The copy in a package is not imported next to the file
+            [System.IO.File]::WriteAllText("$Dir/p.json", '{"resources":[{"type":"x/contentTemplates","properties":{"mainTemplate":{"resources":[{"type":"y/savedSearches","name":"other","properties":{"displayName":"Hunt","category":"Hunting Queries","query":"T"}}]}}}]}')
+            $said = @(Import-DroverHuntingQuery -Path "$Dir/a.yaml", "$Dir/p.json" -WarningAction SilentlyContinue)
+            ($said | ForEach-Object { $_.Action }) -join ',' | Should -Be 'Upserted,Skipped'
+            $mock.HuntingQueries.Count | Should -Be 1
+        }
+    }
+
+    It 'Tells a rule from a hunting query as the CLI does' {
+        $cases = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/rule-or-not.json') -Raw
+        InModuleScope Drover -Parameters @{ Cases = $cases; Dir = (Join-Path $TestDrive 'which') } {
+            param($Cases, $Dir)
+            $n = 0
+            foreach ($c in (ConvertFrom-DroverJson $Cases)) {
+                $n++; $file = "$Dir/case$n/$($c['file'])"
+                $text = if ($file -like '*.json') { $c['content'] | ConvertTo-Json -Depth 5 } else { ($c['content'].Keys | ForEach-Object { "${_}: `"$($c['content'][$_])`"`n" }) -join '' }
+                Write-DroverFileEnsuringDir -Path $file -Content $text | Out-Null
+                $rules = Load-DroverAnalyticRulesFromFile $file
+                ($rules.Count -eq 1) | Should -Be $c['rule'] -Because "$n $($c['file']) $text"
+            }
         }
     }
 
@@ -2681,11 +2702,12 @@ rule YaraCommentSafety {
                 "$(@($bundle.AnalyticRules).Count)|$($bundle.AnalyticRules[0].Enabled)" | Should -Be '1|True' -Because $files
                 $bundle.LoadWarnings | Should -Contain '1 item(s) in solution packages were left out, because their own files are here as well.'
                 # An own file that cannot be used must not let the copy switch the live rule off
-                foreach ($bad in "id: $id`nname: R`nseverity: Low`nquery: T`ntriggerThreshold: many`n", "id: $id`nname: R`nseverity: Nope`nquery: T`n", "id: '$id'`nname: [R`n") {
+                foreach ($bad in "id: $id`nname: R`nseverity: Low`nquery: T`ntriggerThreshold: many`n", "id: $id`nname: R`nseverity: Nope`nquery: T`n", "id: '$id'`nname: [R`n", "id: $id`nname: R`nseverity: Low`n") {
                     [System.IO.File]::WriteAllText($own, $bad)
                     $said = @(Import-DroverAnalyticRule -Path "$Dir/$files x" -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
                     ($said | ForEach-Object { $_.Action } | Sort-Object) -join ',' | Should -Be 'Failed,Skipped' -Because $bad
                     $mock.AnalyticRules[0].Enabled | Should -BeTrue
+                    try { $bundle = Load-DroverBundle -Manifest @{ analyticRules = @("./$files x") } -BaseDir $Dir; @($bundle.AnalyticRules | Where-Object { -not $_.Enabled }).Count | Should -Be 0 -Because $bad } catch [System.Management.Automation.RuntimeException] { if ($_.FullyQualifiedErrorId -like 'PesterAssertionFailed*') { throw } }
                 }
             }
         }

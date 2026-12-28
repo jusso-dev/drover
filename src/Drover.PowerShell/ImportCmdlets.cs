@@ -65,13 +65,14 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
         try
         {
             var rules = ContentLoaders.LoadDeployableAnalyticRules(f, WriteWarning);
+            if (rules.Count == 0 && ContentLoaders.ReadIdLine(f) is { } unused) _own.Add(unused);
             WriteVerbose($"Loaded {rules.Count} analytic rule(s) from '{f}'.");
             return rules;
         }
         catch (Exception ex)
         {
             _failed++;
-            try { if (System.Text.RegularExpressions.Regex.Match(File.ReadAllText(f), @"(?m)^id:\s*['""]?([^\s'""#]+)") is { Success: true } id) _own.Add(id.Groups[1].Value); } catch (IOException) { }
+            if (ContentLoaders.ReadIdLine(f) is { } id) _own.Add(id);
             var fullMsg = $"Cannot import analytic rule from '{f}': {ex.GetType().Name}: {ex.Message}";
             WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "AnalyticRuleLoadFailed", ErrorCategory.InvalidData, f));
             WriteObject(new ItemDeploymentResult("AnalyticRule", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
@@ -142,6 +143,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
         foreach (var h in items)
         {
             if (h is null || string.IsNullOrWhiteSpace(h.DisplayName)) { WriteError(new ErrorRecord(new ArgumentException("HuntingQueryDefinition input object is null or missing DisplayName."), "MalformedHuntingQuery", ErrorCategory.InvalidData, h)); continue; }
+            if (!h.FromPackage && !_names.Add(h.DisplayName)) WriteWarning($"[DR-HQ-004] {h.DisplayName}: Another hunting query with this name is being imported as well.");
             if (!SkipValidation.IsPresent)
             {
                 var val = _validator.ValidateHuntingQuery(h);
@@ -155,11 +157,12 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
                     continue;
                 }
             }
-            if (!_names.Add(h.DisplayName)) WriteWarning($"[DR-HQ-004] {h.DisplayName}: Another hunting query with this name is being imported as well.");
             _hunts.Add(h);
         }
     }
-    protected override void EndProcessing() { WriteHostInfo($"Importing {_hunts.Count} hunting query(s)."); foreach (var h in _hunts) { var id = h.ResolveSearchId(); ExecuteUpsert("HuntingQuery", id, h.DisplayName, $"{h.DisplayName} ({id})", "Upsert Sentinel Hunting Query", "UpsertHuntingQueryFailed", h, async () => { await DroverSession.RequireClient().UpsertHuntingQueryAsync(h, CancellationToken); return "Upserted"; }); } }
+    protected override void EndProcessing() { WriteHostInfo($"Importing {_hunts.Count} hunting query(s)."); foreach (var h in _hunts) { var id = h.ResolveSearchId();
+        if (h.FromPackage && _names.Contains(h.DisplayName)) { WriteObject(new ItemDeploymentResult("HuntingQuery", id, h.DisplayName, true, "Skipped", "The hunting query has its own file here, so its copy in the package was left out.")); continue; }
+        ExecuteUpsert("HuntingQuery", id, h.DisplayName, $"{h.DisplayName} ({id})", "Upsert Sentinel Hunting Query", "UpsertHuntingQueryFailed", h, async () => { await DroverSession.RequireClient().UpsertHuntingQueryAsync(h, CancellationToken); return "Upserted"; }); } }
 }
 
 [Cmdlet(VerbsData.Import, "DroverThreatIntel", SupportsShouldProcess = true), OutputType(typeof(ItemDeploymentResult))]

@@ -653,6 +653,7 @@ public static partial class Program
                 if (isRules)
                 {
                     var rules = ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add);
+                    if (rules.Count == 0 && ContentLoaders.ReadIdLine(f) is { } unused) bundle.UnusedRuleIds.Add(unused);
                     foreach (var r in rules) { if (opts.ContainsKey("enable")) r.Enabled = true; else if (opts.ContainsKey("disable")) r.Enabled = false; bundle.AnalyticRules.Add(r); }
                     if (!json) Console.WriteLine($"  {rel}: {rules.Count} analytic rule(s){(rules.Count == 1 ? $" - {rules[0].DisplayName}" : "")}");
                 }
