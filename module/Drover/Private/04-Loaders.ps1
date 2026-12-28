@@ -817,6 +817,96 @@ function Format-DroverCsvCell {
     return $s
 }
 
+function ConvertTo-DroverWatchlistCell {
+    <# One value of a JSON watchlist row as text, written as it is in the file #>
+    param([object]$Value)
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [string]) { return $Value.TrimStart([char]1) }
+    if ($Value -is [bool]) { return ([string]$Value).ToLowerInvariant() }
+    return [regex]::Replace((ConvertTo-Json -InputObject $Value -Depth 40 -Compress), '"\\u0001([^"]*)"', '$1')
+}
+
+function Get-DroverWatchlistAlias {
+    <# The alias a watchlist gets from its file when it is not given one #>
+    param([string]$Path)
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($Path) -replace '\.(meta|watchlist)$', ''
+    $clean = ([regex]::Replace($stem, '[^A-Za-z0-9]+', '_')).Trim('_')
+    if (-not $clean) { return 'Watchlist' }
+    if ($clean -notmatch '^[A-Za-z]') { $clean = "w_$clean" }
+    return $clean.Substring(0, [Math]::Min(64, $clean.Length))
+}
+
+function Get-DroverWatchlistSidecar {
+    <# The settings in a file next to a watchlist's data, such as vips.meta.yaml for vips.csv #>
+    param([string]$DataFile, [scriptblock]$OnWarning)
+    foreach ($suffix in '.meta.yaml', '.meta.yml', '.watchlist.yaml', '.watchlist.yml') {
+        $file = Join-Path ([System.IO.Path]::GetDirectoryName($DataFile)) "$([System.IO.Path]::GetFileNameWithoutExtension($DataFile))$suffix"
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        try { return ConvertFrom-DroverYaml -Yaml ([System.IO.File]::ReadAllText($file)) }
+        catch { & $OnWarning "Ignored invalid watchlist sidecar '$file': $($_.Exception.Message)" }
+    }
+    return $null
+}
+
+function Merge-DroverWatchlistConfig {
+    <# Settings given for one file are meant for it. Given for several, they are what its own settings leave out. #>
+    param([object]$Own, [object]$Given, [bool]$SingleFile)
+    $config = @{ labels = @(@(Get-DroverDictList $Own @('labels') | ForEach-Object { $_ }) + @(Get-DroverDictList $Given @('labels') | ForEach-Object { $_ }) | Select-Object -Unique) }
+    $config['path'] = [string](Get-DroverDictValue $Own @('path') '')
+    $descriptions = @(foreach ($side in $(if ($SingleFile) { $Given, $Own } else { $Own, $Given })) { $d = Get-DroverDictValue $side @('description'); if ($null -ne $d) { [string]$d } })
+    $config['description'] = if ($descriptions.Count -gt 0) { $descriptions[0] } else { $null }
+    foreach ($key in 'alias', 'displayName', 'itemsSearchKey', 'provider', 'defaultDuration') {
+        $mine = [string](Get-DroverDictValue $Own $(if ($key -eq 'itemsSearchKey') { @('itemsSearchKey', 'searchKey') } else { @($key) }) ''); $theirs = [string](Get-DroverDictValue $Given @($key) '')
+        # Several files cannot share a name, and the search key applies to each of them
+        if (-not $SingleFile -and $key -in 'alias', 'displayName') { $theirs = '' }
+        $config[$key] = if (($SingleFile -or $key -eq 'itemsSearchKey') -and $theirs.Trim()) { $theirs } elseif ($mine.Trim()) { $mine } else { $theirs }
+    }
+    return $config
+}
+
+function Load-DroverWatchlists {
+    <#
+    The watchlists one manifest entry leads to: a data file, a folder, a wildcard, or a YAML file with the settings and the path of the
+    data. Finds the same ones as the CLI.
+    #>
+    param([System.Collections.IDictionary]$Entry, [string]$BaseDir, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
+    $spec = [string](Get-DroverDictValue $Entry @('path') '')
+    $full = Resolve-DroverPath $spec $BaseDir
+    $many = $spec -match '[*?]' -or (Test-Path -LiteralPath $full -PathType Container)
+    if ($many) {
+        $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($spec) -Extensions '.csv', '.json', '.yaml', '.yml'
+        if ($files.Count -eq 0) { $Warnings.Add("No watchlist files matched '$spec'."); [void]$Unresolved.Add('Watchlist'); return }
+    }
+    elseif (-not (Test-Path -LiteralPath $full)) { $Warnings.Add("Watchlist file not found: $full"); [void]$Unresolved.Add('Watchlist'); return }
+    else { $files = @([System.IO.Path]::GetFullPath($full)) }
+
+    $warn = { param([string]$Text) $Warnings.Add($Text) }
+    $used = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $found = 0
+    foreach ($file in @($files | Where-Object { $_ -match '\.ya?ml$' })) {
+        $beside = $file -replace '\.(meta|watchlist)\.ya?ml$', ''
+        # Settings next to their data are read with it
+        if ($files.Count -gt 1 -and $beside -ne $file -and ((Test-Path -LiteralPath "$beside.csv") -or (Test-Path -LiteralPath "$beside.json"))) { continue }
+        try { $doc = ConvertFrom-DroverYaml -Yaml ([System.IO.File]::ReadAllText($file)) } catch { & $warn "Failed to parse watchlist descriptor '$file': $($_.Exception.Message)"; continue }
+        $own = if ($doc -is [System.Collections.IDictionary] -and $doc.Contains('watchlists')) { $doc['watchlists'] } elseif ($doc -is [System.Collections.IDictionary] -and -not (Get-DroverDictValue $doc @('path', 'itemsSearchKey', 'alias'))) { @() } else { $doc }
+        foreach ($one in @($own | Where-Object { $_ -is [System.Collections.IDictionary] })) {
+            $config = Merge-DroverWatchlistConfig -Own $one -Given $Entry -SingleFile ($files.Count -eq 1)
+            if (-not $config['path'].Trim()) { & $warn "Skipped watchlist descriptor '$file': missing 'path' to CSV/JSON data file."; continue }
+            $data = [System.IO.Path]::GetFullPath((Resolve-DroverPath $config['path'] ([System.IO.Path]::GetDirectoryName($file))))
+            if (-not (Test-Path -LiteralPath $data -PathType Leaf)) { & $warn "Watchlist data file not found: '$data' (referenced by '$file')."; continue }
+            [void]$used.Add($data); $found++
+            Load-DroverWatchlistFromFile -Config $config -ResolvedPath $data
+        }
+    }
+    $dataFiles = @($files | Where-Object { $_ -notmatch '\.ya?ml$' -and -not $used.Contains($_) })
+    $single = $dataFiles.Count -eq 1 -and $found -eq 0
+    foreach ($file in $dataFiles) {
+        $found++
+        Load-DroverWatchlistFromFile -Config (Merge-DroverWatchlistConfig -Own (Get-DroverWatchlistSidecar $file $warn) -Given $Entry -SingleFile $single) -ResolvedPath $file
+    }
+    if ($found -eq 0 -and -not $many) { & $warn "No watchlist was found in '$full'."; [void]$Unresolved.Add('Watchlist') }
+}
+
 function Load-DroverWatchlistFromFile {
     param([hashtable]$Config, [string]$ResolvedPath)
     $ext = [System.IO.Path]::GetExtension($ResolvedPath).ToLowerInvariant()
@@ -828,22 +918,21 @@ function Load-DroverWatchlistFromFile {
     if ($ext -eq '.json') {
         $text = [System.IO.File]::ReadAllText($ResolvedPath)
         try {
-            $parsed = ConvertFrom-DroverJson $text
+            # Marks numbers, so that 1.10 is not read as 1.1
+            $parsed = ConvertFrom-DroverJson ([regex]::Replace($text, '\G((?>(?:[^"\d-]|"(?:[^"\\]|\\.)*")*))(-?\d[\d.eE+-]*)', '$1"\u0001$2"'))
         }
         catch {
             throw "Invalid JSON in watchlist file '$ResolvedPath': $($_.Exception.Message)"
         }
-        $rawRows = @()
+        # PowerShell unwraps a list of one, which would look like an object without rows
+        if ($text.TrimStart([char]0xFEFF).TrimStart().StartsWith('[')) { $parsed = @($parsed) }
+        $rawRows = $parsed
         if ($parsed -is [System.Collections.IDictionary]) {
-            $metaFromFile = $parsed
-            $maybeItems = Get-DroverDictValue $parsed @('items', 'rows', 'data')
-            if ($maybeItems -is [System.Collections.IEnumerable] -and -not ($maybeItems -is [string])) {
-                $rawRows = @($maybeItems)
-            }
+            $metaFromFile = @{}
+            foreach ($k in $parsed.Keys) { $metaFromFile[$k] = if ($parsed[$k] -is [string]) { ConvertTo-DroverWatchlistCell $parsed[$k] } elseif ($k -eq 'labels') { @($parsed[$k] | ForEach-Object { ConvertTo-DroverWatchlistCell $_ }) } }
+            $rawRows = Get-DroverDictValue $parsed @('items', 'rows', 'data')
         }
-        elseif ($parsed -is [System.Collections.IEnumerable] -and -not ($parsed -is [string])) {
-            $rawRows = @($parsed)
-        }
+        if ($rawRows -isnot [System.Collections.IList]) { throw "Watchlist JSON '$ResolvedPath' must be a JSON array of objects or an object containing an 'items' array." }
 
         $colOrder = [System.Collections.Generic.List[string]]::new()
         $colSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -852,7 +941,7 @@ function Load-DroverWatchlistFromFile {
             $dict = [ordered]@{}
             foreach ($k in $row.Keys) {
                 $ks = [string]$k
-                $dict[$ks] = if ($null -eq $row[$k]) { '' } else { [string]$row[$k] }
+                $dict[$ks] = ConvertTo-DroverWatchlistCell $row[$k]
                 if ($colSet.Add($ks)) { $colOrder.Add($ks) }
             }
             $items.Add($dict)
@@ -890,18 +979,21 @@ function Load-DroverWatchlistFromFile {
         $rows = if ($names.Count -gt 0) { @($rawCsv | ConvertFrom-Csv -Header $names.ToArray() | Select-Object -Skip 1) } else { @() }
         foreach ($row in $rows) {
             $dict = [ordered]@{}
-            foreach ($p in $row.PSObject.Properties) { $dict[$p.Name] = $p.Value }
-            $items.Add($dict)
+            foreach ($p in $row.PSObject.Properties) { $dict[$p.Name] = [string]$p.Value }
+            if (@($dict.Values | Where-Object { $_.Trim() }).Count -gt 0) { $items.Add($dict) }
         }
     }
 
     $alias = [string](Get-DroverDictValue $Config @('alias') '')
     if ([string]::IsNullOrWhiteSpace($alias) -and $metaFromFile) { $alias = [string](Get-DroverDictValue $metaFromFile @('alias', 'watchlistAlias') '') }
+    $alias = if ([string]::IsNullOrWhiteSpace($alias)) { Get-DroverWatchlistAlias $ResolvedPath } else { $alias.Trim() }
     $displayName = [string](Get-DroverDictValue $Config @('displayName') '')
     if ([string]::IsNullOrWhiteSpace($displayName) -and $metaFromFile) { $displayName = [string](Get-DroverDictValue $metaFromFile @('displayName') '') }
     if ([string]::IsNullOrWhiteSpace($displayName)) { $displayName = $alias }
-    $desc = [string](Get-DroverDictValue $Config @('description') '')
-    if ([string]::IsNullOrWhiteSpace($desc) -and $metaFromFile) { $desc = [string](Get-DroverDictValue $metaFromFile @('description') '') }
+    # An empty description is a choice, which an export makes for a watchlist without one
+    $desc = Get-DroverDictValue $Config @('description')
+    if ($null -eq $desc -and $metaFromFile) { $desc = Get-DroverDictValue $metaFromFile @('description') }
+    $desc = if ($null -eq $desc) { "Watchlist imported from $([System.IO.Path]::GetFileName($ResolvedPath))" } else { [string]$desc }
     $searchKey = [string](Get-DroverDictValue $Config @('itemsSearchKey') '')
     if ([string]::IsNullOrWhiteSpace($searchKey) -and $metaFromFile) { $searchKey = [string](Get-DroverDictValue $metaFromFile @('itemsSearchKey') '') }
     # Like the CLI, search on the first column unless told otherwise

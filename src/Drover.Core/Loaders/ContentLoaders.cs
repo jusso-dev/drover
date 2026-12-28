@@ -525,6 +525,22 @@ public static partial class ContentLoaders
     public static WatchlistDefinition LoadWatchlist(WatchlistSourceConfig config, string resolvedPath)
     {
         var content = File.ReadAllText(resolvedPath);
+        JsonNode? node = null;
+        if (Path.GetExtension(resolvedPath).Equals(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            try { node = JsonNode.Parse(content); }
+            catch (JsonException ex) { throw new InvalidDataException($"Invalid JSON in watchlist file '{resolvedPath}': {ex.Message}", ex); }
+            // The file can carry the watchlist's settings next to its rows
+            if (node is JsonObject)
+                config = MergeWatchlistConfig(new()
+                {
+                    Alias = Own("alias", "watchlistAlias") ?? "", DisplayName = Own("displayName"), Description = Own("description"),
+                    ItemsSearchKey = Own("itemsSearchKey") ?? "", Provider = Own("provider"), DefaultDuration = Own("defaultDuration"),
+                    Labels = config.Labels.Count == 0 && Field("labels") is JsonArray labels ? [.. labels.Select(l => GetJsonStr(l, null, null)).OfType<string>()] : []
+                }, config, singleFile: true);
+        }
+        JsonNode? Field(params string[] names) => names.Select(n => (node as JsonObject)?.FirstOrDefault(kv => kv.Key.Equals(n, StringComparison.OrdinalIgnoreCase)).Value).FirstOrDefault(v => v is not null);
+        string? Own(params string[] names) => GetJsonStr(Field(names), null, null);
         var alias = string.IsNullOrWhiteSpace(config.Alias) ? DeriveWatchlistAlias(resolvedPath) : config.Alias.Trim();
         var wl = new WatchlistDefinition
         {
@@ -539,10 +555,7 @@ public static partial class ContentLoaders
         };
         if (Path.GetExtension(resolvedPath).Equals(".json", StringComparison.OrdinalIgnoreCase))
         {
-            JsonNode? node;
-            try { node = JsonNode.Parse(content); }
-            catch (JsonException ex) { throw new InvalidDataException($"Invalid JSON in watchlist file '{resolvedPath}': {ex.Message}", ex); }
-            JsonArray? arr = node as JsonArray ?? (node as JsonObject)?["items"] as JsonArray;
+            var arr = node as JsonArray ?? Field("items", "rows", "data") as JsonArray;
             if (arr is not null)
             {
                 foreach (var item in arr.OfType<JsonObject>())
@@ -626,7 +639,7 @@ public static partial class ContentLoaders
         {
             var ext = Path.GetExtension(f).ToLowerInvariant();
             if (ext is ".yaml" or ".yml") yamlFiles.Add(f);
-            else if (ext is ".csv" or ".json") dataFiles.Add(f);
+            else if (ext is ".csv" or ".json" || fileList.Count == 1) dataFiles.Add(f);
         }
 
         var dataFileSet = new HashSet<string>(dataFiles, StringComparer.OrdinalIgnoreCase);
@@ -636,7 +649,7 @@ public static partial class ContentLoaders
         foreach (var yf in yamlFiles)
         {
             var name = Path.GetFileName(yf);
-            if (IsSidecarFileName(name) && HasSiblingDataFile(yf, dataFileSet)) continue;
+            if (fileList.Count > 1 && IsSidecarFileName(name) && HasSiblingDataFile(yf, dataFileSet)) continue;
             var dir = Path.GetDirectoryName(yf) ?? ".";
             var specs = ParseWatchlistDescriptorYaml(File.ReadAllText(yf), yf, onWarning);
             foreach (var spec in specs)
@@ -726,6 +739,8 @@ public static partial class ContentLoaders
 
     private static WatchlistSourceConfig MergeWatchlistConfig(WatchlistSourceConfig? fileCfg, WatchlistSourceConfig? defaults, bool singleFile)
     {
+        // Settings given for one file are meant for it. Given for several, they are what its own settings leave out.
+        string? Pick(string? own, string? given) => singleFile ? string.IsNullOrWhiteSpace(given) ? own : given : string.IsNullOrWhiteSpace(own) ? given : own;
         var labels = new List<string>();
         if (fileCfg?.Labels is { Count: > 0 } fl) labels.AddRange(fl);
         if (defaults?.Labels is { Count: > 0 } dl) labels.AddRange(dl);
@@ -734,10 +749,11 @@ public static partial class ContentLoaders
             Path = fileCfg?.Path ?? "",
             Alias = singleFile && !string.IsNullOrWhiteSpace(defaults?.Alias) ? defaults!.Alias : (fileCfg?.Alias ?? ""),
             DisplayName = singleFile && !string.IsNullOrWhiteSpace(defaults?.DisplayName) ? defaults!.DisplayName : fileCfg?.DisplayName,
-            Description = !string.IsNullOrWhiteSpace(fileCfg?.Description) ? fileCfg!.Description : defaults?.Description,
+            // An empty description is a choice, which an export makes for a watchlist without one
+            Description = singleFile ? defaults?.Description ?? fileCfg?.Description : fileCfg?.Description ?? defaults?.Description,
             ItemsSearchKey = !string.IsNullOrWhiteSpace(defaults?.ItemsSearchKey) ? defaults!.ItemsSearchKey : (fileCfg?.ItemsSearchKey ?? ""),
-            Provider = !string.IsNullOrWhiteSpace(fileCfg?.Provider) ? fileCfg!.Provider : defaults?.Provider,
-            DefaultDuration = !string.IsNullOrWhiteSpace(fileCfg?.DefaultDuration) ? fileCfg!.DefaultDuration : defaults?.DefaultDuration,
+            Provider = Pick(fileCfg?.Provider, defaults?.Provider),
+            DefaultDuration = Pick(fileCfg?.DefaultDuration, defaults?.DefaultDuration),
             Labels = labels.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
         };
     }

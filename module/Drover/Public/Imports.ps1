@@ -365,26 +365,11 @@ function Import-DroverWatchlist {
     }
     $providerSpecified = $PSBoundParameters.ContainsKey('Provider')
     foreach ($resolved in $files) {
-        $dir = [System.IO.Path]::GetDirectoryName($resolved)
-        $stem = [System.IO.Path]::GetFileNameWithoutExtension($resolved)
-        $sidecar = $null
-        foreach ($sfx in @('.meta.yaml', '.meta.yml', '.watchlist.yaml', '.watchlist.yml')) {
-            $cand = Join-Path $dir "$stem$sfx"
-            if (Test-Path -LiteralPath $cand) {
-                try { $sidecar = ConvertFrom-DroverYaml -Yaml ([System.IO.File]::ReadAllText($cand)) }
-                catch { Write-Warning "Failed to parse watchlist sidecar '$cand': $($_.Exception.Message)" }
-                break
-            }
-        }
+        $sidecar = Get-DroverWatchlistSidecar $resolved { param([string]$Text) Write-Warning $Text }
 
         $effAlias = if ($files.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($Alias)) { $Alias }
                     elseif ($sidecar -and (Get-DroverDictValue $sidecar @('alias'))) { [string](Get-DroverDictValue $sidecar @('alias')) }
-                    else {
-                        $clean = ([regex]::Replace($stem, '[^A-Za-z0-9]+', '_')).Trim('_')
-                        if ([string]::IsNullOrWhiteSpace($clean)) { $clean = 'Watchlist' }
-                        if ($clean -notmatch '^[A-Za-z]') { $clean = "w_$clean" }
-                        if ($clean.Length -gt 64) { $clean.Substring(0, 64) } else { $clean }
-                    }
+                    else { '' }
         $effDisplay = if ($files.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($DisplayName)) { $DisplayName }
                       elseif ($sidecar -and (Get-DroverDictValue $sidecar @('displayName'))) { [string](Get-DroverDictValue $sidecar @('displayName')) }
                       else { $effAlias }
@@ -409,7 +394,8 @@ function Import-DroverWatchlist {
         catch {
             $fullMsg = "Cannot import watchlist from '$resolved': $($_.Exception.Message)"
             $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'WatchlistLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $resolved))
-            Write-Output (New-DroverItemDeploymentResult 'Watchlist' $effAlias $effDisplay $false 'Failed' $fullMsg ([timespan]::Zero) $resolved)
+            if (-not $effAlias) { $effAlias = Get-DroverWatchlistAlias $resolved }
+            Write-Output (New-DroverItemDeploymentResult 'Watchlist' $effAlias $(if ($effDisplay) { $effDisplay } else { $effAlias }) $false 'Failed' $fullMsg ([timespan]::Zero) $resolved)
             continue
         }
         if ([string]::IsNullOrWhiteSpace($wl.ItemsSearchKey) -and $wl.Items.Count -gt 0) {

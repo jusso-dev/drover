@@ -2627,6 +2627,29 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Finds the watchlists a manifest entry leads to as the CLI does' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/watchlist-files.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared; Root = (Join-Path $TestDrive 'wl-files') } {
+            param($Shared, $Root)
+            $number = 0
+            foreach ($c in $Shared) {
+                $number++; $dir = Join-Path $Root "$number"
+                foreach ($f in $c.files.PSObject.Properties) {
+                    $file = Join-Path $dir $f.Name
+                    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($file)); [System.IO.File]::WriteAllText($file, $f.Value)
+                }
+                [System.IO.File]::WriteAllText((Join-Path $dir 'drover.yaml'), "name: t`nwatchlists:`n  - $($c.entry.Replace("`n", "`n    "))`n")
+                $bundle = Load-DroverBundleFromManifest (Join-Path $dir 'drover.yaml')
+                $show = { param($W, [string[]]$Rows) "$($W.Alias)|$($W.DisplayName)|$($W.Description)|$($W.ItemsSearchKey)|$($W.Provider)|$($W.DefaultDuration)|$($W.Labels -join ',')|$($Rows -join ' / ')" }
+                $found = @($bundle.Watchlists | Sort-Object Alias | ForEach-Object { & $show $_ @($_.Items | ForEach-Object { $row = $_; @($row.Keys | ForEach-Object { "$_=$($row[$_])" }) -join ';' }) }) -join "`n"
+                $found | Should -BeExactly (@($c.watchlists | ForEach-Object { & $show $_ $_.rows }) -join "`n") -Because $c.name
+                $missing = [bool](Get-DroverDictValue $c @('unresolved') $false)
+                (@($bundle.UnresolvedContent) -contains 'Watchlist') | Should -Be $missing -Because $c.name
+                (@($bundle.LoadWarnings).Count -gt 0) | Should -Be $missing -Because "$($c.name): $($bundle.LoadWarnings)"
+            }
+        }
+    }
+
     It 'Plans no change for a parser whose file gives no category' {
         $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'parser-plan')).FullName
         [System.IO.File]::WriteAllText((Join-Path $dir 'p.yaml'), "id: p1`nfunctionAlias: imX`nquery: T`n")

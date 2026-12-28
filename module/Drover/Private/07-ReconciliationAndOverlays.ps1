@@ -857,9 +857,7 @@ function Load-DroverBundle {
 
     foreach ($wl in (Get-DroverDictList $Manifest @('watchlists'))) {
         if (-not ($wl -is [System.Collections.IDictionary])) { continue }
-        $wp = Resolve-DroverPath ([string](Get-DroverDictValue $wl @('path') '')) $BaseDir
-        if (-not (Test-Path -LiteralPath $wp)) { $warnings.Add("Watchlist file not found: $wp"); [void]$unresolved.Add('Watchlist'); continue }
-        $wls.Add((Load-DroverWatchlistFromFile -Config $wl -ResolvedPath $wp))
+        foreach ($one in @(Load-DroverWatchlists -Entry $wl -BaseDir $BaseDir -Warnings $warnings -Unresolved $unresolved)) { $wls.Add($one) }
     }
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('automationRules')))) {

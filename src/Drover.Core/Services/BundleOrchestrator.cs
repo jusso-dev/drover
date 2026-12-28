@@ -134,7 +134,13 @@ public sealed class BundleOrchestrator
                 bundle.Watchlists.AddRange(ContentLoaders.LoadWatchlistsFromFiles(files, wl, bundle.LoadWarnings.Add));
             }
             else if (!File.Exists(resolved)) { bundle.LoadWarnings.Add($"Watchlist file not found: {resolved}"); bundle.UnresolvedContent.Add("Watchlist"); continue; }
-            else bundle.Watchlists.Add(ContentLoaders.LoadWatchlist(wl, resolved));
+            else
+            {
+                // The file can be the settings for a data file, or have them next to it
+                var found = ContentLoaders.LoadWatchlistsFromFiles([resolved], wl, bundle.LoadWarnings.Add);
+                if (found.Count == 0) { bundle.LoadWarnings.Add($"No watchlist was found in '{resolved}'."); bundle.UnresolvedContent.Add("Watchlist"); }
+                bundle.Watchlists.AddRange(found);
+            }
         }
         foreach (var ex in manifest.ExchangeBlockedDomains)
         {
