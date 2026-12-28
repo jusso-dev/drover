@@ -862,11 +862,12 @@ function ConvertTo-DroverAutomationRulePayload {
 }
 
 function Test-DroverResourceExists {
-    param([object]$Client, [string]$Kind, [string]$Id)
+    <# Whether a resource is live under this name and, when one is given, this title #>
+    param([object]$Client, [string]$Kind, [string]$Id, [string]$Title = '')
     $t = $Client.Target
     if ($Client.Kind -eq 'Mock') {
         $live = switch ($Kind) { 'AnalyticRule' { $Client.AnalyticRules } 'AutomationRule' { $Client.AutomationRules } 'HuntingQuery' { $Client.HuntingQueries } 'KqlParser' { $Client.Parsers } 'Workbook' { $Client.Workbooks } }
-        return @($live | Where-Object { (Get-DroverLiveResourceId $_ $Kind) -ieq $Id }).Count -gt 0
+        return @($live | Where-Object { (Get-DroverLiveResourceId $_ $Kind) -ieq $Id -and (-not $Title -or $_.DisplayName -ceq $Title) }).Count -gt 0
     }
     $name = [Uri]::EscapeDataString($Id)
     $url = switch ($Kind) {
@@ -875,7 +876,19 @@ function Test-DroverResourceExists {
         'Workbook'       { "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks/${name}?api-version=$($t.WorkbooksApiVersion)" }
         default          { "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/savedSearches/${name}?api-version=$($t.OperationalInsightsApiVersion)" }
     }
-    return $null -ne (Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound)
+    $found = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound
+    return $null -ne $found -and (-not $Title -or [string](Get-DroverDictValue (Get-DroverDictValue $found @('properties')) @('displayName') '') -ceq $Title)
+}
+
+function Get-DroverWorkspaceLocation {
+    <# The Azure region of the workspace, read once when it was not given #>
+    param([object]$Client)
+    $t = $Client.Target
+    if (-not $t.Location) {
+        $workspace = Invoke-DroverHttp -Client $Client -Method 'GET' -Url "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)?api-version=$($t.OperationalInsightsApiVersion)" -AllowNotFound
+        $t.Location = [string](Get-DroverDictValue $workspace @('location') 'eastus')
+    }
+    return $t.Location
 }
 
 function Resolve-DroverUpsertId {
@@ -890,7 +903,7 @@ function Resolve-DroverUpsertId {
     $ids = Get-DroverResourceIds -Item $Item -Kind $Kind
     $id = $ids.Current
     if ($ids.Legacy.Count -gt 0 -and -not (Test-DroverResourceExists $Client $Kind $ids.Current)) {
-        foreach ($old in $ids.Legacy) { if (Test-DroverResourceExists $Client $Kind $old) { $id = $old; break } }
+        foreach ($old in $ids.Legacy) { if (Test-DroverResourceExists $Client $Kind $old $(if ($ids.Shared -contains $old) { $Item.DisplayName } else { '' })) { $id = $old; break } }
     }
     Set-DroverDeployedId -Item $Item -Workspace $workspace -Id $id
     return $id
@@ -1337,9 +1350,14 @@ function Invoke-DroverClient {
                 }
                 $Client.Workbooks.Add($wb); return
             }
+            $url = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks/$([Uri]::EscapeDataString($id))?api-version=$($t.WorkbooksApiVersion)"
+            # Azure refuses to move a workbook, and a new one belongs where the workspace is unless told otherwise
+            $location = [string](Get-DroverDictValue (Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound) @('location') '')
+            if (-not $location) { $location = [string](Get-DroverDictValue $wb @('Location') '') }
+            if (-not $location) { $location = Get-DroverWorkspaceLocation $Client }
             $payload = @{
                 kind       = 'shared'
-                location   = if ($t.Location) { $t.Location } else { 'eastus' }
+                location   = $location
                 tags       = if ($wb.Tags) { $wb.Tags } else { @{} }
                 properties = @{
                     displayName    = $wb.DisplayName
@@ -1349,7 +1367,6 @@ function Invoke-DroverClient {
                     sourceId       = $t.WorkspaceResourcePath
                 }
             }
-            $url = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Insights/workbooks/$([Uri]::EscapeDataString($id))?api-version=$($t.WorkbooksApiVersion)"
             [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $url -Body $payload -IsWrite)
             return
         }
@@ -1467,16 +1484,14 @@ function Invoke-DroverClient {
             if (-not $packaged) { throw "Content Hub package '$cid' does not contain packagedContent." }
             $depName = "drover-hub-$(Get-DroverSha256Hex $cid | ForEach-Object { $_.Substring(0, 12) })"
             $depUrl = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Resources/deployments/${depName}?api-version=2022-09-01"
-            $depBody = @{
-                properties = @{
-                    mode       = 'Incremental'
-                    template   = $packaged
-                    parameters = @{
-                        workspace          = @{ value = $t.WorkspaceName }
-                        'workspace-location' = @{ value = (Get-DroverCoalesce $t.Location 'eastus') }
-                    }
-                }
+            # Azure refuses a deployment that is given a parameter its template does not have
+            $declared = Get-DroverDictValue $packaged @('parameters')
+            $parameters = @{}
+            foreach ($name in @(if ($declared -is [System.Collections.IDictionary]) { $declared.Keys } else { 'workspace', 'workspace-location' })) {
+                if ($name -in 'workspace', 'workspaceName') { $parameters[$name] = @{ value = $t.WorkspaceName } }
+                elseif ($name -in 'workspace-location', 'location') { $parameters[$name] = @{ value = (Get-DroverWorkspaceLocation $Client) } }
             }
+            $depBody = @{ properties = @{ mode = 'Incremental'; template = $packaged; parameters = $parameters } }
             [void](Invoke-DroverHttp -Client $Client -Method 'PUT' -Url $depUrl -Body $depBody -IsWrite)
             return
         }

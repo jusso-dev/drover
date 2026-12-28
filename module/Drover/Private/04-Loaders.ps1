@@ -92,6 +92,25 @@ function Resolve-DroverArmValue {
     return $Value
 }
 
+function Get-DroverArmId {
+    <#
+    The ID in the name of a resource from an ARM template, or nothing when the name is a formula such as [newGuid()], which only
+    Azure Resource Manager can work out. FormerId is what earlier releases of this module made of a formula: often the same for
+    many files.
+    #>
+    param([string]$Name)
+    $leaf = if ($Name.Contains('/')) { $Name.Split('/')[-1] } else { $Name }
+    if ($Name -match '\[.*\]\s*$') { return @{ Id = ''; FormerId = $leaf } }
+    return @{ Id = $leaf; FormerId = '' }
+}
+
+function Add-DroverFormerArmId {
+    <# Remembers the names under which earlier releases may have deployed an item whose ID is a formula. Many items can share them. #>
+    param([object]$Item, [string]$FormerId, [string]$Seed)
+    if ($FormerId) { $Item | Add-Member -MemberType NoteProperty -Name 'SharedFormerIds' -Value @(if ($Seed) { (Get-DroverDeterministicGuid "${Seed}:$FormerId").ToString('D') }; $FormerId) }
+    return $Item
+}
+
 function ConvertFrom-DroverArmAnalyticRule {
     param(
         [System.Collections.IDictionary]$ArmObject,
@@ -105,8 +124,7 @@ function ConvertFrom-DroverArmAnalyticRule {
     $props = Get-DroverDictValue $resolved @('properties')
     if (-not ($props -is [System.Collections.IDictionary])) { return $null }
 
-    $rawName = [string](Get-DroverDictValue $resolved @('name') '')
-    $id = if ($rawName.Contains('/')) { $rawName.Split('/')[-1] } else { $rawName }
+    $armId = Get-DroverArmId ([string](Get-DroverDictValue $resolved @('name') ''))
     $kind = [string](Get-DroverDictValue $resolved @('kind') 'Scheduled')
     $displayName = [string](Get-DroverDictValue $props @('displayName', 'name') '')
     $enabledVal = Get-DroverDictValue $props @('enabled')
@@ -117,8 +135,8 @@ function ConvertFrom-DroverArmAnalyticRule {
     $aggKind = [string](Get-DroverDictValue $evGrp @('aggregationKind') 'SingleAlert')
     $incCfg = Get-DroverDictValue $props @('incidentConfiguration')
 
-    return New-DroverAnalyticRuleObject `
-        -Id $id `
+    $rule = New-DroverAnalyticRuleObject `
+        -Id $armId.Id `
         -DisplayName $displayName `
         -Description ([string](Get-DroverDictValue $props @('description') '')) `
         -Kind $kind `
@@ -147,6 +165,7 @@ function ConvertFrom-DroverArmAnalyticRule {
         -TemplateVersion ([string](Get-DroverDictValue $props @('templateVersion') $null)) `
         -SourceFormat 'ArmJson' `
         -SourcePath $SourcePath
+    return Add-DroverFormerArmId $rule $armId.FormerId 'analytic-rule'
 }
 
 function Get-DroverNonAnalyticYamlDiagnostic {
@@ -734,13 +753,12 @@ function Load-DroverHuntingQueriesFromFile {
             }
             # Templates can hold other saved searches as well, with another category or none
             if ([string](Get-DroverDictValue $p @('category') '') -ine 'Hunting Queries') { continue }
-            $rawName = [string](Get-DroverDictValue $resolved @('name') '')
-            $id = if ($rawName.Contains('/')) { $rawName.Split('/')[-1] } else { $rawName }
+            $armId = Get-DroverArmId ([string](Get-DroverDictValue $resolved @('name') ''))
             $info = Get-DroverSavedSearchTags $p['tags']
             $desc = $info.Description; $tactics = $info.Tactics; $techs = $info.Techniques
-            $out.Add([PSCustomObject]@{
+            $hunt = [PSCustomObject]@{
                 PSTypeName  = 'Drover.HuntingQuery'
-                Id          = $id
+                Id          = $armId.Id
                 DisplayName = [string](Get-DroverDictValue $p @('displayName') '')
                 Category    = 'Hunting Queries'
                 Description = $desc
@@ -750,7 +768,8 @@ function Load-DroverHuntingQueriesFromFile {
                 Author      = $info.Author
                 Tags        = $info.Tags
                 SourcePath  = $full
-            })
+            }
+            $out.Add((Add-DroverFormerArmId $hunt $armId.FormerId))
         }
     }
     elseif ($ext -eq '.kql') {
@@ -946,12 +965,11 @@ function ConvertTo-DroverAutomationRule {
     $props = Get-DroverDictValue $doc @('properties')
     $src = if ($props -is [System.Collections.IDictionary]) { $props } else { $doc }
     $tl = Get-DroverDictValue $src @('triggeringLogic')
-    $rawId = if ($props -is [System.Collections.IDictionary]) {
+    $armId = Get-DroverArmId $(if ($props -is [System.Collections.IDictionary]) {
         [string](Get-DroverDictValue $doc @('name', 'id') '')
     } else {
         [string](Get-DroverDictValue $doc @('id') '')
-    }
-    if ($rawId.Contains('/')) { $rawId = $rawId.Split('/')[-1] }
+    })
     $enabledRaw = Get-DroverDictValue $src @('enabled')
     if ($null -eq $enabledRaw -and $tl -is [System.Collections.IDictionary]) { $enabledRaw = Get-DroverDictValue $tl @('isEnabled') }
     $triggersOn = [string](Get-DroverDictValue $src @('triggersOn') '')
@@ -967,9 +985,9 @@ function ConvertTo-DroverAutomationRule {
         throw "Invalid automation rule '$full': '$orderText' is not a whole number."
     }
 
-    [PSCustomObject]@{
+    $rule = [PSCustomObject]@{
         PSTypeName   = 'Drover.AutomationRule'
-        Id           = $rawId
+        Id           = $armId.Id
         DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
         Order        = $order
         Enabled      = if (([string]$enabledRaw).TrimStart().StartsWith('[')) { $true } else { Read-DroverFlag $enabledRaw 'enabled' $true }
@@ -980,9 +998,11 @@ function ConvertTo-DroverAutomationRule {
         Actions      = Get-DroverDictList $src @('actions')
         SourcePath   = $full
     }
+    return Add-DroverFormerArmId $rule $armId.FormerId 'automation-rule'
 }
 
 function Load-DroverWorkbookFromFile {
+    <# The workbooks in a file: usually one, though an ARM template can hold several #>
     param([string]$FilePath)
     $full = [System.IO.Path]::GetFullPath($FilePath)
     $text = [System.IO.File]::ReadAllText($full)
@@ -1006,6 +1026,7 @@ function Load-DroverWorkbookFromFile {
             }
         }
         $vars = if ($doc['variables'] -is [System.Collections.IDictionary]) { $doc['variables'] } else { @{} }
+        $found = $false
         foreach ($res in $doc['resources']) {
             if (-not ($res -is [System.Collections.IDictionary])) { continue }
             $rType = [string](Get-DroverDictValue $res @('type') '')
@@ -1014,21 +1035,25 @@ function Load-DroverWorkbookFromFile {
                 $rProps = Get-DroverDictValue $resolved @('properties')
                 if ($rProps -is [System.Collections.IDictionary] -and $rProps.Contains('serializedData')) {
                     $sd = if ($rProps['serializedData'] -is [string]) { $rProps['serializedData'] } else { $rProps['serializedData'] | ConvertTo-Json -Depth 40 -Compress }
-                    $rawId = [string](Get-DroverDictValue $resolved @('name', 'id') '')
-                    if ($rawId.Contains('/')) { $rawId = $rawId.Split('/')[-1] }
-                    return [PSCustomObject]@{
+                    $armId = Get-DroverArmId ([string](Get-DroverDictValue $resolved @('name', 'id') ''))
+                    $location = [string](Get-DroverDictValue $resolved @('location') '')
+                    $found = $true
+                    $wb = [PSCustomObject]@{
                         PSTypeName     = 'Drover.Workbook'
-                        Id             = $rawId
+                        Id             = $armId.Id
                         DisplayName    = [string](Get-DroverDictValue $rProps @('displayName') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
                         Category       = [string](Get-DroverDictValue $rProps @('category') 'sentinel')
                         Version        = [string](Get-DroverDictValue $rProps @('version') 'Notebook/1.0')
                         SerializedData = $sd
                         Tags           = if ($resolved['tags'] -is [System.Collections.IDictionary]) { $resolved['tags'] } else { @{} }
+                        Location       = if ($location.TrimStart().StartsWith('[')) { '' } else { $location }
                         SourcePath     = $full
                     }
+                    Add-DroverFormerArmId $wb $armId.FormerId 'workbook'
                 }
             }
         }
+        if ($found) { return }
     }
 
     $props = Get-DroverDictValue $doc @('properties')
@@ -1042,6 +1067,7 @@ function Load-DroverWorkbookFromFile {
             Version        = [string](Get-DroverDictValue $props @('version') 'Notebook/1.0')
             SerializedData = $sd
             Tags           = if ($doc['tags'] -is [System.Collections.IDictionary]) { $doc['tags'] } else { @{} }
+            Location       = [string](Get-DroverDictValue $doc @('location') '')
             SourcePath     = $full
         }
     }

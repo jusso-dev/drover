@@ -2530,6 +2530,80 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Gives every item from an ARM template its own ID when the template leaves that to Azure' {
+        InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'arm-ids')).FullName } {
+            param($Dir)
+            $kinds = [ordered]@{
+                AnalyticRule   = @{ Section = 'analyticRules';   List = 'AnalyticRules';   Type = 'Microsoft.OperationalInsights/workspaces/providers/alertRules'; Seed = 'analytic-rule'; Props = '"severity":"High","enabled":true,"query":"T","queryFrequency":"PT1H","queryPeriod":"PT1H","triggerOperator":"GreaterThan","triggerThreshold":0' }
+                HuntingQuery   = @{ Section = 'huntingQueries';  List = 'HuntingQueries';  Type = 'Microsoft.OperationalInsights/workspaces/savedSearches'; Seed = ''; Props = '"category":"Hunting Queries","query":"T"' }
+                AutomationRule = @{ Section = 'automationRules'; List = 'AutomationRules'; Type = 'Microsoft.SecurityInsights/automationRules'; Seed = 'automation-rule'; Props = '"order":1,"triggeringLogic":{"isEnabled":true,"triggersOn":"Incidents","triggersWhen":"Created"},"actions":[{"order":1,"actionType":"ModifyProperties","actionConfiguration":{"severity":"High"}}]' }
+                Workbook       = @{ Section = 'workbooks';       List = 'Workbooks';       Type = 'microsoft.insights/workbooks'; Seed = 'workbook'; Props = '"serializedData":"{}"' }
+            }
+            $write = { param($Kind, [string]$File, [string[]]$Titles)
+                $resources = @($Titles | ForEach-Object { '{"type":"' + $Kind.Type + '","kind":"Scheduled","name":"[parameters(''id'')]","location":"[resourceGroup().location]","properties":{"displayName":"' + $_ + '",' + $Kind.Props + '}}' }) -join ','
+                [System.IO.File]::WriteAllText((Join-Path $Dir $File), '{"parameters":{"id":{"defaultValue":"[newGuid()]"}},"resources":[' + $resources + ']}')
+            }
+            foreach ($name in $kinds.Keys) {
+                $kind = $kinds[$name]
+                & $write $kind 'a.json' 'One', 'Two'; & $write $kind 'b.json' 'Three'
+                [System.IO.File]::WriteAllText((Join-Path $Dir 'drover.yaml'), "name: t`n$($kind.Section): [./a.json, ./b.json]`n")
+                $load = { Load-DroverBundleFromManifest (Join-Path $Dir 'drover.yaml') }
+                $titles = { param($Client) (@($Client.($kind.List) | ForEach-Object { $_.DisplayName }) | Sort-Object) -join ',' }
+
+                $client = New-DroverMockClient -WorkspaceName 'ws-arm'
+                [void](Invoke-DroverDeployBundle -Bundle (& $load) -Client $client)
+                & $titles $client | Should -Be 'One,Three,Two' -Because $name
+
+                # An earlier release put all three under one ID, where the last to be deployed is left. That one keeps the ID.
+                $shared = if ($kind.Seed) { (Get-DroverDeterministicGuid "$($kind.Seed):[newGuid()]").ToString('D') } else { '[newGuid()]' }
+                foreach ($single in $false, $true) {
+                    $client = New-DroverMockClient -WorkspaceName 'ws-arm'
+                    $survivor = @((& $load).($kind.List) | Where-Object { $_.DisplayName -eq 'Three' })[0]
+                    $survivor.Id = $shared
+                    $client.($kind.List).Add($survivor)
+                    if ($single) {
+                        $action = @{ AnalyticRule = 'UpsertAnalyticRule'; HuntingQuery = 'UpsertHuntingQuery'; AutomationRule = 'UpsertAutomationRule'; Workbook = 'UpsertWorkbook' }[$name]
+                        $as = @{ AnalyticRule = 'Rule'; HuntingQuery = 'Hunt'; AutomationRule = 'Rule'; Workbook = 'Workbook' }[$name]
+                        foreach ($item in (& $load).($kind.List)) { Invoke-DroverClient -Client $client -Action $action -Payload @{ $as = $item } }
+                    }
+                    else { [void](Invoke-DroverDeployBundle -Bundle (& $load) -Client $client) }
+                    & $titles $client | Should -Be 'One,Three,Two' -Because "$name single=$single"
+                    @($client.($kind.List) | Where-Object { (Get-DroverLiveResourceId $_ $name) -eq $shared })[0].DisplayName | Should -Be 'Three' -Because $name
+                }
+            }
+        }
+    }
+
+    It 'Leaves a workbook where it is, and puts a new one where the workspace is' {
+        InModuleScope Drover {
+            foreach ($case in @{ Live = 'westus'; File = 'northeurope'; Target = 'eastasia'; Sent = 'westus' }, @{ Live = ''; File = 'northeurope'; Target = 'eastasia'; Sent = 'northeurope' }, @{ Live = ''; File = ''; Target = 'eastasia'; Sent = 'eastasia' }, @{ Live = ''; File = ''; Target = ''; Sent = 'uksouth' }) {
+                $script:Case = $case; $script:Sent = $null
+                Mock Invoke-DroverHttp {
+                    if ($Method -eq 'PUT') { $script:Sent = $Body }
+                    elseif ($Url -notlike '*/workbooks/*') { @{ location = 'uksouth' } }
+                    elseif ($script:Case.Live) { @{ location = $script:Case.Live; properties = @{} } }
+                }
+                $client = @{ Kind = 'Rest'; Target = (New-DroverWorkspaceTarget -SubscriptionId 's' -ResourceGroupName 'r' -WorkspaceName 'w' -Location $case.Target) }
+                $wb = [PSCustomObject]@{ Id = '11111111-1111-4111-8111-111111111111'; DisplayName = 'W'; Category = 'sentinel'; Version = ''; SerializedData = '{}'; Tags = @{}; Location = $case.File }
+                Invoke-DroverClient -Client $client -Action 'UpsertWorkbook' -Payload @{ Workbook = $wb }
+                $script:Sent.location | Should -Be $case.Sent
+            }
+        }
+    }
+
+    It 'Gives a Content Hub solution only the parameters its template has' {
+        InModuleScope Drover {
+            foreach ($case in @{ Has = @('workspace', 'location', 'other'); Sent = 'location,workspace' }, @{ Has = @('workspaceName'); Sent = 'workspaceName' }) {
+                $script:Package = @{ parameters = @{} }; foreach ($p in $case.Has) { $script:Package.parameters[$p] = @{ type = 'string' } }
+                $script:Sent = $null
+                Mock Invoke-DroverHttp { if ($Method -eq 'PUT') { $script:Sent = $Body } else { @{ properties = @{ packagedContent = $script:Package } } } }
+                $client = @{ Kind = 'Rest'; Target = (New-DroverWorkspaceTarget -SubscriptionId 's' -ResourceGroupName 'r' -WorkspaceName 'w' -Location 'uksouth') }
+                Invoke-DroverClient -Client $client -Action 'InstallContentHubSolution' -Payload @{ ContentId = 'c' }
+                (@($script:Sent.properties.parameters.Keys) | Sort-Object) -join ',' | Should -Be $case.Sent
+            }
+        }
+    }
+
     It 'Plans no change for a parser whose file gives no category' {
         $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'parser-plan')).FullName
         [System.IO.File]::WriteAllText((Join-Path $dir 'p.yaml'), "id: p1`nfunctionAlias: imX`nquery: T`n")

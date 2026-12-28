@@ -154,7 +154,7 @@ public sealed class BundleOrchestrator
         foreach (var p in manifest.Workbooks)
             foreach (var f in Find("workbooks", p, ["Workbook"], ".json"))
                 if (seenWorkbookFiles.Add(Path.GetFullPath(f)))
-                    bundle.Workbooks.Add(ContentLoaders.LoadWorkbook(f));
+                    bundle.Workbooks.AddRange(ContentLoaders.LoadWorkbooks(f));
         var seenParserFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.Parsers)
             foreach (var f in Find("parsers", p, ["KqlParser"], ".yaml", ".yml", ".kql"))

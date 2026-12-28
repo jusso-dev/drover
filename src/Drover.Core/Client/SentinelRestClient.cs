@@ -540,7 +540,12 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     public async Task UpsertWorkbookAsync(WorkbookDefinition wb, CancellationToken ct = default)
     {
         var url = WbUrl($"/{Uri.EscapeDataString(await DeployedNames.ResolveForWriteAsync(wb, Target, name => ExistsAsync(WbUrl($"/{Uri.EscapeDataString(name)}"), ct)))}");
-        await SendJsonAsync(HttpMethod.Put, url, SentinelPayloadBuilder.MergeExistingArmResource(await TryGetJsonObjectAsync(url, ct), SentinelPayloadBuilder.BuildWorkbookPayload(wb, Target)), ct);
+        var existing = await TryGetJsonObjectAsync(url, ct);
+        // Azure refuses to move a workbook, and a new one belongs where the workspace is unless told otherwise
+        if (existing is null && string.IsNullOrWhiteSpace(wb.Location)) await WorkspaceLocationAsync(ct);
+        var payload = SentinelPayloadBuilder.MergeExistingArmResource(existing, SentinelPayloadBuilder.BuildWorkbookPayload(wb, Target));
+        if (Str(existing, "location") is { Length: > 0 } location) payload["location"] = location;
+        await SendJsonAsync(HttpMethod.Put, url, payload, ct);
     }
 
     public Task DeleteWorkbookAsync(string workbookId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(WbUrl($"/{Uri.EscapeDataString(workbookId)}"), ct);
@@ -608,10 +613,16 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         return null;
     }
 
+    private async Task<string?> WorkspaceLocationAsync(CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(Target.Location))
+            Target.Location = Str(await TryGetJsonObjectAsync(BuildUrl(Target.WorkspaceResourcePath, Target.OperationalInsightsApiVersion), ct), "location");
+        return Target.Location;
+    }
+
     private async Task DeployContentHubArmPackageAsync(string contentId, string version, JsonObject packagedContent, CancellationToken ct)
     {
-        var loc = Target.Location;
-        if (string.IsNullOrWhiteSpace(loc)) loc = Target.Location = Str(await TryGetJsonObjectAsync(BuildUrl(Target.WorkspaceResourcePath, Target.OperationalInsightsApiVersion), ct), "location") ?? "eastus";
+        var loc = await WorkspaceLocationAsync(ct) ?? "eastus";
         var deployParams = new JsonObject();
         if (packagedContent["parameters"] is JsonObject declared)
             foreach (var (pn, _) in declared)

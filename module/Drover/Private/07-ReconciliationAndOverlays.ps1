@@ -870,7 +870,7 @@ function Load-DroverBundle {
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('workbooks')))) {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'workbooks' -Spec $p -Types 'Workbook' -Extensions '.json')) {
-            $wbs.Add((Load-DroverWorkbookFromFile -FilePath $f))
+            foreach ($wb in (Load-DroverWorkbookFromFile -FilePath $f)) { $wbs.Add($wb) }
         }
     }
 
@@ -951,8 +951,8 @@ function Sync-DroverDeployedIds {
             continue
         }
         $liveItems = if ($Live.ContainsKey($kind)) { $Live[$kind] } else { @(Invoke-DroverClient -Client $Client -Action $sources[$kind].List) }
-        $names = @{}
-        foreach ($l in $liveItems) { $n = Get-DroverLiveResourceId $l $kind; $names[$n.ToLowerInvariant()] = $n }
+        $names = @{}; $titles = @{}
+        foreach ($l in $liveItems) { $n = Get-DroverLiveResourceId $l $kind; $names[$n.ToLowerInvariant()] = $n; $titles[$n.ToLowerInvariant()] = [string](Get-DroverDictValue $l @('DisplayName') '') }
         # A name one item uses now, or has just been matched to, cannot also be an earlier name of another
         $taken = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($item in $items) { [void]$taken.Add((Get-DroverResourceIds -Item $item -Kind $kind).Current) }
@@ -960,7 +960,11 @@ function Sync-DroverDeployedIds {
             $ids = Get-DroverResourceIds -Item $item -Kind $kind
             $found = @(
                 if ($names.ContainsKey($ids.Current.ToLowerInvariant())) { $ids.Current }
-                foreach ($old in $ids.Legacy) { if ($names.ContainsKey($old.ToLowerInvariant()) -and $taken.Add($old)) { $names[$old.ToLowerInvariant()] } }
+                foreach ($old in $ids.Legacy) {
+                    $key = $old.ToLowerInvariant()
+                    if (-not $names.ContainsKey($key) -or ($ids.Shared -contains $old -and $titles[$key] -cne $item.DisplayName)) { continue }
+                    if ($taken.Add($old)) { $names[$key] }
+                }
             )
             Set-DroverDeployedId -Item $item -Workspace $workspace -Id $(if ($found.Count -gt 0) { $found[0] } else { $ids.Current })
             foreach ($other in @($found | Select-Object -Skip 1)) { $duplicates.Add([PSCustomObject]@{ Kind = $kind; Item = $item; Id = $found[0]; LegacyId = $other }) }

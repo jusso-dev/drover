@@ -302,8 +302,8 @@ public sealed class ImportDroverWorkbookCmdlet : DroverCmdletBase
         var validator = new ContentValidator();
         foreach (var f in ResolveInputFiles(Path, ".json"))
         {
-            WorkbookDefinition wb;
-            try { wb = ContentLoaders.LoadWorkbook(f); }
+            List<WorkbookDefinition> found;
+            try { found = ContentLoaders.LoadWorkbooks(f); }
             catch (Exception ex)
             {
                 var fullMsg = $"Cannot import workbook from '{f}': {ex.GetType().Name}: {ex.Message}";
@@ -311,21 +311,24 @@ public sealed class ImportDroverWorkbookCmdlet : DroverCmdletBase
                 WriteObject(new ItemDeploymentResult("Workbook", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
                 continue;
             }
-            var id = wb.ResolveWorkbookId();
-            if (!SkipValidation.IsPresent)
+            foreach (var wb in found)
             {
-                var report = validator.ValidateBundle(new DroverBundle { Workbooks = [wb] });
-                foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {wb.DisplayName}: {w.Message}");
-                var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
-                if (errs.Count > 0)
+                var id = wb.ResolveWorkbookId();
+                if (!SkipValidation.IsPresent)
                 {
-                    var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
-                    WriteError(new ErrorRecord(new InvalidOperationException($"Cannot import workbook '{wb.DisplayName}': {reasons}"), "WorkbookValidationFailed", ErrorCategory.InvalidData, wb));
-                    WriteObject(new ItemDeploymentResult("Workbook", id, wb.DisplayName, false, "Failed", reasons));
-                    continue;
+                    var report = validator.ValidateBundle(new DroverBundle { Workbooks = [wb] });
+                    foreach (var w in report.Issues.Where(i => i.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {wb.DisplayName}: {w.Message}");
+                    var errs = report.Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+                    if (errs.Count > 0)
+                    {
+                        var reasons = string.Join("; ", errs.Select(e => $"[{e.Code}] {e.Message}"));
+                        WriteError(new ErrorRecord(new InvalidOperationException($"Cannot import workbook '{wb.DisplayName}': {reasons}"), "WorkbookValidationFailed", ErrorCategory.InvalidData, wb));
+                        WriteObject(new ItemDeploymentResult("Workbook", id, wb.DisplayName, false, "Failed", reasons));
+                        continue;
+                    }
                 }
+                ExecuteUpsert("Workbook", id, wb.DisplayName, $"{wb.DisplayName} ({id})", "Upsert Sentinel Workbook", "UpsertWorkbookFailed", wb, async () => { await DroverSession.RequireClient().UpsertWorkbookAsync(wb, CancellationToken); return "Upserted"; });
             }
-            ExecuteUpsert("Workbook", id, wb.DisplayName, $"{wb.DisplayName} ({id})", "Upsert Sentinel Workbook", "UpsertWorkbookFailed", wb, async () => { await DroverSession.RequireClient().UpsertWorkbookAsync(wb, CancellationToken); return "Upserted"; });
         }
     }
 }

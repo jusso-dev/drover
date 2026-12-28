@@ -502,7 +502,7 @@ function Import-DroverWorkbook {
     )
     foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.json'))) {
         try {
-            $wb = Load-DroverWorkbookFromFile -FilePath $f
+            $found = @(Load-DroverWorkbookFromFile -FilePath $f)
         }
         catch {
             $fullMsg = "Cannot import workbook from '$f': $($_.Exception.Message)"
@@ -510,30 +510,32 @@ function Import-DroverWorkbook {
             Write-Output (New-DroverItemDeploymentResult 'Workbook' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
             continue
         }
-        $id = Resolve-DroverImportId $wb 'Workbook'
-        if (-not $SkipValidation) {
-            $valRep = New-DroverValidationReport
-            Invoke-DroverValidateWorkbook -Workbook $wb -Report $valRep
-            $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
-            if ($errs.Count -gt 0) {
-                $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
-                $fullMsg = "Cannot import workbook '$($wb.DisplayName)' from '$f': $reasons."
-                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'WorkbookValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
-                Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+        foreach ($wb in $found) {
+            $id = Resolve-DroverImportId $wb 'Workbook'
+            if (-not $SkipValidation) {
+                $valRep = New-DroverValidationReport
+                Invoke-DroverValidateWorkbook -Workbook $wb -Report $valRep
+                $errs = @($valRep.Issues | Where-Object { $_.Severity -eq 'Error' })
+                if ($errs.Count -gt 0) {
+                    $reasons = ($errs | ForEach-Object { "[$($_.Code)] $($_.Message.TrimEnd('.'))" }) -join '; '
+                    $fullMsg = "Cannot import workbook '$($wb.DisplayName)' from '$f': $reasons."
+                    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), 'WorkbookValidationFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))
+                    Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+                    continue
+                }
+            }
+            if (-not $PSCmdlet.ShouldProcess("$($wb.DisplayName) ($id)", 'Upsert Sentinel Workbook')) {
+                Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
                 continue
             }
-        }
-        if (-not $PSCmdlet.ShouldProcess("$($wb.DisplayName) ($id)", 'Upsert Sentinel Workbook')) {
-            Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'WhatIf' 'Skipped by -WhatIf')
-            continue
-        }
-        try {
-            Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertWorkbook' -Payload @{ Workbook = $wb }
-            Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'Upserted')
-        }
-        catch {
-            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertWorkbookFailed', [System.Management.Automation.ErrorCategory]::WriteError, $wb))
-            Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
+            try {
+                Invoke-DroverClient -Client (Get-DroverRequiredClient) -Action 'UpsertWorkbook' -Payload @{ Workbook = $wb }
+                Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $true 'Upserted')
+            }
+            catch {
+                $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($_.Exception, 'UpsertWorkbookFailed', [System.Management.Automation.ErrorCategory]::WriteError, $wb))
+                Write-Output (New-DroverItemDeploymentResult 'Workbook' $id $wb.DisplayName $false 'Failed' $_.Exception.Message ([timespan]::Zero) $f)
+            }
         }
     }
 }

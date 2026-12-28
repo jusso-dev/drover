@@ -841,7 +841,13 @@ public static partial class ContentLoaders
         _ => ResolveArmNode(node, p, v)?.DeepClone()
     };
 
-    public static WorkbookDefinition LoadWorkbook(string filePath)
+    public static WorkbookDefinition LoadWorkbook(string filePath) => LoadWorkbooks(filePath)[0];
+
+    /// <summary>A location or ID given as a template expression only means something to Azure Resource Manager.</summary>
+    private static string? Literal(string? value) => value?.TrimStart().StartsWith('[') == true ? null : value;
+
+    /// <summary>The workbooks in a file: usually one, though an ARM template can hold several.</summary>
+    public static List<WorkbookDefinition> LoadWorkbooks(string filePath)
     {
         var content = File.ReadAllText(filePath);
         JsonObject node;
@@ -855,7 +861,7 @@ public static partial class ContentLoaders
         }
         if (node["resources"] is JsonArray resources)
         {
-            var (armParams, armVars) = ExtractArmTemplateContext(node);
+            var (armParams, armVars) = ExtractArmTemplateContext(node); var found = new List<WorkbookDefinition>();
             foreach (var res in resources.OfType<JsonObject>())
             {
                 var rType = GetJsonStr(res["type"], armParams, armVars) ?? "";
@@ -869,24 +875,25 @@ public static partial class ContentLoaders
                         Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], armParams, armVars)) ?? "",
                         DisplayName = GetJsonStr(rProps["displayName"], armParams, armVars) ?? Path.GetFileNameWithoutExtension(filePath),
                         Category = GetJsonStr(rProps["category"], armParams, armVars) ?? "sentinel",
-                        Location = GetJsonStr(res["location"], armParams, armVars) ?? "",
+                        Location = Literal(GetJsonStr(res["location"], armParams, armVars)) ?? "",
                         Version = GetJsonStr(rProps["version"], armParams, armVars) ?? "Notebook/1.0",
                         SerializedData = serializedData,
                         SourcePath = filePath
                     };
                     if (res["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (GetJsonStr(v, armParams, armVars) is { } s) wb.Tags[k] = s;
-                    return wb;
+                    found.Add(wb);
                 }
             }
+            if (found.Count > 0) return found;
         }
         if (node["properties"] is JsonObject props && props["serializedData"] is { } sdNode)
         {
             var serializedData = sdNode is JsonValue sv && sv.TryGetValue<string>(out var sdStr) ? sdStr : sdNode.ToJsonString();
-            var wb = new WorkbookDefinition { Id = GetJsonStr(node["name"], null, null) ?? "", DisplayName = GetJsonStr(props["displayName"], null, null) ?? Path.GetFileNameWithoutExtension(filePath), Category = GetJsonStr(props["category"], null, null) ?? "sentinel", Location = GetJsonStr(node["location"], null, null) ?? "", Version = GetJsonStr(props["version"], null, null) ?? "Notebook/1.0", SerializedData = serializedData, SourcePath = filePath };
+            var wb = new WorkbookDefinition { Id = GetJsonStr(node["name"], null, null) ?? "", DisplayName = GetJsonStr(props["displayName"], null, null) ?? Path.GetFileNameWithoutExtension(filePath), Category = GetJsonStr(props["category"], null, null) ?? "sentinel", Location = Literal(GetJsonStr(node["location"], null, null)) ?? "", Version = GetJsonStr(props["version"], null, null) ?? "Notebook/1.0", SerializedData = serializedData, SourcePath = filePath };
             if (node["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (GetJsonStr(v, null, null) is { } s) wb.Tags[k] = s;
-            return wb;
+            return [wb];
         }
-        return new() { DisplayName = GetJsonStr(node["displayName"], null, null) ?? Path.GetFileNameWithoutExtension(filePath), Category = "sentinel", SerializedData = content, SourcePath = filePath };
+        return [new() { DisplayName = GetJsonStr(node["displayName"], null, null) ?? Path.GetFileNameWithoutExtension(filePath), Category = "sentinel", SerializedData = content, SourcePath = filePath }];
     }
 
     public static KqlParserDefinition LoadParser(string filePath)

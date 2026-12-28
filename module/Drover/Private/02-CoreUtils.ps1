@@ -478,7 +478,8 @@ function Resolve-DroverFiles {
 function Get-DroverResourceIds {
     <#
     Returns the resource name Drover gives an item (Current, shared with the C# CLI) and the other names earlier PowerShell
-    releases gave it (Legacy, newest first). Content already deployed under a legacy name keeps it.
+    releases gave it (Legacy, newest first). Content already deployed under a legacy name keeps it. Those also in Shared were given to
+    more than one item, so they only count when the title matches as well.
     #>
     param(
         [object]$Item,
@@ -499,7 +500,8 @@ function Get-DroverResourceIds {
         # A .kql file comes with its own list, because earlier releases took other names from it or ignored its '// Id:' line
         $former = Get-DroverDictList $Item @('FormerIds')
         $legacy = if ($former.Count -gt 0) { $former } else { $legacy }
-        return @{ Current = $current; Legacy = @($legacy | Where-Object { $_ -and $_ -ine $current }) }
+        $shared = Get-DroverDictList $Item @('SharedFormerIds')
+        return @{ Current = $current; Legacy = @(@($legacy) + @($shared) | Where-Object { $_ -and $_ -ine $current }); Shared = $shared }
     }
     $seed = @{ AnalyticRule = 'analytic-rule'; AutomationRule = 'automation-rule'; Workbook = 'workbook' }[$Kind]
     $oldSeed = if ($Kind -eq 'Workbook') { 'workbook' } else { 'analytic' }
@@ -507,7 +509,8 @@ function Get-DroverResourceIds {
     if ($id -and [Guid]::TryParse($id, [ref]$parsed)) { $current = $parsed.ToString('D') }
     else { $current = (Get-DroverDeterministicGuid "${seed}:$(if ($id) { $id } else { $name })").ToString('D') }
     $legacy = if ($id) { $id } else { (Get-DroverDeterministicGuid "${oldSeed}:$name").ToString('D') }
-    return @{ Current = $current; Legacy = @(if ($legacy -ine $current) { $legacy }) }
+    $shared = Get-DroverDictList $Item @('SharedFormerIds')
+    return @{ Current = $current; Legacy = @(@($legacy) + @($shared) | Where-Object { $_ -and $_ -ine $current }); Shared = $shared }
 }
 
 function Set-DroverDeployedId {
@@ -560,7 +563,7 @@ function Get-DroverRuleKeys {
     $keys = [System.Collections.Generic.List[string]]::new()
     $byName = Get-DroverResourceIds -Item @{ DisplayName = $Rule.DisplayName } -Kind 'AnalyticRule'
     $byId = Get-DroverResourceIds -Item $Rule -Kind 'AnalyticRule'
-    foreach ($k in @($Rule.AlertRuleTemplateName; $Rule.Id; Resolve-DroverRuleId $Rule; $byId.Current; $byId.Legacy; $byName.Current; $byName.Legacy)) {
+    foreach ($k in @($Rule.AlertRuleTemplateName; $Rule.Id; Resolve-DroverRuleId $Rule; $byId.Current; $byId.Legacy | Where-Object { $byId.Shared -notcontains $_ }; $byName.Current; $byName.Legacy)) {
         if (-not [string]::IsNullOrWhiteSpace($k) -and -not $keys.Contains($k)) { $keys.Add($k) }
     }
     return , $keys.ToArray()
