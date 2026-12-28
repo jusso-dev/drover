@@ -395,7 +395,7 @@ public sealed class HistoricalBugPropertyTests
             Assert.Throws<InvalidOperationException>(() => DroverInternal.EnsureAllowedEndpoint(trusted, badUrl, "nextLink"));
         }, trials: 60);
 
-        // Endless distinct nextLinks still end, now with an error instead of part of the list + immediate break on cyclic nextLink
+        // Endless distinct nextLinks still end, now with an error instead of part of the list + the same for a cyclic nextLink
         var calls = 0;
         using var handler = new StubHttpHandler((req, _) =>
         {
@@ -421,7 +421,7 @@ public sealed class HistoricalBugPropertyTests
             };
         });
         using var cyclicClient = new SentinelRestClient(MakeTarget(), new StaticAccessTokenProvider("tok"), new HttpClient(cyclicHandler), maxRetries: 0);
-        await cyclicClient.ListAnalyticRulesAsync();
+        Assert.Contains("could not be read in full", (await Assert.ThrowsAsync<InvalidOperationException>(() => cyclicClient.ListAnalyticRulesAsync())).Message);
         Assert.Equal(1, cyclicCalls);
     }
 

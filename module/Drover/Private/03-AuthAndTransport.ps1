@@ -331,6 +331,8 @@ function Invoke-DroverHttp {
                             }
                             if ($armCode -or $armMsg) {
                                 $detailMsg = if ($armCode -and $armMsg) { "[$armCode] $armMsg" } elseif ($armMsg) { $armMsg } else { "[$armCode]" }
+                                $inner = Get-DroverInnermostError (Get-DroverDictValue $errObj @('innererror'))
+                                if ($inner -and $inner -cne $armMsg) { $detailMsg += " ($inner)" }
                                 if ($subDetails.Count -gt 0) { $detailMsg += " (details: $($subDetails -join '; '))" }
                             }
                         }
@@ -433,8 +435,23 @@ function Invoke-DroverHttp {
     }
 }
 
+function Get-DroverInnermostError {
+    # The message that says what is wrong; the ones around it only say that something is
+    param([object]$ErrorNode)
+    $message = ''
+    while ($ErrorNode -is [System.Collections.IDictionary]) {
+        $own = [string](Get-DroverDictValue $ErrorNode @('message') '')
+        if ($own) { $message = $own }
+        $details = Get-DroverDictList $ErrorNode @('details')
+        $inner = Get-DroverDictValue $ErrorNode @('innererror')
+        $ErrorNode = if ($inner) { $inner } elseif ($details.Count -gt 0) { $details[0] } else { $null }
+    }
+    return $message
+}
+
 function Invoke-DroverArmPagedList {
-    param([hashtable]$Client, [string]$Url)
+    # With -AllowNotFound, a list that does not exist is an empty one
+    param([hashtable]$Client, [string]$Url, [switch]$AllowNotFound)
     $all = [System.Collections.Generic.List[object]]::new()
     $visited = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $next = $Url
@@ -443,11 +460,13 @@ function Invoke-DroverArmPagedList {
         if ($next.StartsWith('/') -and -not $next.StartsWith('//') -and $Client.Target -and $Client.Target.ManagementEndpoint) {
             $next = $Client.Target.ManagementEndpoint.TrimEnd('/') + $next
         }
-        if (-not $visited.Add($next)) { break }
+        if (-not $visited.Add($next)) { throw (Protect-DroverLogText "The list at '$Url' could not be read in full: the service sent a link to a page that was already read. Nothing was done with the part that was read. Try again.") }
         # Acting on part of a list could duplicate or miss content
         if ($pages -ge 1000) { throw (Protect-DroverLogText "The list at '$Url' has more than 1000 pages, so it could not be read in full. Nothing was done with the part that was read.") }
         $pages++
-        $page = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $next
+        $answer = @{ Code = 0 } # stays 0 when the list does not exist
+        $page = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $next -AllowNotFound:($AllowNotFound -and $pages -eq 1) -StatusMeta $answer
+        if ($null -eq $page -and $AllowNotFound -and $pages -eq 1 -and $answer.Code -eq 0) { break }
         # An empty answer is not an empty list
         if ($page -isnot [System.Collections.IDictionary]) { throw (Protect-DroverLogText "The list at '$Url' could not be read in full: page $pages came back empty. Nothing was done with the part that was read. Try again.") }
         if ($page -and $page.Contains('value') -and $page['value']) {
@@ -1547,14 +1566,8 @@ function Invoke-DroverClient {
             # tested has run, which is all that matters then
             $partial = if ($res) { $res['error'] } else { $null }
             if ($partial -and -not $Payload['AllowPartial']) {
-                # The innermost message: the ones around it only say that something went wrong
-                while ($partial -is [System.Collections.IDictionary]) {
-                    $why = [string](Get-DroverDictValue $partial @('message') '')
-                    $details = Get-DroverDictList $partial @('details')
-                    $inner = Get-DroverDictValue $partial @('innererror')
-                    $partial = if ($inner) { $inner } elseif ($details.Count -gt 0) { $details[0] } else { $null }
-                }
-                throw (Protect-DroverLogText "Log Analytics returned only part of the result, so it was not used: $why")
+                $why = Get-DroverInnermostError $partial
+                throw (Protect-DroverLogText "Log Analytics returned only part of the result, so it was not used$(if ($why) { ": $why" } else { '.' })")
             }
             $tbl = if ($res -and $res['tables'] -and $res['tables'].Count -gt 0) { $res['tables'][0] } else { $null }
             $cols = @(if ($tbl) { $tbl['columns'] | ForEach-Object { $_['name'] } }) # one column has to stay a list
@@ -1677,8 +1690,7 @@ function Invoke-DroverClient {
             # Any other Azure collection, by path. One that does not exist is empty.
             if ($isMock) { $id = "arm:$($Payload.Path)"; return $(if ($Client.RawResources.ContainsKey($id)) { @($Client.RawResources[$id]) }) }
             $url = "$($t.ManagementEndpoint)$($Payload.Path)?api-version=$($Payload.ApiVersion)$($Payload['Query'])"
-            if ($null -eq (Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound)) { return }
-            return (Invoke-DroverArmPagedList -Client $Client -Url $url)
+            return (Invoke-DroverArmPagedList -Client $Client -Url $url -AllowNotFound)
         }
         'PutRawResource' {
             $kind = $Payload.Kind; $name = $Payload.Name; $body = $Payload.Body

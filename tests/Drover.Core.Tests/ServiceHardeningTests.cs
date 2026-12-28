@@ -828,8 +828,8 @@ public sealed class ServiceHardeningTests
         var auto = Assert.Single(autos);
         Assert.Equal(new DateTimeOffset(2027, 1, 15, 12, 0, 0, TimeSpan.Zero), auto.ExpirationTimeUtc);
 
-        // Cyclic nextLink breaks after first visit
-        await client.ListAnalyticRulesAsync();
+        // A nextLink that goes back to a page already read ends in an error, not in part of the list
+        Assert.Contains("already read", (await Assert.ThrowsAsync<InvalidOperationException>(() => client.ListAnalyticRulesAsync())).Message);
         Assert.Equal(1, pageHits);
     }
 
@@ -875,12 +875,13 @@ public sealed class ServiceHardeningTests
     public async Task ExchangeOnlineRestClient_BreaksCyclicPaginationRejectsHeaderInjectionAndFormatsErrors()
     {
         var getHits = 0;
+        var cyclic = true;
         var nextUrl = "https://outlook.office365.com/adminapi/beta/contoso.onmicrosoft.com/InvokeCommand?$skiptoken=loop";
         var handler = new StubHttpHandler(req =>
         {
             if (req.Method == HttpMethod.Get) getHits++;
             var payload = req.Method == HttpMethod.Post
-                ? $"{{\"value\":[{{\"Identity\":\"1\",\"Value\":\"evil.example\",\"ListType\":\"Sender\",\"SysManaged\":\"true\",\"ExpirationDate\":\"2027-01-01T00:00:00Z\"}}],\"@odata.nextLink\":\"{nextUrl}\"}}"
+                ? $"{{\"value\":[{{\"Identity\":\"1\",\"Value\":\"evil.example\",\"ListType\":\"Sender\",\"SysManaged\":\"true\",\"ExpirationDate\":\"2027-01-01T00:00:00Z\"}}]{(cyclic ? $",\"@odata.nextLink\":\"{nextUrl}\"" : "")}}}"
                 : $"{{\"value\":[],\"@odata.nextLink\":\"{nextUrl}\"}}";
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(payload, Encoding.UTF8, "application/json") };
         });
@@ -889,10 +890,10 @@ public sealed class ServiceHardeningTests
         var target = new ExchangeTenantTarget { TenantId = "contoso.onmicrosoft.com", Organization = "contoso.onmicrosoft.com" };
         using var client = new ExchangeOnlineRestClient(target, new StaticAccessTokenProvider("fake-token"), http, new SentinelClientOptions { MaxRetries = 0 });
 
-        var items = await client.ListBlockedSendersAsync("Sender");
-        var item = Assert.Single(items);
-        Assert.True(item.SysManaged);
-        Assert.Equal(1, getHits); // broke out of cyclic @odata.nextLink after first visit
+        Assert.Contains("already read", (await Assert.ThrowsAsync<InvalidOperationException>(() => client.ListBlockedSendersAsync("Sender"))).Message);
+        Assert.Equal(1, getHits); // stopped at the first cyclic @odata.nextLink
+        cyclic = false;
+        Assert.True(Assert.Single(await client.ListBlockedSendersAsync("Sender")).SysManaged);
 
         // Rejects CR/LF in Organization header
         var badTarget = new ExchangeTenantTarget { TenantId = "contoso.onmicrosoft.com", Organization = "contoso.com\r\nX-Injected: yes" };

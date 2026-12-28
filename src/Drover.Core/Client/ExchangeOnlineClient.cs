@@ -111,10 +111,11 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
         };
 
         var items = new List<ExchangeBlockItemInfo>();
-        var first = await PostInvokeCommandAsync(InvokeCommandUrl, payload, ct);
+        // An empty block list is an answer without entries. No answer at all says nothing about what is blocked.
+        var first = await PostInvokeCommandAsync(InvokeCommandUrl, payload, ct) ?? throw EmptyPage(lt, 1);
         AppendItems(first, lt, items);
 
-        var nextLink = first is not null ? Str(first, "@odata.nextLink") : null;
+        var nextLink = Str(first, "@odata.nextLink");
         var visited = new HashSet<string>(StringComparer.Ordinal);
         for (var pageNum = 0; !string.IsNullOrWhiteSpace(nextLink); pageNum++)
         {
@@ -122,14 +123,17 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
                 ? (Uri.TryCreate(_endpointUri, nextLink, out var rel) ? rel.AbsoluteUri : nextLink)
                 : nextLink;
             DroverInternal.EnsureAllowedEndpoint(_endpointUri, resolvedNext, "Exchange pagination");
-            if (!visited.Add(resolvedNext)) break;
+            if (!visited.Add(resolvedNext)) throw DroverInternal.RepeatedPage($"The Exchange {lt} block list");
             if (pageNum >= DroverInternal.MaxPages) throw DroverInternal.TooManyPages($"The Exchange {lt} block list");
-            var page = await GetJsonAsync(resolvedNext, ct) ?? throw new InvalidOperationException($"The Exchange {lt} block list could not be read in full: page {pageNum + 2} came back empty. Try again.");
+            var page = await GetJsonAsync(resolvedNext, ct) ?? throw EmptyPage(lt, pageNum + 2);
             AppendItems(page, lt, items);
             nextLink = Str(page, "@odata.nextLink");
         }
         return items;
     }
+
+    private static InvalidOperationException EmptyPage(string listType, int page) =>
+        new($"The Exchange {listType} block list could not be read in full: page {page} came back empty. Try again.");
 
     public async Task<List<ExchangeBlockItemInfo>> BlockSendersAsync(IEnumerable<ExchangeBlockEntry> entries, CancellationToken ct = default)
     {

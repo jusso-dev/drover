@@ -1,5 +1,6 @@
 using System.Net;
 using Drover.Core.Client;
+using Drover.Core.Models;
 using Drover.Core.Services;
 using Xunit;
 
@@ -45,5 +46,23 @@ public sealed class PartialAnswerTests
         var page = 0;
         using var client = Client(_ => ++page == emptyPage ? "" : """{"value":[],"nextLink":"https://management.azure.com/next"}""");
         Assert.Contains($"page {emptyPage} came back empty", (await Assert.ThrowsAsync<InvalidOperationException>(() => client.ListAnalyticRulesAsync())).Message);
+    }
+
+    [Fact]
+    public async Task NoAnswerFromExchangeIsNotAnEmptyBlockList()
+    {
+        var body = "";
+        using var http = new HttpClient(new Stub(_ => body));
+        using var client = new ExchangeOnlineRestClient(new ExchangeTenantTarget { TenantId = "contoso.onmicrosoft.com" }, new StaticAccessTokenProvider("tok"), http, new SentinelClientOptions { MaxRetries = 0 });
+        Assert.Contains("page 1 came back empty", (await Assert.ThrowsAsync<InvalidOperationException>(() => client.ListBlockedSendersAsync())).Message);
+        body = """{"value":[]}""";
+        Assert.Empty(await client.ListBlockedSendersAsync());
+    }
+
+    [Fact]
+    public void ARefusedRequestSaysWhatIsWrong()
+    {
+        var ex = new SentinelApiException(HttpStatusCode.BadRequest, "POST", "https://example.com", """{"error":{"code":"BadArgumentError","message":"The request had some invalid properties","innererror":{"code":"SemanticError","message":"A semantic error occurred.","innererror":{"code":"SEM0100","message":"Failed to resolve column 'Nope'"}}}}""");
+        Assert.Contains("invalid properties (Failed to resolve column 'Nope')", ex.Message);
     }
 }

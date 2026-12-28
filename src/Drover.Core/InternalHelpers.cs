@@ -26,6 +26,8 @@ internal static class DroverInternal
     /// <summary>Most pages read from one list. Going past it is an error: acting on part of a list could duplicate or miss content.</summary>
     public const int MaxPages = 1000;
     public static InvalidOperationException TooManyPages(string what) => new($"{what} has more than {MaxPages} pages, so it could not be read in full. Nothing was done with the part that was read.");
+    /// <summary>A next page link that was already followed: the rest of the list cannot be reached, so what was read may be only a part.</summary>
+    public static InvalidOperationException RepeatedPage(string what) => new($"{what} could not be read in full: the service sent a link to a page that was already read. Nothing was done with the part that was read. Try again.");
 
     /// <summary>
     /// Reads the usual YAML spellings of true and false. Anything else throws, because falling back to a default could switch on

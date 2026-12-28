@@ -832,7 +832,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         for (var page = 0; !string.IsNullOrWhiteSpace(nextUrl); page++)
         {
             var resolvedUrl = ResolveAllowedEndpoint(nextUrl, "nextLink");
-            if (!visited.Add(resolvedUrl)) break;
+            if (!visited.Add(resolvedUrl)) throw DroverInternal.RepeatedPage($"The list at '{initialUrl}'");
             if (page >= DroverInternal.MaxPages) throw DroverInternal.TooManyPages($"The list at '{initialUrl}'");
             // An empty answer is not an empty list: acting on part of one could duplicate or delete content, or back up too little
             if (await SendJsonAsync(HttpMethod.Get, resolvedUrl, null, ct) is not JsonObject obj)
@@ -999,8 +999,10 @@ public sealed class SentinelApiException : Exception
             var err = root["error"] as JsonObject ?? root;
             code = err["code"] is JsonValue cv && cv.TryGetValue<string>(out var cs) ? cs : null;
             var msg = err["message"] is JsonValue mv && mv.TryGetValue<string>(out var ms) ? ms : null;
-            var inner = err["innererror"] as JsonObject;
-            var innerMsg = inner?["message"] is JsonValue imv && imv.TryGetValue<string>(out var ims) ? ims : null;
+            // The innermost message says what is wrong; the ones around it only that something is
+            string? innerMsg = null;
+            for (var inner = err["innererror"] as JsonObject; inner is not null; inner = inner["innererror"] as JsonObject)
+                if (inner["message"] is JsonValue imv && imv.TryGetValue<string>(out var ims) && !string.IsNullOrWhiteSpace(ims)) innerMsg = ims;
 
             var subDetails = new List<string>();
             if (err["details"] is JsonArray details)

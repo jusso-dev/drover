@@ -174,12 +174,15 @@ function Invoke-DroverExchangeCmdlet {
     $uri = "$($script:DroverExchangeSession.Endpoint)/adminapi/beta/$([Uri]::EscapeDataString($script:DroverExchangeSession.TenantId))/InvokeCommand"
     $body = @{ CmdletInput = @{ CmdletName = $CmdletName; Parameters = $Parameters } } | ConvertTo-Json -Depth 6
     $resp = Invoke-DroverExchangeHttp -Method 'POST' -Uri $uri -JsonBody $body
+    # An empty block list is an answer without entries. No answer at all says nothing about what is blocked.
+    if (-not $resp -and $CmdletName -like 'Get-*') { throw 'The Exchange block list could not be read in full: page 1 came back empty. Try again.' }
     $items = [System.Collections.Generic.List[object]]::new()
     if ($resp -and $resp.PSObject.Properties['value'] -and $resp.value) { foreach ($v in $resp.value) { $items.Add($v) } }
     $next = if ($resp -and $resp.PSObject.Properties['@odata.nextLink']) { [string]$resp.'@odata.nextLink' } else { $null }
     $seenLinks = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $pages = 0
-    while (-not [string]::IsNullOrWhiteSpace($next) -and $seenLinks.Add($next)) {
+    while (-not [string]::IsNullOrWhiteSpace($next)) {
+        if (-not $seenLinks.Add($next)) { throw 'The Exchange block list could not be read in full: the service sent a link to a page that was already read. Try again.' }
         if ($pages -ge 1000) { throw 'The Exchange block list has more than 1000 pages, so it could not be read in full.' }
         $pages++
         $page = Invoke-DroverExchangeHttp -Method 'GET' -Uri $next

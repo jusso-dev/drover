@@ -809,6 +809,36 @@ entityMappings:
                 Mock Invoke-DroverHttp { $script:Pages++; if ($script:Pages -ne $script:Empty) { @{ value = @(); nextLink = "https://management.azure.com/x?p=$($script:Pages)" } } }
                 { Invoke-DroverArmPagedList -Client $client -Url 'https://management.azure.com/x' } | Should -Throw "*page $empty came back empty*"
             }
+            Mock Invoke-DroverHttp { @{ value = @(@{ n = 1 }); nextLink = 'https://management.azure.com/x' } }
+            { Invoke-DroverArmPagedList -Client $client -Url 'https://management.azure.com/x' } | Should -Throw '*already read*'
+
+            # Only a list that does not exist is empty without an answer
+            $rest = @{ Kind = 'Rest'; Target = (New-DroverMockClient -WorkspaceName 'ws-list').Target }
+            $list = { @(Invoke-DroverClient -Client $rest -Action 'ListArmCollection' -Payload @{ Path = '/x'; ApiVersion = '1' }) }
+            Mock Invoke-DroverHttp { }
+            @(& $list).Count | Should -Be 0
+            Mock Invoke-DroverHttp { $StatusMeta['Code'] = 200 }
+            { & $list } | Should -Throw '*page 1 came back empty*'
+            Mock Invoke-DroverHttp { $StatusMeta['Code'] = 200; @{ value = @(@{ n = 1 }) } }
+            @(& $list).Count | Should -Be 1
+        }
+    }
+
+    It 'Does not take part of the Exchange block list, or no answer, for all of it' {
+        InModuleScope Drover {
+            $before = $script:DroverExchangeSession.TenantId
+            try {
+                $script:DroverExchangeSession.TenantId = 'contoso.onmicrosoft.com'
+                $list = { @(Invoke-DroverExchangeCmdlet -CmdletName 'Get-TenantAllowBlockListItems') }
+                Mock Invoke-DroverExchangeHttp { }
+                { & $list } | Should -Throw '*page 1 came back empty*'
+                { Invoke-DroverExchangeCmdlet -CmdletName 'Remove-TenantAllowBlockListItems' } | Should -Not -Throw -Because 'a change may be answered with nothing'
+                Mock Invoke-DroverExchangeHttp { [PSCustomObject]@{ value = @() } }
+                @(& $list).Count | Should -Be 0
+                Mock Invoke-DroverExchangeHttp { [PSCustomObject]@{ value = @('a'); '@odata.nextLink' = 'https://outlook.office365.com/next' } }
+                { & $list } | Should -Throw '*already read*'
+            }
+            finally { $script:DroverExchangeSession.TenantId = $before }
         }
     }
 
@@ -823,6 +853,11 @@ entityMappings:
             $script:Answer['error'] = @{ code = 'PartialError'; message = 'There were some errors.'; details = @(@{ code = 'EngineError'; message = 'Went wrong.'; innererror = @{ code = '-1'; message = 'The results exceed the set limit.' } }) }
             { Invoke-DroverClient -Client $client -Action 'QueryLogs' -Payload @{ Kql = 'T' } } | Should -Throw '*only part of the result*exceed the set limit*'
             (Invoke-DroverClient -Client $client -Action 'TestQuery' -Payload @{ Kql = 'T' }).Succeeded | Should -BeTrue -Because 'a query that is only tested has run'
+            Get-DroverInnermostError @{ message = 'The reason.'; innererror = @{ code = '-1' } } | Should -Be 'The reason.' -Because 'a level without a message does not hide the one above it'
+            foreach ($odd in 'broken', @{ code = 'PartialError' }) {
+                $script:Answer['error'] = $odd
+                { Invoke-DroverClient -Client $client -Action 'QueryLogs' -Payload @{ Kql = 'T' } } | Should -Throw '*only part of the result, so it was not used.'
+            }
             $script:Answer = $null
             $sent = @(Parse-DroverThreatIntel -Content '203.0.113.7' -Format 'Txt')
             Invoke-DroverClient -Client $client -Action 'UploadThreatIntel' -Payload @{ Indicators = $sent; SourceSystem = 'x' } | Should -Be 1 -Because 'an upload that is accepted may get an empty answer'
@@ -839,6 +874,7 @@ public class DroverTestHandler : HttpMessageHandler {
     public int Calls; public Func<int, HttpRequestMessage, HttpResponseMessage> Reply;
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken c) {
         Calls++; if (Calls == 1) { var t = new TaskCompletionSource<HttpResponseMessage>(); t.SetCanceled(); return t.Task; }
+        if (r.Method == HttpMethod.Post) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":{\"code\":\"BadArgumentError\",\"message\":\"invalid properties\",\"innererror\":{\"message\":\"A semantic error.\",\"innererror\":{\"message\":\"no column Nope\"}}}}") });
         if (r.Method == HttpMethod.Put) { var a = new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent("") }; a.Headers.TryAddWithoutValidation("Azure-AsyncOperation", "https://management.azure.com/op"); return Task.FromResult(a); }
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"status\":\"Failed\",\"error\":{\"code\":\"DeploymentFailed\",\"message\":\"outer\",\"details\":[{\"code\":\"BadThing\",\"message\":\"the real reason\"}]}}") });
     }
@@ -852,6 +888,7 @@ public class DroverTestHandler : HttpMessageHandler {
             { Invoke-DroverHttp -Client $live -Method 'PUT' -Url 'https://management.azure.com/thing' -Body @{ a = 1 } } | Should -Throw "*ended with status 'Failed'*DeploymentFailed*the real reason*"
             # The first call timed out and was sent again
             $handler.Calls | Should -Be 3
+            { Invoke-DroverHttp -Client $live -Method 'POST' -Url 'https://management.azure.com/thing' -Body @{ a = 1 } } | Should -Throw '*invalid properties (no column Nope)*'
         }
     }
 
