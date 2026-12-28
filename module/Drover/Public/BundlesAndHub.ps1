@@ -28,7 +28,7 @@ function Install-DroverContentHubSolution {
         foreach ($id in $ContentId) {
             # A preview works without a connection, and then cannot check the catalogue
             $offered = if ($script:DroverSession.Client) { Get-DroverOfferedSolutionVersion -Client $script:DroverSession.Client -ContentId $id } else { $null }
-            $problem = if ($null -eq $offered) { '' }
+            $problem = if ($null -eq $offered) { if ($script:DroverSession.Client -and -not [string]::IsNullOrWhiteSpace($Version)) { "The Content Hub catalogue could not be read, so version $Version of '$id' could not be confirmed. Try again, or leave the version out." } }
                        elseif ($offered -eq '') { "'$id' was not found in the Content Hub catalogue. Check the ID with Get-DroverContentHubSolution." }
                        elseif (-not [string]::IsNullOrWhiteSpace($Version) -and (ConvertTo-DroverNormalizedVersion $Version) -ne (ConvertTo-DroverNormalizedVersion $offered)) { "Content Hub offers version $offered of '$id', not $Version. Leave the version out to install it." }
                        else { '' }

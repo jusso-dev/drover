@@ -37,11 +37,36 @@ public sealed class SolutionVersionTests
         Assert.Equal(["Skipped", "WouldInstall", "Failed"], preview.Results.Select(r => r.Action));
         Assert.Equal("Install Content Hub solution (2.0.0). Content Hub does not offer 1.0.0, the version asked for", preview.Results[1].Message);
         Assert.False(preview.AllSucceeded);
+        Assert.Equal("Installed (3.1.0), newer than 3.0.0, the version asked for", preview.Results[0].Message);
+        // A forced deployment makes no plan
+        var forced = await new BundleOrchestrator().DeployBundleAsync(bundle, client, new DeployOptions { DryRun = true, Force = true });
+        Assert.Equal(["WouldInstall", "WouldInstall", "Failed"], forced.Results.Select(r => r.Action));
 
         bundle.ContentHubSolutions.RemoveAt(2);
         client.WriteCalls.Clear();
         Assert.Equal(["Skipped", "Installed"], (await new BundleOrchestrator().DeployBundleAsync(bundle, client, new DeployOptions())).Results.Select(r => r.Action));
         Assert.Equal(["ContentHub:contoso.new"], client.WriteCalls);
+    }
+
+    [Fact]
+    public async Task AReviewedPlanStopsWhenAnotherVersionIsOffered()
+    {
+        var client = Workspace();
+        var bundle = new DroverBundle { Name = "b", ContentHubSolutions = [new() { ContentId = "contoso.new" }] };
+        var plan = await new BundleOrchestrator().BuildPlanAsync(bundle, client);
+        await BundleDigest.EnsureWorkspaceUnchangedAsync(plan, bundle, client, false);
+        client.ContentHubCatalog.Single(p => p.ContentId == "contoso.new").Version = "2.1.0";
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => BundleDigest.EnsureWorkspaceUnchangedAsync(plan, bundle, client, false));
+        Assert.Contains("'contoso.new' is not offered in the reviewed version any more", ex.Message);
+    }
+
+    [Fact]
+    public async Task AVersionIsNotConfirmedWithoutTheCatalogue()
+    {
+        var client = new InMemorySentinelClient(); // no catalogue, as when it cannot be read
+        Assert.Equal(1, await Drover.Cli.Program.HubCoreAsync(client, "install", "contoso.new", new(StringComparer.OrdinalIgnoreCase) { ["version"] = "1.0.0" }, default));
+        Assert.Empty(client.WriteCalls);
+        Assert.Equal(0, await Drover.Cli.Program.HubCoreAsync(client, "install", "contoso.new", new(StringComparer.OrdinalIgnoreCase), default));
     }
 
     [Theory]

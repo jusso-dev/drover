@@ -59,7 +59,7 @@ public static class BundleDigest
         foreach (var item in reviewed.Items.Where(i => i.Operation is PlanOperation.Create or PlanOperation.Update or PlanOperation.Replace))
         {
             if (!now.TryGetValue(Key(item), out var current) || current.Operation is PlanOperation.Unchanged or PlanOperation.Skip) continue;
-            var what = item.Operation == PlanOperation.Create ? (current.Operation == PlanOperation.Create ? null : "exists now")
+            var what = SolutionVersions.OffersAnother(item, current) ? "is not offered in the reviewed version any more" : item.Operation == PlanOperation.Create ? (current.Operation == PlanOperation.Create ? null : "exists now")
                 : current.Operation == PlanOperation.Create ? "was deleted"
                 : Live(item) == Live(current) ? null : "was changed";
             if (what is not null) changed.Add($"{item.ResourceType} '{item.DisplayName}' {what}");

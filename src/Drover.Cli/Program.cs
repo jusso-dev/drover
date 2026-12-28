@@ -1132,7 +1132,7 @@ public static partial class Program
         var results = new List<ItemDeploymentResult>();
         var offered = await SolutionVersions.OfferedAsync(client, contentId!, ct);
         if (SolutionVersions.Problem(contentId!, version, offered) is { } problem) return Err(offered is { Length: 0 } ? $"{problem} Check the ID with 'drover hub list --filter <name>'." : problem);
-        var which = offered is null ? version is null ? "latest" : $"v{version}" : $"v{offered}";
+        var which = offered is null ? "latest" : $"v{offered}";
         if (dryRun)
         {
             results.Add(new("ContentHubSolution", contentId!, contentId!, true, "WouldInstall", which));

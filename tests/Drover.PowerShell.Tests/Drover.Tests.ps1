@@ -5570,8 +5570,18 @@ a"
         $preview.Results[1].Message | Should -BeExactly 'Install Content Hub solution (2.0.0). Content Hub does not offer 1.0.0, the version asked for'
         [System.IO.File]::WriteAllText($manifest, $yaml)
         $mock.WriteCalls.Clear()
-        [void](Import-DroverBundle -ManifestPath $manifest)
+
+        # A reviewed plan is for the version it names
+        $reviewed = Join-Path $TestDrive 'hub-versions-plan.json'
+        [void](Get-DroverPlan -ManifestPath $manifest -PlanOut $reviewed)
+        $mock.ContentHubCatalog[1].Version = '2.1.0'
+        { Import-DroverBundle -ManifestPath $manifest -PlanIn $reviewed } | Should -Throw "*'contoso.new' is not offered in the reviewed version any more*"
+        $mock.ContentHubCatalog[1].Version = '2.0.0'
+        @($mock.WriteCalls).Count | Should -Be 0
+
+        $done = Import-DroverBundle -ManifestPath $manifest -PlanIn $reviewed
         @($mock.WriteCalls) -join ',' | Should -Be 'ContentHub:contoso.new'
+        $done.Results[0].Message | Should -BeExactly 'Installed (3.1.0), newer than 3.0.0, the version asked for'
 
         # A direct install stops when it cannot be done as asked, in a preview too
         $mock.InstalledPackages.RemoveAt(1); $mock.WriteCalls.Clear()
@@ -5580,5 +5590,7 @@ a"
         }
         @($mock.WriteCalls).Count | Should -Be 0
         (Install-DroverContentHubSolution -ContentId 'contoso.new' -Version '2.0').Message | Should -Be 'v2.0.0'
+        $mock.ContentHubCatalog.Clear()
+        (Install-DroverContentHubSolution -ContentId 'contoso.new' -Version '2.0' -WhatIf -ErrorAction SilentlyContinue).Message | Should -Match 'could not be confirmed'
     }
 }

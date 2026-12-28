@@ -506,7 +506,9 @@ function Assert-DroverWorkspaceUnchanged {
         }
         if ($op -notin 'Create', 'Update', 'Replace') { continue }
         if (-not $current -or $current.Operation -in 'Unchanged', 'Skip') { continue }
-        $what = if ($op -eq 'Create') { if ($current.Operation -ne 'Create') { 'exists now' } }
+        $then = [string](Get-DroverDictValue $item @('Reason') '')
+        $what = if ($type -eq 'ContentHubSolution' -and $then -and $then -cne 'Install Content Hub solution' -and $then -cne $current.Reason) { 'is not offered in the reviewed version any more' }
+                elseif ($op -eq 'Create') { if ($current.Operation -ne 'Create') { 'exists now' } }
                 elseif ($current.Operation -eq 'Create') { 'was deleted' }
                 elseif ((& $live $item) -cne (& $live $current)) { 'was changed' }
         if ($what) { "$type '$(Get-DroverDictValue $item @('DisplayName') '')' $what" }
@@ -1416,10 +1418,10 @@ function Invoke-DroverLockedDeployment {
                 param($op) Invoke-DroverClient -Client $Client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $sol.ContentId; Version = $sol.Version }
             }
             $installed = $results[$results.Count - 1]
-            if ($installed.Succeeded -and $installed.Action -ne 'Skipped') {
+            if ($installed.Succeeded) {
                 # Says which version, because it may not be the one asked for
                 $installed.Message = [string](@($plan.Items | Where-Object { $_.ResourceType -eq 'ContentHubSolution' -and $_.ResourceId -ieq $sol.ContentId }) | Select-Object -First 1 -Wait).Reason
-                if ($DryRun -and $installed.Message -eq $script:DroverSolutionNotOffered) { $installed.Succeeded = $false; $installed.Action = 'Failed' }
+                if ($DryRun -and $installed.Action -ne 'Skipped' -and $installed.Message -eq $script:DroverSolutionNotOffered) { $installed.Succeeded = $false; $installed.Action = 'Failed' }
             }
             if (-not $DryRun -and $installed.Succeeded -and $installed.Action -ne 'Skipped' -and (ConvertTo-DroverBool (Get-DroverDictValue $sol @('DeployAnalyticRuleTemplates')) $false)) {
                 try {

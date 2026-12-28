@@ -460,7 +460,10 @@ public sealed class BundleOrchestrator
             foreach (var sol in bundle.ContentHubSolutions)
             {
                 ct.ThrowIfCancellationRequested();
-                if (ShouldSkip("ContentHubSolution", sol.ContentId, out _)) { AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, "Skipped", "In sync")); continue; }
+                // Says which version, because it may not be the one asked for. A forced deployment has no plan to take it from
+                var reason = plan?.Items.FirstOrDefault(i => i.ResourceType == "ContentHubSolution" && i.ResourceId.Equals(sol.ContentId, StringComparison.OrdinalIgnoreCase))?.Reason
+                    ?? SolutionVersions.Decide(sol.Version, null, await SolutionVersions.OfferedAsync(client, sol.ContentId, ct)).Reason;
+                if (ShouldSkip("ContentHubSolution", sol.ContentId, out _)) { AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, "Skipped", reason)); continue; }
                 var sw = Stopwatch.StartNew();
                 try
                 {
@@ -472,8 +475,6 @@ public sealed class BundleOrchestrator
                                 // The solution counts as installed from now on, so another deployment does not come back to its rules
                                 AddResult(r.Succeeded ? r : r with { Message = $"{r.Message} To try again, install the solution '{sol.ContentId}' with its rules; deploying this bundle again does not." });
                     }
-                    // Says which version, because it may not be the one asked for
-                    var reason = plan?.Items.FirstOrDefault(i => i.ResourceType == "ContentHubSolution" && i.ResourceId.Equals(sol.ContentId, StringComparison.OrdinalIgnoreCase))?.Reason;
                     var missing = options.DryRun && reason == SolutionVersions.NotOffered;
                     AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, !missing, missing ? "Failed" : options.DryRun ? "WouldInstall" : "Installed", reason, sw.Elapsed));
                 }

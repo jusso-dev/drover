@@ -46,9 +46,13 @@ public static class SolutionVersions
         catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
     }
 
+    /// <summary>Whether a reviewed plan item names a version, and the catalogue now offers another one or cannot be read.</summary>
+    public static bool OffersAnother(PlanItem reviewed, PlanItem now) =>
+        reviewed.ResourceType == "ContentHubSolution" && reviewed.Reason != "Install Content Hub solution" && reviewed.Reason != now.Reason;
+
     /// <summary>Why a solution cannot be installed as asked, or null. For a direct install, where nobody reads a plan first.</summary>
     public static string? Problem(string contentId, string? wanted, string? offered) =>
-        offered is null ? null
+        offered is null ? string.IsNullOrWhiteSpace(wanted) ? null : $"The Content Hub catalogue could not be read, so version {wanted} of '{contentId}' could not be confirmed. Try again, or leave the version out."
         : offered.Length == 0 ? $"'{contentId}' was not found in the Content Hub catalogue."
         : string.IsNullOrWhiteSpace(wanted) || Same(wanted, offered) ? null
         : $"Content Hub offers version {offered} of '{contentId}', not {wanted}. Leave the version out to install it.";

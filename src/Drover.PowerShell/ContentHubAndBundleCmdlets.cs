@@ -28,19 +28,29 @@ public sealed class InstallDroverContentHubSolutionCmdlet : DroverCmdletBase
     protected override void ProcessRecord()
     {
         foreach (var id in ContentId)
+        {
+            // A preview works without a connection, and then cannot check the catalogue
+            if (DroverSession.Client is { } connected && SolutionVersions.Problem(id, Version, SolutionVersions.OfferedAsync(connected, id, CancellationToken).GetAwaiter().GetResult()) is { } problem)
+            {
+                WriteObject(new ItemDeploymentResult("ContentHubSolution", id, id, false, "Failed", problem));
+                WriteError(new ErrorRecord(new InvalidOperationException(problem), "SolutionNotOffered", ErrorCategory.ObjectNotFound, id));
+                continue;
+            }
+            // Written afterwards: output is only allowed on the thread that runs the cmdlet
+            List<ItemDeploymentResult> rules = [];
             ExecuteUpsert("ContentHubSolution", id, id, id, "Install Sentinel Content Hub Solution", "InstallContentHubFailed", id, async () =>
             {
                 var c = DroverSession.RequireClient();
-                if (SolutionVersions.Problem(id, Version, await SolutionVersions.OfferedAsync(c, id, CancellationToken)) is { } problem) throw new InvalidOperationException(problem);
                 await c.InstallContentHubSolutionAsync(id, Version, CancellationToken);
-                if (DeployAnalyticRules.IsPresent)
-                    foreach (var r in await new ContentHubService(c).DeployTemplateRulesAsync(new() { ContentId = id, Version = Version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = EnableRules.IsPresent, IncludeTemplates = [.. IncludeTemplate], ExcludeTemplates = [.. ExcludeTemplate], SeverityOverride = SeverityOverride }, ct: CancellationToken))
-                    {
-                        if (!r.Succeeded) WriteError(new ErrorRecord(new InvalidOperationException($"Could not deploy analytic rule '{r.DisplayName}': {r.Message}"), "TemplateRuleFailed", ErrorCategory.WriteError, r.ResourceId));
-                        WriteObject(r);
-                    }
+                if (DeployAnalyticRules.IsPresent) rules = await new ContentHubService(c).DeployTemplateRulesAsync(new() { ContentId = id, Version = Version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = EnableRules.IsPresent, IncludeTemplates = [.. IncludeTemplate], ExcludeTemplates = [.. ExcludeTemplate], SeverityOverride = SeverityOverride }, ct: CancellationToken);
                 return "Installed";
             });
+            foreach (var r in rules)
+            {
+                if (!r.Succeeded) WriteError(new ErrorRecord(new InvalidOperationException($"Could not deploy analytic rule '{r.DisplayName}': {r.Message}"), "TemplateRuleFailed", ErrorCategory.WriteError, r.ResourceId));
+                WriteObject(r);
+            }
+        }
     }
 }
 
@@ -147,7 +157,9 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
         if (!ShouldProcess(bundle.Name, "Deploy Drover Bundle to Microsoft Sentinel"))
         {
             var p = orch.BuildPlanAsync(bundle, DroverSession.Client, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, SkipExistingEnabled.IsPresent, CancellationToken).GetAwaiter().GetResult();
-            WriteObject(new DeploymentSummary { DryRun = true, Results = p.Items.Select(i => new ItemDeploymentResult(i.ResourceType, i.ResourceId, i.DisplayName, true, $"Would{i.Operation}", i.Reason)).ToList() });
+            WriteObject(new DeploymentSummary { DryRun = true, Results = p.Items.Select(i => i.ResourceType == "ContentHubSolution" && i.Reason == SolutionVersions.NotOffered
+                ? new ItemDeploymentResult(i.ResourceType, i.ResourceId, i.DisplayName, false, "Failed", i.Reason)
+                : new ItemDeploymentResult(i.ResourceType, i.ResourceId, i.DisplayName, true, $"Would{i.Operation}", i.Reason)).ToList() });
             return;
         }
         var client = DroverSession.RequireClient();
