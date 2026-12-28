@@ -32,6 +32,11 @@ public sealed class SavedSearchTests : IDisposable
                 Assert.Equal((string)c["category"]!, parser.Category);
                 Assert.Equal((string)c["alias"]!, parser.FunctionAlias);
                 Assert.Equal((string?)c["parameters"], parser.FunctionParameters);
+                if (c["name"] is not { } name) continue;
+                Assert.Equal((string)name!, parser.DisplayName);
+                Assert.Equal((string)c["query"]!, parser.Query.Trim());
+                Assert.Equal((string)c["id"]!, parser.Id);
+                Assert.True(new ContentValidator().ValidateBundle(new DroverBundle { Name = "b", Parsers = [parser] }).IsValid);
                 continue;
             }
             var hunt = Assert.Single(ContentLoaders.LoadHuntingQueries(file));

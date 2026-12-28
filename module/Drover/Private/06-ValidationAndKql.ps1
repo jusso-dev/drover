@@ -889,9 +889,10 @@ $script:DroverContentKeys = @{
     }
     'KqlParser' = @{
         Known = @(
-            'displayName', 'functionAlias', 'functionParameters', 'category', 'description', 'query', 'version'
+            'displayName', 'functionAlias', 'functionParameters', 'category', 'description', 'query', 'version',
+            'functionName', 'functionQuery', 'functionParams', 'parserName', 'parserQuery', 'parserParams'
         )
-        Other = @('id', 'name', 'alias', 'sourcePath', 'tags', 'metadata', 'author')
+        Other = @('id', 'name', 'alias', 'sourcePath', 'tags', 'metadata', 'author', 'function', 'parser', 'product', 'normalization', 'references', 'equivalentBuiltInParser', 'parsers', 'title', 'lastUpdated')
     }
     'AutomationRule' = @{
         Known = @(

@@ -9,8 +9,8 @@
       "other": ["id", "requiredDataConnectors", "tags", "status", "metadata", "version", "entityMappings", "kind", "severity", "sourcePath", "warnings"]
     },
     "KqlParser": {
-      "known": ["displayName", "functionAlias", "functionParameters", "category", "description", "query", "version"],
-      "other": ["id", "name", "alias", "sourcePath", "tags", "metadata", "author"]
+      "known": ["displayName", "functionAlias", "functionParameters", "category", "description", "query", "version", "functionName", "functionQuery", "functionParams", "parserName", "parserQuery", "parserParams"],
+      "other": ["id", "name", "alias", "sourcePath", "tags", "metadata", "author", "function", "parser", "product", "normalization", "references", "equivalentBuiltInParser", "parsers", "title", "lastUpdated"]
     },
     "AutomationRule": {
       "known": ["displayName", "order", "enabled", "triggersOn", "triggersWhen", "expirationTimeUtc", "conditions", "actions"],

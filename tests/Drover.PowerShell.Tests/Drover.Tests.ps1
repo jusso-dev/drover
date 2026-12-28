@@ -2554,6 +2554,11 @@ rule YaraCommentSafety {
                     $parser.Category | Should -BeExactly $c.category -Because $c.file
                     $parser.FunctionAlias | Should -BeExactly $c.alias -Because $c.file
                     [string]$parser.FunctionParameters | Should -BeExactly ([string](Get-DroverDictValue $c @('parameters') '')) -Because $c.file
+                    if ($c.PSObject.Properties['name']) {
+                        $parser.DisplayName | Should -BeExactly $c.name -Because $c.file
+                        $parser.Query.Trim() | Should -BeExactly $c.query -Because $c.file
+                        $parser.Id | Should -BeExactly $c.id -Because $c.file
+                    }
                     continue
                 }
                 $hunts = Load-DroverHuntingQueriesFromFile -FilePath $file

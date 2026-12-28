@@ -1106,7 +1106,8 @@ function Load-DroverWorkbookFromFile {
     catch {
         throw (Protect-DroverLogText "Invalid workbook JSON '$full': $($_.Exception.Message)")
     }
-    if (-not ($doc -is [System.Collections.IDictionary])) {
+    # PowerShell turns a list of one into its item
+    if ($doc -isnot [System.Collections.IDictionary] -or $text -match '^\s*\[') {
         throw (Protect-DroverLogText "Invalid workbook JSON '$full': expected a JSON object at document root.")
     }
 
@@ -1198,18 +1199,44 @@ function Load-DroverParserFromFile {
         }
     }
     $doc = ConvertFrom-DroverYaml $text
-    $alias = [string](Get-DroverDictValue $doc @('functionAlias', 'alias', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
+    # Drover's own names come first, then those of the two layouts in the Azure-Sentinel repository: Function* in solutions and Parser* for ASIM
+    $first = { param([string[]]$Names, [string]$Default) foreach ($n in $Names) { $v = [string](Get-DroverDictValue $doc @($n) ''); if (-not [string]::IsNullOrWhiteSpace($v)) { return $v } }; $Default }
+    $about = Get-DroverDictValue $doc @('function'); if ($null -eq $about) { $about = Get-DroverDictValue $doc @('parser') }
+    $title = if ($about -is [System.Collections.IDictionary]) { [string](Get-DroverDictValue $about @('title') '') } else { '' }
+    $alias = & $first @('functionAlias', 'alias', 'functionName', 'parserName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full))
     [PSCustomObject]@{
         PSTypeName         = 'Drover.KqlParser'
         Id                 = [string](Get-DroverDictValue $doc @('id') '')
-        DisplayName        = [string](Get-DroverDictValue $doc @('displayName', 'name') $alias)
+        DisplayName        = & $first @('displayName') $(if ($title) { $title } else { & $first @('name') $alias })
         FunctionAlias      = $alias
-        FunctionParameters = [string](Get-DroverDictValue $doc @('functionParameters') $null)
+        FunctionParameters = Format-DroverFunctionParameters (Get-DroverDictValue $doc @('functionParameters', 'functionParams', 'parserParams')) $full
         Category           = [string](Get-DroverDictValue $doc @('category') '')
         Description        = [string](Get-DroverDictValue $doc @('description') '')
-        Query              = [string](Get-DroverDictValue $doc @('query') '')
+        Query              = & $first @('query', 'functionQuery', 'parserQuery') ''
         SourcePath         = $full
     }
+}
+
+function Format-DroverFunctionParameters {
+    <# Function parameters the way Log Analytics takes them, such as since:timespan=1d,user:string='*', from that text or from a list #>
+    param([object]$Parameters, [string]$FilePath)
+    if ($null -eq $Parameters -or $Parameters -is [string]) { return [string]$Parameters }
+    $parts = foreach ($p in @($Parameters)) {
+        $name = if ($p -is [System.Collections.IDictionary]) { ([string](Get-DroverDictValue $p @('name') '')).Trim() } else { '' }
+        if (-not $name) { throw (Protect-DroverLogText "Invalid KQL parser YAML '$FilePath': every function parameter needs a name.") }
+        $type = ([string](Get-DroverDictValue $p @('type') '')).Trim()
+        if (-not $type) { $type = 'string' }
+        # KQL writes a table parameter as its columns only
+        if ($type -like 'table:*') { $type = $type.Substring(6) }
+        $default = Get-DroverDictValue $p @('default')
+        $text = if ($null -eq $default) { '' } else { [System.Convert]::ToString($default, [System.Globalization.CultureInfo]::InvariantCulture) }
+        if ($type -ieq 'string') {
+            if ($null -ne $default -and $text -notmatch '(?s)^([''"]).*\1\z') { $text = "'" + $text.Replace('\', '\\').Replace("'", "\'") + "'" }
+        }
+        elseif ($type -ieq 'bool') { $text = $text.ToLowerInvariant() }
+        if ([string]::IsNullOrWhiteSpace($text)) { "${name}:$type" } else { "${name}:$type=$text" }
+    }
+    return @($parts) -join ','
 }
 
 function Load-DroverManifest {

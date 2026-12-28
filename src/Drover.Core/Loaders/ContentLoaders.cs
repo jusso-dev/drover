@@ -931,14 +931,46 @@ public static partial class ContentLoaders
             var h = ParseKqlHuntingFile(content, filePath);
             return new() { Id = h.Id, DisplayName = h.DisplayName, FunctionAlias = h.Tags.GetValueOrDefault("alias") ?? h.Tags.GetValueOrDefault("functionalias") ?? Path.GetFileNameWithoutExtension(filePath), FunctionParameters = h.Tags.GetValueOrDefault("parameters") ?? h.Tags.GetValueOrDefault("functionparameters"), Description = h.Description, Query = h.Query, SourcePath = filePath };
         }
-        KqlParserDefinition? p;
-        try { p = DroverInternal.YamlCamel.Deserialize<KqlParserDefinition>(content); }
+        Dictionary<string, object?> doc;
+        try { doc = DroverInternal.ParseYamlMap(content); }
         catch (YamlDotNet.Core.YamlException ex)
         {
             throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}': {ex.Message}", ex);
         }
-        if (p is null) throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}'.");
-        p.SourcePath = filePath; return p;
+        if (doc.Count == 0) throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}'.");
+        // Drover's own names come first, then those of the two layouts in the Azure-Sentinel repository: Function* in solutions and Parser* for ASIM
+        string? First(params string[] names) => names.Select(n => GetStr(doc, n)).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+        var about = (doc.GetValueOrDefault("function") ?? doc.GetValueOrDefault("parser")) as Dictionary<string, object?> ?? [];
+        var alias = First("functionAlias", "alias", "functionName", "parserName", "name") ?? Path.GetFileNameWithoutExtension(filePath);
+        return new()
+        {
+            Id = GetStr(doc, "id") ?? "", FunctionAlias = alias, DisplayName = First("displayName") ?? GetStr(about, "title") ?? First("name") ?? alias,
+            FunctionParameters = FormatFunctionParameters(doc.GetValueOrDefault("functionParameters") ?? doc.GetValueOrDefault("functionParams") ?? doc.GetValueOrDefault("parserParams"), filePath),
+            Category = GetStr(doc, "category") ?? "", Description = GetStr(doc, "description") ?? "", Query = First("query", "functionQuery", "parserQuery") ?? "",
+            Version = GetStr(doc, "version") ?? GetStr(about, "version") ?? "1.0.0", SourcePath = filePath
+        };
+    }
+
+    /// <summary>Function parameters the way Log Analytics takes them, such as <c>since:timespan=1d,user:string='*'</c>, from that text or from a list.</summary>
+    private static string? FormatFunctionParameters(object? value, string filePath)
+    {
+        if (value is not List<object?> list) return value?.ToString();
+        var parts = new List<string>();
+        foreach (var item in list)
+        {
+            if (item is not Dictionary<string, object?> p || GetStr(p, "name")?.Trim() is not { Length: > 0 } name) throw new InvalidDataException($"Invalid KQL parser YAML '{filePath}': every function parameter needs a name.");
+            var type = GetStr(p, "type")?.Trim() is { Length: > 0 } t ? t : "string";
+            // KQL writes a table parameter as its columns only
+            if (type.StartsWith("table:", StringComparison.OrdinalIgnoreCase)) type = type[6..];
+            var text = GetStr(p, "default");
+            if (type.Equals("string", StringComparison.OrdinalIgnoreCase))
+            {
+                if (text is not null && !(text.Length > 1 && text[0] is '\'' or '"' && text[^1] == text[0])) text = $"'{text.Replace("\\", "\\\\").Replace("'", "\\'")}'";
+            }
+            else if (type.Equals("bool", StringComparison.OrdinalIgnoreCase)) text = text?.ToLowerInvariant();
+            parts.Add(string.IsNullOrWhiteSpace(text) ? $"{name}:{type}" : $"{name}:{type}={text}");
+        }
+        return string.Join(",", parts);
     }
 
     public static string NormalizeDuration(string? value, string fallback)
