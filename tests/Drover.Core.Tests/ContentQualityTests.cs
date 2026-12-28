@@ -809,6 +809,41 @@ public sealed class ContentQualityTests
 
     // ---------- 9. adopt / promote ----------
     [Fact]
+    public void Promote_SaysWhatItReplacesOrDuplicatesInTheTarget()
+    {
+        const string id = "00000001-0000-4000-8000-000000000000";
+        AnalyticRuleDefinition Source() => Rule("Portal rule", "T | take 1", id, "tpl-1");
+        var target = new InMemorySentinelClient(workspaceName: "ws-prod").Target;
+        (PlanOperation Operation, string Changes, string? Twin) With(params AnalyticRuleDefinition[] live) { var c = Assert.Single(BundleOrchestrator.CompareWithLive([Source()], [.. live], target)); return (c.Operation, c.Changes, c.Twin?.DisplayName); }
+
+        Assert.Equal((PlanOperation.Create, "", null), With());
+        Assert.Equal((PlanOperation.Unchanged, "", null), With(Source()));
+        var off = Source(); off.Enabled = false; off.Query = "T | take 2";
+        var changed = With(off);
+        Assert.Equal(PlanOperation.Update, changed.Operation);
+        Assert.Equal(["enabled", "query"], changed.Changes.Split(", ").Order(StringComparer.Ordinal));
+        Assert.Equal((PlanOperation.Create, "", "Vendor name"), With(Rule("Vendor name", "T", "00000002-0000-4000-8000-000000000000", "tpl-1")));
+        Assert.Equal((PlanOperation.Create, "", "portal RULE"), With(Rule("portal RULE", "T", "00000003-0000-4000-8000-000000000000")));
+    }
+
+    [Fact]
+    public async Task Promote_HoldsRulesItCannotCheckAndWritesNothingThatIsThereAlready()
+    {
+        var source = new InMemorySentinelClient();
+        source.AnalyticRules.Add(Rule("Portal rule", "T | take 1", "00000001-0000-4000-8000-000000000000"));
+        InMemorySentinelClient? inner = null;
+        var target = WorkspaceHealthTests.Unreadable(["tables"], c => inner = c, "ws-prod");
+        Dictionary<string, string> opts = new() { ["json"] = "true" };
+        Assert.Equal(1, await Drover.Cli.Program.PromoteCoreAsync(source, target, ["Portal rule"], opts, default));
+        Assert.Empty(inner!.WriteCalls);
+        opts["no-gate"] = "true";
+        Assert.Equal(0, await Drover.Cli.Program.PromoteCoreAsync(source, target, ["Portal rule"], opts, default));
+        Assert.Single(inner.WriteCalls);
+        Assert.Equal(0, await Drover.Cli.Program.PromoteCoreAsync(source, target, ["Portal rule"], opts, default));
+        Assert.Single(inner.WriteCalls); // it is there already
+    }
+
+    [Fact]
     public async Task Adopt_LeavesAloneWhatTheRepoAlreadyHolds_AndKeepsRulesThatShareATitle()
     {
         var dir = Directory.CreateTempSubdirectory("drover-adopt").FullName;

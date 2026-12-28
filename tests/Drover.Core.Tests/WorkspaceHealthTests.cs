@@ -114,7 +114,7 @@ public class WorkspaceHealthTests
         return Wrap(c, unreadable);
     }
 
-    internal static ISentinelClient Unreadable(HashSet<string> unreadable, Action<InMemorySentinelClient> fill) { var c = new InMemorySentinelClient(); fill(c); return Wrap(c, unreadable); }
+    internal static ISentinelClient Unreadable(HashSet<string> unreadable, Action<InMemorySentinelClient> fill, string workspace = "ws-test") { var c = new InMemorySentinelClient(workspaceName: workspace); fill(c); return Wrap(c, unreadable); }
     private static ISentinelClient Wrap(InMemorySentinelClient inner, HashSet<string> unreadable)
     {
         var proxy = DispatchProxy.Create<ISentinelClient, PartlyReadable>();

@@ -495,14 +495,15 @@ public static partial class Program
     {
         const string usage = """
             Usage:
-              drover promote <rule selector...> --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] [--to-cloud AzurePublic|AzureUSGovernment|AzureChina] [--overlays <file.yaml>] [--disabled] [--all-matches] [--dry-run] [--json]
+              drover promote <rule selector...> --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] [--to-cloud AzurePublic|AzureUSGovernment|AzureChina] [--overlays <file.yaml>] [--disabled] [--all-matches] [--no-gate] [--dry-run] [--json]
                 Copies analytic rules from the source workspace (--subscription/--rg/--workspace) to another workspace, keeping the rule
-                id (so promotion is idempotent), applying the target's overlay file, and compiling against the target's schema first.
+                id (so promotion is idempotent), applying the target's overlay file, and compiling against the target's schema first (--no-gate skips that).
+                A rule that is there already is replaced; --dry-run says which settings change.
             """;
         var selectors = new List<string>(); var i = 0;
         while (i < args.Length && !args[i].StartsWith("--")) selectors.Add(args[i++]);
         if (selectors.Count == 0) return Err(usage);
-        var opts = ParseOptions(args[i..], ["json", "dry-run", "disabled", "all-matches"], [.. WsOpts, "to-workspace", "to-rg", "to-subscription", "to-cloud", "overlays"]);
+        var opts = ParseOptions(args[i..], ["json", "dry-run", "disabled", "all-matches", "no-gate"], [.. WsOpts, "to-workspace", "to-rg", "to-subscription", "to-cloud", "overlays"]);
         if (RequireTarget(opts, out var exit) is not { } source) return exit;
         var dest = new SentinelWorkspaceTarget
         {
@@ -544,17 +545,28 @@ public static partial class Program
             }
         }
         if (opts.ContainsKey("disabled")) foreach (var r in rules) r.Enabled = false;
-        WorkspaceSchemaCache? schema = null;
-        try { schema = await dst.ExportWorkspaceSchemaAsync(ct); if (schema.Tables.Count == 0) schema = null; } catch (Exception ex) when (ex is not OperationCanceledException) { }
-        var verdicts = new Dictionary<string, UpstreamRuleVerdict>(StringComparer.OrdinalIgnoreCase);
-        foreach (var v in UpstreamContentChecker.Check(rules, schema, new() { Functions = await UpstreamContentChecker.ListFunctionsAsync(dst, ct) }))
-            verdicts[v.RuleId] = v;
-        var results = new List<ItemDeploymentResult>();
-        foreach (var r in rules)
+        WorkspaceSchemaCache? schema = null; string? notChecked = null; var gate = !opts.ContainsKey("no-gate");
+        if (gate)
         {
-            var v = verdicts[r.ResolveRuleId()];
+            try { schema = await dst.ExportWorkspaceSchemaAsync(ct); if (schema.Tables.Count == 0) schema = null; }
+            catch (Exception ex) when (ex is not OperationCanceledException) { notChecked = ex.Message.Split('\n')[0].Trim(); }
+        }
+        var verdicts = gate ? UpstreamContentChecker.Check(rules, schema, new() { Functions = await UpstreamContentChecker.ListFunctionsAsync(dst, ct) }) : [];
+        var notesByRule = rules.ToDictionary(r => r, r => overlayNotes.GetValueOrDefault(r.ResolveRuleId()), ReferenceEqualityComparer.Instance);
+        var results = new List<ItemDeploymentResult>();
+        var compared = BundleOrchestrator.CompareWithLive(rules, await dst.ListAnalyticRulesAsync(ct), dst.Target);
+        for (var n = 0; n < compared.Count; n++)
+        {
+            var (r, operation, changes, twin) = compared[n];
+            if (notChecked is not null) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Blocked", $"It could not be checked against the target, because its tables could not be read: {notChecked}. To promote without the check, pass --no-gate.")); continue; }
+            if (operation == PlanOperation.Replace) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Blocked", $"The target has this rule as another kind, and Sentinel cannot change the kind of a rule. Delete it there first.")); continue; }
+            var v = gate ? verdicts[n] : new UpstreamRuleVerdict(r.ResolveRuleId(), r.DisplayName, null, null, false, []);
             if (v.Blocking) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Blocked", string.Join("; ", v.Issues.Where(x => x.Severity == ValidationSeverity.Error).Select(x => x.Message)))); continue; }
-            var note = FirstNonEmpty(string.Join("; ", new[] { overlayNotes.GetValueOrDefault(r.ResolveRuleId()), v.Issues.FirstOrDefault()?.Message }.Where(m => m is not null)));
+            if (operation == PlanOperation.Unchanged) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Unchanged", FirstNonEmpty(notesByRule[r], "The target already has it like this"))); continue; }
+            var effect = operation == PlanOperation.Create
+                ? twin is null ? null : $"the target also has '{twin.DisplayName}' ({twin.ResolveRuleId()}), so there will be two"
+                : $"replaces the rule in the target; changes {changes}{(changes.Split(", ").Contains("enabled") ? $", so it is switched {(r.Enabled ? "on" : "off")}" : "")}";
+            var note = FirstNonEmpty(string.Join("; ", new[] { effect, notesByRule[r], v.Issues.FirstOrDefault()?.Message }.Where(m => m is not null)));
             if (opts.ContainsKey("dry-run")) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "WouldPromote", note)); continue; }
             try { await dst.UpsertAnalyticRuleAsync(r, ct); results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Promoted", note)); }
             catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Failed", ex.Message.Split('\n')[0])); }

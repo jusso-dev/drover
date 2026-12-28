@@ -212,7 +212,7 @@ drover tuning catalog list --json                       # community FP fixes; 'e
 drover templates lock --out solutions.lock [--dry-run] [--json]  # WRITES a repo file
 drover rules enable --from-solution <id> --profile baseline --dry-run --json   # WRITES Sentinel without --dry-run
 drover adopt drover.yaml --dry-run --json               # WRITES repo files without --dry-run
-drover promote <rule> --to-workspace <ws> --dry-run --json   # WRITES the target workspace without --dry-run
+drover promote <rule> --to-workspace <ws> --dry-run --json   # WRITES the target workspace without --dry-run; replaces a rule that is there, and `message` says which settings change
 ```
 
 A new log source is healthy when: not `stale`, no `latency`/`future-timestamps`, no `parse-failure` or `empty-columns` on columns

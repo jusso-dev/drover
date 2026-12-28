@@ -75,6 +75,26 @@ public sealed class BundleOrchestrator
     }
 
     /// <summary>
+    /// What deploying each rule would do to a workspace: the operation, the fields it changes, and a rule there with the same template or
+    /// title under another ID, which would then exist twice. Points each rule at the copy that is live, also under an earlier ID.
+    /// </summary>
+    public static List<(AnalyticRuleDefinition Rule, PlanOperation Operation, string Changes, AnalyticRuleDefinition? Twin)> CompareWithLive(List<AnalyticRuleDefinition> rules, List<AnalyticRuleDefinition> live, SentinelWorkspaceTarget target)
+    {
+        DeployedNames.Adopt(rules, DeployedNames.MarkLive(live, target), target, "AnalyticRule", r => r.DisplayName, r => r.SourcePath);
+        var byName = live.GroupBy(DeployedNames.LiveName, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        return rules.Select(rule =>
+        {
+            if (byName.TryGetValue(rule.ResolveRuleId(), out var there))
+            {
+                var (operation, _, changes) = ReconciliationEngine.DiffAnalyticRule(there, rule);
+                return (rule, operation, string.Join(", ", (changes ?? []).Select(c => c.Field)), (AnalyticRuleDefinition?)null);
+            }
+            bool Same(string? a, string? b) => !string.IsNullOrWhiteSpace(a) && string.Equals(a.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
+            return (rule, PlanOperation.Create, "", live.FirstOrDefault(l => Same(l.AlertRuleTemplateName, rule.AlertRuleTemplateName) || Same(l.DisplayName, rule.DisplayName)));
+        }).ToList();
+    }
+
+    /// <summary>
     /// The live rules a repo does not hold. Counts every rule the manifest leads to, also those a skip list or one workspace's own settings
     /// leave out, and every ID an earlier release may have deployed one under: each of those is in the repo already.
     /// </summary>

@@ -133,7 +133,7 @@ public static partial class Program
               Bring unmanaged portal-created analytic rules into the repository as YAML files with stable IDs.
             """,
         "promote" => """
-            Usage: drover promote <rule selector...> --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] [--to-cloud AzurePublic|AzureUSGovernment|AzureChina] [--overlays <file.yaml>] [--disabled] [--all-matches] [--dry-run] [--json]
+            Usage: drover promote <rule selector...> --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] [--to-cloud AzurePublic|AzureUSGovernment|AzureChina] [--overlays <file.yaml>] [--disabled] [--all-matches] [--no-gate] [--dry-run] [--json]
               Promote analytic rules between workspaces while preserving rule IDs, applying target overlays and checking target schema.
             """,
         _ => null
