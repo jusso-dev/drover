@@ -626,4 +626,32 @@ public sealed class CliHelpAndErrorTests
         }
         finally { Directory.Delete(dir, true); }
     }
+
+    [Theory]
+    [InlineData("import", "analytic-rules")]
+    [InlineData("import", "hunting-queries")]
+    [InlineData("import", "threat-intel")]
+    [InlineData("import", "watchlists")]
+    [InlineData("exchange", "block-domains")]
+    [InlineData("ti", "add")]
+    public async Task OneMissingPathStopsAnImport(string command, string kind)
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-missing").FullName;
+        try
+        {
+            var (good, gone) = (Path.Combine(dir, "good.txt"), Path.Combine(dir, "typo.txt"));
+            File.WriteAllText(good, "203.0.113.7\nbad.example.com\n");
+            string[] paths = command == "ti" ? ["--file", $"{good},{gone}"] : [good, gone];
+            string[] where = command == "exchange" ? ["--tenant", "contoso.onmicrosoft.com", "--token", "fake"] : ["--subscription", "00000000-0000-0000-0000-000000000000", "--rg", "rg", "--workspace", "ws", "--token", "fake"];
+            Assert.Equal(1, await Drover.Cli.Program.Main([command, kind, .. paths, "--dry-run", .. where]));
+
+            var opts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Drover.Cli.Program.LoadThreatIntelBundle(dir, [good, gone], opts, 75, 90, out _, out var error);
+            Assert.Equal($"Nothing was changed, because this path does not exist: {gone}", error);
+            Drover.Cli.Program.LoadThreatIntelBundle(dir, ["good.txt", "none-*.csv"], opts, 75, 90, out var count, out error);
+            Assert.Null(error);
+            Assert.Equal(1, count);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

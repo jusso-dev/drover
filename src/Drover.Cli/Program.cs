@@ -89,6 +89,16 @@ public static partial class Program
         }
     }
 
+    /// <summary>
+    /// What to say when a path does not exist, or null. Going on with the others would leave content out and still report success. A pattern
+    /// may match nothing, which only gets a warning.
+    /// </summary>
+    private static string? MissingPaths(string baseDir, IEnumerable<string> specs)
+    {
+        var missing = specs.Where(s => s.IndexOfAny(['*', '?']) < 0 && Path.GetFullPath(Path.Combine(baseDir, s)) is var full && !File.Exists(full) && !Directory.Exists(full)).ToList();
+        return missing.Count == 0 ? null : $"Nothing was changed, because this path does not exist: {string.Join(", ", missing)}";
+    }
+
     private static bool HasFlag(string[] args, string flag) => args.Any(a => a.Equals(flag, StringComparison.OrdinalIgnoreCase) || a.Equals(flag + "=true", StringComparison.OrdinalIgnoreCase));
 
     private static int Err(string msg, int code = 1)
@@ -494,6 +504,7 @@ public static partial class Program
         var isRules = kind is "analytic-rules" or "rules" or "analytics";
         if (!isRules && kind is not ("hunting-queries" or "hunting" or "hunts")) return Err($"Unknown import type '{kind}'. Expected: analytic-rules, hunting-queries, threat-intel, watchlists, exchange-domains.");
         string[] exts = isRules ? [".yaml", ".yml", ".json"] : [".kql", ".yaml", ".yml", ".json"];
+        if (MissingPaths(cwd, specs) is { } missing) return Err(missing);
         var fileCount = 0;
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var spec in specs)
@@ -982,7 +993,9 @@ public static partial class Program
         {
             var cwd = Directory.GetCurrentDirectory();
             var matched = new List<string>();
-            foreach (var spec in file.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            var specs = file.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (MissingPaths(cwd, specs) is { } missing) { error = missing; return []; }
+            foreach (var spec in specs)
                 matched.AddRange(BundleOrchestrator.ResolveFiles(cwd, spec, ".json", ".csv", ".txt", ".stix", ".ioc"));
             if (matched.Count == 0) { error = $"Indicator file(s) not found: {file}"; return []; }
             foreach (var f in matched.Distinct(StringComparer.OrdinalIgnoreCase)) list.AddRange(parser.ParseFile(f, pOpts));

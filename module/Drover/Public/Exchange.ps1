@@ -374,11 +374,10 @@ function Import-DroverExchangeBlockedDomain {
         [string[]]$ProtectedDomains = @(),
         [switch]$SkipValidation
     )
-    $files = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.txt', '.list', '.domains', '.csv')
-    if ($files.Count -eq 0) {
-        Write-DroverWarning "No block list files (.txt, .list, .domains, .csv) matched: $($Path -join ', '). Lists in YAML or JSON need the Drover CLI."
-        return
-    }
+    $missing = [System.Collections.Generic.List[object]]::new()
+    $files = @(Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.txt', '.list', '.domains', '.csv') -What 'block list' -ResourceType 'ExchangeBlockDomain' -Failures $missing -Hint 'Lists in YAML or JSON need the Drover CLI.')
+    foreach ($r in $missing) { Write-Output $r }
+    if ($files.Count -eq 0) { return }
     $defaultExpiry = if ($ExpiresDays -gt 0) { [DateTimeOffset]::UtcNow.AddDays($ExpiresDays) } else { $null }
     $entries = [ordered]@{}
     foreach ($f in $files) {

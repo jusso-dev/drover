@@ -47,7 +47,7 @@ function ConvertFrom-SigmaRule {
             }
         }
         else {
-            foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml'))) {
+            foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.yaml', '.yml') -What 'Sigma rule')) {
                 try {
                     foreach ($r in (Convert-DroverSigmaYaml -YamlText ([System.IO.File]::ReadAllText($f)) -Profile $Profile -CustomMappingYaml $cmYaml -Enabled (-not $Disabled) -QueryFrequency $normFreq -QueryPeriod $normPeriod -NamePrefix $NamePrefix -SourcePath $f)) {
                         $rules.Add($r)
@@ -123,7 +123,7 @@ function ConvertFrom-YaraRule {
             $results.Add((Convert-DroverYaraSource -Source $Source -TargetMode $TargetMode -OutputKind $OutputKind -ExtractThreatIntel:$IncludeExtractedThreatIntel -Enabled (-not $Disabled) -QueryFrequency $normFreq -QueryPeriod $normPeriod -NamePrefix $NamePrefix))
         }
         else {
-            foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yar', '.yara'))) {
+            foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.yar', '.yara') -What 'YARA rule')) {
                 try {
                     $results.Add((Convert-DroverYaraSource -Source ([System.IO.File]::ReadAllText($f)) -TargetMode $TargetMode -OutputKind $OutputKind -ExtractThreatIntel:$IncludeExtractedThreatIntel -Enabled (-not $Disabled) -QueryFrequency $normFreq -QueryPeriod $normPeriod -NamePrefix $NamePrefix -SourcePath $f))
                 }
@@ -206,7 +206,7 @@ function ConvertTo-DroverThreatIntel {
             }
         }
         else {
-            foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc'))) {
+            foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc') -What 'threat intelligence')) {
                 try {
                     foreach ($ind in (Parse-DroverThreatIntel -Content ([System.IO.File]::ReadAllText($f)) -Format $Format -Source $Source -TlpLevel $TlpLevel -Confidence $Confidence -ValidDays $ValidDays -Labels $Labels -SourcePath $f -AllowFilenames:$AllowFilenames)) {
                         Write-Output $ind

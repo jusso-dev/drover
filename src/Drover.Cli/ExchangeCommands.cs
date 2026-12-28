@@ -51,6 +51,7 @@ public static partial class Program
         error = null;
         fileCount = 0;
         var bundle = new DroverBundle { Name = "import-threat-intel" };
+        if ((error = MissingPaths(baseDir, specs)) is not null) return bundle;
         var parser = new ThreatIntelParser();
         var format = opts.GetValueOrDefault("format") ?? "Auto";
         var source = opts.GetValueOrDefault("source") ?? "Drover";
@@ -135,7 +136,9 @@ public static partial class Program
     internal static DroverBundle LoadWatchlistsBundle(string baseDir, List<string> specs, Dictionary<string, string> opts, out int fileCount, out string? error)
     {
         error = null;
+        fileCount = 0;
         var bundle = new DroverBundle { Name = "import-watchlists" };
+        if ((error = MissingPaths(baseDir, specs)) is not null) return bundle;
         var matchedFiles = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var spec in specs)
@@ -315,6 +318,7 @@ public static partial class Program
             NoExpiration = opts.ContainsKey("no-expiration") || !expiresDays.HasValue
         };
 
+        if ((error = MissingPaths(baseDir, specs)) is not null) return false;
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var loaded = new List<ExchangeBlockEntry>(); var unread = new List<string>();
         foreach (var spec in specs)

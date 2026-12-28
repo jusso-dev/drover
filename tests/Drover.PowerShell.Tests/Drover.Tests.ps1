@@ -2964,8 +2964,8 @@ rule YaraCommentSafety {
         $results = @(Import-DroverExchangeBlockedDomain -Path $list -ListType Url -ProtectedDomains 'contoso.com' -WhatIf -ErrorAction SilentlyContinue)
         (@($results | Where-Object Succeeded | ForEach-Object { $_.DisplayName }) | Sort-Object) -join ',' | Should -Be '*.wild.example/*,evil.example/login,https://bad.example/a'
         @($results | Where-Object { $_.Message -like '*ProtectedDomains*' }).Count | Should -Be 2
-        @(Import-DroverExchangeBlockedDomain -Path (Join-Path $TestDrive 'gone.txt') -WhatIf -WarningVariable notices 3>$null).Count | Should -Be 0
-        "$notices" | Should -Match 'No block list files'
+        @(Import-DroverExchangeBlockedDomain -Path (Join-Path $TestDrive 'gone-*.txt') -WhatIf -WarningVariable notices 3>$null).Count | Should -Be 0
+        "$notices" | Should -Match 'No block list files.*YAML or JSON need the Drover CLI'
     }
 
     It 'Plans no change for a parser whose file gives no category' {
@@ -5474,6 +5474,49 @@ rule YaraCommentSafety {
         foreach ($r in @($rows | Where-Object Surface -eq 'cli')) {
             foreach ($m in [regex]::Matches($r.Flags, '(?<![\w-])--([a-z][a-z-]+)')) { if (-not $source.Contains("`"$($m.Groups[1].Value)`"")) { $problems.Add("$($r.Name) names $($m.Value), which the CLI does not read") } }
         }
+
+        # The guides name internal functions too, but nothing that does not exist
+        $known = InModuleScope Drover { @(Get-Command -CommandType Function | ForEach-Object { $_.Name }) }
+        foreach ($file in @(Get-ChildItem -Path (Join-Path $script:RepoRoot 'docs') -File | Where-Object Extension -in '.md', '.html') + @(Get-Item (Join-Path $script:RepoRoot 'README.md'))) {
+            foreach ($m in [regex]::Matches([System.IO.File]::ReadAllText($file.FullName), '\b[A-Z][a-z]+(?:From|To)?-(?:Drover|Sigma|Yara)[A-Za-z]+')) { if ($known -notcontains $m.Value) { $problems.Add("$($file.Name) names $($m.Value), which does not exist") } }
+        }
         $problems -join '; ' | Should -BeExactly ''
+    }
+
+    It 'Reports a path that does not exist from every cmdlet that reads files' {
+        Set-DroverTestClient -Client (New-DroverMockClient -WorkspaceName 'ws-missing')
+        $good = Join-Path $TestDrive 'missing-good.txt'
+        Set-Content -LiteralPath $good -Value '203.0.113.7'
+        $gone = Join-Path $TestDrive 'typo.csv'
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $TestDrive 'missing-empty'))
+        $nothing = Join-Path $TestDrive 'missing-empty/*.yaml'
+        $imports = 'Import-DroverAnalyticRule', 'Import-DroverHuntingQuery', 'Import-DroverThreatIntel', 'Import-DroverWatchlist', 'Import-DroverAutomationRule', 'Import-DroverWorkbook', 'Import-DroverParser', 'Import-DroverExchangeBlockedDomain'
+        foreach ($name in $imports + 'ConvertFrom-SigmaRule', 'ConvertFrom-YaraRule', 'ConvertTo-DroverThreatIntel') {
+            $said = $null; $errs = $null
+            $out = @(& $name -Path $gone -ErrorAction SilentlyContinue -ErrorVariable errs -WarningAction SilentlyContinue)
+            @($errs | Where-Object { $_.FullyQualifiedErrorId -like 'PathNotFound*' }).Count | Should -Be 1 -Because $name
+            if ($name -in $imports) { $out.Count | Should -Be 1 -Because $name; $out[0].Succeeded | Should -BeFalse -Because $name; $out[0].DisplayName | Should -Be $gone }
+            else { $out.Count | Should -Be 0 -Because $name }
+
+            $out = @(& $name -Path $nothing -ErrorAction SilentlyContinue -ErrorVariable errs -WarningAction SilentlyContinue -WarningVariable said)
+            $out.Count | Should -Be 0 -Because $name
+            @($errs).Count | Should -Be 0 -Because "$name warns when a pattern matches nothing"
+            "$said" | Should -Match "matched '.*missing-empty" -Because $name
+        }
+
+        # The others are still imported, and the result says that one was not
+        $out = @(Import-DroverThreatIntel -Path $good, $gone -WhatIf -ErrorAction SilentlyContinue)
+        @($out | ForEach-Object { "$($_.Action):$($_.Succeeded)" }) -join ',' | Should -Be 'Failed:False,WhatIf:True'
+    }
+
+    It 'Returns one failed result for a hunting query file that cannot be read' {
+        Set-DroverTestClient -Client (New-DroverMockClient -WorkspaceName 'ws-hunt')
+        $bad = Join-Path $TestDrive 'bad-hunt.yaml'
+        Set-Content -LiteralPath $bad -Value 'name: [unclosed'
+        $errs = $null
+        $out = @(Import-DroverHuntingQuery -Path $bad -ErrorAction SilentlyContinue -ErrorVariable errs)
+        $out.Count | Should -Be 1
+        $out[0].Action | Should -Be 'Failed'
+        @($errs | Where-Object { $_.FullyQualifiedErrorId -like 'HuntingQuery*' } | ForEach-Object { $_.FullyQualifiedErrorId.Split(',')[0] }) -join ',' | Should -Be 'HuntingQueryLoadFailed'
     }
 }

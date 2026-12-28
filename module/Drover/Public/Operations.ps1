@@ -354,7 +354,7 @@ function Test-DroverUpstreamContent {
         catch { Write-DroverWarning "Workspace functions unavailable: $(($_.Exception.Message -split "`n")[0])" }
     }
     $rules = [System.Collections.Generic.List[object]]::new()
-    foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {
+    foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.yaml', '.yml', '.json') -What 'analytic rule')) {
         foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w })) { $rules.Add($r) }
     }
     $verdicts = Invoke-DroverUpstreamCheck -Rules $rules.ToArray() -SchemaCache $schema -Gcc:$Gcc -Functions $functions -StrictTables:$StrictTables
@@ -381,7 +381,7 @@ function Test-DroverRuleBacktest {
     process {
         foreach ($o in $InputObject) {
             if ($o -is [string]) {
-                foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns @($o) -Extensions @('.yaml', '.yml', '.json'))) {
+                foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path @($o) -Extensions @('.yaml', '.yml', '.json') -What 'analytic rule')) {
                     foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f)) { $rules.Add($r) }
                 }
             }

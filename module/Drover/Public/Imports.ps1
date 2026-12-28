@@ -216,20 +216,22 @@ function Import-DroverHuntingQuery {
 
     begin { $hunts = [System.Collections.Generic.List[object]]::new() }
     process {
+        $missing = [System.Collections.Generic.List[object]]::new()
         $items = if ($PSCmdlet.ParameterSetName -eq 'Object') { $InputObject } else {
             $loaded = [System.Collections.Generic.List[object]]::new()
-            foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.kql', '.yaml', '.yml', '.json'))) {
+            foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.kql', '.yaml', '.yml', '.json') -What 'hunting query' -ResourceType 'HuntingQuery' -Failures $missing)) {
                 try {
                     foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w })) { $loaded.Add($h) }
                 }
                 catch {
                     $fullMsg = "Cannot import hunting query from '$f': $($_.Exception.Message)"
                     $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'HuntingQueryLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
-                    Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f)
+                    $missing.Add((New-DroverItemDeploymentResult 'HuntingQuery' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f))
                 }
             }
             $loaded
         }
+        foreach ($r in $missing) { Write-Output $r }
         foreach ($h in $items) {
             if ($null -eq $h -or [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $h @('DisplayName') ''))) {
                 $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('HuntingQuery input object is missing DisplayName.'), 'MalformedHuntingQuery', [System.Management.Automation.ErrorCategory]::InvalidData, $h))))
@@ -296,7 +298,10 @@ function Import-DroverThreatIntel {
             }
         }
         else {
-            foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc'))) {
+            $missing = [System.Collections.Generic.List[object]]::new()
+            $files = @(Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc') -What 'threat intelligence' -ResourceType 'ThreatIntel' -Failures $missing)
+            foreach ($r in $missing) { Write-Output $r }
+            foreach ($f in $files) {
                 try {
                     foreach ($i in (Parse-DroverThreatIntel -Content ([System.IO.File]::ReadAllText($f)) -Format $Format -Source $Source -TlpLevel $TlpLevel -Confidence $Confidence -ValidDays $ValidDays -Labels $Labels -SourcePath $f)) { $inds.Add($i) }
                 }
@@ -358,11 +363,9 @@ function Import-DroverWatchlist {
         [string[]]$Labels = @(),
         [switch]$SkipValidation
     )
-    $files = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.csv', '.json')
-    if ($files.Count -eq 0) {
-        Write-DroverWarning "No watchlist files (.csv, .json) matched: $($Path -join ', ')"
-        return
-    }
+    $missing = [System.Collections.Generic.List[object]]::new()
+    $files = @(Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.csv', '.json') -What 'watchlist' -ResourceType 'Watchlist' -Failures $missing)
+    foreach ($r in $missing) { Write-Output $r }
     $providerSpecified = $PSBoundParameters.ContainsKey('Provider')
     foreach ($resolved in $files) {
         $sidecar = Get-DroverWatchlistSidecar $resolved { param([string]$Text) Write-DroverWarning $Text }
@@ -440,7 +443,10 @@ function Import-DroverAutomationRule {
         [Parameter(Position = 0, Mandatory)][string[]]$Path,
         [switch]$SkipValidation
     )
-    foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.json'))) {
+    $missing = [System.Collections.Generic.List[object]]::new()
+    $files = @(Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.yaml', '.yml', '.json') -What 'automation rule' -ResourceType 'AutomationRule' -Failures $missing)
+    foreach ($r in $missing) { Write-Output $r }
+    foreach ($f in $files) {
         try {
             $loaded = @(Load-DroverAutomationRuleFromFile -FilePath $f)
         }
@@ -486,7 +492,10 @@ function Import-DroverWorkbook {
         [Parameter(Position = 0, Mandatory)][string[]]$Path,
         [switch]$SkipValidation
     )
-    foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.json'))) {
+    $missing = [System.Collections.Generic.List[object]]::new()
+    $files = @(Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.json') -What 'workbook' -ResourceType 'Workbook' -Failures $missing)
+    foreach ($r in $missing) { Write-Output $r }
+    foreach ($f in $files) {
         try {
             $found = @(Load-DroverWorkbookFromFile -FilePath $f)
         }
@@ -532,7 +541,10 @@ function Import-DroverParser {
         [Parameter(Position = 0, Mandatory)][string[]]$Path,
         [switch]$SkipValidation
     )
-    foreach ($f in (Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.yaml', '.yml', '.kql'))) {
+    $missing = [System.Collections.Generic.List[object]]::new()
+    $files = @(Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.yaml', '.yml', '.kql') -What 'parser' -ResourceType 'KqlParser' -Failures $missing)
+    foreach ($r in $missing) { Write-Output $r }
+    foreach ($f in $files) {
         try {
             $p = Load-DroverParserFromFile -FilePath $f
         }

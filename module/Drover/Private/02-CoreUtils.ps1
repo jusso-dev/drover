@@ -370,6 +370,26 @@ function Resolve-DroverPath {
     return [System.IO.Path]::GetFullPath((Join-Path $BaseDir $p))
 }
 
+function Resolve-DroverInputFiles {
+    <#
+    The files a cmdlet's -Path names. A path that does not exist is an error, and a pattern that matches nothing a warning: without
+    that a mistyped path looks like success. -Failures collects a failed result for each path that does not exist.
+    #>
+    param([System.Management.Automation.PSCmdlet]$Cmdlet, [string[]]$Path, [string[]]$Extensions, [string]$What, [string]$ResourceType, [System.Collections.Generic.List[object]]$Failures, [string]$Hint = '')
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($pattern in $Path) {
+        $missing = [System.Collections.Generic.List[object]]::new()
+        $files = @(Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns @($pattern) -Extensions $Extensions -OnMissingPath { param($Original, $Resolved) $missing.Add($Resolved) } | Where-Object { $_ })
+        foreach ($m in $missing) {
+            $msg = "Cannot read $What from '$pattern' (resolved to '$m'): path does not exist."
+            if ($null -ne $Failures) { $Failures.Add((New-DroverItemDeploymentResult $ResourceType '' $pattern $false 'Failed' $msg ([timespan]::Zero) $m)) }
+            $Cmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([System.IO.FileNotFoundException]::new($msg, [string]$m), 'PathNotFound', [System.Management.Automation.ErrorCategory]::ObjectNotFound, $pattern))))
+        }
+        if ($missing.Count -eq 0 -and $files.Count -eq 0) { Write-DroverWarning "No $What files ($($Extensions -join ', ')) matched '$pattern'.$(if ($Hint) { " $Hint" })" }
+        foreach ($f in $files) { if ($seen.Add($f)) { $f } }
+    }
+}
+
 function Resolve-DroverFiles {
     [CmdletBinding()]
     param(

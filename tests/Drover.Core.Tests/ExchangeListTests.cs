@@ -36,6 +36,7 @@ public sealed class ExchangeListTests : IDisposable
 
     [Theory]
     [InlineData("gone.txt", null, false)]
+    [InlineData("gone-*.txt", null, false)]
     [InlineData("a.json", "{\"error\":\"unauthorised\"}", false)]
     [InlineData("a.txt", "# nothing today\n", true)]
     public async Task ADirectSync_NeverPrunesWithAnIncompleteList(string name, string? text, bool allowed)
@@ -46,7 +47,8 @@ public sealed class ExchangeListTests : IDisposable
         {
             Console.SetOut(TextWriter.Null); Console.SetError(err);
             var code = await Program.Main(["exchange", "plan", Path.Combine(_dir, name), "--prune", "--offline", "--state", Path.Combine(_dir, "state.json")]);
-            Assert.Equal(allowed, !err.ToString().Contains("pruning would unblock"));
+            // A path that does not exist stops the command before the list is read
+            Assert.Equal(allowed, !err.ToString().Contains(name == "gone.txt" ? "does not exist" : "pruning would unblock"));
             if (!allowed) Assert.NotEqual(0, code);
         }
         finally { Console.SetOut(oldOut); Console.SetError(oldErr); }
