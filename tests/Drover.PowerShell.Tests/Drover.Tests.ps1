@@ -2542,6 +2542,16 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Reads wrapped, folded and escaped text in YAML as the CLI does' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/yaml-text.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared } {
+            param($Shared)
+            foreach ($c in $Shared) {
+                foreach ($text in $c.yaml, $c.yaml.Replace("`n", "`r`n")) { (ConvertFrom-DroverYaml $text)['query'] | Should -BeExactly $c.query -Because $c.name }
+            }
+        }
+    }
+
     It 'Reads hunting queries and parsers as the CLI does, and keeps a deployed parser''s category' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/saved-searches.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'searches')).FullName } {

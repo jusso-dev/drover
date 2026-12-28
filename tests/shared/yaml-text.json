@@ -1,0 +1,77 @@
+[
+  {
+    "name": "wrapped query",
+    "yaml": "query: \"T\\n| project\\n    Date\\\n  \\ = now(),\\n    A = b,\\n\\\n  \\    C = d\"\nafter: 1\n",
+    "query": "T\n| project\n    Date = now(),\n    A = b,\n    C = d"
+  },
+  {
+    "name": "joined without a space",
+    "yaml": "query: \"abc\\\n  def\"\n",
+    "query": "abcdef"
+  },
+  {
+    "name": "space before the join",
+    "yaml": "query: \"abc \\\n    def\"\n",
+    "query": "abc def"
+  },
+  {
+    "name": "ordinary break",
+    "yaml": "query: \"abc\n  def\"\n",
+    "query": "abc def"
+  },
+  {
+    "name": "blank line",
+    "yaml": "query: \"abc\n\n  def\"\n",
+    "query": "abc\ndef"
+  },
+  {
+    "name": "blank line after a join",
+    "yaml": "query: \"abc\\\n\n  def\"\n",
+    "query": "abc\ndef"
+  },
+  {
+    "name": "backslash at the end",
+    "yaml": "query: \"abc\\\\\n  def\"\n",
+    "query": "abc\\ def"
+  },
+  {
+    "name": "three backslashes",
+    "yaml": "query: \"abc\\\\\\\n  def\"\n",
+    "query": "abc\\def"
+  },
+  {
+    "name": "quote after a join",
+    "yaml": "query: \"say \\\n  \\\"hi\\\"\\\n  \\ now\"\n",
+    "query": "say \"hi\" now"
+  },
+  {
+    "name": "closing quote alone",
+    "yaml": "query: \"abc\\\n  \"\n",
+    "query": "abc"
+  },
+  {
+    "name": "single quotes keep backslashes",
+    "yaml": "query: 'abc\\\n  it''s'\n",
+    "query": "abc\\ it's"
+  },
+  {
+    "name": "in a list",
+    "yaml": "list:\n- x: 1\n  query: \"a\\\n    \\ b\"\nquery: \"c\\\n  \\ d\"\n",
+    "query": "c d"
+  },
+  {
+    "name": "escapes",
+    "yaml": "query: \"\\ta\\_b\\u00e9\\x41\\e\"\n",
+    "query": "\ta\u00a0b\u00e9A\u001b"
+  },
+  {
+    "name": "spaces on a blank line",
+    "yaml": "query: |\n  a\n    \n  b\n",
+    "query": "a\n  \nb\n"
+  },
+  {
+    "name": "folded",
+    "yaml": "query: >\n  a\n  b\n\n  c\n",
+    "query": "a b\nc\n"
+  }
+]

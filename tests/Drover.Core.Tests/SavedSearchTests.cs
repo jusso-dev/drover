@@ -48,6 +48,14 @@ public sealed class SavedSearchTests : IDisposable
         }
     }
 
+    /// <summary>The module has its own YAML reader, so both are held to the same results.</summary>
+    [Fact]
+    public void TextInYaml_IsReadAsThePowerShellModuleReadsIt()
+    {
+        foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "yaml-text.json"))))!.AsArray())
+            Assert.Equal(((string)c!["name"]!, (string)c["query"]!), ((string)c["name"]!, (string?)DroverInternal.ParseYamlMap((string)c["yaml"]!)["query"]));
+    }
+
     private static JsonArray KqlFiles() =>
         JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "kql-names.json"))))!.AsArray();
 

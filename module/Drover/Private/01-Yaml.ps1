@@ -351,7 +351,7 @@ function Parse-DroverYamlScalar {
         for ($i = 0; $i -lt $inner.Length; $i++) {
             if ($inner[$i] -eq '\' -and $i + 1 -lt $inner.Length) {
                 $i++
-                switch ($inner[$i]) {
+                switch -CaseSensitive ($inner[$i]) {
                     'n' { [void]$sb.Append("`n") }
                     'r' { [void]$sb.Append("`r") }
                     't' { [void]$sb.Append("`t") }
@@ -367,6 +367,16 @@ function Parse-DroverYamlScalar {
                     }
                     '0' { [void]$sb.Append([char]0) }
                     'e' { [void]$sb.Append([char]27) }
+                    ' ' { [void]$sb.Append(' ') }
+                    "`t" { [void]$sb.Append("`t") }
+                    'a' { [void]$sb.Append([char]7) }
+                    'b' { [void]$sb.Append([char]8) }
+                    'v' { [void]$sb.Append([char]11) }
+                    'f' { [void]$sb.Append([char]12) }
+                    'N' { [void]$sb.Append([char]0x85) }
+                    '_' { [void]$sb.Append([char]0xA0) }
+                    'L' { [void]$sb.Append([char]0x2028) }
+                    'P' { [void]$sb.Append([char]0x2029) }
                     default { [void]$sb.Append('\'); [void]$sb.Append($inner[$i]) }
                 }
             }
@@ -424,7 +434,9 @@ function Read-DroverYamlBlockScalar {
     while ($rawIdx -lt $rawLines.Length) {
         $rl = $rawLines[$rawIdx]
         if ($rl.Trim().Length -eq 0) {
-            $collected.Add('')
+            # Spaces beyond the indentation belong to the text
+            $spaces = $rl.Length - $rl.TrimStart(' ').Length
+            $collected.Add($(if ($blockIndent -ge 0 -and $spaces -ge $blockIndent) { $rl.Substring($blockIndent) } else { '' }))
             $rawIdx++
             continue
         }
@@ -520,7 +532,23 @@ function Read-DroverYamlInlineValue {
         $closeIdx = Find-DroverYamlClosingQuote -Text $combined -QuoteChar $qChar
 
         if ($closeIdx -lt 0) {
-            $sb = [System.Text.StringBuilder]::new($ValPart)
+            # A line break in quoted text is read as a space, and a blank line as a line break. In double quotes, a backslash at the
+            # end of a line joins it to the next one, whose own leading spaces are written as "\ ".
+            $sb = [System.Text.StringBuilder]::new()
+            $append = {
+                # Adds a line, and says whether it is joined to the next one
+                param([string]$Line)
+                $kept = $Line.TrimEnd()
+                $slashes = $kept.Length - $kept.TrimEnd('\').Length
+                $joined = $false
+                if ($qChar -eq '"' -and $slashes % 2 -eq 1) {
+                    if ($kept.Length -lt $Line.Length) { $kept += ' ' } # an escaped space
+                    else { $joined = $true; $kept = $kept.Substring(0, $kept.Length - 1) }
+                }
+                [void]$sb.Append($kept)
+                $joined
+            }
+            $joined = & $append $ValPart
             $rawIdx = $HeaderRawIndex + 1
             $blankRun = 0
             $found = $false
@@ -536,13 +564,14 @@ function Read-DroverYamlInlineValue {
                     for ($b = 0; $b -lt $blankRun; $b++) { [void]$sb.Append("`n") }
                     $blankRun = 0
                 }
-                else {
+                elseif (-not $joined) {
                     [void]$sb.Append(' ')
                 }
-                [void]$sb.Append($trimmed)
+                $joined = & $append $rl.TrimStart()
+                $rawIdx++
+                if ($trimmed.IndexOf($qChar) -lt 0) { continue }
                 $combined = $sb.ToString()
                 $closeIdx = Find-DroverYamlClosingQuote -Text $combined -QuoteChar $qChar
-                $rawIdx++
                 if ($closeIdx -ge 0) { $found = $true; break }
             }
             while ($State.Pos -lt $State.Lines.Count -and $State.Lines[$State.Pos].Index -lt $rawIdx) {
