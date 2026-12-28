@@ -44,6 +44,9 @@ public sealed class AnalyticRuleDefinition : Services.IDeployable
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
     (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "analytic-rule", "analytic");
+    /// <summary>The template formula that stands where the ID should be, as earlier PowerShell releases read it.</summary>
+    internal string? IdFormula;
+    string[] Services.IDeployable.SharedNames() => Services.DeployedNames.FormulaNames(IdFormula, "analytic-rule");
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     internal static bool IsCanonicalLowerGuid(string? s)

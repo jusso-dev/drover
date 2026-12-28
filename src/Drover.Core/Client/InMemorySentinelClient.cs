@@ -26,8 +26,8 @@ public sealed class InMemorySentinelClient : ISentinelClient
     private Task<List<T>> SnapLive<T>(List<T> list) where T : IDeployable { lock (_gate) return Task.FromResult(DeployedNames.MarkLive(list.ToList(), Target)); }
     private async Task WriteLive<T>(string call, List<T> list, T item, string? failCheck = null) where T : IDeployable
     {
-        bool Exists(string name) { lock (_gate) return list.Any(x => Named(x, name)); }
-        var target = await DeployedNames.ResolveForWriteAsync(item, Target, name => Task.FromResult(Exists(name)));
+        string? TitleOf(string name) { lock (_gate) return list.Find(x => Named(x, name)) is { } live ? live.DisplayName ?? "" : null; }
+        var target = await DeployedNames.ResolveForWriteAsync(item, Target, name => Task.FromResult(TitleOf(name)));
         await Write(call, list, x => Named(x, target), item, failCheck);
     }
     private static bool Named(IDeployable item, string name) => DeployedNames.LiveName(item).Equals(name, StringComparison.OrdinalIgnoreCase);

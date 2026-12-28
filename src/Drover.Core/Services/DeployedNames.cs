@@ -9,6 +9,7 @@ internal sealed record DeployedName(string Workspace, string Name);
 internal interface IDeployable
 {
     string Id { get; }
+    string DisplayName { get; }
     DeployedName? Deployed { get; set; }
 
     /// <summary>
@@ -16,6 +17,12 @@ internal interface IDeployable
     /// content, newest first. Content already live under a legacy name keeps it.
     /// </summary>
     (string Current, string[] Legacy) ResourceNames();
+
+    /// <summary>
+    /// Names earlier PowerShell releases gave an item whose ID is a template formula such as [newGuid()]. Other items got the same
+    /// ones, so what is live under them is only this item when the title matches as well.
+    /// </summary>
+    string[] SharedNames() => [];
 }
 
 /// <summary>Content live under more than one of its names, which happens when both tools deployed it before they agreed on names.</summary>
@@ -43,6 +50,9 @@ internal static class DeployedNames
     internal static string LiveName(IDeployable item) =>
         item.Deployed?.Name ?? (string.IsNullOrWhiteSpace(item.Id) ? item.ResourceNames().Current : item.Id.Trim());
 
+    internal static string[] FormulaNames(string? formula, string? seed) =>
+        string.IsNullOrEmpty(formula) ? [] : seed is null ? [formula] : [DeterministicGuid.FromString($"{seed}:{formula}").ToString(), formula];
+
     internal static List<T> MarkLive<T>(List<T> items, SentinelWorkspaceTarget target) where T : IDeployable
     {
         var workspace = ReconciliationEngine.BuildWorkspaceKey(target);
@@ -55,15 +65,16 @@ internal static class DeployedNames
     internal static void Adopt<T>(IEnumerable<T> desired, IEnumerable<T> live, SentinelWorkspaceTarget target, string type, Func<T, string> displayName, Func<T, string?> sourcePath, List<DuplicateDeployment>? duplicates = null) where T : IDeployable
     {
         var workspace = ReconciliationEngine.BuildWorkspaceKey(target);
-        var names = new HashSet<string>(live.Select(l => LiveName(l)), StringComparer.OrdinalIgnoreCase);
+        var titles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var l in live) titles[LiveName(l)] = l.DisplayName;
         var items = desired.ToList();
         // A name one item uses now, or has just been matched to, cannot also be an earlier name of another
         var taken = new HashSet<string>(items.Select(i => i.ResourceNames().Current), StringComparer.OrdinalIgnoreCase);
         foreach (var item in items)
         {
             var (current, legacy) = item.ResourceNames();
-            var found = legacy.Where(l => names.Contains(l) && !taken.Contains(l)).ToList();
-            if (names.Contains(current)) found.Insert(0, current);
+            var found = legacy.Where(titles.ContainsKey).Concat(item.SharedNames().Where(s => titles.TryGetValue(s, out var title) && title == item.DisplayName)).Where(l => !taken.Contains(l)).ToList();
+            if (titles.ContainsKey(current)) found.Insert(0, current);
             item.Deployed = new(workspace, found.FirstOrDefault() ?? current);
             taken.UnionWith(found);
             foreach (var other in found.Skip(1)) duplicates?.Add(new(type, displayName(item), found[0], other, sourcePath(item)));
@@ -79,7 +90,7 @@ internal static class DeployedNames
     internal static IEnumerable<string> StateKeys(DroverBundle bundle)
     {
         static IEnumerable<string> Keys(string type, IEnumerable<IDeployable> items) =>
-            items.Select(i => i.ResourceNames()).SelectMany(n => n.Legacy.Prepend(n.Current)).Select(n => $"{type}:{n}");
+            items.SelectMany(i => i.ResourceNames() is var n ? n.Legacy.Prepend(n.Current).Concat(i.SharedNames()) : []).Select(n => $"{type}:{n}");
         return Keys("AnalyticRule", bundle.AnalyticRules).Concat(Keys("HuntingQuery", bundle.HuntingQueries)).Concat(Keys("KqlParser", bundle.Parsers))
             .Concat(Keys("AutomationRule", bundle.AutomationRules)).Concat(Keys("Workbook", bundle.Workbooks));
     }
@@ -91,7 +102,7 @@ internal static class DeployedNames
         async Task One<T>(List<T> desired, Func<Task<List<T>>> list) where T : IDeployable
         {
             if (desired.All(d => d.Deployed?.Workspace == workspace)) return;
-            var live = desired.Any(d => d.ResourceNames().Legacy.Length > 0) ? await list() : [];
+            var live = desired.Any(d => d.ResourceNames().Legacy.Length > 0 || d.SharedNames().Length > 0) ? await list() : [];
             Adopt(desired, live, client.Target, "", _ => "", _ => null);
         }
         await One(bundle.AnalyticRules, () => client.ListAnalyticRulesAsync(ct));
@@ -101,16 +112,19 @@ internal static class DeployedNames
         await One(bundle.Workbooks, () => client.ListWorkbooksAsync(ct));
     }
 
-    /// <summary>Resolves the name for a single write. A failed lookup throws rather than risk a duplicate.</summary>
-    internal static async Task<string> ResolveForWriteAsync(IDeployable item, SentinelWorkspaceTarget target, Func<string, Task<bool>> exists)
+    /// <summary>
+    /// Resolves the name for a single write. The lookup gives the title of what is live under a name, or null when nothing is. A
+    /// failed lookup throws rather than risk a duplicate.
+    /// </summary>
+    internal static async Task<string> ResolveForWriteAsync(IDeployable item, SentinelWorkspaceTarget target, Func<string, Task<string?>> titleOf)
     {
         var workspace = ReconciliationEngine.BuildWorkspaceKey(target);
         if (item.Deployed is { } known && known.Workspace == workspace) return known.Name;
         var (current, legacy) = item.ResourceNames();
-        var name = current;
-        if (legacy.Length > 0 && !await exists(current))
-            foreach (var old in legacy)
-                if (await exists(old)) { name = old; break; }
+        var name = current; var shared = item.SharedNames();
+        if (legacy.Length + shared.Length > 0 && await titleOf(current) is null)
+            foreach (var old in legacy.Concat(shared))
+                if (await titleOf(old) is { } title && (legacy.Contains(old) || title == item.DisplayName)) { name = old; break; }
         item.Deployed = new(workspace, name);
         return name;
     }

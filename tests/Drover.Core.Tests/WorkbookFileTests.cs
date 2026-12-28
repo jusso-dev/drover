@@ -36,6 +36,22 @@ public sealed class WorkbookFileTests : IDisposable
         Assert.Equal(["One", "Three", "Two"], client.Workbooks.Select(w => w.DisplayName).Order(StringComparer.Ordinal));
     }
 
+    /// <summary>Earlier PowerShell releases put every such workbook under this one ID, where the last to be deployed is left.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AWorkbookThatPowerShellLeftUnderASharedId_KeepsIt(bool oneAtATime)
+    {
+        const string shared = "e89b3304-478b-5161-a44c-0f220875aa28";
+        var file = Template("One", "Two", "Three");
+        var client = new InMemorySentinelClient(workspaceName: "ws-books");
+        client.Workbooks.Add(new() { Id = shared, DisplayName = "Two", SerializedData = "{}" });
+        if (oneAtATime) foreach (var w in ContentLoaders.LoadWorkbooks(file)) await client.UpsertWorkbookAsync(w);
+        else await new BundleOrchestrator().DeployBundleAsync(new() { Name = "b", Workbooks = ContentLoaders.LoadWorkbooks(file) }, client, new DeployOptions());
+        Assert.Equal(["One", "Three", "Two"], client.Workbooks.Select(w => w.DisplayName).Order(StringComparer.Ordinal));
+        Assert.Equal("Two", Assert.Single(client.Workbooks, w => DeployedNames.LiveName(w) == shared).DisplayName);
+    }
+
     private sealed class Api(string? liveLocation, List<JsonNode> puts) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)

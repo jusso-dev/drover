@@ -306,7 +306,7 @@ public static partial class ContentLoaders
 
         var rule = new AnalyticRuleDefinition
         {
-            Id = S(props["id"]) ?? ExtractArmResourceLeafName(S(obj["name"])) ?? "",
+            Id = S(props["id"]) ?? ExtractArmResourceLeafName(S(obj["name"])) ?? "", IdFormula = IdFormula(S(obj["name"])),
             Etag = S(obj["etag"]), Kind = NormalizeKind(S(obj["kind"]) ?? S(props["kind"])),
             DisplayName = S(props["displayName"]) ?? S(props["name"]) ?? "Analytic Rule",
             Description = S(props["description"]) ?? "", Severity = SentinelPayloadBuilder.NormalizeSeverity(S(props["severity"])),
@@ -400,7 +400,7 @@ public static partial class ContentLoaders
                 if (!(GetJsonStr(res["type"], p, v) ?? "").Contains("savedSearches", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject props) continue;
                 var cat = GetJsonStr(props["category"], p, v) ?? "";
                 if (!cat.Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase)) continue;
-                var hunt = new HuntingQueryDefinition { Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], p, v)) ?? "", DisplayName = GetJsonStr(props["displayName"], p, v) ?? Path.GetFileNameWithoutExtension(sourcePath ?? "HuntingQuery"), Category = cat, Query = GetJsonStr(props["query"], p, v) ?? "", SourcePath = sourcePath };
+                var hunt = new HuntingQueryDefinition { Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], p, v)) ?? "", IdFormula = IdFormula(GetJsonStr(res["name"], p, v)), DisplayName = GetJsonStr(props["displayName"], p, v) ?? Path.GetFileNameWithoutExtension(sourcePath ?? "HuntingQuery"), Category = cat, Query = GetJsonStr(props["query"], p, v) ?? "", SourcePath = sourcePath };
                 if (props["tags"] is JsonArray tags) ApplySavedSearchTags(tags, hunt, p, v);
                 results.Add(hunt);
             }
@@ -804,6 +804,7 @@ public static partial class ContentLoaders
         {
             // In an ARM resource 'name' holds the rule's ID, and 'id' its full path
             Id = (props is null ? GetJsonStr(obj["id"], null, null) : ExtractArmResourceLeafName(GetJsonStr(obj["name"], null, null) ?? GetJsonStr(obj["id"], null, null))) ?? "",
+            IdFormula = props is null ? null : IdFormula(GetJsonStr(obj["name"], null, null)),
             DisplayName = GetJsonStr(body["displayName"], null, null) ?? "", Order = Number(body["order"], 1), Etag = props is null ? GetJsonStr(obj["etag"], null, null) : null,
             Enabled = GetJsonBool(logic?["isEnabled"] ?? body["enabled"], true, null, null),
             TriggersOn = GetJsonStr(logic?["triggersOn"] ?? body["triggersOn"], null, null) ?? "Incidents",
@@ -882,6 +883,7 @@ public static partial class ContentLoaders
                     var wb = new WorkbookDefinition
                     {
                         Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], armParams, armVars)) ?? "",
+                        IdFormula = IdFormula(GetJsonStr(res["name"], armParams, armVars)),
                         DisplayName = GetJsonStr(rProps["displayName"], armParams, armVars) ?? Path.GetFileNameWithoutExtension(filePath),
                         Category = GetJsonStr(rProps["category"], armParams, armVars) ?? "sentinel",
                         Location = Literal(GetJsonStr(res["location"], armParams, armVars)) ?? "",
@@ -1019,6 +1021,9 @@ public static partial class ContentLoaders
         GetJsonStr(node, p, v) is not { } s || s.TrimStart().StartsWith('[') ? def : DroverInternal.ReadFlag(s, node!.GetPropertyName(), def);
     private static int GetJsonInt(JsonNode? node, int def, Dictionary<string, JsonNode?>? p, Dictionary<string, JsonNode?>? v) =>
         ResolveArmNode(node, p, v) is JsonValue val ? (val.TryGetValue<int>(out var i) ? i : val.TryGetValue<long>(out var l) && l is >= int.MinValue and <= int.MaxValue ? (int)l : val.TryGetValue<string>(out var s) && int.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pi) ? pi : def) : def;
+
+    private static string? IdFormula(string? rawName) =>
+        !string.IsNullOrWhiteSpace(rawName) && ExtractArmResourceLeafName(rawName) is null ? rawName.Trim().Split('/')[^1] : null;
 
     internal static string? ExtractArmResourceLeafName(string? rawName)
     {

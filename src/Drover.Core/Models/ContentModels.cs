@@ -13,6 +13,9 @@ public sealed class HuntingQueryDefinition : Services.IDeployable
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
     (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForSavedSearch(Id, DisplayName, "drover-hunt-", "hunting", "hunt", FormerNames);
+    /// <summary>The template formula that stands where the ID should be, as earlier PowerShell releases read it.</summary>
+    internal string? IdFormula;
+    string[] Services.IDeployable.SharedNames() => Services.DeployedNames.FormulaNames(IdFormula, null);
     /// <summary>The names earlier PowerShell releases gave a query from a .kql file, newest first. Null for other files.</summary>
     internal string[]? FormerNames;
 }
@@ -84,6 +87,9 @@ public sealed class AutomationRuleDefinition : Services.IDeployable
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
     (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "automation-rule", "analytic");
+    /// <summary>The template formula that stands where the ID should be, as earlier PowerShell releases read it.</summary>
+    internal string? IdFormula;
+    string[] Services.IDeployable.SharedNames() => Services.DeployedNames.FormulaNames(IdFormula, "automation-rule");
 }
 
 public sealed class AutomationRuleCondition
@@ -114,6 +120,9 @@ public sealed class WorkbookDefinition : Services.IDeployable
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
     (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "workbook", "workbook");
+    /// <summary>The template formula that stands where the ID should be, as earlier PowerShell releases read it.</summary>
+    internal string? IdFormula;
+    string[] Services.IDeployable.SharedNames() => Services.DeployedNames.FormulaNames(IdFormula, "workbook");
 }
 
 public sealed class ContentHubSolutionSpec
