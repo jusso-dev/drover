@@ -290,10 +290,11 @@ public static class AzureDevOpsReporter
     }
 
     /// <summary>For a command that stopped before it had a plan or a result. Without it a pull request goes on showing the plan of an earlier commit.</summary>
-    public static string RenderFailureMarkdown(string? message, ValidationReport? validation = null, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
+    /// <param name="stopped">Whether a deployment had started, so changes may have been made.</param>
+    public static string RenderFailureMarkdown(string? message, ValidationReport? validation = null, IReadOnlySet<string>? sensitiveThreatIntelNames = null, bool stopped = false)
     {
         var sb = new StringBuilder().AppendLine(PrCommentMarker).AppendLine("## Drover could not finish").AppendLine()
-            .AppendLine("There is no plan or result for the latest changes. Anything Drover reported before is out of date.");
+            .AppendLine(stopped ? "The deployment was stopped after it had started. Anything Drover reported before is out of date." : "There is no plan or result for the latest changes. Anything Drover reported before is out of date.");
         if (!string.IsNullOrWhiteSpace(message))
         {
             var fence = MarkdownFenceFor(message);
@@ -302,6 +303,11 @@ public static class AzureDevOpsReporter
         if (validation is not null) AppendIssues(sb, validation.Issues, sensitiveThreatIntelNames);
         return sb.ToString();
     }
+
+    /// <summary>The plan of a deployment that made no changes, because it would delete or replace something and nobody confirmed that.</summary>
+    public static string RenderConfirmationMarkdown(DeploymentPlan plan, bool redactKql = false, IReadOnlySet<string>? sensitiveThreatIntelNames = null) =>
+        RenderPlanMarkdown(plan, redactKql, sensitiveThreatIntelNames).Replace(PrCommentMarker + Environment.NewLine,
+            $"{PrCommentMarker}{Environment.NewLine}**Nothing was changed.** This would delete {plan.DeleteCount} and replace {plan.ReplaceCount} item(s). Run it again with `--yes` to confirm.{Environment.NewLine}{Environment.NewLine}", StringComparison.Ordinal);
 
     public static string RenderDeploymentMarkdown(DeploymentSummary summary)
     {

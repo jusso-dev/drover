@@ -63,6 +63,44 @@ public sealed class FailureSummaryTests : IDisposable
     }
 
     [Fact]
+    public async Task AMistypedCommandWritesNothing()
+    {
+        var manifest = Write("drover.yaml", "name: demo\n");
+        // The name of the summary was left out, so the next word was taken for it
+        Assert.NotEqual(0, (await Run("plan", "--summary", manifest)).Code);
+        Assert.NotEqual(0, (await Run("import", "analytic-rules", "--summary", manifest)).Code);
+        Assert.NotEqual(0, (await Run("plan", Path.Combine(_dir, "typo.yaml"), "--offline", "--summary", manifest)).Code);
+        Assert.Equal("name: demo\n", File.ReadAllText(manifest));
+    }
+
+    [Fact]
+    public async Task TheLastSummaryNamedIsTheOneThatCounts()
+    {
+        var manifest = Write("drover.yaml", "name: demo\nanalyticRules: []\nautomationRules: [./auto.yaml]\n");
+        Write("auto.yaml", "displayName: ''\norder: 5000\n");
+        var (first, last) = (Path.Combine(_dir, "first.md"), Path.Combine(_dir, "last.md"));
+        Assert.Equal(2, (await Run("plan", manifest, "--offline", "--summary", first, "--summary", last)).Code);
+        Assert.False(File.Exists(first));
+        Assert.Contains("## Drover Sentinel Plan", File.ReadAllText(last));
+    }
+
+    [Fact]
+    public async Task AStopForConfirmationShowsWhatWouldBeDeleted()
+    {
+        var client = new Drover.Core.Client.InMemorySentinelClient();
+        client.AnalyticRules.Add(new() { Id = "11111111-1111-4111-8111-111111111111", DisplayName = "Old rule", Query = "T | take 1" });
+        var state = Path.Combine(_dir, "state.json");
+        Drover.Core.Services.ReconciliationEngine.SaveState(state, new() { Resources = [new() { ResourceType = "AnalyticRule", ResourceId = "11111111-1111-4111-8111-111111111111", DisplayName = "Old rule" }] });
+        var preview = await new Drover.Core.Services.BundleOrchestrator().BuildPlanAsync(new() { Name = "b" }, client, Drover.Core.Services.ReconciliationEngine.LoadState(state), true);
+        var text = AzureDevOpsReporter.RenderConfirmationMarkdown(preview);
+        Assert.StartsWith(AzureDevOpsReporter.PrCommentMarker, text);
+        Assert.Contains("**Nothing was changed.** This would delete 1 and replace 0 item(s)", text);
+        Assert.Contains("Old rule", text);
+        Assert.DoesNotContain("could not finish", text);
+        Assert.Contains("stopped after it had started", AzureDevOpsReporter.RenderFailureMarkdown("40 change(s) made", stopped: true));
+    }
+
+    [Fact]
     public async Task JsonOutputStaysJson()
     {
         var summary = Path.Combine(_dir, "summary.md");
@@ -75,6 +113,7 @@ public sealed class FailureSummaryTests : IDisposable
     [InlineData("$(DROVER_STATE)", true)]
     [InlineData("./rules/$(Build.Team)/*.yaml", true)]
     [InlineData("--state=$(DROVER_STATE)", true)]
+    [InlineData("$(drover-state)", true)]
     [InlineData("| where A matches regex 'x$(y)'", false)]
     [InlineData("$left.Id", false)]
     [InlineData("$()", false)]
@@ -91,8 +130,10 @@ public sealed class FailureSummaryTests : IDisposable
         try
         {
             Environment.SetEnvironmentVariable("TF_BUILD", "True");
-            var (code, _, error) = await Run("plan", Write("drover.yaml", "name: demo\nanalyticRules: []\n"), "--offline", "--state", "$(DROVER_STATE)");
+            var summary = Path.Combine(_dir, "summary.md");
+            var (code, _, error) = await Run("plan", Write("drover.yaml", "name: demo\nanalyticRules: []\n"), "--offline", "--summary", summary, "--state", "$(DROVER_STATE)");
             Assert.Equal(1, code);
+            Assert.Contains("'$(DROVER_STATE)' was given", File.ReadAllText(summary));
             Assert.Contains("'$(DROVER_STATE)' was given, but that pipeline variable is not defined", error);
         }
         finally { Environment.SetEnvironmentVariable("TF_BUILD", saved); }

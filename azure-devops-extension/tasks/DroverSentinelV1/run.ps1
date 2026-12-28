@@ -6,6 +6,12 @@ $ErrorActionPreference = 'Stop'
 trap {
     $text = $_.Exception.Message.Replace('%', '%AZP25').Replace("`r", '%0D').Replace("`n", '%0A') -replace '##vso\[', '##vso%5B'
     Write-Host "##vso[task.logissue type=error]$text"
+    # Without this the pull request goes on showing the plan of an earlier commit
+    if ($env:INPUT_POSTPRCOMMENT -eq 'true' -and $env:INPUT_COMMAND -in $null, '', 'plan' -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID -and $env:SYSTEM_ACCESSTOKEN -and (Get-Command Publish-DroverAdoPrComment -ErrorAction SilentlyContinue)) {
+        $reason = ($_.Exception.Message -split "`r?`n" | ForEach-Object { "    $_" }) -join "`n"
+        try { [void](Publish-DroverAdoPrComment -Markdown "## Drover could not finish`n`nThere is no plan or result for the latest changes. Anything Drover reported before is out of date.`n`n$reason`n") }
+        catch { Write-Host '##vso[task.logissue type=warning]The comment on the pull request was not updated, so it may be out of date.' }
+    }
     exit 1
 }
 

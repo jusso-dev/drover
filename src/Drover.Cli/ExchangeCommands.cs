@@ -219,6 +219,7 @@ public static partial class Program
                     foreach (var d in destructive) Console.Error.WriteLine($"  ! [{d.ResourceType,-18}] {d.DisplayName} -- {d.Reason}");
                     Console.Error.WriteLine("Re-run with --yes to confirm replacing existing watchlists.");
                 }
+                if (Failure.Value is { } notes) notes.Markdown = AzureDevOpsReporter.RenderConfirmationMarkdown(preview, htmlOpts.RedactKql, sensitiveTi);
                 return ExitConfirmationRequired;
             }
             if (!deployOpts.Force) deployOpts.ReviewedPlan = preview;
@@ -512,6 +513,7 @@ public static partial class Program
                     foreach (var r in removals) Console.Error.WriteLine($"  - [{r.ResourceType,-19}] {r.DisplayName} -- {r.Reason}");
                     Console.Error.WriteLine("Re-run with --yes to confirm removal of unmanaged Exchange entries.");
                 }
+                if (Failure.Value is { } notes) notes.Markdown = AzureDevOpsReporter.RenderConfirmationMarkdown(preview);
                 return ExitConfirmationRequired;
             }
         }
@@ -522,7 +524,7 @@ public static partial class Program
         if (adoMode && !json) AzureDevOpsReporter.WriteDeploymentLoggingCommands(summary, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderDeploymentMarkdown(summary));
         PrintResults(summary.Results, json, syncOpts.DryRun);
-        return summary.AllSucceeded ? 0 : 1;
+        return await PostPullRequestCommentAsync(AzureDevOpsEnvironment.FromEnvironmentVariables(), () => AzureDevOpsReporter.RenderDeploymentMarkdown(summary), opts, summary.AllSucceeded ? 0 : 1, syncOpts.DryRun, ct);
     }
 
     private static ExchangeTenantTarget BuildExchangeTarget(ManifestExchangeConfig? cfg, Dictionary<string, string> opts) => new()

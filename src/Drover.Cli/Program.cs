@@ -25,65 +25,82 @@ public static partial class Program
     /// <summary>What a command that fails leaves for the summary and the pull request comment.</summary>
     private sealed class FailureNotes
     {
-        public string? Message;
+        public string? Message, SummaryPath;
         public ValidationReport? Validation;
         public IReadOnlySet<string>? SensitiveThreatIntel;
-        public bool Commented;
+        /// <summary>The plan to show, when the command stopped to have it confirmed.</summary>
+        public string? Markdown;
+        public bool Commented, Stopped;
+        /// <summary>Null until the command has accepted its options: a mistyped command must not write to a file it took for the summary.</summary>
+        public Dictionary<string, string>? Options;
+        private (bool, DateTime, long) _before;
+
+        public void Accept(Dictionary<string, string> options)
+        {
+            (Options, SummaryPath) = (options, options.GetValueOrDefault("summary"));
+            _before = Stamp();
+        }
+
+        /// <summary>Whether the command wrote no summary, and the file may be written: it is new, or an earlier summary.</summary>
+        public bool NeedsSummary => !string.IsNullOrWhiteSpace(SummaryPath) && Stamp() == _before && !Directory.Exists(SummaryPath)
+            && (!File.Exists(SummaryPath) || Path.GetExtension(SummaryPath).ToLowerInvariant() is ".md" or ".markdown" || File.ReadLines(SummaryPath).FirstOrDefault() == AzureDevOpsReporter.PrCommentMarker);
+
+        private (bool, DateTime, long) Stamp() => !string.IsNullOrWhiteSpace(SummaryPath) && File.Exists(SummaryPath) && new FileInfo(SummaryPath) is var f ? (true, f.LastWriteTimeUtc, f.Length) : default;
     }
     private static readonly AsyncLocal<FailureNotes?> Failure = new();
 
     public static async Task<int> Main(string[] args)
     {
-        if (UndefinedVariable(args) is { } undefined) args = ["\0undefined", undefined, .. args.Where(a => a.StartsWith("--json", StringComparison.OrdinalIgnoreCase))];
-        var summaryPath = OptionValue(args, "--summary");
-        var before = SummaryStamp(summaryPath);
         var notes = Failure.Value = new FailureNotes();
         try
         {
-            var exitCode = await RunAsync(args);
-            if (exitCode != 0) await ReportFailureAsync(args, summaryPath, summaryPath is not null && SummaryStamp(summaryPath) == before, notes);
+            var undefined = UndefinedVariable(args);
+            if (undefined is not null) notes.Accept(LooseOptions(args));
+            var exitCode = await RunAsync(undefined is null ? args : [UndefinedCommand, undefined, .. HasFlag(args, "--json") ? new[] { "--json" } : [], .. HasFlag(args, "--ado") ? new[] { "--ado" } : []]);
+            if (exitCode != 0) await ReportFailureAsync(args[0], notes);
             return exitCode;
         }
         finally { Failure.Value = null; }
     }
 
+    private const string UndefinedCommand = "\0undefined";
+
     /// <summary>Writes the summary, and updates the comment, that the command did not get to.</summary>
-    private static async Task ReportFailureAsync(string[] args, string? summaryPath, bool noSummary, FailureNotes notes)
+    private static async Task ReportFailureAsync(string command, FailureNotes notes)
     {
-        var opts = args.Where(a => a.StartsWith("--", StringComparison.Ordinal)).ToDictionaryLast(a => a[2..].Split('=')[0]);
+        if (notes.Options is not { } opts) return;
         var env = AzureDevOpsEnvironment.FromEnvironmentVariables();
         var comment = !notes.Commented && opts.ContainsKey("pr-comment") && env.CanCommentOnPullRequest;
-        if (!noSummary && !comment) return;
-        var markdown = AzureDevOpsReporter.RenderFailureMarkdown(notes.Message, notes.Validation, notes.SensitiveThreatIntel);
-        if (noSummary)
-            try
+        try
+        {
+            var write = notes.NeedsSummary;
+            if (!write && !comment) return;
+            var markdown = notes.Markdown ?? AzureDevOpsReporter.RenderFailureMarkdown(notes.Message, notes.Validation, notes.SensitiveThreatIntel, notes.Stopped);
+            if (write)
             {
-                WriteFile(summaryPath!, markdown);
-                if (!opts.ContainsKey("json") && (env.IsAzurePipelines || opts.ContainsKey("ado"))) PipelineOutput.WriteCommand(Console.Out, $"##vso[task.uploadsummary]{AzureDevOpsReporter.EscapeVsoData(Path.GetFullPath(summaryPath!))}");
+                WriteFile(notes.SummaryPath!, markdown);
+                // The pipeline templates upload the summary of the other commands themselves
+                if (command.ToLowerInvariant() is "plan" or "apply" or "import" or "exchange" && !opts.ContainsKey("json") && (env.IsAzurePipelines || opts.ContainsKey("ado")))
+                    PipelineOutput.WriteCommand(Console.Out, $"##vso[task.uploadsummary]{AzureDevOpsReporter.EscapeVsoData(Path.GetFullPath(notes.SummaryPath!))}");
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { Console.Error.WriteLine($"Warning: the summary was not written: {ex.Message}"); }
-        if (comment) await PostPullRequestCommentAsync(env, () => markdown, opts, 1, true, CancellationToken.None);
+            if (comment) await PostPullRequestCommentAsync(env, () => markdown, opts, 1, true, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { Console.Error.WriteLine($"Warning: the summary was not written: {ex.Message}"); }
     }
 
-    private static Dictionary<string, string> ToDictionaryLast(this IEnumerable<string> flags, Func<string, string> key)
+    /// <summary>The options of a command that was not run, because one of its values is an undefined variable. Those are left out.</summary>
+    private static Dictionary<string, string> LooseOptions(string[] args)
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var flag in flags) if (!flag.EndsWith("=false", StringComparison.OrdinalIgnoreCase)) map[key(flag)] = "true"; else map.Remove(key(flag));
-        return map;
-    }
-
-    private static string? OptionValue(string[] args, string option)
-    {
+        var opts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 1; i < args.Length; i++)
         {
-            if (args[i].StartsWith(option + "=", StringComparison.OrdinalIgnoreCase)) return args[i][(option.Length + 1)..];
-            if (args[i].Equals(option, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) return args[i + 1];
+            if (!args[i].StartsWith("--", StringComparison.Ordinal)) continue;
+            var parts = args[i][2..].Split('=', 2);
+            var value = parts.Length > 1 ? parts[1] : i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[i + 1] : "true";
+            if (value.Equals("false", StringComparison.OrdinalIgnoreCase) || PipelineVariable().IsMatch(value)) opts.Remove(parts[0]); else opts[parts[0]] = value;
         }
-        return null;
+        return opts;
     }
-
-    private static (bool, DateTime, long) SummaryStamp(string? path) =>
-        path is not null && File.Exists(path) && new FileInfo(path) is var f ? (true, f.LastWriteTimeUtc, f.Length) : default;
 
     /// <summary>
     /// Azure Pipelines leaves $(name) as it is when the variable does not exist. Taken for a value, it would name another state file or
@@ -93,7 +110,7 @@ public static partial class Program
         !AzureDevOpsEnvironment.FromEnvironmentVariables(getter).IsAzurePipelines ? null
         : args.Where(a => !a.Any(char.IsWhiteSpace)).Select(a => PipelineVariable().Match(a)).FirstOrDefault(m => m.Success) is { } match ? $"'{match.Value}' was given, but that pipeline variable is not defined." : null;
 
-    [System.Text.RegularExpressions.GeneratedRegex(@"\$\([A-Za-z_][\w.]*\)")]
+    [System.Text.RegularExpressions.GeneratedRegex(@"\$\([^()\s]+\)")]
     private static partial System.Text.RegularExpressions.Regex PipelineVariable();
 
     private static async Task<int> RunAsync(string[] args)
@@ -105,7 +122,7 @@ public static partial class Program
         using var protectedConsole = PipelineOutput.IsPipeline() || HasFlag(args, "--ado") ? PipelineOutput.ProtectConsole(jsonMode) : null;
         try
         {
-            if (args[0] == "\0undefined") return Err(args[1]);
+            if (args[0] == UndefinedCommand) return Err(args[1]);
             if (args[0].Equals("help", StringComparison.OrdinalIgnoreCase))
             {
                 if (args.Length == 1) { PrintUsage(); return 0; }
@@ -150,6 +167,7 @@ public static partial class Program
             catch (OperationCanceledException ex)
             {
                 var message = ex is DeploymentStoppedException ? ex.Message : "Operation cancelled.";
+                if (Failure.Value is { } notes) (notes.Message, notes.Stopped) = (message, ex is DeploymentStoppedException);
                 if (jsonMode && !JsonWritten.Value) PrintJson(new { error = message, category = "cancelled", exitCode = 130 });
                 Console.Error.WriteLine(message);
                 return 130;
@@ -770,6 +788,7 @@ public static partial class Program
                     }
                     errWriter.WriteLine("Re-run with --yes to confirm destructive changes, or apply a reviewed plan with --plan-in <plan.json>.");
                 }
+                if (Failure.Value is { } notes) notes.Markdown = AzureDevOpsReporter.RenderConfirmationMarkdown(preview, redactKql, sensitiveTi);
                 return ExitConfirmationRequired;
             }
             if (!deployOpts.Force) deployOpts.ReviewedPlan = preview;
@@ -1250,6 +1269,7 @@ public static partial class Program
         {
             var missing = rbac.Checks.Where(c => !c.Allowed).Select(c => c.RequiredAction).ToList();
             var msg = $"RBAC preflight failed: missing permissions: {string.Join(", ", missing)}";
+            if (Failure.Value is { } notes) notes.Message = msg;
             if ((!verbose || JsonMode.Value) && !JsonWritten.Value)
                 PrintJson(new { error = msg, category = "rbac", exitCode = 3, missingPermissions = missing, checks = rbac.Checks.Select(c => new { requiredAction = c.RequiredAction, description = c.Description, allowed = c.Allowed }) });
             Console.Error.WriteLine(msg);
@@ -1348,6 +1368,7 @@ public static partial class Program
             }
             else dict[key] = inline ?? (i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[++i] : "true");
         }
+        Failure.Value?.Accept(dict);
         return dict;
     }
 
