@@ -124,9 +124,9 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
             DroverInternal.EnsureAllowedEndpoint(_endpointUri, resolvedNext, "Exchange pagination");
             if (!visited.Add(resolvedNext)) break;
             if (pageNum >= DroverInternal.MaxPages) throw DroverInternal.TooManyPages($"The Exchange {lt} block list");
-            var page = await GetJsonAsync(resolvedNext, ct);
+            var page = await GetJsonAsync(resolvedNext, ct) ?? throw new InvalidOperationException($"The Exchange {lt} block list could not be read in full: page {pageNum + 2} came back empty. Try again.");
             AppendItems(page, lt, items);
-            nextLink = page is not null ? Str(page, "@odata.nextLink") : null;
+            nextLink = Str(page, "@odata.nextLink");
         }
         return items;
     }

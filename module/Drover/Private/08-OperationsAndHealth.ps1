@@ -1021,7 +1021,7 @@ function Test-DroverUpgradeGate {
     if ($verdict.Blocking) { return "It would not run here. $(@($verdict.Issues | Where-Object { $_.Severity -eq 'Error' } | ForEach-Object { $_.Message }) -join ' ')" }
     # The module cannot compile KQL itself, so the workspace does it. A query on a table that is not there yet fails without being wrong.
     if (-not $Gate['Client'] -or [string]::IsNullOrWhiteSpace($Rule.Query) -or @($verdict.Issues | Where-Object { $_.Code -eq 'DR-UP-001' }).Count -gt 0) { return $null }
-    try { [void](Invoke-DroverClient -Client $Gate['Client'] -Action 'QueryLogs' -Payload @{ Kql = "$(Get-DroverQueryBody $Rule.Query)`n| take 0"; Timespan = [TimeSpan]::FromHours(1) }) }
+    try { [void](Invoke-DroverClient -Client $Gate['Client'] -Action 'QueryLogs' -Payload @{ AllowPartial = $true; Kql = "$(Get-DroverQueryBody $Rule.Query)`n| take 0"; Timespan = [TimeSpan]::FromHours(1) }) }
     catch {
         $why = ($_.Exception.Message -split "`n")[0].Trim(); if ($why.Length -gt 300) { $why = $why.Substring(0, 300) + '...' }
         if ($_.Exception.Data['StatusCode'] -eq 400) { return "It would not run here. The workspace rejected the new query: $why" }

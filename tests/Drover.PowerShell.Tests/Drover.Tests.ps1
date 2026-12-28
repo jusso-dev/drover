@@ -804,6 +804,29 @@ entityMappings:
             $script:Pages = 0; $script:Last = [int]::MaxValue
             { Invoke-DroverArmPagedList -Client $client -Url 'https://management.azure.com/x' } | Should -Throw '*could not be read in full*'
             $script:Pages | Should -Be 1000
+            foreach ($empty in 1, 2) {
+                $script:Pages = 0; $script:Empty = $empty
+                Mock Invoke-DroverHttp { $script:Pages++; if ($script:Pages -ne $script:Empty) { @{ value = @(); nextLink = "https://management.azure.com/x?p=$($script:Pages)" } } }
+                { Invoke-DroverArmPagedList -Client $client -Url 'https://management.azure.com/x' } | Should -Throw "*page $empty came back empty*"
+            }
+        }
+    }
+
+    It 'Does not use part of a query result' {
+        InModuleScope Drover {
+            $client = @{ Kind = 'Rest'; Target = (New-DroverMockClient -WorkspaceName 'ws-partial').Target }; $client.Target.WorkspaceId = 'w'
+            $script:Answer = @{ tables = @(@{ columns = @(@{ name = 'n' }); rows = @(, @(1)) }) }
+            Mock Invoke-DroverHttp { $script:Answer }
+            $one = Invoke-DroverClient -Client $client -Action 'QueryLogs' -Payload @{ Kql = 'T' }
+            @($one.Rows).Count | Should -Be 1
+            $one.Rows[0].n | Should -Be 1 -Because 'a result with one column is read too'
+            $script:Answer['error'] = @{ code = 'PartialError'; message = 'There were some errors.'; details = @(@{ code = 'EngineError'; message = 'Went wrong.'; innererror = @{ code = '-1'; message = 'The results exceed the set limit.' } }) }
+            { Invoke-DroverClient -Client $client -Action 'QueryLogs' -Payload @{ Kql = 'T' } } | Should -Throw '*only part of the result*exceed the set limit*'
+            (Invoke-DroverClient -Client $client -Action 'TestQuery' -Payload @{ Kql = 'T' }).Succeeded | Should -BeTrue -Because 'a query that is only tested has run'
+            $script:Answer = $null
+            $sent = @(Parse-DroverThreatIntel -Content '203.0.113.7' -Format 'Txt')
+            Invoke-DroverClient -Client $client -Action 'UploadThreatIntel' -Payload @{ Indicators = $sent; SourceSystem = 'x' } | Should -Be 1 -Because 'an upload that is accepted may get an empty answer'
+            @((Invoke-DroverClient -Client $client -Action 'QueryLogs' -Payload @{ Kql = 'T' }).Rows).Count | Should -Be 0 -Because 'a workspace without data gives an empty answer'
         }
     }
 

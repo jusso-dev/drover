@@ -183,6 +183,7 @@ function Invoke-DroverExchangeCmdlet {
         if ($pages -ge 1000) { throw 'The Exchange block list has more than 1000 pages, so it could not be read in full.' }
         $pages++
         $page = Invoke-DroverExchangeHttp -Method 'GET' -Uri $next
+        if (-not $page) { throw (Protect-DroverLogText "The Exchange block list could not be read in full: page $($pages + 1) came back empty. Try again.") }
         if ($page -and $page.PSObject.Properties['value'] -and $page.value) { foreach ($v in $page.value) { $items.Add($v) } }
         $next = if ($page -and $page.PSObject.Properties['@odata.nextLink']) { [string]$page.'@odata.nextLink' } else { $null }
     }

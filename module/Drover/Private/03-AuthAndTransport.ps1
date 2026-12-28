@@ -448,6 +448,8 @@ function Invoke-DroverArmPagedList {
         if ($pages -ge 1000) { throw (Protect-DroverLogText "The list at '$Url' has more than 1000 pages, so it could not be read in full. Nothing was done with the part that was read.") }
         $pages++
         $page = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $next
+        # An empty answer is not an empty list
+        if ($page -isnot [System.Collections.IDictionary]) { throw (Protect-DroverLogText "The list at '$Url' could not be read in full: page $pages came back empty. Nothing was done with the part that was read. Try again.") }
         if ($page -and $page.Contains('value') -and $page['value']) {
             foreach ($item in $page['value']) { $all.Add($item) }
         }
@@ -1414,7 +1416,8 @@ function Invoke-DroverClient {
                 $slice = @($items[$offset..$end])
                 $body = Build-DroverThreatIntelUploadPayload -Indicators $slice -SourceSystem $src
                 $resp = Invoke-DroverHttp -Client $Client -Method 'POST' -Url $url -Body $body -IsThreatIntel
-                $errArr = if ($resp -is [System.Collections.IDictionary]) { Get-DroverDictList $resp @('errors') } else { @() }
+                $errArr = @() # stays empty when the answer is: what was accepted needs no answer
+                if ($resp -is [System.Collections.IDictionary]) { $errArr = Get-DroverDictList $resp @('errors') }
                 foreach ($e in $errArr) {
                     $recIdx = Get-DroverDictValue $e @('recordIndex') '?'
                     $msgs = Get-DroverDictValue $e @('errorMessages') $e
@@ -1540,8 +1543,21 @@ function Invoke-DroverClient {
                 "$(& $iso $Payload['From'])/$(& $iso $Payload['To'])"
             } else { [System.Xml.XmlConvert]::ToString($timespan) }
             $res = Invoke-DroverHttp -Client $Client -Method 'POST' -Url $url -Body @{ query = $kql; timespan = $tsStr } -Scope "$laEndpoint/.default"
+            # The answer to a query that hit a limit is a success with an error in it, next to the rows it got to. A query that is only
+            # tested has run, which is all that matters then
+            $partial = if ($res) { $res['error'] } else { $null }
+            if ($partial -and -not $Payload['AllowPartial']) {
+                # The innermost message: the ones around it only say that something went wrong
+                while ($partial -is [System.Collections.IDictionary]) {
+                    $why = [string](Get-DroverDictValue $partial @('message') '')
+                    $details = Get-DroverDictList $partial @('details')
+                    $inner = Get-DroverDictValue $partial @('innererror')
+                    $partial = if ($inner) { $inner } elseif ($details.Count -gt 0) { $details[0] } else { $null }
+                }
+                throw (Protect-DroverLogText "Log Analytics returned only part of the result, so it was not used: $why")
+            }
             $tbl = if ($res -and $res['tables'] -and $res['tables'].Count -gt 0) { $res['tables'][0] } else { $null }
-            $cols = if ($tbl) { @($tbl['columns'] | ForEach-Object { $_['name'] }) } else { @() }
+            $cols = @(if ($tbl) { $tbl['columns'] | ForEach-Object { $_['name'] } }) # one column has to stay a list
             $rows = [System.Collections.Generic.List[object]]::new()
             if ($tbl -and $tbl['rows']) {
                 foreach ($r in $tbl['rows']) {
@@ -1559,7 +1575,7 @@ function Invoke-DroverClient {
             $body = Get-DroverQueryBody $kql
             $testKql = if ($body -match '\|\s*(take|limit|render)\b[^|]*$') { $body } else { "$body`n| take 1" }
             try {
-                $r = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $testKql; Timespan = [TimeSpan]::FromHours(1) }
+                $r = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $testKql; Timespan = [TimeSpan]::FromHours(1); AllowPartial = $true }
                 return [PSCustomObject]@{ Succeeded = $true; Query = $kql; RowCount = $r.Rows.Count; ErrorMessage = $null }
             }
             catch {

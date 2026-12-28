@@ -718,6 +718,8 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         JsonObject? resp;
         try { resp = await PostLogAnalyticsQueryAsync(kql, timespan, ct); }
         catch (SentinelApiException ex) { throw new InvalidOperationException($"Log Analytics query failed: {ExtractLogAnalyticsError(ex.ResponseBody)}", ex); }
+        // The answer to a query that hit a limit is a success with an error in it, next to the rows it got to
+        if (resp?["error"] is JsonObject) throw new InvalidOperationException($"Log Analytics returned only part of the result, so it was not used: {ExtractLogAnalyticsError(resp.ToJsonString())}");
         var result = new KqlQueryResult();
         if ((resp?["tables"] as JsonArray)?.FirstOrDefault() is not JsonObject table) return result;
         if (table["columns"] is JsonArray cols) result.Columns = cols.OfType<JsonObject>().Select(c => Str(c, "name") ?? "").ToList();
@@ -785,9 +787,17 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         return items;
     }
 
+    /// <summary>The innermost message: the ones around it only say that something went wrong.</summary>
     private static string ExtractLogAnalyticsError(string body)
     {
-        try { var err = (JsonNode.Parse(body) as JsonObject)?["error"] as JsonObject; if ((Str(err?["innererror"] as JsonObject, "message") ?? Str(err, "message")) is { Length: > 0 } msg) return msg; } catch { }
+        try
+        {
+            string? message = null;
+            for (var node = (JsonNode.Parse(body) as JsonObject)?["error"] as JsonObject; node is not null; node = node["innererror"] as JsonObject ?? (node["details"] as JsonArray)?.FirstOrDefault() as JsonObject)
+                if (Str(node, "message") is { Length: > 0 } m) message = m;
+            if (message is not null) return message;
+        }
+        catch (JsonException) { }
         return body.Length <= 400 ? body : body[..400] + "...";
     }
 
@@ -824,7 +834,9 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
             var resolvedUrl = ResolveAllowedEndpoint(nextUrl, "nextLink");
             if (!visited.Add(resolvedUrl)) break;
             if (page >= DroverInternal.MaxPages) throw DroverInternal.TooManyPages($"The list at '{initialUrl}'");
-            if (await SendJsonAsync(HttpMethod.Get, resolvedUrl, null, ct) is not JsonObject obj) break;
+            // An empty answer is not an empty list: acting on part of one could duplicate or delete content, or back up too little
+            if (await SendJsonAsync(HttpMethod.Get, resolvedUrl, null, ct) is not JsonObject obj)
+                throw new InvalidOperationException($"The list at '{initialUrl}' could not be read in full: page {page + 1} came back empty. Nothing was done with the part that was read. Try again.");
             if (obj["value"] is JsonArray arr) results.AddRange(arr);
             nextUrl = Str(obj, "nextLink");
         }
