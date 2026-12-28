@@ -390,6 +390,22 @@ function Resolve-DroverInputFiles {
     }
 }
 
+function Get-DroverFolderFiles {
+    <#
+    The files in a folder, sorted. On macOS and Linux a name that starts with a dot is hidden, but an exported rule can have one, as in
+    ".NET ...". Hidden folders stay left out there, and so do the "._" files macOS adds on some drives.
+    #>
+    param([string]$Path, [bool]$Recurse, [string[]]$Extensions = @())
+    $dotHides = [System.IO.Path]::DirectorySeparatorChar -eq '/'
+    foreach ($f in (Get-ChildItem -LiteralPath $Path -File -Force -Recurse:$Recurse -ErrorAction SilentlyContinue | Sort-Object FullName)) {
+        if ($Extensions.Count -gt 0 -and $Extensions -notcontains $f.Extension) { continue }
+        if ($f.Name.StartsWith('._')) { continue }
+        if ($dotHides -and (Get-DroverRelativePath $Path $f.FullName) -match '(^|/)\.[^/]*/') { continue }
+        if (Test-DroverInsideIgnoredDir -RootPath $Path -FilePath $f.FullName) { continue }
+        $f
+    }
+}
+
 function Resolve-DroverFiles {
     [CmdletBinding()]
     param(
@@ -461,16 +477,9 @@ function Resolve-DroverFiles {
 
             $rootFull = [System.IO.Path]::GetFullPath($searchRoot).TrimEnd([System.IO.Path]::DirectorySeparatorChar, '/')
             $rootForGci = if ($rootFull -match '^[A-Za-z]:$') { $rootFull + [System.IO.Path]::DirectorySeparatorChar } elseif ([string]::IsNullOrEmpty($rootFull)) { [System.IO.Path]::DirectorySeparatorChar.ToString() } else { $rootFull }
-            $gciParams = @{ LiteralPath = $rootForGci; File = $true; ErrorAction = 'SilentlyContinue' }
-            if ($shouldRecurseGlob) { $gciParams['Recurse'] = $true }
-            foreach ($f in (Get-ChildItem @gciParams | Sort-Object FullName)) {
-                if (Test-DroverInsideIgnoredDir -RootPath $rootForGci -FilePath $f.FullName) { continue }
+            foreach ($f in (Get-DroverFolderFiles $rootForGci $shouldRecurseGlob $Extensions)) {
                 $rel = (Get-DroverRelativePath $rootForGci $f.FullName).Replace('\', '/')
-                if ($rx.IsMatch($rel)) {
-                    if ($Extensions.Count -eq 0 -or ($Extensions -contains $f.Extension.ToLowerInvariant())) {
-                        if ($seen.Add($f.FullName)) { $results.Add($f.FullName) }
-                    }
-                }
+                if ($rx.IsMatch($rel) -and $seen.Add($f.FullName)) { $results.Add($f.FullName) }
             }
         }
         elseif (Test-Path -LiteralPath $fullPat -PathType Leaf) {
@@ -479,14 +488,7 @@ function Resolve-DroverFiles {
         }
         elseif (Test-Path -LiteralPath $fullPat -PathType Container) {
             $dirFull = [System.IO.Path]::GetFullPath($fullPat)
-            $gciParams = @{ LiteralPath = $dirFull; File = $true; ErrorAction = 'SilentlyContinue' }
-            if ($Recurse) { $gciParams['Recurse'] = $true }
-            foreach ($f in (Get-ChildItem @gciParams | Sort-Object FullName)) {
-                if (Test-DroverInsideIgnoredDir -RootPath $dirFull -FilePath $f.FullName) { continue }
-                if ($Extensions.Count -eq 0 -or ($Extensions -contains $f.Extension.ToLowerInvariant())) {
-                    if ($seen.Add($f.FullName)) { $results.Add($f.FullName) }
-                }
-            }
+            foreach ($f in (Get-DroverFolderFiles $dirFull $Recurse $Extensions)) { if ($seen.Add($f.FullName)) { $results.Add($f.FullName) } }
         }
         else {
             if ($OnMissingPath) { & $OnMissingPath $rawPattern ([System.IO.Path]::GetFullPath($fullPat)) }

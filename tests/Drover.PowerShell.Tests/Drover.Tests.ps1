@@ -2554,6 +2554,24 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Writes special characters so that every YAML reader accepts them, and reads files whose names start with a dot' {
+        InModuleScope Drover -Parameters @{ Dir = (Join-Path $TestDrive 'dots') } {
+            param($Dir)
+            $text = "a$([char]0x2028)b$([char]0x85)c$([char]7) `"q`" \`n d"
+            $yaml = ConvertTo-DroverYaml ([ordered]@{ query = $text; after = 1 })
+            $yaml.TrimEnd() | Should -BeExactly "query: `"a\u2028b\u0085c\u0007 \`"q\`" \\\n d`"`nafter: 1"
+            (ConvertFrom-DroverYaml $yaml)['query'] | Should -BeExactly $text
+
+            foreach ($f in '.net-rule.yaml', 'plain.yaml', '._plain.yaml', '.git/x.yaml', 'sub/.dot.yml', 'note.txt') { Write-DroverFileEnsuringDir -Path (Join-Path $Dir $f) -Content 'x' | Out-Null }
+            foreach ($spec in $Dir, "$Dir/**/*.y*ml") {
+                $files = Resolve-DroverFiles -BaseDir $Dir -Patterns @($spec) -Extensions '.yaml', '.yml'
+                @($files | ForEach-Object { [System.IO.Path]::GetFileName($_) } | Sort-Object) -join ',' | Should -BeExactly '.dot.yml,.net-rule.yaml,plain.yaml' -Because $spec
+            }
+            $files = Resolve-DroverFiles -BaseDir $Dir -Patterns @('*.yaml') -Extensions '.yaml'
+            @($files | ForEach-Object { [System.IO.Path]::GetFileName($_) } | Sort-Object) -join ',' | Should -BeExactly '.net-rule.yaml,plain.yaml'
+        }
+    }
+
     It 'Finds the rules and hunts of a solution package as the CLI does, and reports a file without any' {
         $raw = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/solution-package.json') -Raw
         InModuleScope Drover -Parameters @{ Shared = (ConvertFrom-Json $raw); File = (Join-Path $TestDrive 'mainTemplate.json') } {

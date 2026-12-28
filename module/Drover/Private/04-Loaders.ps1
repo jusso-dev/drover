@@ -1286,9 +1286,7 @@ function Invoke-DroverRuleDiscovery {
     $byFolder = [ordered]@{}
     $skipped = [System.Collections.Generic.List[string]]::new()
 
-    foreach ($file in (Get-ChildItem -LiteralPath $fullRoot -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName)) {
-        $ext = $file.Extension.ToLowerInvariant()
-        if ($ext -notin '.yaml', '.yml') { continue }
+    foreach ($file in (Get-DroverFolderFiles $fullRoot $true '.yaml', '.yml')) {
         $relPath = (Get-DroverRelativePath $fullRoot $file.FullName).Replace('\', '/')
         $segs = $relPath.Split('/')
         if ($segs | Where-Object { $ignoredDirs -contains $_ }) { continue }

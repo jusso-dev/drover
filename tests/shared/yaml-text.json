@@ -103,5 +103,30 @@
     "name": "version that ends in zero",
     "yaml": "query: 1.0\n",
     "query": "1.0"
+  },
+  {
+    "name": "kept line breaks",
+    "yaml": "query: |+\n  T\n\n\nafter: 1\n",
+    "query": "T\n\n\n"
+  },
+  {
+    "name": "kept line breaks at the end",
+    "yaml": "query: |+\n  T\n\n",
+    "query": "T\n\n"
+  },
+  {
+    "name": "only kept line breaks",
+    "yaml": "query: |+\n\nafter: 1\n",
+    "query": "\n"
+  },
+  {
+    "name": "folded with kept line breaks",
+    "yaml": "query: >+\n  a\n  b\n\nafter: 1\n",
+    "query": "a b\n\n"
+  },
+  {
+    "name": "special characters",
+    "yaml": "query: \"a\\u2028b\\u0085c\\u0007\"\n",
+    "query": "a\u2028b\u0085c\u0007"
   }
 ]

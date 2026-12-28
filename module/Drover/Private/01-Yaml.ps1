@@ -496,6 +496,8 @@ function Read-DroverYamlBlockScalar {
     }
 
     if ($chomp -eq 'clip' -and $result.Length -gt 0) { return $result + "`n" }
+    # At the end of the file, the break after the last line is already there as an empty line
+    if ($chomp -eq 'keep' -and $rawIdx -lt $rawLines.Length) { return $result + "`n" }
     return $result
 }
 
@@ -878,6 +880,18 @@ function Format-DroverYamlScalar {
     }
     $s = [string]$Value
     if ($s.Length -eq 0) { return '""' }
+    if ($s -match '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u2028\u2029\uFEFF]') {
+        # YAML does not allow these characters, or takes them for a line break
+        $sb = [System.Text.StringBuilder]::new('"')
+        foreach ($ch in $s.Replace("`r`n", "`n").ToCharArray()) {
+            $n = [int]$ch
+            if ($ch -eq '"' -or $ch -eq '\') { [void]$sb.Append('\').Append($ch) }
+            elseif ($n -eq 10) { [void]$sb.Append('\n') }
+            elseif ($n -lt 32 -or ($n -ge 127 -and $n -lt 160) -or $n -in 0x2028, 0x2029, 0xFEFF) { [void]$sb.Append('\u').Append($n.ToString('X4')) }
+            else { [void]$sb.Append($ch) }
+        }
+        return $sb.Append('"').ToString()
+    }
     if ($s.Contains("`n")) {
         # A block cannot show where indentation starts when the text itself starts with a space
         if ($s -match '^\s') { return '"' + $s.Replace('\', '\\').Replace('"', '\"').Replace("`r`n", '\n').Replace("`r", '\n').Replace("`n", '\n').Replace("`t", '\t') + '"' }

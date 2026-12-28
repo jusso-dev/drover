@@ -784,7 +784,7 @@ public sealed class BundleOrchestrator
             if (!Directory.Exists(full)) return [];
             var extSet = new HashSet<string>(extensions, StringComparer.OrdinalIgnoreCase);
             return Directory.EnumerateFiles(full, "*", EnumOpts(true))
-                .Where(f => !IsInsideGitDir(full, f) && (extSet.Count == 0 || extSet.Contains(Path.GetExtension(f))))
+                .Where(f => !IsIgnoredFile(full, f) && (extSet.Count == 0 || extSet.Contains(Path.GetExtension(f))))
                 .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
         }
         var normalized = (Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec)).Replace('\\', '/');
@@ -799,15 +799,16 @@ public sealed class BundleOrchestrator
         var regex = GlobToRegex(relGlob);
         var results = new List<string>();
         foreach (var file in Directory.EnumerateFiles(searchRoot, "*", EnumOpts(!(isSingleSeg && !relGlob.Contains("**", StringComparison.Ordinal)))))
-            if (!IsInsideGitDir(searchRoot, file) && regex.IsMatch(isSingleSeg ? Path.GetFileName(file) : Path.GetRelativePath(searchRoot, file).Replace('\\', '/'))) results.Add(Path.GetFullPath(file));
+            if (!IsIgnoredFile(searchRoot, file) && regex.IsMatch(isSingleSeg ? Path.GetFileName(file) : Path.GetRelativePath(searchRoot, file).Replace('\\', '/'))) results.Add(Path.GetFullPath(file));
         return results.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     // IgnoreInaccessible: one unreadable subfolder (common on Windows, e.g. legacy junctions) must not abort the whole glob.
     // AttributesToSkip = 0 keeps hidden/system files, matching the previous SearchOption behaviour.
     private static EnumerationOptions EnumOpts(bool recurse) => new() { RecurseSubdirectories = recurse, IgnoreInaccessible = true, AttributesToSkip = 0 };
-    private static bool IsInsideGitDir(string root, string file) =>
-        Path.GetRelativePath(root, file).Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)[..^1].Any(s => s.Equals(".git", StringComparison.OrdinalIgnoreCase));
+    /// <summary>Files of git, and the "._" files macOS adds on some drives.</summary>
+    private static bool IsIgnoredFile(string root, string file) =>
+        Path.GetFileName(file).StartsWith("._", StringComparison.Ordinal) || Path.GetRelativePath(root, file).Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)[..^1].Any(s => s.Equals(".git", StringComparison.OrdinalIgnoreCase));
 
     private static Regex GlobToRegex(string glob)
     {

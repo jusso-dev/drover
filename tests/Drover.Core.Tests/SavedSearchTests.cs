@@ -90,6 +90,18 @@ public sealed class SavedSearchTests : IDisposable
         Assert.Single(new ContentValidator().ValidateBundle(folder).Issues, i => i.Code == "DR-HQ-004");
     }
 
+    /// <summary>The PowerShell module finds the same files.</summary>
+    [Fact]
+    public void FilesWhoseNamesStartWithADot_AreRead_ButNotThoseOfMacOsOrGit()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, ".git")); Directory.CreateDirectory(Path.Combine(_dir, "sub"));
+        foreach (var f in new[] { ".net-rule.yaml", "plain.yaml", "._plain.yaml", ".git/x.yaml", "sub/.dot.yml", "note.txt" }) File.WriteAllText(Path.Combine(_dir, f), "x");
+        string[] Found(string spec) => [.. BundleOrchestrator.ResolveFiles(_dir, spec, ".yaml", ".yml").Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal)];
+        Assert.Equal([".dot.yml", ".net-rule.yaml", "plain.yaml"], Found("."));
+        Assert.Equal([".dot.yml", ".net-rule.yaml", "plain.yaml"], Found("**/*.y*ml"));
+        Assert.Equal([".net-rule.yaml", "plain.yaml"], Found("*.yaml"));
+    }
+
     /// <summary>The PowerShell module reads the same package.</summary>
     [Fact]
     public void RulesAndHuntsOfASolutionPackage_AreFound_AndAFileWithoutAnyIsReported()
