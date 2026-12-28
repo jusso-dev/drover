@@ -2905,6 +2905,45 @@ rule YaraCommentSafety {
         finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It 'Turns Sigma rules into the same detections as the CLI' {
+        $sources = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/sigma-log-sources.json') -Raw | ConvertFrom-Json
+        $rules = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/sigma-rules.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Sources = $sources; Rules = $rules } {
+            param($Sources, $Rules)
+            $convert = { param([string]$Yaml, [string]$Profile) $r = Convert-DroverSigmaYaml -YamlText $Yaml -Profile $Profile; $r[0] }
+            foreach ($c in $Sources) {
+                $fields = @($c.fields.PSObject.Properties | ForEach-Object { @{ Sigma = $_.Name; Column = $_.Value } }) + @{ Sigma = 'Unmapped'; Column = 'Unmapped' }
+                foreach ($key in $c.logsources) {
+                    $parts = $key.Split('/')
+                    $source = if ($parts.Count -eq 1) { "  category: $key`n" } else { "  product: $($parts[0])`n  category: $($parts[1])`n" }
+                    $selection = (0..($fields.Count - 1) | ForEach-Object { "    '$($fields[$_].Sigma)': v$_`n" }) -join ''
+                    $rule = & $convert "title: T`nlogsource:`n${source}detection:`n  sel:`n$selection  condition: sel`n" $c.profile
+                    $lines = @($rule.Query.Split("`n") | Where-Object { -not $_.StartsWith('//') })
+                    $why = "$($c.profile) $key"
+                    $lines[0] | Should -BeExactly $c.table -Because $why
+                    $(if ($lines.Count -gt 2) { $lines[1] }) | Should -BeExactly $(if ($c.filter) { "| where $($c.filter)" }) -Because $why
+                    for ($i = 0; $i -lt $fields.Count; $i++) { $lines[-1].Contains("$($fields[$i].Column) =~ 'v$i'") | Should -BeTrue -Because "$why $($fields[$i].Sigma)" }
+                    @($rule.EntityMappings | ForEach-Object { "$($_.entityType):$($_.fieldMappings[0].identifier)=$($_.fieldMappings[0].columnName)" }) -join ',' | Should -BeExactly ($c.entities -join ',') -Because $why
+                    @($rule.Warnings | Where-Object { $_ -like '*did not match a built-in mapping*' }).Count | Should -Be $(if (Get-DroverDictValue $c @('fallback')) { 1 } else { 0 }) -Because $why
+                }
+            }
+            foreach ($c in $Rules) {
+                $rule = & $convert $c.yaml 'DefenderXDR'
+                $where = @($rule.Query.Split("`n"))[-1]
+                $expected = [string](Get-DroverDictValue $c @('where') '')
+                if ($expected) { $where | Should -BeExactly "| where $expected" -Because $c.name }
+                foreach ($part in (Get-DroverDictList $c @('contains'))) { $where.Contains($part) | Should -BeTrue -Because "$($c.name): $where" }
+                if (Get-DroverDictValue $c @('tactics')) {
+                    $rule.Tactics -join ',' | Should -BeExactly ($c.tactics -join ',')
+                    $rule.Techniques -join ',' | Should -BeExactly ($c.techniques -join ',')
+                    $rule.SubTechniques -join ',' | Should -BeExactly ($c.subTechniques -join ',')
+                }
+                $warning = [string](Get-DroverDictValue $c @('warning') '')
+                if ($warning) { "$($rule.Warnings)" | Should -Match ([regex]::Escape($warning)) -Because $c.name } else { @($rule.Warnings).Count | Should -Be 0 -Because $c.name }
+            }
+        }
+    }
+
     It 'Compiles Sigma values and conditions to the same KQL semantics as the C# converter' {
         InModuleScope Drover {
             $where = {

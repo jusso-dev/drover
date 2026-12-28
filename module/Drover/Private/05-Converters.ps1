@@ -1,45 +1,112 @@
 # Native PowerShell Sigma -> KQL compiler, YARA -> KQL mapper, and STIX 2.1 / TAXII / MISP / CSV / TXT Threat Intel parser
 
+# Where each kind of Sigma log source is found, and what its fields are called there. The same as in the CLI, which the tests check.
+# DefenderXDR and ASIM add to SentinelNative, replacing what has the same key.
 $script:DroverSigmaProfiles = @{
     SentinelNative = @{
-        process_creation = @{ Table = 'SecurityEvent'; Filter = 'EventID == 4688'; Fields = @{ Image = 'NewProcessName'; CommandLine = 'CommandLine'; ParentImage = 'ParentProcessName'; User = 'Account'; OriginalFileName = 'NewProcessName' } }
-        network_connection = @{ Table = 'CommonSecurityLog'; Filter = ''; Fields = @{ DestinationIp = 'DestinationIP'; SourceIp = 'SourceIP'; DestinationPort = 'DestinationPort'; SourcePort = 'SourcePort' } }
-        dns_query = @{ Table = 'DnsEvents'; Filter = ''; Fields = @{ QueryName = 'Name'; SourceIp = 'ClientIP' } }
-        azure_signin = @{ Table = 'SigninLogs'; Filter = ''; Fields = @{ User = 'UserPrincipalName'; SourceIp = 'IPAddress' } }
-        default = @{ Table = 'SecurityEvent'; Filter = ''; Fields = @{ Image = 'NewProcessName'; CommandLine = 'CommandLine'; User = 'Account'; Computer = 'Computer' } }
+        Fallback = 'SecurityEvent'
+        GlobalFields = @{ EventID = 'EventID'; Computer = 'Computer'; ComputerName = 'Computer'; User = 'Account'; TargetUserName = 'TargetUserName'; SubjectUserName = 'SubjectUserName'; IpAddress = 'IpAddress'; SourceIp = 'SourceIP'; DestinationIp = 'DestinationIP' }
+        Sources = @(
+            @{ For = 'windows/process_creation', 'process_creation'; Table = 'SecurityEvent'; Filter = 'EventID == 4688'
+               Fields = @{ Image = 'NewProcessName'; NewProcessName = 'NewProcessName'; ParentImage = 'ParentProcessName'; ParentProcessName = 'ParentProcessName'; CommandLine = 'CommandLine'; ParentCommandLine = 'CommandLine'; User = 'Account'; SubjectUserName = 'SubjectUserName'; OriginalFileName = 'Process'; IntegrityLevel = 'MandatoryLabel'; Computer = 'Computer' }
+               Entities = @('Host:HostName=Computer', 'Account:FullName=Account', 'Process:CommandLine=CommandLine') }
+            @{ For = 'windows/security'; Table = 'SecurityEvent'; Filter = ''
+               Fields = @{ EventID = 'EventID'; TargetUserName = 'TargetUserName'; SubjectUserName = 'SubjectUserName'; LogonType = 'LogonType'; IpAddress = 'IpAddress'; WorkstationName = 'WorkstationName'; ServiceName = 'ServiceName'; Status = 'Status' }
+               Entities = @('Host:HostName=Computer', 'Account:FullName=Account') }
+            @{ For = 'windows/powershell', 'ps_script', 'windows/ps_script'; Table = 'Event'; Filter = 'EventLog == ''Microsoft-Windows-PowerShell/Operational'''
+               Fields = @{ ScriptBlockText = 'RenderedDescription'; Payload = 'RenderedDescription'; HostApplication = 'RenderedDescription'; EventID = 'EventID' }
+               Entities = @('Host:HostName=Computer') }
+            @{ For = 'windows/ps_module', 'ps_module'; Table = 'Event'; Filter = 'EventLog == ''Microsoft-Windows-PowerShell/Operational'' and EventID == 4103'
+               Fields = @{ Payload = 'RenderedDescription'; ContextInfo = 'RenderedDescription'; EventID = 'EventID' }
+               Entities = @('Host:HostName=Computer') }
+            @{ For = 'windows/ps_classic_start', 'ps_classic_start', 'windows/ps_classic_provider_start'; Table = 'Event'; Filter = 'EventLog == ''Windows PowerShell'''
+               Fields = @{ Data = 'RenderedDescription'; EventID = 'EventID' }
+               Entities = @('Host:HostName=Computer') }
+            @{ For = 'windows/sysmon'; Table = 'Event'; Filter = 'Source == ''Microsoft-Windows-Sysmon'''
+               Fields = @{ EventID = 'EventID'; Image = 'RenderedDescription'; CommandLine = 'RenderedDescription'; TargetFilename = 'RenderedDescription' }
+               Entities = @('Host:HostName=Computer') }
+            @{ For = 'azure/signinlogs'; Table = 'SigninLogs'; Filter = ''
+               Fields = @{ ResultType = 'ResultType'; UserPrincipalName = 'UserPrincipalName'; AppDisplayName = 'AppDisplayName'; IPAddress = 'IPAddress'; ConditionalAccessStatus = 'ConditionalAccessStatus'; RiskLevelDuringSignIn = 'RiskLevelDuringSignIn' }
+               Entities = @('Account:FullName=UserPrincipalName', 'IP:Address=IPAddress') }
+            @{ For = 'azure/auditlogs'; Table = 'AuditLogs'; Filter = ''
+               Fields = @{ 'properties.message' = 'OperationName'; OperationName = 'OperationName'; Category = 'Category'; Result = 'Result'; InitiatedBy = 'InitiatedBy' }
+               Entities = @() }
+            @{ For = 'azure/pim'; Table = 'AuditLogs'; Filter = 'Category == ''RoleManagement'''
+               Fields = @{ 'properties.message' = 'OperationName'; OperationName = 'OperationName'; Result = 'Result'; InitiatedBy = 'InitiatedBy' }
+               Entities = @() }
+            @{ For = 'azure/riskdetection'; Table = 'AADUserRiskEvents'; Filter = ''
+               Fields = @{ riskEventType = 'RiskEventType'; riskLevel = 'RiskLevel'; userPrincipalName = 'UserPrincipalName'; ipAddress = 'IpAddress' }
+               Entities = @('Account:FullName=UserPrincipalName', 'IP:Address=IpAddress') }
+            @{ For = 'azure/activitylogs'; Table = 'AzureActivity'; Filter = ''
+               Fields = @{ operationName = 'OperationNameValue'; Caller = 'Caller'; CallerIpAddress = 'CallerIpAddress'; ActivityStatus = 'ActivityStatusValue' }
+               Entities = @('Account:FullName=Caller', 'IP:Address=CallerIpAddress') }
+            @{ For = 'office365/exchange', 'm365/exchange', 'm365/threat_detection', 'office365/threat_detection'; Table = 'OfficeActivity'; Filter = 'OfficeWorkload == ''Exchange'''
+               Fields = @{ Operation = 'Operation'; UserId = 'UserId'; ClientIP = 'ClientIP'; Parameters = 'Parameters' }
+               Entities = @('Account:FullName=UserId', 'IP:Address=ClientIP') }
+            @{ For = 'dns_query', 'dns', 'windows/dns_query'; Table = 'DnsEvents'; Filter = ''
+               Fields = @{ QueryName = 'Name'; query = 'Name'; QueryType = 'QueryType'; ClientIP = 'ClientIP' }
+               Entities = @('DNS:DomainName=Name', 'IP:Address=ClientIP') }
+            @{ For = 'aws/cloudtrail'; Table = 'AWSCloudTrail'; Filter = ''
+               Fields = @{ eventSource = 'EventSource'; eventName = 'EventName'; 'userIdentity.type' = 'UserIdentityType'; 'userIdentity.arn' = 'UserIdentityArn'; sourceIPAddress = 'SourceIpAddress'; errorCode = 'ErrorCode' }
+               Entities = @('IP:Address=SourceIpAddress') }
+            @{ For = 'firewall'; Table = 'CommonSecurityLog'; Filter = ''
+               Fields = @{ src_ip = 'SourceIP'; dst_ip = 'DestinationIP'; src_port = 'SourcePort'; dst_port = 'DestinationPort'; action = 'DeviceAction' }
+               Entities = @('IP:Address=SourceIP') }
+            @{ For = 'proxy'; Table = 'CommonSecurityLog'; Filter = ''
+               Fields = @{ 'c-uri' = 'RequestURL'; 'cs-host' = 'DestinationHostName'; 'cs-method' = 'RequestMethod'; 'c-useragent' = 'RequestClientApplication'; 'c-ip' = 'SourceIP'; 'r-ip' = 'DestinationIP' }
+               Entities = @('URL:Url=RequestURL', 'IP:Address=SourceIP') }
+            @{ For = 'linux/auditd', 'linux'; Table = 'Syslog'; Filter = ''
+               Fields = @{ type = 'SyslogMessage'; exe = 'SyslogMessage'; comm = 'ProcessName'; key = 'SyslogMessage' }
+               Entities = @('Host:HostName=Computer') }
+            @{ For = 'webserver'; Table = 'W3CIISLog'; Filter = ''
+               Fields = @{ 'cs-uri-stem' = 'csUriStem'; 'cs-uri-query' = 'csUriQuery'; 'cs-method' = 'csMethod'; 'cs-user-agent' = 'csUserAgent'; 'c-ip' = 'cIP'; 'sc-status' = 'scStatus' }
+               Entities = @() }
+        )
     }
     DefenderXDR = @{
-        process_creation = @{ Table = 'DeviceProcessEvents'; Filter = ''; Fields = @{ Image = 'FolderPath'; CommandLine = 'ProcessCommandLine'; ParentImage = 'InitiatingProcessFolderPath'; ParentCommandLine = 'InitiatingProcessCommandLine'; User = 'AccountName'; OriginalFileName = 'FileName'; TargetFilename = 'FolderPath'; Computer = 'DeviceName'; sha256 = 'SHA256'; md5 = 'MD5'; sha1 = 'SHA1' } }
-        file_event = @{ Table = 'DeviceFileEvents'; Filter = ''; Fields = @{ TargetFilename = 'FolderPath'; Image = 'InitiatingProcessFolderPath'; User = 'InitiatingProcessAccountName'; Computer = 'DeviceName' } }
-        network_connection = @{ Table = 'DeviceNetworkEvents'; Filter = ''; Fields = @{ DestinationIp = 'RemoteIP'; DestinationPort = 'RemotePort'; SourceIp = 'LocalIP'; Image = 'InitiatingProcessFolderPath'; Computer = 'DeviceName' } }
-        registry_event = @{ Table = 'DeviceRegistryEvents'; Filter = ''; Fields = @{ TargetObject = 'RegistryKey'; Details = 'RegistryValueData'; Image = 'InitiatingProcessFolderPath'; Computer = 'DeviceName' } }
-        dns_query = @{ Table = 'DeviceNetworkEvents'; Filter = ''; Fields = @{ QueryName = 'RemoteUrl'; DestinationIp = 'RemoteIP'; Computer = 'DeviceName' } }
-        default = @{ Table = 'DeviceProcessEvents'; Filter = ''; Fields = @{ Image = 'FolderPath'; CommandLine = 'ProcessCommandLine'; User = 'AccountName'; Computer = 'DeviceName' } }
+        Fallback = 'DeviceEvents'
+        GlobalFields = @{}
+        Sources = @(
+            @{ For = 'windows/process_creation', 'process_creation', 'linux/process_creation', 'macos/process_creation'; Table = 'DeviceProcessEvents'; Filter = ''
+               Fields = @{ Image = 'FolderPath'; OriginalFileName = 'ProcessVersionInfoOriginalFileName'; Product = 'ProcessVersionInfoProductName'; Description = 'ProcessVersionInfoFileDescription'; CommandLine = 'ProcessCommandLine'; ParentImage = 'InitiatingProcessFolderPath'; ParentCommandLine = 'InitiatingProcessCommandLine'; User = 'AccountName'; Hashes = 'SHA256'; sha256 = 'SHA256'; md5 = 'MD5'; sha1 = 'SHA1'; IntegrityLevel = 'ProcessIntegrityLevel'; CurrentDirectory = 'FolderPath'; Computer = 'DeviceName' }
+               Entities = @('Host:HostName=DeviceName', 'Account:Name=AccountName', 'Process:CommandLine=ProcessCommandLine') }
+            @{ For = 'dns_query', 'dns', 'windows/dns_query', 'linux/dns_query', 'macos/dns_query'; Table = 'DeviceNetworkEvents'; Filter = 'ActionType == ''DnsConnectionInspected'''
+               Fields = @{ QueryName = 'RemoteUrl'; query = 'RemoteUrl'; Image = 'InitiatingProcessFolderPath'; ClientIP = 'LocalIP'; DestinationIp = 'RemoteIP' }
+               Entities = @('Host:HostName=DeviceName', 'DNS:DomainName=RemoteUrl') }
+            @{ For = 'windows/network_connection', 'linux/network_connection', 'macos/network_connection', 'network_connection'; Table = 'DeviceNetworkEvents'; Filter = ''
+               Fields = @{ Image = 'InitiatingProcessFolderPath'; DestinationIp = 'RemoteIP'; DestinationPort = 'RemotePort'; DestinationHostname = 'RemoteUrl'; SourceIp = 'LocalIP'; SourcePort = 'LocalPort'; User = 'InitiatingProcessAccountName' }
+               Entities = @('Host:HostName=DeviceName', 'IP:Address=RemoteIP') }
+            @{ For = 'windows/file_event', 'linux/file_event', 'macos/file_event', 'file_event'; Table = 'DeviceFileEvents'; Filter = ''
+               Fields = @{ TargetFilename = 'FolderPath'; Image = 'InitiatingProcessFolderPath'; User = 'InitiatingProcessAccountName'; Hashes = 'SHA256' }
+               Entities = @('Host:HostName=DeviceName', 'File:Name=FileName') }
+            @{ For = 'windows/registry_set', 'windows/registry_event', 'windows/registry_add', 'registry_set', 'registry_event'; Table = 'DeviceRegistryEvents'; Filter = ''
+               Fields = @{ TargetObject = 'RegistryKey'; Details = 'RegistryValueData'; Image = 'InitiatingProcessFolderPath'; EventType = 'ActionType' }
+               Entities = @('Host:HostName=DeviceName', 'RegistryKey:Key=RegistryKey') }
+            @{ For = 'windows/image_load', 'linux/image_load', 'macos/image_load', 'image_load'; Table = 'DeviceImageLoadEvents'; Filter = ''
+               Fields = @{ ImageLoaded = 'FolderPath'; Image = 'InitiatingProcessFolderPath'; Signed = 'IsSigned'; Hashes = 'SHA256' }
+               Entities = @('Host:HostName=DeviceName', 'File:Name=FileName') }
+        )
     }
     ASIM = @{
-        process_creation = @{ Table = '_Im_ProcessCreate'; Filter = ''; Fields = @{ Image = 'TargetProcessName'; CommandLine = 'TargetProcessCommandLine'; ParentImage = 'ActingProcessName'; User = 'TargetUsername'; Computer = 'DvcHostname' } }
-        network_connection = @{ Table = '_Im_NetworkSession'; Filter = ''; Fields = @{ DestinationIp = 'DstIpAddr'; SourceIp = 'SrcIpAddr'; DestinationPort = 'DstPortNumber'; Computer = 'DvcHostname' } }
-        dns_query = @{ Table = '_Im_Dns'; Filter = ''; Fields = @{ QueryName = 'DnsQuery'; SourceIp = 'SrcIpAddr'; Computer = 'DvcHostname' } }
-        default = @{ Table = '_Im_ProcessCreate'; Filter = ''; Fields = @{ Image = 'TargetProcessName'; CommandLine = 'TargetProcessCommandLine'; User = 'TargetUsername'; Computer = 'DvcHostname' } }
+        Fallback = 'SecurityEvent'
+        GlobalFields = @{}
+        Sources = @(
+            @{ For = 'windows/process_creation', 'process_creation'; Table = '_Im_ProcessCreate'; Filter = ''
+               Fields = @{ Image = 'TargetProcessName'; CommandLine = 'TargetProcessCommandLine'; ParentImage = 'ActingProcessName'; ParentCommandLine = 'ActingProcessCommandLine'; User = 'TargetUsername'; OriginalFileName = 'TargetProcessFilename'; Computer = 'DvcHostname' }
+               Entities = @('Host:HostName=DvcHostname', 'Account:FullName=TargetUsername', 'Process:CommandLine=TargetProcessCommandLine') }
+            @{ For = 'dns_query', 'dns', 'windows/dns_query'; Table = '_Im_Dns'; Filter = ''
+               Fields = @{ QueryName = 'DnsQuery'; query = 'DnsQuery'; QueryType = 'DnsQueryTypeName'; ClientIP = 'SrcIpAddr' }
+               Entities = @('DNS:DomainName=DnsQuery', 'IP:Address=SrcIpAddr') }
+            @{ For = 'firewall', 'network_connection', 'windows/network_connection'; Table = '_Im_NetworkSession'; Filter = ''
+               Fields = @{ SourceIp = 'SrcIpAddr'; DestinationIp = 'DstIpAddr'; SourcePort = 'SrcPortNumber'; DestinationPort = 'DstPortNumber'; src_ip = 'SrcIpAddr'; dst_ip = 'DstIpAddr' }
+               Entities = @('IP:Address=DstIpAddr') }
+        )
     }
 }
 
-$script:DroverSigmaTacticMap = @{
-    reconnaissance            = 'Reconnaissance'
-    resource_development      = 'ResourceDevelopment'
-    initial_access            = 'InitialAccess'
-    execution                 = 'Execution'
-    persistence               = 'Persistence'
-    privilege_escalation      = 'PrivilegeEscalation'
-    defense_evasion           = 'DefenseEvasion'
-    credential_access         = 'CredentialAccess'
-    discovery                 = 'Discovery'
-    lateral_movement          = 'LateralMovement'
-    collection                = 'Collection'
-    command_and_control       = 'CommandAndControl'
-    exfiltration              = 'Exfiltration'
-    impact                    = 'Impact'
-}
+# Sigma tags separate the words with '-', and used to with '_'. ATT&CK v19 split Defense Evasion in two, and Sentinel only knows it as one.
+$script:DroverSigmaTacticMap = @{ stealth = 'DefenseEvasion'; defenseimpairment = 'DefenseEvasion' }
+foreach ($name in 'Reconnaissance', 'ResourceDevelopment', 'InitialAccess', 'Execution', 'Persistence', 'PrivilegeEscalation', 'DefenseEvasion', 'CredentialAccess', 'Discovery', 'LateralMovement', 'Collection', 'CommandAndControl', 'Exfiltration', 'Impact', 'ImpairProcessControl', 'InhibitResponseFunction') { $script:DroverSigmaTacticMap[$name.ToLowerInvariant()] = $name }
 
 function Escape-DroverKqlString {
     param([string]$Value)
@@ -205,7 +272,8 @@ function Build-DroverSigmaFieldPredicate {
         [string]$FieldSpec,
         [object]$RawValue,
         [hashtable]$FieldMap,
-        [System.Collections.Generic.List[string]]$Warnings = $null
+        [System.Collections.Generic.List[string]]$Warnings = $null,
+        [bool]$SplitHashes = $false
     )
 
     $parts = $FieldSpec.Split('|')
@@ -223,6 +291,11 @@ function Build-DroverSigmaFieldPredicate {
         $groups = @($values | ForEach-Object { Get-DroverSigmaKeywordPredicate $_ } | Select-Object -Unique)
         if ($groups.Count -eq 1) { return $groups[0] }
         return '(' + ($groups -join $joiner) + ')'
+    }
+
+    if ($SplitHashes -and $rawField -eq 'Hashes' -and @($mods | Where-Object { $_ -notin 'contains', 'all' }).Count -eq 0) {
+        $hashes = Get-DroverSigmaHashPredicate -Values $values -All $useAll -Warnings $Warnings
+        if ($hashes) { return $hashes }
     }
 
     $col = ConvertTo-DroverKqlIdentifier $(if ($FieldMap.ContainsKey($rawField)) { $FieldMap[$rawField] } else { $rawField })
@@ -255,6 +328,8 @@ function Build-DroverSigmaFieldPredicate {
         return "isnotempty($col)"
     }
 
+    # A column holds either numbers or text, so one value that is text means they all are
+    $numeric = @($values | Where-Object { $null -ne $_ -and [string]$_ -notmatch '^(?:0|-?[1-9]\d{0,17})$' }).Count -eq 0
     $groups = [System.Collections.Generic.List[string]]::new()
     foreach ($v in $values) {
         if ($useFieldRef) {
@@ -302,7 +377,7 @@ function Build-DroverSigmaFieldPredicate {
             elseif ($useB64 -or $useB64Off) {
                 Get-DroverSigmaTextPredicate -Column $col -Value $item -Match $(if ($match -eq 'equals') { 'contains' } else { $match }) -Cased $useCs
             }
-            elseif ($match -eq 'equals' -and $item -match '^(?:0|-?[1-9]\d{0,17})$') { "$col == $item" }
+            elseif ($match -eq 'equals' -and $numeric) { "$col == $item" }
             else { Get-DroverSigmaTextPredicate -Column $col -Value $item -Match $match -Cased $useCs }
             if (-not $vPreds.Contains($pred)) { $vPreds.Add($pred) }
         }
@@ -315,14 +390,14 @@ function Build-DroverSigmaFieldPredicate {
 }
 
 function Compile-DroverSigmaSelection {
-    param([object]$Selection, [hashtable]$FieldMap, [System.Collections.Generic.List[string]]$Warnings = $null)
+    param([object]$Selection, [hashtable]$FieldMap, [System.Collections.Generic.List[string]]$Warnings = $null, [bool]$SplitHashes = $false)
     $empty = 'Sigma selection has no fields or values; an empty selection would match every event.'
     if ($null -eq $Selection) { throw $empty }
     if ($Selection -is [System.Collections.IDictionary]) {
         if ($Selection.Count -eq 0) { throw $empty }
         $preds = [System.Collections.Generic.List[string]]::new()
         foreach ($k in $Selection.Keys) {
-            $preds.Add((Build-DroverSigmaFieldPredicate -FieldSpec ([string]$k) -RawValue $Selection[$k] -FieldMap $FieldMap -Warnings $Warnings))
+            $preds.Add((Build-DroverSigmaFieldPredicate -FieldSpec ([string]$k) -RawValue $Selection[$k] -FieldMap $FieldMap -Warnings $Warnings -SplitHashes $SplitHashes))
         }
         if ($preds.Count -eq 1) { return $preds[0] }
         return '(' + ($preds -join ' and ') + ')'
@@ -331,7 +406,7 @@ function Compile-DroverSigmaSelection {
         $orParts = [System.Collections.Generic.List[string]]::new()
         foreach ($item in $Selection) {
             if ($item -is [System.Collections.IDictionary]) {
-                $orParts.Add((Compile-DroverSigmaSelection -Selection $item -FieldMap $FieldMap -Warnings $Warnings))
+                $orParts.Add((Compile-DroverSigmaSelection -Selection $item -FieldMap $FieldMap -Warnings $Warnings -SplitHashes $SplitHashes))
             }
             else { $orParts.Add((Get-DroverSigmaKeywordPredicate $item)) }
         }
@@ -455,6 +530,46 @@ function Compile-DroverSigmaCondition {
     return Join-DroverKqlCondition -Subject 'Sigma' -Tokens $tokens.ToArray()
 }
 
+function Get-DroverSigmaSources {
+    <# The log sources of a mapping profile by key, such as windows/process_creation. A copy, so a mapping file can change it. #>
+    param([string]$ProfileKey)
+    $sources = @{}
+    foreach ($name in @('SentinelNative', $ProfileKey | Select-Object -Unique)) {
+        foreach ($s in $script:DroverSigmaProfiles[$name].Sources) { foreach ($k in $s.For) { $sources[$k] = $s } }
+    }
+    return $sources
+}
+
+function Get-DroverSigmaHashPredicate {
+    <#
+    Sysmon puts all hashes of a file in one field, as in "MD5=...,SHA256=...". Defender has a column for each algorithm with only the
+    hash in it. Returns nothing when the values are not in that form.
+    #>
+    param([object[]]$Values, [bool]$All, [System.Collections.Generic.List[string]]$Warnings = $null)
+    $byColumn = [ordered]@{}; $known = 0
+    foreach ($v in $Values) {
+        if ([string]$v -notmatch '^\s*([^=\s]+)\s*=([0-9A-Fa-f]+)$') { return $null }
+        $column = $Matches[1].ToUpperInvariant()
+        if (-not $byColumn.Contains($column)) { $byColumn[$column] = [System.Collections.Generic.List[string]]::new() }
+        $byColumn[$column].Add($Matches[2])
+        if ($column -in 'MD5', 'SHA1', 'SHA256') { $known++ }
+    }
+    foreach ($column in $byColumn.Keys) {
+        if ($column -notin 'MD5', 'SHA1', 'SHA256' -and $null -ne $Warnings) { $Warnings.Add("Defender tables have no $column column, so $($byColumn[$column].Count) value(s) of 'Hashes' cannot be matched.") }
+    }
+    # Nothing can match when every value, or one that has to, is of a kind Defender does not record
+    if ($known -eq 0 -or ($All -and $known -lt $Values.Count)) { return 'false' }
+    $preds = @(foreach ($column in $byColumn.Keys) {
+        if ($column -notin 'MD5', 'SHA1', 'SHA256') { continue }
+        $hashes = @($byColumn[$column] | Select-Object -Unique | ForEach-Object { Escape-DroverKqlString $_ })
+        if ($All) { foreach ($h in $hashes) { "$column =~ $h" } }
+        elseif ($hashes.Count -eq 1) { "$column =~ $($hashes[0])" }
+        else { "$column in~ ($($hashes -join ', '))" }
+    })
+    if ($preds.Count -eq 1) { return $preds[0] }
+    return '(' + ($preds -join $(if ($All) { ' and ' } else { ' or ' })) + ')'
+}
+
 function Convert-DroverSigmaYaml {
     param(
         [string]$YamlText,
@@ -495,63 +610,51 @@ function Convert-DroverSigmaYaml {
         'asim'           { 'ASIM' }
         default          { throw "Unknown Sigma mapping profile '$Profile'. Expected: SentinelNative, DefenderXDR, or ASIM." }
     }
-    $profMap = $script:DroverSigmaProfiles[$profileKey]
-    $usedFallback = $false
-    if (-not [string]::IsNullOrWhiteSpace($category) -and $profMap.ContainsKey($category)) {
-        $catMap = $profMap[$category]
-    } else {
-        $catMap = $profMap['default']
-        $usedFallback = $true
+    $product = [string](Get-DroverDictValue $logsource @('product') '')
+    $service = [string](Get-DroverDictValue $logsource @('service') '')
+    $sources = Get-DroverSigmaSources $profileKey
+    $globalFields = @{} + $script:DroverSigmaProfiles[$profileKey].GlobalFields
+    $custom = if (-not [string]::IsNullOrWhiteSpace($CustomMappingYaml)) { ConvertFrom-DroverYaml $CustomMappingYaml } else { $null }
+    $custom = if ($custom -is [System.Collections.IDictionary]) { $custom } else { @{} }
+    foreach ($m in (Get-DroverStateMap (Get-DroverDictValue $custom @('globalFieldMappings')))) { $globalFields[$m.Name] = [string]$m.Value }
+    foreach ($own in (Get-DroverStateMap (Get-DroverDictValue $custom @('logSources')))) {
+        if ($own.Value -isnot [System.Collections.IDictionary]) { continue }
+        # Naming a table replaces a log source. Without one, the rest is added to what Drover knows about it.
+        $ownTable = [string](Get-DroverDictValue $own.Value @('table') '')
+        $base = if ($ownTable.Trim()) { @{ Table = $ownTable; Filter = ''; Fields = @{}; Entities = @() } } else { $sources[$own.Name] }
+        if (-not $base) { throw "Sigma mapping override for new log source '$($own.Name)' must specify a non-empty 'table'." }
+        $merged = @{ Table = $base.Table; Filter = $base.Filter; Fields = @{} + $base.Fields; Entities = $base.Entities }
+        $ownFilter = [string](Get-DroverDictValue $own.Value @('filterPredicate') '')
+        if ($ownFilter.Trim()) { $merged.Filter = $ownFilter }
+        foreach ($m in (Get-DroverStateMap (Get-DroverDictValue $own.Value @('fieldMappings')))) { $merged.Fields[$m.Name] = [string]$m.Value }
+        $ownEntities = Get-DroverDictList $own.Value @('defaultEntities')
+        if ($ownEntities.Count -gt 0) { $merged.Entities = $ownEntities }
+        $sources[$own.Name] = $merged
     }
-    $table = $catMap.Table
-    $baseFilter = $catMap.Filter
-    $fieldMap = @{}
-    foreach ($fk in $catMap.Fields.Keys) { $fieldMap[$fk] = $catMap.Fields[$fk] }
 
-    $customTableSet = $false
-    if (-not [string]::IsNullOrWhiteSpace($CustomMappingYaml)) {
-        $cm = ConvertFrom-DroverYaml $CustomMappingYaml
-        if ($cm -is [System.Collections.IDictionary]) {
-            if ($cm['table']) { $table = [string]$cm['table']; $customTableSet = $true }
-            if ($cm['fields'] -is [System.Collections.IDictionary]) {
-                foreach ($fk in $cm['fields'].Keys) { $fieldMap[$fk] = [string]$cm['fields'][$fk] }
-            }
-            $globalFields = Get-DroverDictValue $cm @('globalFieldMappings')
-            if ($globalFields -is [System.Collections.IDictionary]) {
-                foreach ($fk in $globalFields.Keys) { $fieldMap[$fk] = [string]$globalFields[$fk] }
-            }
-            $logSources = Get-DroverDictValue $cm @('logSources')
-            if ($logSources -is [System.Collections.IDictionary]) {
-                $prod = [string](Get-DroverDictValue $logsource @('product') '')
-                $svc  = [string](Get-DroverDictValue $logsource @('service') '')
-                $candKeys = @()
-                if ($prod -and $svc) { $candKeys += "$prod/$svc" }
-                if ($prod -and $category) { $candKeys += "$prod/$category" }
-                if ($category) { $candKeys += $category }
-                if ($svc) { $candKeys += $svc }
-                if ($prod) { $candKeys += $prod }
-                $matchedOverride = $null
-                foreach ($ck in $candKeys) {
-                    $hit = Get-DroverDictValue $logSources @($ck)
-                    if ($hit -is [System.Collections.IDictionary]) { $matchedOverride = $hit; break }
-                }
-                if ($null -ne $matchedOverride) {
-                    $ovTable = [string](Get-DroverDictValue $matchedOverride @('table') '')
-                    if (-not [string]::IsNullOrWhiteSpace($ovTable)) { $table = $ovTable; $customTableSet = $true }
-                    $ovFilter = [string](Get-DroverDictValue $matchedOverride @('filterPredicate') '')
-                    if (-not [string]::IsNullOrWhiteSpace($ovFilter)) { $baseFilter = $ovFilter }
-                    $ovFields = Get-DroverDictValue $matchedOverride @('fieldMappings')
-                    if ($ovFields -is [System.Collections.IDictionary]) {
-                        foreach ($fk in $ovFields.Keys) { $fieldMap[$fk] = [string]$ovFields[$fk] }
-                    }
-                }
-            }
-        }
+    $source = $null
+    foreach ($key in @(if ($product -and $service) { "$product/$service" }; if ($product -and $category) { "$product/$category" }; $category; $service; $product)) {
+        if ($key -and $sources.ContainsKey($key)) { $source = $sources[$key]; break }
     }
-    if ($usedFallback -and -not $customTableSet) {
-        $prod = [string](Get-DroverDictValue $logsource @('product') '')
-        $svc = [string](Get-DroverDictValue $logsource @('service') '')
-        $warnings.Add("No exact logsource mapping for category='$category' product='$prod' service='$svc' in profile '$Profile'; fell back to table '$table'.")
+    $usedFallback = $null -eq $source
+    if ($usedFallback) { $source = @{ Table = $script:DroverSigmaProfiles[$profileKey].Fallback; Filter = ''; Fields = @{}; Entities = @() } }
+    $table = $source.Table
+    $baseFilter = $source.Filter
+    $fieldMap = $globalFields
+    foreach ($fk in $source.Fields.Keys) { $fieldMap[$fk] = $source.Fields[$fk] }
+    $entities = @(foreach ($entity in $source.Entities) {
+        if ($entity -isnot [string]) { $entity; continue }
+        $type, $identifier, $column = $entity -split '[:=]'
+        [ordered]@{ entityType = $type; fieldMappings = @([ordered]@{ identifier = $identifier; columnName = $column }) }
+    })
+
+    # A short form of the mapping file: one table and one set of fields for every rule
+    $customTable = [string](Get-DroverDictValue $custom @('table') '')
+    if ($customTable.Trim()) { $table = $customTable; $entities = @() }
+    foreach ($m in (Get-DroverStateMap (Get-DroverDictValue $custom @('fields')))) { $fieldMap[$m.Name] = [string]$m.Value }
+    if ($usedFallback -and -not $customTable.Trim()) {
+        $given = @(if ($product) { "product='$product'" }; if ($category) { "category='$category'" }; if ($service) { "service='$service'" }) -join ', '
+        $warnings.Add("Sigma logsource ($(if ($given) { $given } else { 'unspecified' })) did not match a built-in mapping in profile '$profileKey'; defaulted to table '$table'. Supply -MappingFile <file> for custom table/field mappings.")
     }
 
     $detection = $doc['detection']
@@ -605,7 +708,7 @@ function Convert-DroverSigmaYaml {
     $compiled = [ordered]@{}
     foreach ($dk in $detection.Keys) {
         if ([string]$dk -in 'condition', 'timeframe') { continue }
-        $compiled[[string]$dk] = Compile-DroverSigmaSelection -Selection $detection[$dk] -FieldMap $fieldMap -Warnings $warnings
+        $compiled[[string]$dk] = Compile-DroverSigmaSelection -Selection $detection[$dk] -FieldMap $fieldMap -Warnings $warnings -SplitHashes ($profileKey -eq 'DefenderXDR' -and $table -like 'Device*')
     }
 
     $whereClause = Compile-DroverSigmaCondition -Condition $condition -CompiledSelections $compiled
@@ -617,13 +720,15 @@ function Convert-DroverSigmaYaml {
 
     $tactics = [System.Collections.Generic.List[string]]::new()
     $techs   = [System.Collections.Generic.List[string]]::new()
+    $subTechs = [System.Collections.Generic.List[string]]::new()
     foreach ($tag in (ConvertTo-DroverStringList (Get-DroverDictValue $doc @('tags')))) {
         if ($tag -match '^attack\.(t\d{4}(?:\.\d{3})?)$') {
             $t = $Matches[1].ToUpperInvariant()
-            if (-not $techs.Contains($t)) { $techs.Add($t) }
+            if ($t.Contains('.') -and -not $subTechs.Contains($t)) { $subTechs.Add($t) }
+            if (-not $techs.Contains($t.Substring(0, 5))) { $techs.Add($t.Substring(0, 5)) }
         }
-        elseif ($tag -match '^attack\.([a-z_]+)$') {
-            $tn = $Matches[1].ToLowerInvariant()
+        elseif ($tag -match '^attack\.([a-z_-]+)$') {
+            $tn = $Matches[1].ToLowerInvariant() -replace '[_-]', ''
             if ($script:DroverSigmaTacticMap.ContainsKey($tn)) {
                 $mapped = $script:DroverSigmaTacticMap[$tn]
                 if (-not $tactics.Contains($mapped)) { $tactics.Add($mapped) }
@@ -644,6 +749,8 @@ function Convert-DroverSigmaYaml {
         -QueryPeriod $effPeriod `
         -Tactics $tactics.ToArray() `
         -Techniques $techs.ToArray() `
+        -SubTechniques $subTechs.ToArray() `
+        -EntityMappings $entities `
         -SourceFormat 'Sigma' `
         -SourcePath $SourcePath
     $rule.Warnings = $warnings.ToArray()

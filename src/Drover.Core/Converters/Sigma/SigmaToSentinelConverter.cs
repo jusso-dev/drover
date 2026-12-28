@@ -37,7 +37,9 @@ public sealed class SigmaToSentinelConverter
     }
 
     private static readonly Dictionary<string, string> NormalizedTactics =
-        ContentValidator.ValidTactics.ToDictionary(t => t.ToLowerInvariant(), t => t, StringComparer.OrdinalIgnoreCase);
+        // ATT&CK v19 split Defense Evasion in two, and Sentinel only knows it as one
+        ContentValidator.ValidTactics.Select(t => (Key: t.ToLowerInvariant(), Value: t)).Append((Key: "stealth", Value: "DefenseEvasion")).Append((Key: "defenseimpairment", Value: "DefenseEvasion"))
+            .ToDictionary(t => t.Key, t => t.Value, StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> NormalizedTacticsSpan = NormalizedTactics.GetAlternateLookup<ReadOnlySpan<char>>();
     private static readonly char[] WindashSwitches = ['-', '/', '\u2013', '\u2014', '\u2015'];
 
@@ -391,6 +393,7 @@ public sealed class SigmaToSentinelConverter
         return block is Dictionary<string, object?> map ? CompileFieldDict(map, mapping, profile, ref warnings) : CompileKeyword(block);
     }
 
+    private static readonly System.Buffers.SearchValues<char> HexDigits = System.Buffers.SearchValues.Create("0123456789abcdefABCDEF");
     private static InvalidOperationException EmptySelection() => new("Sigma selection has no fields or values; an empty selection would match every event.");
 
     private static string CompileKeyword(object? value)
@@ -464,6 +467,7 @@ public sealed class SigmaToSentinelConverter
     private static string CompileKeyedStringList(ReadOnlySpan<char> key, List<string> values, SigmaLogSourceMapping mapping, SigmaMappingProfile profile, ref List<string>? warnings)
     {
         var (col, mods) = ParseKeyAndMods(key, mapping, profile);
+        if (CompileHashes(key, mods, values, mapping, profile, ref warnings) is { } hashes) return hashes;
         if ((mods & Mod.Exists) != 0) return !values[0].Equals("false", StringComparison.OrdinalIgnoreCase) ? $"isnotempty({col})" : $"isempty({col})";
         if ((mods & Mod.FieldRef) != 0) return CompileFieldRefList(col, mods, values, mapping, profile);
         return CompileKeyedStringListCore(col, mods, values, ref warnings);
@@ -561,8 +565,36 @@ public sealed class SigmaToSentinelConverter
         }
         var strList = new List<string>(list?.Count ?? 1);
         if (list is not null) { for (var i = 0; i < list.Count; i++) strList.Add(FormatScalarInvariant(list[i])); } else strList.Add(FormatScalarInvariant(val));
+        if (CompileHashes(key, mods, strList, mapping, profile, ref warnings) is { } hashes) return hashes;
         if ((mods & Mod.FieldRef) != 0) return CompileFieldRefList(col, mods, strList, mapping, profile);
         return CompileKeyedStringListCore(col, mods, strList, ref warnings);
+    }
+
+    /// <summary>
+    /// Sysmon puts all hashes of a file in one field, as in "MD5=...,SHA256=...". Defender has a column for each algorithm with only
+    /// the hash in it. Null when the values are not in that form or the table is not one of Defender's.
+    /// </summary>
+    private static string? CompileHashes(ReadOnlySpan<char> key, Mod mods, List<string> values, SigmaLogSourceMapping mapping, SigmaMappingProfile profile, ref List<string>? warnings)
+    {
+        var pipe = key.IndexOf('|');
+        if (!(pipe < 0 ? key : key[..pipe]).Trim().Equals("Hashes", StringComparison.OrdinalIgnoreCase) || (mods & ~(Mod.Contains | Mod.All)) != 0) return null;
+        if (profile.Name != "DefenderXDR" || !mapping.Table.StartsWith("Device", StringComparison.Ordinal)) return null;
+        var found = new List<(string Column, string Hash)>(values.Count);
+        foreach (var v in values)
+        {
+            var eq = v.IndexOf('=');
+            if (eq <= 0 || eq == v.Length - 1 || v.AsSpan(eq + 1).ContainsAnyExcept(HexDigits)) return null;
+            found.Add((v[..eq].Trim().ToUpperInvariant(), v[(eq + 1)..]));
+        }
+        var known = found.Where(f => f.Column is "MD5" or "SHA1" or "SHA256").ToList();
+        foreach (var g in found.Where(f => !known.Contains(f)).GroupBy(f => f.Column))
+            (warnings ??= []).Add($"Defender tables have no {g.Key} column, so {g.Count()} value(s) of 'Hashes' cannot be matched.");
+        var all = (mods & Mod.All) != 0;
+        // Nothing can match when every value, or one that has to, is of a kind Defender does not record
+        if (known.Count == 0 || (all && known.Count < found.Count)) return "false";
+        var preds = all ? known.Select(f => $"{f.Column} =~ {QuoteKql(f.Hash)}").Distinct(StringComparer.Ordinal).ToList()
+            : known.GroupBy(f => f.Column).Select(g => g.Select(f => QuoteKql(f.Hash)).Distinct(StringComparer.OrdinalIgnoreCase).ToList() is { Count: > 1 } many ? $"{g.Key} in~ ({string.Join(", ", many)})" : $"{g.Key} =~ {QuoteKql(g.First().Hash)}").ToList();
+        return preds.Count == 1 ? preds[0] : "(" + string.Join(all ? " and " : " or ", preds) + ")";
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]

@@ -189,8 +189,17 @@ function ConvertFrom-DroverYamlDocuments {
     return ,$docs.ToArray()
 }
 
+function Test-DroverYamlQuoteStart {
+    <# Whether a quote opens a quoted value. Inside plain text, as in "it's", it is an ordinary character. #>
+    param([string]$Text, [int]$Index)
+    for ($i = $Index - 1; $i -ge 0; $i--) { if ($Text[$i] -ne ' ') { return $Text[$i] -in '[', '{', ',', ':' -or ($i -eq 0 -and $Text[$i] -eq '-') } }
+    return $true
+}
+
 function Strip-DroverYamlComment {
     param([string]$Text)
+    # Quotes only mean something in a value that starts with one, or in a list or map on one line
+    $plain = $Text -notmatch '^\s*[''"\[{]'
     $inSingle = $false
     $inDouble = $false
     $escaped = $false
@@ -208,8 +217,7 @@ function Strip-DroverYamlComment {
             }
         }
         else {
-            if ($ch -eq '"') { $inDouble = $true }
-            elseif ($ch -eq "'") { $inSingle = $true }
+            if ($ch -eq '"' -or $ch -eq "'") { if (-not $plain -and (Test-DroverYamlQuoteStart $Text $i)) { if ($ch -eq '"') { $inDouble = $true } else { $inSingle = $true } } }
             elseif ($ch -eq '#' -and ($i -eq 0 -or $Text[$i - 1] -match '\s')) {
                 return $Text.Substring(0, $i).TrimEnd()
             }
@@ -239,8 +247,8 @@ function Find-DroverYamlKeySeparator {
             }
         }
         else {
-            if ($ch -eq '"') { $inDouble = $true }
-            elseif ($ch -eq "'") { $inSingle = $true }
+            if ($ch -eq '"' -or $ch -eq "'") { if (Test-DroverYamlQuoteStart $Text $i) { if ($ch -eq '"') { $inDouble = $true } else { $inSingle = $true } } }
+            elseif ($ch -eq '#' -and $i -gt 0 -and $Text[$i - 1] -match '\s') { return -1 }
             elseif ($ch -eq '[') { $bracketDepth++ }
             elseif ($ch -eq ']') { if ($bracketDepth -gt 0) { $bracketDepth-- } }
             elseif ($ch -eq '{') { $braceDepth++ }
@@ -661,7 +669,7 @@ function Read-DroverYamlNode {
     }
 
     $State.Pos++
-    return , (Read-DroverYamlInlineValue -State $State -ValPart $cur.Text -BaseIndent $cur.Indent -HeaderRawIndex $cur.Index)
+    return , (Read-DroverYamlInlineValue -State $State -ValPart $cur.Text -BaseIndent ([Math]::Max($MinIndent, 1) - 1) -HeaderRawIndex $cur.Index)
 }
 
 function Read-DroverYamlSequence {
@@ -736,7 +744,7 @@ function Read-DroverYamlSequence {
             $list.Add($map)
         }
         else {
-            $list.Add((Read-DroverYamlInlineValue -State $State -ValPart $afterDash -BaseIndent ($BaseIndent + 2) -HeaderRawIndex $itemRawIdx))
+            $list.Add((Read-DroverYamlInlineValue -State $State -ValPart $afterDash -BaseIndent $BaseIndent -HeaderRawIndex $itemRawIdx))
         }
     }
     return ,$list.ToArray()
