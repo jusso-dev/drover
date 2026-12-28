@@ -435,11 +435,6 @@ public static partial class Program
         if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan));
         WarnWithoutPullRequestToken(adoEnv, opts);
-        if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
-        {
-            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan), ct: ct);
-            if (!json) Console.WriteLine($"Azure DevOps PR: {prRes}");
-        }
 
         if (json)
         {
@@ -460,7 +455,7 @@ public static partial class Program
                 Console.WriteLine($"  [{issue.Severity}] {issue.Code} ({issue.ResourceType}/{issue.ResourceName}): {issue.Message}");
             Console.WriteLine($"Summary: +{plan.CreateCount} block, ~{plan.UpdateCount} update, -{plan.DeleteCount} unblock, ={plan.UnchangedCount} unchanged | Validation: {plan.Validation.ErrorCount} error(s), {plan.Validation.WarningCount} warning(s)");
         }
-        return plan.Validation.IsValid ? 0 : 2;
+        return await PostPullRequestCommentAsync(adoEnv, () => AzureDevOpsReporter.RenderPlanMarkdown(plan), opts, plan.Validation.IsValid ? 0 : 2, true, ct);
     }
 
     internal static async Task<int> RunExchangeApplyCoreAsync(List<ExchangeBlockEntry> entries, IExchangeOnlineClient? client, string label, Dictionary<string, string> opts, ExchangeSyncOptions syncOpts, CancellationToken ct)

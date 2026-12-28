@@ -144,6 +144,48 @@ public sealed class PipelineOutputTests
         Assert.Contains("feeds 2, without a marker", comments[72]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACommentThatFailsDoesNotHideThePlan(bool json)
+    {
+        // Nothing listens on this port
+        var vars = new Dictionary<string, string> { ["SYSTEM_COLLECTIONURI"] = "http://127.0.0.1:9/", ["SYSTEM_TEAMPROJECT"] = "p", ["BUILD_REPOSITORY_ID"] = "r", ["SYSTEM_PULLREQUEST_PULLREQUESTID"] = "7", ["SYSTEM_ACCESSTOKEN"] = "fake" };
+        var saved = vars.Keys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
+        var (oldOut, oldErr, stdout, stderr) = (Console.Out, Console.Error, new StringWriter(), new StringWriter());
+        var dir = Directory.CreateTempSubdirectory("drover-comment").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "drover.yaml"), "name: demo\nanalyticRules: []\n");
+            foreach (var (k, v) in vars) Environment.SetEnvironmentVariable(k, v);
+            Console.SetOut(stdout); Console.SetError(stderr);
+            Assert.Equal(1, await Drover.Cli.Program.Main(["plan", Path.Combine(dir, "drover.yaml"), "--offline", "--pr-comment", .. json ? new[] { "--json" } : []]));
+        }
+        finally
+        {
+            Console.SetOut(oldOut); Console.SetError(oldErr);
+            foreach (var (k, v) in saved) Environment.SetEnvironmentVariable(k, v);
+            Directory.Delete(dir, true);
+        }
+        if (json) Assert.True(JsonDocument.Parse(stdout.ToString()).RootElement.GetProperty("valid").GetBoolean());
+        else Assert.Contains("Summary: +0 create", stdout.ToString());
+        Assert.Contains("was not updated", stderr.ToString());
+    }
+
+    [Theory]
+    [InlineData(0, true, 1)]
+    [InlineData(2, true, 2)]
+    [InlineData(0, false, 0)]
+    [InlineData(6, false, 6)]
+    public async Task OnlyAPlanFailsWhenItsCommentFails(int exitCode, bool planOnly, int expected)
+    {
+        var env = new AzureDevOpsEnvironment { CollectionUri = "http://not-local.example/", TeamProject = "p", RepositoryId = "r", PullRequestId = "7", AccessToken = "fake" };
+        var opts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["pr-comment"] = "true" };
+        Assert.Equal(expected, await Drover.Cli.Program.PostPullRequestCommentAsync(env, () => "plan", opts, exitCode, planOnly, default));
+        opts.Remove("pr-comment");
+        Assert.Equal(exitCode, await Drover.Cli.Program.PostPullRequestCommentAsync(env, () => "plan", opts, exitCode, planOnly, default));
+    }
+
     private sealed class Stub(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(fn(request));

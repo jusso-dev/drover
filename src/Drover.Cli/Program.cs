@@ -427,11 +427,6 @@ public static partial class Program
         if (adoMode && !json) AzureDevOpsReporter.WritePlanLoggingCommands(plan, Console.Out, summaryPath, htmlOpts.RedactKql, sensitiveTi);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi));
         WarnWithoutPullRequestToken(adoEnv, opts);
-        if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
-        {
-            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi), ct: ct);
-            if (!json) Console.WriteLine($"Azure DevOps PR: {prRes}");
-        }
         if (json)
         {
             PrintJson(new
@@ -445,7 +440,7 @@ public static partial class Program
                 items = plan.Items.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, sourcePath = i.SourcePath, changes = RedactChanges(i.Changes, htmlOpts.RedactKql) }),
                 issues = plan.Validation.Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath })
             });
-            return plan.Validation.IsValid ? 0 : 2;
+            return await PostPullRequestCommentAsync(adoEnv, () => AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi), opts, plan.Validation.IsValid ? 0 : 2, true, ct);
         }
         Console.WriteLine($"Drover Plan ({(plan.OfflineMode ? "OFFLINE" : plan.WorkspaceName)})");
         var redactKql = htmlOpts.RedactKql;
@@ -458,7 +453,7 @@ public static partial class Program
         if (plan.HasDestructiveChanges)
             Console.WriteLine($"Note: Plan includes destructive changes (!{plan.ReplaceCount} replace, -{plan.DeleteCount} delete). Live apply requires --yes or --plan-in.");
         Console.WriteLine($"Summary: +{plan.CreateCount} create, ~{plan.UpdateCount} update, !{plan.ReplaceCount} replace, -{plan.DeleteCount} delete, ^{plan.UploadCount} upload, ={plan.UnchangedCount} unchanged | Validation: {plan.Validation.ErrorCount} error(s), {plan.Validation.WarningCount} warning(s)");
-        return plan.Validation.IsValid ? 0 : 2;
+        return await PostPullRequestCommentAsync(adoEnv, () => AzureDevOpsReporter.RenderPlanMarkdown(plan, htmlOpts.RedactKql, sensitiveTi), opts, plan.Validation.IsValid ? 0 : 2, true, ct);
     }
 
     private static async Task<int> RunApplyAsync(string[] args, CancellationToken ct)
@@ -556,6 +551,26 @@ public static partial class Program
     {
         if (opts.ContainsKey("pr-comment") && !string.IsNullOrWhiteSpace(env.PullRequestId) && string.IsNullOrWhiteSpace(env.AccessToken))
             Warn("the plan was not posted on the pull request: map SYSTEM_ACCESSTOKEN to $(System.AccessToken) in the step's 'env'.", opts);
+    }
+
+    /// <summary>
+    /// Posts the comment after the results are printed, so a comment that fails cannot hide them. A plan then fails, because reviewers would go
+    /// by an old comment. A deployment keeps its own exit code: the changes are made.
+    /// </summary>
+    internal static async Task<int> PostPullRequestCommentAsync(AzureDevOpsEnvironment env, Func<string> render, Dictionary<string, string> opts, int exitCode, bool planOnly, CancellationToken ct)
+    {
+        if (!opts.ContainsKey("pr-comment") || !env.CanCommentOnPullRequest) return exitCode;
+        try
+        {
+            var result = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(env, render(), ct: ct);
+            if (!opts.ContainsKey("json")) Console.WriteLine($"Azure DevOps PR: {result}");
+            return exitCode;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Warn($"the comment on the pull request was not updated, so it may be out of date: {ex.Message}", opts);
+            return exitCode == 0 && planOnly ? 1 : exitCode;
+        }
     }
 
     /// <summary>Both work from what the state file says was deployed before, so without one they do nothing.</summary>
@@ -715,11 +730,6 @@ public static partial class Program
         if (adoMode && !json) AzureDevOpsReporter.WriteFleetLoggingCommands(manifest.Name, outcomes, planOnly, Console.Out, summaryPath, htmlOpts.RedactKql, sensitiveTi);
         else if (!string.IsNullOrWhiteSpace(summaryPath)) WriteFile(summaryPath, AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi));
         WarnWithoutPullRequestToken(adoEnv, opts);
-        if (opts.ContainsKey("pr-comment") && adoEnv.CanCommentOnPullRequest)
-        {
-            var prRes = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(adoEnv, AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi), ct: ct);
-            if (!json) Console.WriteLine($"Azure DevOps PR: {prRes}");
-        }
         if (json)
             PrintJson(new { bundleName = manifest.Name, planOnly, warnings, confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, errorMessage = o.ErrorMessage }) });
         else
@@ -732,8 +742,8 @@ public static partial class Program
                     foreach (var line in ReconciliationEngine.FormatFieldDiffLines(item.Changes!, redactKql: htmlOpts.RedactKql)) Console.WriteLine(line);
                 }
             }
-        if (needsConfirm) return ExitConfirmationRequired;
-        return outcomes.All(o => o.Succeeded) ? 0 : (planOnly ? 2 : 1);
+        var exitCode = needsConfirm ? ExitConfirmationRequired : outcomes.All(o => o.Succeeded) ? 0 : (planOnly ? 2 : 1);
+        return await PostPullRequestCommentAsync(adoEnv, () => AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi), opts, exitCode, planOnly, ct);
     }
 
     private static readonly JsonSerializerOptions AgentJson = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
