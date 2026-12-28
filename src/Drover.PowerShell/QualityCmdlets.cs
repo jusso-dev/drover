@@ -120,7 +120,11 @@ public sealed class GetDroverFalsePositiveFixCmdlet : DroverCmdletBase
     [Parameter(Position = 0)] public string[] Id { get; set; } = []; [Parameter] public string? ExportPath { get; set; }
     protected override void EndProcessing()
     {
-        var entries = FpCatalogService.Load().Entries.Where(e => Id.Length == 0 || Id.Contains(e.Id, StringComparer.OrdinalIgnoreCase)).ToList();
+        var all = FpCatalogService.Load().Entries;
+        var unknown = Id.Where(id => !all.Any(e => e.Id.Equals(id, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (unknown.Count > 0)
+            ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Unknown catalogue ID(s): {string.Join(", ", unknown)}. Run Get-DroverFalsePositiveFix without -Id to list them."), "UnknownFalsePositiveFix", ErrorCategory.InvalidArgument, Id));
+        var entries = all.Where(e => Id.Length == 0 || Id.Contains(e.Id, StringComparer.OrdinalIgnoreCase)).ToList();
         if (!string.IsNullOrWhiteSpace(ExportPath))
         {
             var resolvedOut = ResolvePsPath(ExportPath);

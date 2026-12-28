@@ -57,148 +57,155 @@ function Load-DroverOverlayFiles {
     return $merged
 }
 
+function Get-DroverKqlCodeTokens {
+    <# The tokens of a query without comments or a trailing ';'. Each has its text (Value) and position (Index, Length). #>
+    param([string]$Query)
+    $tokens = [System.Collections.Generic.List[object]]::new()
+    if ($Query) { foreach ($m in $script:DroverKqlTokenRegex.Matches($Query)) { if (-not $m.Groups['c'].Success) { $tokens.Add($m) } } }
+    while ($tokens.Count -gt 0 -and $tokens[$tokens.Count - 1].Value -eq ';') { $tokens.RemoveAt($tokens.Count - 1) }
+    return , $tokens.ToArray()
+}
+
+function Get-DroverKqlAppendProblem {
+    <# Why KQL cannot be appended to a query, or $null when it can. #>
+    param([string]$Append)
+    $tokens = Get-DroverKqlCodeTokens $Append
+    if ($tokens.Count -eq 0) { return 'queryAppend contains no KQL operators (comment or semicolon only); append skipped.' }
+    if ($tokens[0].Value -ne '|') { return "queryAppend must start with '|' (for example '| where ...'); append skipped." }
+    $open = [System.Collections.Generic.Stack[string]]::new()
+    for ($i = 0; $i -lt $tokens.Count; $i++) {
+        $t = $tokens[$i]
+        if (-not $t.Groups['o'].Success) { continue }
+        if ($t.Value -in "'", '"') { return 'queryAppend is not valid KQL (unterminated text in quotes); append skipped.' }
+        if ($t.Value -eq '|' -and ($i + 1 -ge $tokens.Count -or -not $tokens[$i + 1].Groups['i'].Success)) { return "queryAppend is not valid KQL (no operator after '|'); append skipped." }
+        if ($t.Value -in '(', '[', '{') { $open.Push(@{ '(' = ')'; '[' = ']'; '{' = '}' }[$t.Value]) }
+        elseif ($t.Value -in ')', ']', '}' -and ($open.Count -eq 0 -or $open.Pop() -ne $t.Value)) { return 'queryAppend is not valid KQL (unbalanced brackets); append skipped.' }
+    }
+    if ($open.Count -gt 0) { return 'queryAppend is not valid KQL (unbalanced brackets); append skipped.' }
+    return $null
+}
+
+function Test-DroverOverlayChangesQuery {
+    param([object]$Overlay)
+    foreach ($k in 'queryAppend', 'replaceQuery') { if (-not [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $Overlay @($k) ''))) { return $true } }
+    return (Get-DroverDictList $Overlay @('excludeWatchlists')).Count -gt 0
+}
+
 function Build-DroverOverlaySuffix {
+    <# The KQL an overlay adds to the end of a query, and one problem for each part that cannot be written safely. #>
     param([System.Collections.IDictionary]$Overlay)
     $parts = [System.Collections.Generic.List[string]]::new()
     $problems = [System.Collections.Generic.List[string]]::new()
 
     foreach ($w in (Get-DroverDictList $Overlay @('excludeWatchlists'))) {
+        if ($w -isnot [System.Collections.IDictionary]) { $problems.Add('excludeWatchlists contains a null entry; exclusion skipped.'); continue }
         $alias = [string](Get-DroverDictValue $w @('alias') '')
         $col   = [string](Get-DroverDictValue $w @('column') '')
         if (-not ($alias -cmatch '^[A-Za-z][A-Za-z0-9_]{0,63}\z')) {
-            $problems.Add("excludeWatchlists alias '$alias' is invalid; skipped.")
+            $problems.Add("excludeWatchlists alias '$alias' is not a watchlist alias (letters, digits and '_', starting with a letter); exclusion skipped.")
         }
         elseif ([string]::IsNullOrWhiteSpace($col) -or $col.IndexOfAny([char[]]@("'", '\', "`r", "`n")) -ge 0) {
-            $problems.Add("excludeWatchlists column '$col' for '$alias' is invalid; skipped.")
+            $problems.Add("excludeWatchlists column '$col' for '$alias' is empty or holds a quote, backslash or line break; exclusion skipped.")
         }
         else {
             $parts.Add("| where tostring(['$col']) !in~ ((_GetWatchlist('$alias') | project SearchKey))")
         }
     }
 
-    $qa = [string](Get-DroverDictValue $Overlay @('queryAppend') '')
-    if (-not [string]::IsNullOrWhiteSpace($qa)) {
-        $trimmed = $qa.Trim()
-        if (-not $trimmed.StartsWith('|')) {
-            $problems.Add("queryAppend must start with '|' (e.g. '| where ...'); skipped.")
-        }
-        else {
-            # Verify balanced quotes, parentheses, and brackets before appending to a live KQL query
-            $kqlOk = $true
-            $inQ = [char]0; $isVerb = $false
-            for ($qi = 0; $qi -lt $trimmed.Length; $qi++) {
-                $qc = $trimmed[$qi]
-                if ($inQ -ne [char]0) {
-                    if (-not $isVerb -and $qc -eq '\') { $qi++; continue }
-                    if ($qc -eq $inQ) {
-                        if ($isVerb -and $qi + 1 -lt $trimmed.Length -and $trimmed[$qi + 1] -eq $inQ) { $qi++; continue }
-                        $inQ = [char]0; $isVerb = $false
-                    }
-                    continue
-                }
-                if ($qc -eq '/' -and $qi + 1 -lt $trimmed.Length -and $trimmed[$qi + 1] -eq '/') {
-                    while ($qi -lt $trimmed.Length -and $trimmed[$qi] -ne "`n") { $qi++ }
-                    continue
-                }
-                if ($qc -eq '@' -and $qi + 1 -lt $trimmed.Length -and ($trimmed[$qi + 1] -eq "'" -or $trimmed[$qi + 1] -eq '"')) {
-                    $inQ = $trimmed[$qi + 1]; $isVerb = $true; $qi++; continue
-                }
-                if ($qc -eq "'" -or $qc -eq '"') { $inQ = $qc; $isVerb = $false; continue }
-            }
-            if ($inQ -ne [char]0) {
-                $problems.Add('queryAppend has an unterminated KQL string literal; skipped.')
-                $kqlOk = $false
-            }
-            else {
-                $cleanQa = Strip-DroverKqlCommentsAndStrings $trimmed
-                $pD = 0; $bD = 0
-                for ($ci = 0; $ci -lt $cleanQa.Length; $ci++) {
-                    switch ($cleanQa[$ci]) {
-                        '(' { $pD++ }
-                        ')' { $pD--; if ($pD -lt 0) { $kqlOk = $false } }
-                        '[' { $bD++ }
-                        ']' { $bD--; if ($bD -lt 0) { $kqlOk = $false } }
-                    }
-                }
-                if (-not $kqlOk -or $pD -ne 0 -or $bD -ne 0) {
-                    $problems.Add('queryAppend has unbalanced parentheses or brackets; skipped.')
-                    $kqlOk = $false
-                }
-            }
-            if ($kqlOk) { $parts.Add($trimmed) }
-        }
+    $append = ([string](Get-DroverDictValue $Overlay @('queryAppend') '')).Trim()
+    if ($append) {
+        $problem = Get-DroverKqlAppendProblem $append
+        if ($problem) { $problems.Add($problem) } else { $parts.Add($append) }
     }
-
     return @{ Suffix = ($parts -join "`n"); Problems = $problems.ToArray() }
 }
 
 function Get-DroverQueryBody {
     <# The query up to its last real token. A trailing ';' or comment would otherwise cut off or swallow whatever is appended. #>
     param([string]$Query)
-    $end = 0
-    $tokens = '//[^\n]*|@''(?:''''|[^''])*''|@"(?:""|[^"])*"|''(?:\\.|[^''\\])*''|"(?:\\.|[^"\\])*"|\S'
-    foreach ($m in [Regex]::Matches($Query, $tokens, 'Singleline')) {
-        if ($m.Value -ne ';' -and -not $m.Value.StartsWith('//')) { $end = $m.Index + $m.Length }
+    $tokens = Get-DroverKqlCodeTokens $Query
+    if ($tokens.Count -eq 0) { return '' }
+    $last = $tokens[$tokens.Count - 1]
+    return $Query.Substring(0, $last.Index + $last.Length)
+}
+
+function Get-DroverSuffixStart {
+    <#
+    Where a suffix starts in a query that ends with the same KQL, or -1. Compares tokens, so spacing, comments and a trailing ';'
+    make no difference and text inside a string never matches. Comment lines that open the suffix count as part of it.
+    #>
+    param([string]$Query, [string]$Suffix)
+    $q = Get-DroverKqlCodeTokens $Query
+    $s = Get-DroverKqlCodeTokens $Suffix
+    if ($s.Count -eq 0) { return $Query.TrimEnd().Length }
+    if ($s.Count -gt $q.Count) { return -1 }
+    for ($i = 1; $i -le $s.Count; $i++) { if ($q[$q.Count - $i].Value -cne $s[$s.Count - $i].Value) { return -1 } }
+    $start = $q[$q.Count - $s.Count].Index
+    $lead = @(($Suffix.Substring(0, $s[0].Index) -replace "`r`n", "`n").Split("`n") | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ })
+    $pos = $start
+    for ($i = $lead.Count - 1; $i -ge 0; $i--) {
+        while ($pos -gt 0 -and $Query[$pos - 1] -in [char[]]"`r`n `t") { $pos-- }
+        $lineStart = if ($pos -gt 0) { $Query.LastIndexOf("`n", $pos - 1) + 1 } else { 0 }
+        if ($Query.Substring($lineStart, $pos - $lineStart).TrimEnd() -cne $lead[$i]) { return $start }
+        $pos = $lineStart
     }
-    return $Query.Substring(0, $end)
+    return $pos
+}
+
+function Test-DroverSameQuery {
+    param([string]$A, [string]$B)
+    return (Normalize-DroverQueryText (Get-DroverQueryBody $A)) -ceq (Normalize-DroverQueryText (Get-DroverQueryBody $B))
 }
 
 function Merge-DroverOverlayQuery {
+    <# Adds an overlay to a vendor query. Merging a query that already has the overlay returns it unchanged. #>
     param([string]$VendorQuery, [System.Collections.IDictionary]$Overlay)
     $sRes = Build-DroverOverlaySuffix $Overlay
     $suffix = $sRes.Suffix
     $problems = [System.Collections.Generic.List[string]]::new([string[]]$sRes.Problems)
+    $done = { param([string]$Query) @{ Query = $Query; Problem = $(if ($problems.Count -gt 0) { $problems -join ' ' } else { $null }) } }
 
     $baseQuery = $VendorQuery
     $rep = [string](Get-DroverDictValue $Overlay @('replaceQuery') '')
     $sha = [string](Get-DroverDictValue $Overlay @('whenQuerySha256') '')
-
     if (-not [string]::IsNullOrWhiteSpace($rep)) {
-        $normCur = Normalize-DroverQueryText $VendorQuery
-        $normRep = Normalize-DroverQueryText $rep
-        $normMerged = if ($suffix) { "$normRep`n$(Normalize-DroverQueryText $suffix)" } else { $normRep }
-        if ($normCur -ceq $normMerged) {
-            return @{ Query = $VendorQuery; Problem = if ($problems.Count -gt 0) { $problems -join ' ' } else { $null } }
-        }
+        $at = if ($suffix) { Get-DroverSuffixStart $VendorQuery $suffix } else { $VendorQuery.Length }
+        if ($at -ge 0 -and (Test-DroverSameQuery $VendorQuery.Substring(0, $at) $rep)) { return & $done $VendorQuery }
         if ([string]::IsNullOrWhiteSpace($sha)) {
-            $problems.Insert(0, 'replaceQuery requires whenQuerySha256; replacement not applied.')
+            $problems.Insert(0, "replaceQuery needs whenQuerySha256 (run 'drover templates fingerprint' on the vendor rule); replacement NOT applied (append-only exclusions still applied).")
         }
         elseif ((Get-DroverQueryFingerprint $VendorQuery) -ine $sha.Trim()) {
-            $problems.Insert(0, 'Vendor query changed since replacement was written; replacement not applied.')
+            $problems.Insert(0, 'vendor query changed since this replacement was written; replacement NOT applied (append-only exclusions still applied), review the new vendor query and update whenQuerySha256.')
         }
         else { $baseQuery = $rep }
     }
-
-    $probStr = if ($problems.Count -gt 0) { $problems -join ' ' } else { $null }
-    if ([string]::IsNullOrEmpty($suffix)) { return @{ Query = $baseQuery.TrimEnd(); Problem = $probStr } }
-
-    $normBase = Normalize-DroverQueryText $baseQuery
-    $normSuf  = Normalize-DroverQueryText $suffix
-    if ($normBase.TrimEnd(';').TrimEnd().EndsWith($normSuf, [StringComparison]::Ordinal)) {
-        return @{ Query = $baseQuery.TrimEnd(); Problem = $probStr }
-    }
-    return @{ Query = "$(Get-DroverQueryBody $baseQuery)`n$suffix"; Problem = $probStr }
+    if (-not $suffix -or (Get-DroverSuffixStart $baseQuery $suffix) -ge 0) { return & $done $baseQuery.TrimEnd() }
+    return & $done "$(Get-DroverQueryBody $baseQuery)`n$suffix"
 }
 
 function Remove-DroverOverlayFromQuery {
+    <#
+    The vendor query behind a live query this overlay produced: the live query without the overlay's suffix, or the query in Git when
+    the rest is that query or its replacement. $null when the live query was edited in a way that hides the vendor query.
+    #>
     param([string]$LiveQuery, [System.Collections.IDictionary]$Overlay, [string]$VendorQuery = $null)
+    if (-not (Test-DroverOverlayChangesQuery $Overlay)) { return $LiveQuery }
     $sRes = Build-DroverOverlaySuffix $Overlay
     if ($sRes.Problems.Count -gt 0) { return $null }
-    $core = $LiveQuery.TrimEnd()
-    if (-not [string]::IsNullOrEmpty($sRes.Suffix)) {
-        $normLive = Normalize-DroverQueryText $LiveQuery
-        $normSuf  = Normalize-DroverQueryText $sRes.Suffix
-        if (-not $normLive.EndsWith($normSuf, [StringComparison]::Ordinal)) { return $null }
-        $idx = $core.LastIndexOf($sRes.Suffix.Split("`n")[0], [StringComparison]::Ordinal)
-        if ($idx -lt 0) { return $null }
-        $core = $core.Substring(0, $idx).TrimEnd()
+    $core = $LiveQuery
+    if ($sRes.Suffix) {
+        $at = Get-DroverSuffixStart $LiveQuery $sRes.Suffix
+        if ($at -lt 0) { return $null }
+        $core = $LiveQuery.Substring(0, $at).TrimEnd()
     }
     $rep = [string](Get-DroverDictValue $Overlay @('replaceQuery') '')
     if (-not [string]::IsNullOrWhiteSpace($rep)) {
-        if ($VendorQuery -and (Normalize-DroverQueryText $core) -eq (Normalize-DroverQueryText $rep)) { return $VendorQuery }
-        return $null
+        $sha = ([string](Get-DroverDictValue $Overlay @('whenQuerySha256') '')).Trim()
+        $isReplacement = Test-DroverSameQuery $core $rep
+        $replaced = if ($VendorQuery) { $sha -and (Get-DroverQueryFingerprint $VendorQuery) -ieq $sha } else { $isReplacement }
+        if ($replaced) { if ($VendorQuery -and $isReplacement) { return $VendorQuery } else { return $null } }
     }
-    if ($VendorQuery -and (Normalize-DroverQueryText $core) -eq (Normalize-DroverQueryText $VendorQuery)) { return $VendorQuery }
+    if ($VendorQuery -and (Test-DroverSameQuery $core $VendorQuery)) { return $VendorQuery }
     return $core
 }
 
@@ -217,41 +224,44 @@ function Invoke-DroverApplyOverlays {
         $changes = [System.Collections.Generic.List[string]]::new()
         $problem = $null
 
-        $en = Get-DroverDictValue $o @('enabled')
-        if ($null -ne $en) { $r.Enabled = ConvertTo-DroverBool $en $r.Enabled; $changes.Add("enabled=$($r.Enabled)") }
-        $sev = Get-DroverDictValue $o @('severity')
-        if ($sev) { $r.Severity = Normalize-DroverSeverity ([string]$sev); $changes.Add("severity=$($r.Severity)") }
-        $qf = Get-DroverDictValue $o @('queryFrequency')
-        if ($qf) { $r.QueryFrequency = ConvertTo-DroverIsoDuration ([string]$qf); $changes.Add("queryFrequency=$($r.QueryFrequency)") }
-        $qp = Get-DroverDictValue $o @('queryPeriod')
-        if ($qp) { $r.QueryPeriod = ConvertTo-DroverIsoDuration ([string]$qp); $changes.Add("queryPeriod=$($r.QueryPeriod)") }
-        $tt = Get-DroverDictValue $o @('triggerThreshold')
-        if ($null -ne $tt) { $r.TriggerThreshold = [int]$tt; $changes.Add("triggerThreshold=$($r.TriggerThreshold)") }
-        $to = Get-DroverDictValue $o @('triggerOperator')
-        if ($to) { $r.TriggerOperator = Normalize-DroverTriggerOperator ([string]$to); $changes.Add("triggerOperator=$($r.TriggerOperator)") }
-        $se = Get-DroverDictValue $o @('suppressionEnabled')
-        if ($null -ne $se) { $r.SuppressionEnabled = ConvertTo-DroverBool $se $r.SuppressionEnabled; $changes.Add("suppressionEnabled=$($r.SuppressionEnabled)") }
-        $sd = Get-DroverDictValue $o @('suppressionDuration')
-        if ($sd) { $r.SuppressionDuration = ConvertTo-DroverIsoDuration ([string]$sd); $changes.Add("suppressionDuration=$($r.SuppressionDuration)") }
+        # Blank settings are ones the overlay does not set
+        $set = { param([string]$Name) $v = [string](Get-DroverDictValue $o @($Name) ''); if ([string]::IsNullOrWhiteSpace($v) -or $v.Trim() -in '~', 'null') { $null } else { $v } }
 
-        $ci = Get-DroverDictValue $o @('createIncident')
-        if ($null -ne $ci) {
-            $create = ConvertTo-DroverBool $ci $true
+        $v = & $set 'enabled'
+        if ($null -ne $v) { $on = ConvertTo-DroverBool $v $r.Enabled; if ($on -ne $r.Enabled) { $r.Enabled = $on; $changes.Add("enabled=$on") } }
+        $v = & $set 'severity'
+        if ($null -ne $v) { $r.Severity = Normalize-DroverSeverity $v; $changes.Add("severity=$($r.Severity)") }
+        foreach ($name in 'QueryFrequency', 'QueryPeriod', 'SuppressionDuration') {
+            $label = [char]::ToLowerInvariant($name[0]) + $name.Substring(1)
+            $v = & $set $label
+            if ($null -ne $v) { $r.$name = ConvertTo-DroverIsoDuration $v; $changes.Add("$label=$($r.$name)") }
+        }
+        $v = & $set 'suppressionEnabled'
+        if ($null -ne $v) { $r.SuppressionEnabled = ConvertTo-DroverBool $v $r.SuppressionEnabled; $changes.Add("suppressionEnabled=$($r.SuppressionEnabled)") }
+        $v = & $set 'triggerThreshold'
+        if ($null -ne $v) { $r.TriggerThreshold = [int]$v; $changes.Add("triggerThreshold=$($r.TriggerThreshold)") }
+        $v = & $set 'triggerOperator'
+        if ($null -ne $v) { $r.TriggerOperator = Normalize-DroverTriggerOperator $v; $changes.Add("triggerOperator=$($r.TriggerOperator)") }
+        $v = & $set 'createIncident'
+        if ($null -ne $v) {
+            $create = ConvertTo-DroverBool $v $true
             $grouping = Get-DroverDictValue $r.IncidentConfiguration @('groupingConfiguration')
             $r.IncidentConfiguration = [PSCustomObject]@{ CreateIncident = $create; GroupingConfiguration = $grouping }
             $changes.Add("createIncident=$create")
         }
 
-        $hasQChange = (Get-DroverDictValue $o @('queryAppend')) -or (Get-DroverDictValue $o @('replaceQuery')) -or ((Get-DroverDictList $o @('excludeWatchlists')).Count -gt 0)
-        if ($hasQChange -and -not [string]::IsNullOrWhiteSpace($r.Query)) {
-            $m = Merge-DroverOverlayQuery -VendorQuery $r.Query -Overlay $o
-            $problem = $m.Problem
-            if ($m.Query -cne $r.Query) { $r.Query = $m.Query; $changes.Add('query overlay applied') }
+        if (Test-DroverOverlayChangesQuery $o) {
+            if ([string]::IsNullOrWhiteSpace($r.Query)) { $problem = 'overlay changes the query, but this rule kind has no query.' }
+            else {
+                $m = Merge-DroverOverlayQuery -VendorQuery $r.Query -Overlay $o
+                $problem = $m.Problem
+                if ($m.Query -cne $r.Query) { $r.Query = $m.Query; $changes.Add($(if ((& $set 'replaceQuery') -and -not $problem) { 'query replaced' } else { 'query appended' })) }
+            }
         }
         $r.Metadata['droverOverlay'] = $matchedKey
         $results.Add([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; OverlayKey = $matchedKey; Changes = $changes.ToArray(); Problem = $problem })
         foreach ($extra in @($matchedKeys | Select-Object -Skip 1)) {
-            $results.Add([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; OverlayKey = $extra; Changes = @(); Problem = "conflicts with overlay key '$matchedKey' for the same rule; only '$matchedKey' was applied (merge them under one key)." })
+            $results.Add([PSCustomObject]@{ RuleId = Resolve-DroverRuleId $r; DisplayName = $r.DisplayName; OverlayKey = $extra; Changes = @(); Problem = "conflicts with overlay key '$matchedKey' for the same rule '$($r.DisplayName)'; only '$matchedKey' was applied (merge them under one key)." })
         }
     }
     foreach ($k in @($OverlayMap.Keys | Where-Object { -not $used.Contains([string]$_) })) {

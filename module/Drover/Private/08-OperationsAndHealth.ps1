@@ -269,7 +269,7 @@ function Invoke-DroverDriftDetect {
                 if ($ovKey) {
                     $overlay = $Bundle.Overlays[$ovKey]
                     if (-not $liveKey) { $warnings.Add("Rule '$($lr.DisplayName)': renamed in the portal, and overlay key '$ovKey' no longer matches it, so the next deployment would not tune it. Key the overlay by rule ID or the new name.") }
-                    $changesQuery = (Get-DroverDictValue $overlay @('queryAppend')) -or (Get-DroverDictValue $overlay @('replaceQuery')) -or ((Get-DroverDictList $overlay @('excludeWatchlists')).Count -gt 0)
+                    $changesQuery = Test-DroverOverlayChangesQuery $overlay
                     if ($changesQuery -and $lr.Query) {
                         $stripped = Remove-DroverOverlayFromQuery -LiveQuery $lr.Query -Overlay $overlay -VendorQuery $gitRule.Query
                         if ($null -ne $stripped) { $toWrite.Query = $stripped }
@@ -876,7 +876,7 @@ function Merge-DroverTemplateRule {
 
     $conflict = $false
     $note = $null
-    $changesQuery = $null -ne $Overlay -and ((Get-DroverDictValue $Overlay @('queryAppend')) -or (Get-DroverDictValue $Overlay @('replaceQuery')) -or (Get-DroverDictList $Overlay @('excludeWatchlists')).Count -gt 0)
+    $changesQuery = $null -ne $Overlay -and (Test-DroverOverlayChangesQuery $Overlay)
     if ($null -ne $Overlay) {
         $applied = Invoke-DroverApplyOverlays -Rules @($merged) -OverlayMap ([ordered]@{ ([string]$merged.DisplayName) = $Overlay })
         $problem = @($applied | ForEach-Object { $_.Problem } | Where-Object { $_ }) -join ' '
@@ -884,9 +884,9 @@ function Merge-DroverTemplateRule {
     }
     if ($changes.Contains('query') -and -not $conflict) {
         if (-not $changesQuery) { $conflict = $true; $note = 'The live query differs from the new template and may hold local edits. Keep them in an overlay, or pass -AcceptTemplateQuery to take the template query.' }
-        elseif (-not (Get-DroverDictValue $Overlay @('replaceQuery'))) {
-            $suffix = Normalize-DroverQueryText (Build-DroverOverlaySuffix $Overlay).Suffix
-            if ($suffix -and -not (Normalize-DroverQueryText (Get-DroverQueryBody $Live.Query)).EndsWith((Normalize-DroverQueryText (Get-DroverQueryBody $suffix)), [StringComparison]::Ordinal)) {
+        elseif ([string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $Overlay @('replaceQuery') ''))) {
+            $suffix = (Build-DroverOverlaySuffix $Overlay).Suffix
+            if ($suffix -and (Get-DroverSuffixStart $Live.Query $suffix) -lt 0) {
                 $conflict = $true; $note = "The live query does not end with this rule's overlay, so it was edited some other way."
             }
         }

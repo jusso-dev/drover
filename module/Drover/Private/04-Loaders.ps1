@@ -37,7 +37,7 @@ function Resolve-DroverArmValue {
         }
         if ($expr -match '^concat\((.+)\)$') {
             $inner = $Matches[1]
-            $parts = Split-DroverYamlFlow $inner
+            $parts = Split-DroverYamlFlow $inner -Expression
             $sb = [System.Text.StringBuilder]::new()
             foreach ($p in $parts) {
                 $pt = $p.Trim()
@@ -52,7 +52,7 @@ function Resolve-DroverArmValue {
             return $sb.ToString()
         }
         if ($expr -match '^replace\((.+)\)$') {
-            $values = @(Split-DroverYamlFlow $Matches[1] | ForEach-Object { $a = $_.Trim(); if ($a.StartsWith("'") -and $a.EndsWith("'") -and $a.Length -ge 2) { $a.Substring(1, $a.Length - 2).Replace("''", "'") } else { [string](Resolve-DroverArmValue -Value "[$a]" -Parameters $Parameters -Variables $Variables -Depth ($Depth + 1)) } })
+            $values = @(Split-DroverYamlFlow $Matches[1] -Expression | ForEach-Object { $a = $_.Trim(); if ($a.StartsWith("'") -and $a.EndsWith("'") -and $a.Length -ge 2) { $a.Substring(1, $a.Length - 2).Replace("''", "'") } else { [string](Resolve-DroverArmValue -Value "[$a]" -Parameters $Parameters -Variables $Variables -Depth ($Depth + 1)) } })
             if ($values.Count -ne 3 -or $values[1] -eq '') { return $Value }
             return $values[0].Replace($values[1], $values[2])
         }

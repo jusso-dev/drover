@@ -192,7 +192,12 @@ function ConvertFrom-DroverYamlDocuments {
 function Test-DroverYamlQuoteStart {
     <# Whether a quote opens a quoted value. Inside plain text, as in "it's", it is an ordinary character. #>
     param([string]$Text, [int]$Index)
-    for ($i = $Index - 1; $i -ge 0; $i--) { if ($Text[$i] -ne ' ') { return $Text[$i] -in '[', '{', ',', ':' -or ($i -eq 0 -and $Text[$i] -eq '-') } }
+    for ($i = $Index - 1; $i -ge 0; $i--) {
+        if ($Text[$i] -eq ' ') { continue }
+        # In k:'v' the colon has no space after it, so it is part of the text, unless the key is in quotes
+        if ($Text[$i] -eq ':' -and $i -eq $Index - 1) { return $i -gt 0 -and $Text[$i - 1] -in "'", '"' }
+        return $Text[$i] -in '[', '{', ',', ':' -or ($i -eq 0 -and $Text[$i] -eq '-')
+    }
     return $true
 }
 
@@ -227,7 +232,9 @@ function Strip-DroverYamlComment {
 }
 
 function Find-DroverYamlKeySeparator {
-    param([string]$Text)
+    <# Where the colon after a key is, or -1. Inside {...} a key in quotes needs no space after the colon, which is how JSON is written. #>
+    param([string]$Text, [switch]$InFlow)
+    $quotedKey = $InFlow -and $Text -match '^\s*[''"]'
     $inSingle = $false
     $inDouble = $false
     $escaped = $false
@@ -254,7 +261,7 @@ function Find-DroverYamlKeySeparator {
             elseif ($ch -eq '{') { $braceDepth++ }
             elseif ($ch -eq '}') { if ($braceDepth -gt 0) { $braceDepth-- } }
             elseif ($ch -eq ':' -and $bracketDepth -eq 0 -and $braceDepth -eq 0) {
-                if ($i + 1 -eq $Text.Length -or $Text[$i + 1] -eq ' ' -or $Text[$i + 1] -eq "`t") {
+                if ($i + 1 -eq $Text.Length -or $Text[$i + 1] -eq ' ' -or $Text[$i + 1] -eq "`t" -or ($quotedKey -and $Text.Substring(0, $i).TrimEnd()[-1] -in "'", '"')) {
                     return $i
                 }
             }
@@ -264,7 +271,8 @@ function Find-DroverYamlKeySeparator {
 }
 
 function Split-DroverYamlFlow {
-    param([string]$Inner)
+    <# Splits on commas outside quotes and brackets. -Expression reads the arguments of an ARM function, as in concat('a,b', toLower('c')). #>
+    param([string]$Inner, [switch]$Expression)
     $parts = [System.Collections.Generic.List[string]]::new()
     $sb = [System.Text.StringBuilder]::new()
     $inSingle = $false; $inDouble = $false; $escaped = $false
@@ -285,10 +293,9 @@ function Split-DroverYamlFlow {
             [void]$sb.Append($ch)
         }
         else {
-            if ($ch -eq '"') { $inDouble = $true; [void]$sb.Append($ch) }
-            elseif ($ch -eq "'") { $inSingle = $true; [void]$sb.Append($ch) }
-            elseif ($ch -in '[', '{') { $depth++; [void]$sb.Append($ch) }
-            elseif ($ch -in ']', '}') { if ($depth -gt 0) { $depth-- }; [void]$sb.Append($ch) }
+            if ($ch -in '"', "'") { if ($Expression -or (Test-DroverYamlQuoteStart $Inner $i)) { if ($ch -eq '"') { $inDouble = $true } else { $inSingle = $true } }; [void]$sb.Append($ch) }
+            elseif ($ch -in '[', '{' -or ($Expression -and $ch -eq '(')) { $depth++; [void]$sb.Append($ch) }
+            elseif ($ch -in ']', '}' -or ($Expression -and $ch -eq ')')) { if ($depth -gt 0) { $depth-- }; [void]$sb.Append($ch) }
             elseif ($ch -eq ',' -and $depth -eq 0) {
                 $parts.Add($sb.ToString().Trim())
                 [void]$sb.Clear()
@@ -322,7 +329,9 @@ function Parse-DroverYamlScalar {
         $map = [ordered]@{}
         if ($inner.Length -gt 0) {
             foreach ($p in (Split-DroverYamlFlow $inner)) {
-                $sep = Find-DroverYamlKeySeparator $p
+                $sep = Find-DroverYamlKeySeparator $p -InFlow
+                # An entry without a value ({a, b: 1}) is a key set to nothing
+                if ($sep -lt 0 -and $p) { $map[(Unquote-DroverYamlKey $p)] = $null }
                 if ($sep -gt 0) {
                     $k = Unquote-DroverYamlKey ($p.Substring(0, $sep).Trim())
                     $v = Parse-DroverYamlScalar ($p.Substring($sep + 1).Trim())
@@ -580,8 +589,11 @@ function Read-DroverYamlInlineValue {
                     [void]$sb.Append($ch); continue
                 }
                 if ($ch -eq '#' -and ($i -eq 0 -or $curText[$i - 1] -match '\s')) { break }
-                if ($ch -eq '"') { $inD = $true; [void]$sb.Append($ch); continue }
-                if ($ch -eq "'") { $inS = $true; [void]$sb.Append($ch); continue }
+                if ($ch -in '"', "'") {
+                    [void]$sb.Append($ch)
+                    if (Test-DroverYamlQuoteStart $sb.ToString() ($sb.Length - 1)) { if ($ch -eq '"') { $inD = $true } else { $inS = $true } }
+                    continue
+                }
                 if ($ch -eq '[' -or $ch -eq '{') { $stack.Push($ch); [void]$sb.Append($ch); continue }
                 if ($ch -eq ']' -or $ch -eq '}') {
                     if ($stack.Count -eq 0) {

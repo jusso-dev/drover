@@ -1,0 +1,10 @@
+[
+  {"yaml": "{\"rules\":{\"r\":{\"queryAppend\":\"| where a != 'x, y'\",\"n\":\"1\"}}}", "value": {"rules": {"r": {"queryAppend": "| where a != 'x, y'", "n": "1"}}}},
+  {"yaml": "a: [don't, 'it''s, ok', x]", "value": {"a": ["don't", "it's, ok", "x"]}},
+  {"yaml": "a: {'k 1':[one, two], \"k:2\":{'b': \"}\"}} # note, 'x'", "value": {"a": {"k 1": ["one", "two"], "k:2": {"b": "}"}}}},
+  {"yaml": "a: {note: it's fine, other: rock 'n' roll}", "value": {"a": {"note": "it's fine", "other": "rock 'n' roll"}}},
+  {"yaml": "a: [http://x/y, b:c, \"d: e\"]", "value": {"a": ["http://x/y", "b:c", "d: e"]}},
+  {"yaml": "a: {flag, k:v, b: x}", "value": {"a": {"flag": null, "k:v": null, "b": "x"}}},
+  {"yaml": "a: [\n  don't, # it's a note\n  'x\n  y'\n  ]\nb: z", "value": {"a": ["don't", "x y"], "b": "z"}},
+  {"yaml": "a: say \"hi\", it's me\nb: {c:  'd'}", "value": {"a": "say \"hi\", it's me", "b": {"c": "d"}}}
+]

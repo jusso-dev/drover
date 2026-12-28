@@ -3658,6 +3658,62 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Reads YAML in brackets, and JSON, the same way as the CLI' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/flow-yaml.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared } {
+            param($Shared)
+            foreach ($c in $Shared) { ConvertFrom-DroverYaml $c.yaml | ConvertTo-Json -Depth 8 -Compress | Should -BeExactly ($c.value | ConvertTo-Json -Depth 8 -Compress) }
+            Resolve-DroverArmValue -Value "[concat(replace('a-b', '-', ','), 'c,d', toLower('E'))]" -Parameters @{} -Variables @{} -Depth 0 | Should -BeExactly 'a,bc,de'
+        }
+    }
+
+    It 'Tunes rules with overlays the same way as the CLI' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/overlays.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared; Dir = "$TestDrive" } {
+            param($Shared, $Dir)
+            $file = Join-Path $Dir 'shared-overlay.yaml'
+            # JSON is YAML too, so each case goes through the real overlay file reader
+            $read = { param($Overlay) [System.IO.File]::WriteAllText($file, ('{"rules": {"Tuned": ' + ($Overlay | ConvertTo-Json -Depth 5 -Compress) + '}}')); Load-DroverOverlayFiles @($file) }
+            foreach ($c in $Shared.queries) {
+                $o = (& $read $c.overlay)['Tuned']
+                $m = Merge-DroverOverlayQuery -VendorQuery $c.vendor -Overlay $o
+                $m.Query | Should -BeExactly $c.merged -Because $c.name
+                if ($c.problem) { ([string]$m.Problem).StartsWith($c.problem) | Should -BeTrue -Because "$($c.name): $($m.Problem)" } else { $m.Problem | Should -BeNullOrEmpty -Because $c.name }
+                (Merge-DroverOverlayQuery -VendorQuery $m.Query -Overlay $o).Query | Should -BeExactly $c.merged -Because "a second deployment changes nothing ($($c.name))"
+                foreach ($live in $m.Query, "$($m.Query)`n;") {
+                    $left = Remove-DroverOverlayFromQuery -LiveQuery $live -Overlay $o -VendorQuery $c.vendor
+                    if ($null -eq $c.stripped) { $null -eq $left | Should -BeTrue -Because $c.name } else { $left | Should -BeExactly $c.stripped -Because $c.name }
+                }
+            }
+            foreach ($c in $Shared.settings) {
+                $rule = New-DroverAnalyticRuleObject -Id '1' -DisplayName 'Tuned' -Enabled $true -Query $(if ($c.PSObject.Properties['noQuery']) { '' } else { 'T' })
+                $applied = @(Invoke-DroverApplyOverlays -Rules @($rule) -OverlayMap (& $read $c.overlay) | ForEach-Object { $_ })
+                $applied.Count | Should -Be 1
+                $applied[0].Changes -join ',' | Should -BeExactly $c.changes
+                [string]$applied[0].Problem | Should -BeExactly $(if ($c.PSObject.Properties['problem']) { $c.problem } else { '' })
+            }
+        }
+    }
+
+    It 'Exports false-positive fixes that load back unchanged, and refuses an ID it does not know' {
+        $out = Join-Path $TestDrive 'community.yaml'
+        [void](Get-DroverFalsePositiveFix -ExportPath $out)
+        $before = [System.IO.File]::ReadAllText($out)
+        { Get-DroverFalsePositiveFix -Id 'entra-bypass-ca-benign-codes', 'typo' -ExportPath $out } | Should -Throw "*Unknown catalogue ID(s): typo*"
+        [System.IO.File]::ReadAllText($out) | Should -BeExactly $before
+        $before | Should -Match '# {3}3af9285d-bb98-4a35-ad29-5ea39ba0c628: .*https://github.com/Azure/Azure-Sentinel/issues/13815'
+        InModuleScope Drover -Parameters @{ Out = $out } {
+            param($Out)
+            $map = Load-DroverOverlayFiles @($Out)
+            $entries = Load-DroverFpCatalog
+            $map.Count | Should -Be $entries.Count
+            foreach ($e in $entries) {
+                foreach ($k in $e.Overlay.Keys) { ([string]$map[$e.TemplateId][$k]).Trim() | Should -BeExactly ([string]$e.Overlay[$k]).Trim() }
+                $map[$e.TemplateId]['reason'] | Should -Not -BeNullOrEmpty
+            }
+        }
+    }
+
     It 'Replays rules on their own schedule and trigger when backtesting' {
         InModuleScope Drover {
             $now = [DateTimeOffset]'2027-01-10T00:00:00Z'

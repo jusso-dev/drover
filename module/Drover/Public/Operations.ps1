@@ -117,9 +117,6 @@ function Set-DroverAnalyticRule {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -SuppressionDuration '$SuppressionDuration'."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $SuppressionDuration))
     }
     if (-not [string]::IsNullOrWhiteSpace($AppendQuery)) {
-        if (-not $AppendQuery.Trim().StartsWith('|')) {
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("AppendQuery must start with '|' (for example '| where ...'), got '$($AppendQuery.Trim())'."), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))
-        }
         $checked = Build-DroverOverlaySuffix @{ queryAppend = $AppendQuery }
         if ($checked.Problems.Count -gt 0) {
             $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -AppendQuery: $($checked.Problems -join ' ')"), 'InvalidQueryAppend', [System.Management.Automation.ErrorCategory]::InvalidArgument, $AppendQuery))
@@ -411,13 +408,21 @@ function Get-DroverFalsePositiveFix {
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Position = 0)][string[]]$Id = @(), [string]$ExportPath)
     $allEntries = Load-DroverFpCatalog
+    $unknown = @($Id | Where-Object { @($allEntries | ForEach-Object { $_.Id }) -notcontains $_ })
+    if ($unknown.Count -gt 0) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Unknown catalogue ID(s): $($unknown -join ', '). Run Get-DroverFalsePositiveFix without -Id to list them."), 'UnknownFalsePositiveFix', [System.Management.Automation.ErrorCategory]::InvalidArgument, $Id))
+    }
     $entries = @($allEntries | Where-Object { $Id.Count -eq 0 -or ($Id -contains $_.Id) })
     if (-not [string]::IsNullOrWhiteSpace($ExportPath)) {
         $target = Resolve-DroverPath $ExportPath
         if ($PSCmdlet.ShouldProcess($target, 'Export false-positive fix overlays')) {
             $rulesMap = [ordered]@{}
-            foreach ($e in $entries) { $rulesMap[$e.TemplateId] = $e.Overlay }
-            $yaml = "# Exported from Drover false-positive catalogue`n" + (ConvertTo-DroverYaml @{ rules = $rulesMap })
+            $about = [System.Text.StringBuilder]::new("# Exported from the Drover false-positive catalogue. Review each entry before enabling it.`n")
+            foreach ($e in $entries) {
+                [void]$about.Append("#   $($e.TemplateId): $($e.Rule) (catalogue id $($e.Id), checked against v$($e.CheckedVersion)) $($e.Source)`n")
+                $rulesMap[$e.TemplateId] = $e.Overlay
+            }
+            $yaml = $about.ToString() + (ConvertTo-DroverYaml @{ rules = $rulesMap })
             Write-DroverFileEnsuringDir -Path $target -Content $yaml | Out-Null
         }
     }
