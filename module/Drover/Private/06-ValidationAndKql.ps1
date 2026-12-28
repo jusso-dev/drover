@@ -946,6 +946,11 @@ function Get-DroverIgnoredSettings {
             if ($places.Count -gt 0) { "${part}: '$key' does not belong here, so it was ignored. It goes $($places -join ' or ')." }
             else { "${part}: '$key' is not a setting, so it was ignored. The settings here are $($parts[$part] -join ', ')." }
         }
+        if ($part -eq 'alertDetailsOverride') {
+            foreach ($key in $settings.Keys) {
+                if ($parts[$part] -contains $key -and $key -ne 'alertDynamicProperties' -and ($settings[$key] -is [System.Collections.IDictionary] -or $settings[$key] -is [System.Collections.IList])) { "${part}: '$key' must be text, so it was ignored. Put text that starts with {{ in quotes." }
+            }
+        }
         $dynamic = Get-DroverDictValue $settings @('alertDynamicProperties')
         if ($null -eq $dynamic) { continue }
         if ($dynamic -isnot [System.Collections.IList]) { 'alertDynamicProperties must be a list, so it was ignored.'; continue }
@@ -971,7 +976,8 @@ function ConvertTo-DroverAlertDetails {
             if ($v -isnot [System.Collections.IList]) { continue }
             $kept[$setting] = @(foreach ($d in $v) { if ($d -is [System.Collections.IDictionary]) { [ordered]@{ alertProperty = [string](Get-DroverDictValue $d @('alertProperty') ''); value = [string](Get-DroverDictValue $d @('value') '') } } })
         }
-        elseif (-not [string]::IsNullOrWhiteSpace([string]$v)) { $kept[$setting] = [string]$v }
+        # Text that starts with {{ and has no quotes is read as a map
+        elseif ($v -isnot [System.Collections.IDictionary] -and $v -isnot [System.Collections.IList] -and -not [string]::IsNullOrWhiteSpace([string]$v)) { $kept[$setting] = [string]$v }
     }
     if ($kept.Count -gt 0) { return $kept }
 }
@@ -1538,8 +1544,11 @@ function Invoke-DroverValidateBundle {
         if ($r.DisplayName -and -not $seenNames.Add($r.DisplayName)) { Add-DroverValidationIssue $report 'Warning' 'DR-AR-010' 'AnalyticRule' $r.DisplayName "Duplicate analytic rule displayName '$($r.DisplayName)'." $r.SourcePath }
     }
 
+    $seenHuntNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($h in @($Bundle.HuntingQueries)) {
         Invoke-DroverValidateHuntingQuery -Hunt $h -Report $report -SchemaCache $SchemaCache
+        # A solution has its queries as files and in its package, under different IDs
+        if ($h.DisplayName -and -not $seenHuntNames.Add($h.DisplayName)) { Add-DroverValidationIssue $report 'Warning' 'DR-HQ-004' 'HuntingQuery' $h.DisplayName "Duplicate hunting query displayName '$($h.DisplayName)'. Each one is deployed." (Get-DroverDictValue $h @('SourcePath')) }
     }
 
     foreach ($ind in @($Bundle.ThreatIntelIndicators)) {

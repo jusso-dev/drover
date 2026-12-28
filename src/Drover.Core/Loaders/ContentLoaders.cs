@@ -22,10 +22,13 @@ public static partial class ContentLoaders
     /// Loads analytic rules but drops Scheduled/NRT rules that carry no KQL query (e.g. Azure-Sentinel "retired" stubs that only
     /// keep id/name/description/version). Each dropped rule is reported through <paramref name="onSkip"/> instead of failing the import.
     /// </summary>
-    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip)
+    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip) => LoadDeployableAnalyticRules(filePath, onSkip, null);
+
+    /// <param name="onNothing">Called instead of <paramref name="onSkip"/> when the file does not hold any rules at all.</param>
+    internal static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip, Action<string>? onNothing)
     {
         var rules = LoadAnalyticRules(filePath);
-        if (rules.Count == 0) onSkip($"No analytic rules were found in '{filePath}'.");
+        if (rules.Count == 0) { if (onNothing is null) onSkip($"No analytic rules were found in '{filePath}'."); else onNothing(filePath); }
         rules.RemoveAll(r =>
         {
             if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
@@ -37,10 +40,12 @@ public static partial class ContentLoaders
     }
 
     /// <summary>Hunting-query counterpart of <see cref="LoadDeployableAnalyticRules"/>: drops queries with no KQL body and reports them.</summary>
-    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip)
+    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip) => LoadDeployableHuntingQueries(filePath, onSkip, null);
+
+    internal static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip, Action<string>? onNothing)
     {
         var hunts = LoadHuntingQueries(filePath);
-        if (hunts.Count == 0) onSkip($"No hunting queries were found in '{filePath}'.");
+        if (hunts.Count == 0) { if (onNothing is null) onSkip($"No hunting queries were found in '{filePath}'."); else onNothing(filePath); }
         hunts.RemoveAll(h =>
         {
             if (!string.IsNullOrWhiteSpace(h.Query) || Validation.ContentKeys.Check("HuntingQuery", filePath).Count > 0) return false;
@@ -107,10 +112,12 @@ public static partial class ContentLoaders
             }
         if (dict.TryGetValue("customDetails", out var cdRaw) && cdRaw is Dictionary<string, object?> cdDict)
             foreach (var (k, v) in cdDict) if (v is not null) rule.CustomDetails[k] = v.ToString()!;
+        // Text that starts with {{ and has no quotes is read as a map
+        static string? Text(Dictionary<string, object?> d, string k) => d.GetValueOrDefault(k) is Dictionary<string, object?> or List<object?> ? null : GetStr(d, k);
         if (dict.TryGetValue("eventGroupingSettings", out var egRaw) && egRaw is Dictionary<string, object?> egDict)
             rule.EventGroupingAggregationKind = GetStr(egDict, "aggregationKind") ?? rule.EventGroupingAggregationKind;
         if (dict.TryGetValue("alertDetailsOverride", out var adoRaw) && adoRaw is Dictionary<string, object?> ado)
-            rule.AlertDetailsOverride = new() { AlertDisplayNameFormat = GetStr(ado, "alertDisplayNameFormat"), AlertDescriptionFormat = GetStr(ado, "alertDescriptionFormat"), AlertTacticsColumnName = GetStr(ado, "alertTacticsColumnName"), AlertSeverityColumnName = GetStr(ado, "alertSeverityColumnName"),
+            rule.AlertDetailsOverride = new() { AlertDisplayNameFormat = Text(ado, "alertDisplayNameFormat"), AlertDescriptionFormat = Text(ado, "alertDescriptionFormat"), AlertTacticsColumnName = Text(ado, "alertTacticsColumnName"), AlertSeverityColumnName = Text(ado, "alertSeverityColumnName"),
                 AlertDynamicProperties = ado.TryGetValue("alertDynamicProperties", out var dynRaw) && dynRaw is List<object?> dyn
                     ? [.. dyn.OfType<Dictionary<string, object?>>().Select(x => new AlertDynamicPropertyDefinition { AlertProperty = GetStr(x, "alertProperty") ?? "", Value = GetStr(x, "value") ?? "" })] : null };
         if (dict.TryGetValue("incidentConfiguration", out var incRaw) && incRaw is Dictionary<string, object?> inc)
@@ -255,11 +262,14 @@ public static partial class ContentLoaders
         return true;
     }
 
+    /// <summary>ARM reads names in any case.</summary>
+    private static readonly JsonNodeOptions AnyCase = new() { PropertyNameCaseInsensitive = true };
+
     public static List<AnalyticRuleDefinition> ParseAnalyticRuleJson(string json, string? sourcePath = null)
     {
         var results = new List<AnalyticRuleDefinition>();
         JsonNode? node;
-        try { node = JsonNode.Parse(json); }
+        try { node = JsonNode.Parse(json, AnyCase); }
         catch (JsonException ex)
         {
             throw new InvalidDataException($"Invalid analytic rule JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
@@ -338,7 +348,7 @@ public static partial class ContentLoaders
                 rule.EntityMappings.Add(em);
             }
         if (props["customDetails"] is JsonObject cd) foreach (var (k, v) in cd) if (S(v) is { } sv) rule.CustomDetails[k] = sv;
-        if (props["eventGroupingSettings"] is JsonObject eg) rule.EventGroupingAggregationKind = S(eg["aggregationKind"]) ?? "SingleAlert";
+        rule.EventGroupingAggregationKind = S((props["eventGroupingSettings"] as JsonObject)?["aggregationKind"]) ?? S(props["eventGroupingAggregationKind"]) ?? "SingleAlert";
         if (props["alertDetailsOverride"] is JsonObject ado)
             rule.AlertDetailsOverride = new() { AlertDisplayNameFormat = S(ado["alertDisplayNameFormat"]), AlertDescriptionFormat = S(ado["alertDescriptionFormat"]), AlertTacticsColumnName = S(ado["alertTacticsColumnName"]), AlertSeverityColumnName = S(ado["alertSeverityColumnName"]),
                 AlertDynamicProperties = ado["alertDynamicProperties"] is JsonArray dyn
@@ -354,8 +364,8 @@ public static partial class ContentLoaders
                 g.GroupByEntities = Arr(grp["groupByEntities"]); g.GroupByAlertDetails = Arr(grp["groupByAlertDetails"]); g.GroupByCustomDetails = Arr(grp["groupByCustomDetails"]);
             }
         }
-        // A live rule can have settings that are newer than this version of Drover, and those are no mistake
-        if (sourcePath is not null) rule.IgnoredSettings = Validation.ContentKeys.IgnoredInParts((Dictionary<string, object?>)ToPlain(props)!);
+        // A live rule or a template from Content Hub can have settings that are newer than this version of Drover, and those are no mistake
+        if (sourcePath is not null && !sourcePath.StartsWith("contenthub:", StringComparison.Ordinal)) rule.IgnoredSettings = Validation.ContentKeys.IgnoredInParts((Dictionary<string, object?>)ToPlain(props)!);
         return rule;
     }
 

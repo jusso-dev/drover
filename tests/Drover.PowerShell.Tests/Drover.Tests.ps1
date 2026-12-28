@@ -2572,6 +2572,22 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Prunes nothing when a named file holds no rules, and reports hunting queries with the same name' {
+        InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'nothing/c')).Parent.FullName } {
+            param($Dir)
+            [System.IO.File]::WriteAllText("$Dir/c/other.json", '{"resources":[{"type":"Microsoft.Logic/workflows","name":"w","properties":{}}]}')
+            [System.IO.File]::WriteAllText("$Dir/c/a.yaml", "name: Same`nquery: T`n"); [System.IO.File]::WriteAllText("$Dir/c/b.yaml", "name: Same`nquery: U`n")
+            $load = { param($Path) Load-DroverBundle -Manifest @{ analyticRules = @($Path); huntingQueries = @($Path) } -BaseDir $Dir }
+            $file = & $load './c/other.json'
+            @($file.UnresolvedContent | Sort-Object) -join ',' | Should -Be 'AnalyticRule,HuntingQuery'
+            @($file.LoadWarnings | Where-Object { $_ -like '*not pruned until the file is corrected*' }).Count | Should -Be 2
+            $folder = & $load './c'
+            @($folder.UnresolvedContent).Count | Should -Be 0
+            $folder.LoadWarnings | Should -Contain "1 file(s) in './c' hold no hunting queries, for example 'other.json'."
+            @((Invoke-DroverValidateBundle -Bundle $folder).Issues | Where-Object Code -eq 'DR-HQ-004').Count | Should -Be 1
+        }
+    }
+
     It 'Reads wrapped, folded and escaped text in YAML as the CLI does' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/yaml-text.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared } {

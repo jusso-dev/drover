@@ -134,11 +134,26 @@ public sealed class BundleOrchestrator
             }
             return files;
         }
+        // A folder can hold other files as well. A file that is named itself and holds nothing is more likely a mistake.
+        void Nothing(string spec, List<string> files, string what, string type)
+        {
+            if (files.Count == 0) return;
+            if (File.Exists(Path.GetFullPath(Path.IsPathRooted(spec) ? spec : Path.Combine(baseDir, spec))))
+            {
+                bundle.LoadWarnings.Add($"No {what} were found in '{spec}'. Deployed content of this type is not pruned until the file is corrected or the entry is removed.");
+                bundle.UnresolvedContent.Add(type);
+            }
+            else bundle.LoadWarnings.Add($"{files.Count} file(s) in '{spec}' hold no {what}, for example '{Path.GetFileName(files[0])}'.");
+        }
         var seenAnalyticRuleFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.AnalyticRules)
+        {
+            var without = new List<string>();
             foreach (var f in Find("analyticRules", p, ["AnalyticRule"], ".yaml", ".yml", ".json"))
                 if (seenAnalyticRuleFiles.Add(Path.GetFullPath(f)))
-                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add));
+                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add, without.Add));
+            Nothing(p, without, "analytic rules", "AnalyticRule");
+        }
         foreach (var src in manifest.Sigma)
         {
             var opts = new SigmaConversionOptions { Profile = overlay?.SigmaProfile ?? src.Profile ?? manifest.Defaults.SigmaProfile, CustomMappingYaml = !string.IsNullOrWhiteSpace(src.MappingFile) ? File.ReadAllText(Path.IsPathRooted(src.MappingFile) ? src.MappingFile : Path.Combine(baseDir, src.MappingFile)) : null, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
@@ -151,9 +166,13 @@ public sealed class BundleOrchestrator
         }
         var seenHuntingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.HuntingQueries)
+        {
+            var without = new List<string>();
             foreach (var f in Find("huntingQueries", p, ["HuntingQuery"], ".yaml", ".yml", ".json", ".kql"))
                 if (seenHuntingFiles.Add(Path.GetFullPath(f)))
-                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add));
+                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, without.Add));
+            Nothing(p, without, "hunting queries", "HuntingQuery");
+        }
         foreach (var src in manifest.ThreatIntel)
         {
             var opts = new ThreatIntelParseOptions { Warn = bundle.LoadWarnings.Add, Format = src.Format, Source = src.Source ?? manifest.Defaults.ThreatIntelSource, TlpLevel = src.TlpLevel ?? manifest.Defaults.ThreatIntelTlp, DefaultConfidence = src.Confidence ?? manifest.Defaults.ThreatIntelConfidence, DefaultValidDays = src.ValidDays ?? manifest.Defaults.ThreatIntelValidDays, DefaultLabels = [.. src.Labels], FeedName = src.FeedName ?? src.Source ?? src.CollectionUrl ?? src.Path };

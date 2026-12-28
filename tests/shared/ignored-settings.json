@@ -109,5 +109,39 @@
     "sent": {
       "alertDisplayNameFormat": "A"
     }
+  },
+  {
+    "name": "placeholder without quotes",
+    "yaml": "name: N\nseverity: Low\nquery: T\nalertDetailsOverride:\n  alertDisplayNameFormat: {{Account}}\n  alertDescriptionFormat: D\n",
+    "ignored": [
+      "alertDetailsOverride: 'alertDisplayNameFormat' must be text, so it was ignored. Put text that starts with {{ in quotes."
+    ],
+    "sent": {
+      "alertDescriptionFormat": "D"
+    }
+  },
+  {
+    "name": "blank nested grouping",
+    "yaml": "name: N\nseverity: Low\nquery: T\neventGroupingAggregationKind: AlertPerResult\neventGroupingSettings:\n  aggregationKind:\n",
+    "ignored": [],
+    "sent": null,
+    "grouping": "AlertPerResult"
+  },
+  {
+    "name": "flat grouping in JSON",
+    "file": "c.json",
+    "yaml": "[{\"kind\": \"Scheduled\", \"name\": \"r\", \"properties\": {\"displayName\": \"N\", \"severity\": \"Low\", \"query\": \"T\", \"eventGroupingAggregationKind\": \"AlertPerResult\"}}, {\"id\": \"s\", \"displayName\": \"Flat\", \"severity\": \"Low\", \"query\": \"U\"}]",
+    "ignored": [],
+    "sent": null,
+    "grouping": "AlertPerResult"
+  },
+  {
+    "name": "any case in JSON",
+    "file": "c.json",
+    "yaml": "[{\"kind\": \"Scheduled\", \"name\": \"r\", \"properties\": {\"displayName\": \"N\", \"severity\": \"Low\", \"query\": \"T\", \"AlertDetailsOverride\": {\"AlertDisplayNameFormat\": \"A\"}}}, {\"id\": \"s\", \"displayName\": \"Flat\", \"severity\": \"Low\", \"query\": \"U\"}]",
+    "ignored": [],
+    "sent": {
+      "alertDisplayNameFormat": "A"
+    }
   }
 ]

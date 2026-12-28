@@ -80,7 +80,14 @@ public sealed partial class ContentValidator
                 Add(report, ValidationSeverity.Warning, "DR-AR-010", "AnalyticRule", rule.DisplayName, $"Duplicate analytic rule displayName '{rule.DisplayName}'.", rule.SourcePath);
         }
 
-        foreach (var h in bundle.HuntingQueries) ValidateHuntingQueryCore(h, report, schema);
+        var seenHuntNames = new HashSet<string>(bundle.HuntingQueries.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var h in bundle.HuntingQueries)
+        {
+            ValidateHuntingQueryCore(h, report, schema);
+            // A solution has its queries as files and in its package, under different IDs
+            if (!string.IsNullOrWhiteSpace(h.DisplayName) && !seenHuntNames.Add(h.DisplayName))
+                Add(report, ValidationSeverity.Warning, "DR-HQ-004", "HuntingQuery", h.DisplayName, $"Duplicate hunting query displayName '{h.DisplayName}'. Each one is deployed.", h.SourcePath);
+        }
         foreach (var ind in bundle.ThreatIntelIndicators) ValidateThreatIntel(ind, report);
         var seenWatchlistAliases = new HashSet<string>(bundle.Watchlists.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var wl in bundle.Watchlists)

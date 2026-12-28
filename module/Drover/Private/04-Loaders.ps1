@@ -132,7 +132,7 @@ function ConvertFrom-DroverArmAnalyticRule {
     $enabled = if (([string]$enabledVal).TrimStart().StartsWith('[')) { $DefaultEnabled } else { Read-DroverFlag $enabledVal 'enabled' $DefaultEnabled }
 
     $evGrp = Get-DroverDictValue $props @('eventGroupingSettings')
-    $aggKind = [string](Get-DroverDictValue $evGrp @('aggregationKind') 'SingleAlert')
+    $aggKind = [string](Get-DroverCoalesce (Get-DroverDictValue $evGrp @('aggregationKind')) (Get-DroverDictValue $props @('eventGroupingAggregationKind') 'SingleAlert'))
     $incCfg = Get-DroverDictValue $props @('incidentConfiguration')
 
     $rule = New-DroverAnalyticRuleObject `
@@ -396,7 +396,7 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
     }
 
     $evGrp = Get-DroverDictValue $Doc @('eventGroupingSettings')
-    $agg = [string](Get-DroverDictValue $evGrp @('aggregationKind') (Get-DroverDictValue $Doc @('eventGroupingAggregationKind') 'SingleAlert'))
+    $agg = [string](Get-DroverCoalesce (Get-DroverDictValue $evGrp @('aggregationKind')) (Get-DroverDictValue $Doc @('eventGroupingAggregationKind') 'SingleAlert'))
 
     $rawId = Get-DroverDictValue $Doc @('id')
     $idStr = if ($null -ne $rawId) { [string]$rawId } else { '' }
@@ -504,10 +504,13 @@ function Load-DroverAnalyticRulesFromFile {
     param(
         [string]$FilePath,
         [scriptblock]$OnWarning = $null,
-        [scriptblock]$OnError = $null
+        [scriptblock]$OnError = $null,
+        # Called instead of -OnWarning when the file does not hold any rules at all
+        [scriptblock]$OnNothing = $null
     )
 
     $full = [System.IO.Path]::GetFullPath($FilePath)
+    if (-not $OnNothing -and $OnWarning) { $OnNothing = { param($file) & $OnWarning "No analytic rules were found in '$file'." } }
     $fileName = [System.IO.Path]::GetFileName($full)
     $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
     $out = [System.Collections.Generic.List[object]]::new()
@@ -537,7 +540,18 @@ function Load-DroverAnalyticRulesFromFile {
             throw
         }
 
+        if ($doc -is [System.Collections.IList]) {
+            # A list of rules, with or without 'properties' around the settings
+            foreach ($one in $doc) {
+                if ($one -isnot [System.Collections.IDictionary]) { continue }
+                if ((Get-DroverDictValue $one @('properties')) -isnot [System.Collections.IDictionary]) { $one = @{ name = [string](Get-DroverDictValue $one @('id', 'name') ''); kind = [string](Get-DroverDictValue $one @('kind') 'Scheduled'); properties = $one } }
+                $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true
+                if ($r) { $out.Add($r) }
+            }
+            if ($out.Count -gt 0) { return , $out.ToArray() }
+        }
         if (-not ($doc -is [System.Collections.IDictionary])) {
+            if (-not $OnError -and $OnNothing) { & $OnNothing $full }
             if ($OnError) {
                 & $OnError 'InvalidAnalyticRuleJsonStructure' $fileName "[DR-JSON-002] Expected a JSON object at document root, got '$(if ($null -eq $doc) { 'null' } else { $doc.GetType().Name })'." $full
             }
@@ -556,6 +570,7 @@ function Load-DroverAnalyticRulesFromFile {
         elseif ($doc['properties'] -is [System.Collections.IDictionary]) {
             $props = $doc['properties']
             if ($null -ne (Get-DroverDictValue $props @('serializedData'))) {
+                if (-not $OnError -and $OnNothing) { & $OnNothing $full }
                 if ($OnError) {
                     & $OnError 'JsonNotAnalyticRule' $fileName "[DR-JSON-003] File is a Sentinel workbook JSON (detected 'properties.serializedData'), not an analytic rule. Use 'Import-DroverWorkbook' instead." $full
                 }
@@ -569,7 +584,7 @@ function Load-DroverAnalyticRulesFromFile {
             $topKeys = @($doc.Keys | ForEach-Object { [string]$_ }) -join ', '
             & $OnError 'JsonNotAnalyticRule' $fileName "[DR-JSON-004] No Microsoft.SecurityInsights/alertRules resources found in JSON file (top-level keys: $topKeys)." $full
         }
-        elseif ($out.Count -eq 0 -and $OnWarning) { & $OnWarning "No analytic rules were found in '$full'." }
+        elseif ($out.Count -eq 0 -and $OnNothing) { & $OnNothing $full }
     }
     elseif ($ext -eq '.yaml' -or $ext -eq '.yml') {
         $docs = $null
@@ -716,8 +731,9 @@ function New-DroverHuntFromDocument {
 }
 
 function Load-DroverHuntingQueriesFromFile {
-    param([string]$FilePath, [scriptblock]$OnWarning = $null)
+    param([string]$FilePath, [scriptblock]$OnWarning = $null, [scriptblock]$OnNothing = $null)
     $full = [System.IO.Path]::GetFullPath($FilePath)
+    if (-not $OnNothing -and $OnWarning) { $OnNothing = { param($file) & $OnWarning "No hunting queries were found in '$file'." } }
     $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
     $text = [System.IO.File]::ReadAllText($full)
     $out = [System.Collections.Generic.List[object]]::new()
@@ -783,7 +799,7 @@ function Load-DroverHuntingQueriesFromFile {
             $out.Add((New-DroverHuntFromDocument $doc $full))
         }
     }
-    if ($OnWarning -and $ext -eq '.json' -and $out.Count -eq 0) { & $OnWarning "No hunting queries were found in '$full'." }
+    if ($OnNothing -and $ext -eq '.json' -and $out.Count -eq 0) { & $OnNothing $full }
     $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) -or $ext -in '.yaml', '.yml' })
     if ($OnWarning -and ($kept.Count -lt $out.Count -or $out.Count -eq 0) -and $ext -ne '.json') {
         $label = if ($ext -eq '.kql') { $out[0].DisplayName } else { [string](Get-DroverDictValue $doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full))) }

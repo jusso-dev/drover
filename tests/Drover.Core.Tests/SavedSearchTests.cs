@@ -74,6 +74,22 @@ public sealed class SavedSearchTests : IDisposable
         Assert.Contains(Problems("users:string", "SigninLogs | where UserPrincipalName has user"), m => m.Contains("'user'"));
     }
 
+    [Fact]
+    public void AFileWithoutRules_KeepsPruningOff_OnlyWhenItIsNamedItself()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "c"));
+        File.WriteAllText(Path.Combine(_dir, "c", "other.json"), """{"resources":[{"type":"Microsoft.Logic/workflows","name":"w","properties":{}}]}""");
+        File.WriteAllText(Path.Combine(_dir, "c", "a.yaml"), "name: Same\nquery: T\n"); File.WriteAllText(Path.Combine(_dir, "c", "b.yaml"), "name: Same\nquery: U\n");
+        DroverBundle Load(string path) { var m = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(m, $"analyticRules: [{path}]\nhuntingQueries: [{path}]\n"); return new BundleOrchestrator().LoadBundleFromManifest(m); }
+        var file = Load("./c/other.json");
+        Assert.Equal(["AnalyticRule", "HuntingQuery"], file.UnresolvedContent.Order());
+        Assert.Equal(2, file.LoadWarnings.Count(w => w.Contains("not pruned until the file is corrected")));
+        var folder = Load("./c");
+        Assert.Empty(folder.UnresolvedContent);
+        Assert.Contains("1 file(s) in './c' hold no hunting queries, for example 'other.json'.", folder.LoadWarnings);
+        Assert.Single(new ContentValidator().ValidateBundle(folder).Issues, i => i.Code == "DR-HQ-004");
+    }
+
     /// <summary>The PowerShell module reads the same package.</summary>
     [Fact]
     public void RulesAndHuntsOfASolutionPackage_AreFound_AndAFileWithoutAnyIsReported()

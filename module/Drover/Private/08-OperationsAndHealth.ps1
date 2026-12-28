@@ -982,8 +982,7 @@ function Invoke-DroverTemplateRuleDeployment {
                     New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $id $mine.DisplayName $true 'Skipped' $note
                     continue
                 }
-                $on = $mine.PSObject.Copy(); $on.Enabled = $true
-                Invoke-DroverClient -Client $Client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $on }
+                Invoke-DroverClient -Client $Client -Action 'EditAnalyticRule' -Payload @{ Rule = $mine; Edit = @{ enabled = $true } }
                 New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $id $mine.DisplayName $true 'Enabled' $null $sw.Elapsed
                 continue
             }
@@ -1086,6 +1085,7 @@ function Edit-DroverRuleProperties {
             $changed.Add($field)
         }
     }
+    if ($Edit.ContainsKey('enabled') -and [bool]$Properties['enabled'] -ne $Edit['enabled']) { $Properties['enabled'] = $Edit['enabled']; $changed.Add('enabled') }
     if ($Edit.ContainsKey('createIncident') -and $queryable) {
         $incident = $Properties['incidentConfiguration']
         if (-not ($incident -is [System.Collections.IDictionary])) { $incident = [ordered]@{} }

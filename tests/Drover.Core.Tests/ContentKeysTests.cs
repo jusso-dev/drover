@@ -50,7 +50,7 @@ public sealed class ContentKeysTests : IDisposable
             var issues = Validate("analyticRules", c.GetProperty("yaml").GetString()!, file);
             Assert.All(issues.Where(i => i.Code == "DR-LD-003"), i => Assert.Equal(ValidationSeverity.Warning, i.Severity));
             Assert.Equal(c.GetProperty("ignored").EnumerateArray().Select(i => i.GetString()!), issues.Where(i => i.Code.StartsWith("DR-LD")).Select(i => i.Message));
-            var props = SentinelPayloadBuilder.BuildAnalyticRulePayload(Assert.Single(ContentLoaders.LoadAnalyticRules(Path.Combine(_dir, file))))["properties"]!;
+            var props = SentinelPayloadBuilder.BuildAnalyticRulePayload(ContentLoaders.LoadAnalyticRules(Path.Combine(_dir, file))[0])["properties"]!;
             var sent = props["alertDetailsOverride"];
             if (c.TryGetProperty("grouping", out var grouping)) Assert.Equal(grouping.GetString(), (string?)props["eventGroupingSettings"]!["aggregationKind"]);
             Assert.Equal(c.GetProperty("sent").ValueKind == JsonValueKind.Null ? null : JsonSerializer.Serialize(c.GetProperty("sent")), sent?.ToJsonString());

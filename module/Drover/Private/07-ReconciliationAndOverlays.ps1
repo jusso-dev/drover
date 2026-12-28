@@ -739,6 +739,17 @@ function Find-DroverManifestFiles {
     $files
 }
 
+function Add-DroverNothingFound {
+    <# A folder can hold other files as well. A file that is named itself and holds nothing is more likely a mistake, so nothing is pruned. #>
+    param([string]$BaseDir, [string]$Spec, [System.Collections.Generic.List[string]]$Files, [string]$What, [string]$Type, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
+    if ($Files.Count -eq 0) { return }
+    if ($Spec -notmatch '[*?]' -and (Test-Path -LiteralPath (Resolve-DroverPath $Spec $BaseDir) -PathType Leaf)) {
+        $Warnings.Add("No $What were found in '$Spec'. Deployed content of this type is not pruned until the file is corrected or the entry is removed.")
+        [void]$Unresolved.Add($Type)
+    }
+    else { $Warnings.Add("$($Files.Count) file(s) in '$Spec' hold no $What, for example '$([System.IO.Path]::GetFileName($Files[0]))'.") }
+}
+
 function Read-DroverBundle {
     <# Loads a manifest for a cmdlet that only reads it, and says what could not be found: the answer leaves it out. #>
     param([string]$ManifestPath)
@@ -863,11 +874,13 @@ function Load-DroverBundle {
 
     $seenRuleFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('analyticRules')))) {
+        $without = [System.Collections.Generic.List[string]]::new()
         foreach ($f in (Find-DroverManifestFiles @find -Section 'analyticRules' -Spec $p -Types 'AnalyticRule' -Extensions '.yaml', '.yml', '.json')) {
             if ($seenRuleFiles.Add($f)) {
-                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) })) { $rules.Add($r) }
+                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file) })) { $rules.Add($r) }
             }
         }
+        Add-DroverNothingFound @find -Spec $p -Files $without -What 'analytic rules' -Type 'AnalyticRule'
     }
 
     foreach ($src in (Get-DroverDictList $Manifest @('sigma'))) {
@@ -909,9 +922,11 @@ function Load-DroverBundle {
     }
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('huntingQueries')))) {
+        $without = [System.Collections.Generic.List[string]]::new()
         foreach ($f in (Find-DroverManifestFiles @find -Section 'huntingQueries' -Spec $p -Types 'HuntingQuery' -Extensions '.yaml', '.yml', '.json', '.kql')) {
-            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) })) { $hunts.Add($h) }
+            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) $without.Add($file) })) { $hunts.Add($h) }
         }
+        Add-DroverNothingFound @find -Spec $p -Files $without -What 'hunting queries' -Type 'HuntingQuery'
     }
 
     $unavailableFeeds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

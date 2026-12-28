@@ -78,6 +78,7 @@ function Import-DroverAnalyticRule {
                         Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' (Resolve-DroverRuleId $o) $o.DisplayName $false 'Failed' $fullMsg ([timespan]::Zero) $srcPath)
                         continue
                     }
+                    foreach ($ignored in @($valRep.Issues | Where-Object { $_.Code -eq 'DR-LD-003' })) { Write-DroverWarning "$($o.DisplayName): $($ignored.Message)" }
                     if ($Enable) { $o.Enabled = $true }
                     elseif ($Disable) { $o.Enabled = $false }
                     $collected.Add($o)

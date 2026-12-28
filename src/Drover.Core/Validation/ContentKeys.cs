@@ -56,6 +56,10 @@ internal static partial class ContentKeys
                 if (Settings["AnalyticRule"].Known.Contains(key, StringComparer.OrdinalIgnoreCase)) places.Add("at the top level of the rule");
                 (found ??= []).Add(places.Count > 0 ? $"{part}: '{key}' does not belong here, so it was ignored. It goes {string.Join(" or ", places)}." : NoSuchSetting(part, key, known));
             }
+            if (part == "alertDetailsOverride")
+                foreach (var (key, v) in settings)
+                    if (v is Dictionary<string, object?> or List<object?> && known.Contains(key, StringComparer.OrdinalIgnoreCase) && !key.Equals("alertDynamicProperties", StringComparison.OrdinalIgnoreCase))
+                        (found ??= []).Add($"{part}: '{key}' must be text, so it was ignored. Put text that starts with {{{{ in quotes.");
             if (settings.GetValueOrDefault("alertDynamicProperties") is not { } dynamic) continue;
             if (dynamic is not List<object?> entries) { (found ??= []).Add("alertDynamicProperties must be a list, so it was ignored."); continue; }
             for (var i = 0; i < entries.Count; i++)
