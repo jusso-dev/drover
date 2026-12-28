@@ -46,7 +46,7 @@ Never print or echo tokens.
 
 ## Output and exit codes (for agents)
 
-- An import stops with exit code 1, before it changes anything, when a path it is given does not exist. A pattern that matches nothing only gets a warning.
+- An import stops with exit code 1, before it changes anything, when a path it is given, or the folder a pattern looks in, does not exist. A pattern that matches nothing only gets a warning.
 - Add `--json` to `version`, `validate`, `plan`, `apply`, `import`, `export`, `schema export`, `hub`, `convert`, `rules`, `ti`, `exchange`, and operational commands for machine-readable output. Parse it; do not scrape the text table. Errors under `--json` emit a JSON error object on stdout (`{ "error": ..., "exitCode": ... }`).
 - Run `drover help <command>` or `drover <command> --help` for exact per-command flags.
 - Add `--dry-run` to preview any write. Always dry-run first, show the user the result, then run live.

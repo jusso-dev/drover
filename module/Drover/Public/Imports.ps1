@@ -367,13 +367,15 @@ function Import-DroverWatchlist {
     $files = @(Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.csv', '.json') -What 'watchlist' -ResourceType 'Watchlist' -Failures $missing)
     foreach ($r in $missing) { Write-Output $r }
     $providerSpecified = $PSBoundParameters.ContainsKey('Provider')
+    # -Alias and -DisplayName are for one file. When another path does not exist, this file is not the only one that was meant
+    $onlyFile = $files.Count -eq 1 -and $missing.Count -eq 0
     foreach ($resolved in $files) {
         $sidecar = Get-DroverWatchlistSidecar $resolved { param([string]$Text) Write-DroverWarning $Text }
 
-        $effAlias = if ($files.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($Alias)) { $Alias }
+        $effAlias = if ($onlyFile -and -not [string]::IsNullOrWhiteSpace($Alias)) { $Alias }
                     elseif ($sidecar -and (Get-DroverDictValue $sidecar @('alias'))) { [string](Get-DroverDictValue $sidecar @('alias')) }
                     else { '' }
-        $effDisplay = if ($files.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($DisplayName)) { $DisplayName }
+        $effDisplay = if ($onlyFile -and -not [string]::IsNullOrWhiteSpace($DisplayName)) { $DisplayName }
                       elseif ($sidecar -and (Get-DroverDictValue $sidecar @('displayName'))) { [string](Get-DroverDictValue $sidecar @('displayName')) }
                       else { $effAlias }
         $effDesc = if (-not [string]::IsNullOrWhiteSpace($Description)) { $Description }

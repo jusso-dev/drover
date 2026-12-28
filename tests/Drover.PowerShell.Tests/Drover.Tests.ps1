@@ -5504,6 +5504,33 @@ rule YaraCommentSafety {
             "$said" | Should -Match "matched '.*missing-empty" -Because $name
         }
 
+        # A folder that does not exist is a mistyped path too, with or without a pattern
+        $errs = $null
+        @(Import-DroverThreatIntel -Path (Join-Path $TestDrive 'no-such-folder/*.csv') -ErrorAction SilentlyContinue -ErrorVariable errs).Succeeded | Should -Be $false
+        @($errs | Where-Object { $_.FullyQualifiedErrorId -like 'PathNotFound*' }).Count | Should -Be 1
+
+        # Paths that overlap give each file once
+        $rules = Join-Path $TestDrive 'missing-overlap'
+        [void][System.IO.Directory]::CreateDirectory($rules)
+        foreach ($n in 'a', 'b') { Set-Content -LiteralPath (Join-Path $rules "$n.yml") -Value "title: Rule $n`
+logsource:`
+  category: process_creation`
+  product: windows`
+detection:`
+  sel:`
+    Image: $n`
+  condition: sel" }
+        @(ConvertFrom-SigmaRule -Path $rules, (Join-Path $rules 'a.yml'), (Join-Path $rules '*.yml') | ForEach-Object DisplayName | Sort-Object) -join ',' | Should -Be 'Rule a,Rule b'
+
+        # What was found is not taken for the whole list
+        $skip = Join-Path $TestDrive 'missing-skip.txt'; Set-Content -LiteralPath $skip -Value 'kept'
+        $schema = Join-Path $TestDrive 'missing-schema.json'; Set-Content -LiteralPath $schema -Value '{"tables":[{"name":"T","columns":[{"name":"A","type":"string"}]}]}'
+        [void](Test-DroverUpstreamContent -Path $gone -SchemaPath $schema -SkipListPath $skip -ErrorAction SilentlyContinue -WarningAction SilentlyContinue)
+        Get-Content -LiteralPath $skip | Should -Be 'kept'
+        $list = Join-Path $TestDrive 'missing-list.csv'; Set-Content -LiteralPath $list -Value "User`
+a"
+        @(Import-DroverWatchlist -Path $list, $gone -Alias 'VIP' -ItemsSearchKey 'User' -WhatIf -ErrorAction SilentlyContinue | Where-Object Succeeded | ForEach-Object { $_.DisplayName }) -join ',' | Should -Not -Match 'VIP'
+
         # The others are still imported, and the result says that one was not
         $out = @(Import-DroverThreatIntel -Path $good, $gone -WhatIf -ErrorAction SilentlyContinue)
         @($out | ForEach-Object { "$($_.Action):$($_.Succeeded)" }) -join ',' | Should -Be 'Failed:False,WhatIf:True'

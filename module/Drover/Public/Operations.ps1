@@ -354,11 +354,16 @@ function Test-DroverUpstreamContent {
         catch { Write-DroverWarning "Workspace functions unavailable: $(($_.Exception.Message -split "`n")[0])" }
     }
     $rules = [System.Collections.Generic.List[object]]::new()
-    foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.yaml', '.yml', '.json') -What 'analytic rule')) {
+    $missing = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.yaml', '.yml', '.json') -What 'analytic rule' -ResourceType 'AnalyticRule' -Failures $missing)) {
         foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w })) { $rules.Add($r) }
     }
     $verdicts = Invoke-DroverUpstreamCheck -Rules $rules.ToArray() -SchemaCache $schema -Gcc:$Gcc -Functions $functions -StrictTables:$StrictTables
-    if (-not [string]::IsNullOrWhiteSpace($SkipListPath)) {
+    if (-not [string]::IsNullOrWhiteSpace($SkipListPath) -and ($missing.Count -gt 0 -or $rules.Count -eq 0)) {
+        # An incomplete list would let rules deploy that an earlier one held back
+        Write-DroverWarning "The skip list was not written, because $(if ($missing.Count -gt 0) { 'a path does not exist' } else { 'no analytic rules were found' })."
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($SkipListPath)) {
         Write-DroverFileEnsuringDir -Path (Resolve-DroverPath $SkipListPath) -Content (ConvertTo-DroverSkipList $verdicts) | Out-Null
     }
     foreach ($v in $verdicts) { Write-Output $v }

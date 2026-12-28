@@ -90,12 +90,19 @@ public static partial class Program
     }
 
     /// <summary>
-    /// What to say when a path does not exist, or null. Going on with the others would leave content out and still report success. A pattern
-    /// may match nothing, which only gets a warning.
+    /// What to say when a path does not exist, or the folder a pattern looks in, or null. Going on with the others would leave content out and
+    /// still report success. A pattern may match nothing, which only gets a warning. The PowerShell module does the same.
     /// </summary>
     private static string? MissingPaths(string baseDir, IEnumerable<string> specs)
     {
-        var missing = specs.Where(s => s.IndexOfAny(['*', '?']) < 0 && Path.GetFullPath(Path.Combine(baseDir, s)) is var full && !File.Exists(full) && !Directory.Exists(full)).ToList();
+        var missing = specs.Where(spec =>
+        {
+            // The '?' in \\?\C:\... is not a wildcard
+            var wildcard = spec.IndexOfAny(['*', '?'], spec.StartsWith(@"\\?\", StringComparison.Ordinal) || spec.StartsWith(@"\\.\", StringComparison.Ordinal) || spec.StartsWith("//?/", StringComparison.Ordinal) ? 4 : 0);
+            if (wildcard < 0) return !File.Exists(Path.Combine(baseDir, spec)) && !Directory.Exists(Path.Combine(baseDir, spec));
+            var folder = spec[..(spec.LastIndexOfAny(['/', '\\'], wildcard) + 1)].Replace('\\', '/');
+            return folder.Length > 0 && !Directory.Exists(Path.Combine(baseDir, folder));
+        }).ToList();
         return missing.Count == 0 ? null : $"Nothing was changed, because this path does not exist: {string.Join(", ", missing)}";
     }
 

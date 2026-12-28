@@ -651,6 +651,11 @@ public sealed class CliHelpAndErrorTests
             Drover.Cli.Program.LoadThreatIntelBundle(dir, ["good.txt", "none-*.csv"], opts, 75, 90, out var count, out error);
             Assert.Null(error);
             Assert.Equal(1, count);
+            foreach (var typo in new[] { "no-such-folder/*.csv", @"\\?\C:\no-such-folder\typo.csv" })
+            {
+                Drover.Cli.Program.LoadThreatIntelBundle(dir, ["good.txt", typo], opts, 75, 90, out _, out error);
+                Assert.EndsWith(typo, error);
+            }
         }
         finally { Directory.Delete(dir, true); }
     }
