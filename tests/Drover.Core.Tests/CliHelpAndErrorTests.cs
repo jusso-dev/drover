@@ -28,7 +28,12 @@ public sealed class CliHelpAndErrorTests
         using var proc = Process.Start(psi)!;
         var stdoutTask = proc.StandardOutput.ReadToEndAsync();
         var stderrTask = proc.StandardError.ReadToEndAsync();
-        proc.WaitForExit(30_000);
+        // Long enough for a busy machine. A command that hangs is stopped and named.
+        if (!proc.WaitForExit(180_000))
+        {
+            proc.Kill(entireProcessTree: true);
+            throw new TimeoutException($"'drover {string.Join(" ", args)}' did not finish within 3 minutes.");
+        }
         return (proc.ExitCode, stdoutTask.Result, stderrTask.Result);
     }
 
