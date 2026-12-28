@@ -997,8 +997,8 @@ public static partial class Program
 
     private static async Task<int> RunExportAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0) return Err("Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] [--json] --subscription <id> --rg <rg> --workspace <ws>");
-        var opts = ParseOptions(args[1..], ["enabled-only", "analytic-rules-only", "json"], WsOpts);
+        if (args.Length == 0) return Err("Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] [--force] [--json] --subscription <id> --rg <rg> --workspace <ws>");
+        var opts = ParseOptions(args[1..], ["enabled-only", "analytic-rules-only", "force", "json"], WsOpts);
         var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace.");
         using var client = CreateClient(target, opts);
         return await ExportCoreAsync(client, args[0], opts, ct);
@@ -1008,7 +1008,7 @@ public static partial class Program
     {
         var enabledOnly = opts.ContainsKey("enabled-only");
         var analyticRulesOnly = opts.ContainsKey("analytic-rules-only");
-        var options = new ExportOptions { EnabledOnly = enabledOnly, AnalyticRulesOnly = analyticRulesOnly };
+        var options = new ExportOptions { EnabledOnly = enabledOnly, AnalyticRulesOnly = analyticRulesOnly, ReplaceManifest = opts.ContainsKey("force") };
         var manifestPath = await new BundleOrchestrator().ExportWorkspaceBundleAsync(client, outDir, options, ct);
         foreach (var w in options.Warnings) Console.Error.WriteLine($"  warning: {w}");
         if (opts.ContainsKey("json"))

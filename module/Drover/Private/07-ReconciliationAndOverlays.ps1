@@ -1521,10 +1521,39 @@ function Invoke-DroverLockedDeployment {
     return New-DroverDeploymentSummary -DryRun $DryRun -Results $results.ToArray() -StartedAt $startedAt
 }
 
+# What an export writes, as "path=value" for each setting. Anything else in a manifest is somebody's work, such as overlays or rollout
+# targets. The CLI has the same list.
+$script:DroverExportedSetting = '(?isx)^(?:(?:apiVersion|workspace\.\w+|contentHub\.(?:contentId|displayName|version)|watchlists\.(?!path=)\w+)=.*
+    |name=.*-export|description=Exported\ from\ Sentinel\ workspace\ .*|contentHub\.\w+=false|watchlists\.path=\./watchlists/.*
+    |analyticRules=\./analytic-rules|huntingQueries=\./hunting-queries|parsers=\./parsers|automationRules=\./automation-rules|workbooks=\./workbooks
+    |defaults\.(?:sigmaProfile=SentinelNative|yaraTargetMode=DefenderXDR|enableImportedRules=true|queryFrequency=PT1H|queryPeriod=PT1H|threatIntelSource=Drover
+    |threatIntelTlp=TLP:AMBER|threatIntelConfidence=75|threatIntelValidDays=90|maxConcurrency=4))$'
+
+function Get-DroverYamlSettings {
+    param([string]$Path, [object]$Value)
+    if ($null -eq $Value -or ($Value -is [string] -and $Value -eq '')) { return }
+    if ($Value -is [System.Collections.IDictionary]) { foreach ($k in @($Value.Keys)) { Get-DroverYamlSettings $(if ($Path) { "$Path.$k" } else { "$k" }) $Value[$k] } }
+    elseif ($Value -is [System.Collections.IList]) { foreach ($v in $Value) { Get-DroverYamlSettings $Path $v } }
+    else { "$Path=$Value" }
+}
+
+function Test-DroverUnchangedExport {
+    param([string]$Yaml)
+    if ([string]::IsNullOrWhiteSpace($Yaml)) { return $true }
+    if ($Yaml -match '(?m)^\s*#') { return $false }
+    try { $doc = ConvertFrom-DroverYaml $Yaml } catch { return $false }
+    $settings = @(Get-DroverYamlSettings '' $doc)
+    return @($settings | Where-Object { $_ -like 'name=*' }).Count -gt 0 -and @($settings | Where-Object { $_ -notmatch $script:DroverExportedSetting }).Count -eq 0
+}
+
 function Invoke-DroverExportBundle {
     <# Writes a workspace's content and a manifest that deploys it, in the same layout as 'drover export' #>
-    param([object]$Client, [string]$OutputDirectory, [bool]$EnabledOnly = $false, [bool]$AnalyticRulesOnly = $false)
+    param([object]$Client, [string]$OutputDirectory, [bool]$EnabledOnly = $false, [bool]$AnalyticRulesOnly = $false, [bool]$Force = $false)
     $root = [System.IO.Path]::GetFullPath($OutputDirectory)
+    $manifestPath = Join-Path $root 'drover.yaml'
+    if (-not $Force -and [System.IO.File]::Exists($manifestPath) -and -not (Test-DroverUnchangedExport ([System.IO.File]::ReadAllText($manifestPath)))) {
+        throw "'$manifestPath' was written or changed by hand, and this export would replace it. Export to another folder, or replace it with -Force (--force in drover.ps1)."
+    }
     New-Item -ItemType Directory -Path $root -Force | Out-Null
     $slug = { param([string]$Text, [string]$Fallback) $s = ($Text -replace '[^A-Za-z0-9_-]', '-').Trim('-'); if ($s) { $s } else { $Fallback } }
     $short = { param([string]$Id) $s = & $slug $Id 'id'; $s.Substring(0, [Math]::Min(8, $s.Length)) }
@@ -1602,7 +1631,6 @@ function Invoke-DroverExportBundle {
         if ($old.Count -gt 0) { Write-DroverWarning "$($old.Count) file(s) in '$folder' are not part of this export, for example '$($old[0])'. The exported manifest deploys the whole folder, so they would be deployed too. Remove them, or export to an empty folder." }
     }
 
-    $manifestPath = Join-Path $root 'drover.yaml'
     Write-DroverFileEnsuringDir -Path $manifestPath -Content (ConvertTo-DroverYaml $manifest) | Out-Null
     return $manifestPath
 }

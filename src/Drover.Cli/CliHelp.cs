@@ -59,8 +59,9 @@ public static partial class Program
               drover import exchange-domains <path-or-glob...> [--domain <d1,d2>] [--tenant <id>] [--protect <d1,d2>] [--dry-run] [--json]
             """,
         "export" => """
-            Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] [--json] --subscription <id> --rg <rg> --workspace <ws> [--cloud AzurePublic|AzureUSGovernment|AzureChina]
+            Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] [--force] [--json] --subscription <id> --rg <rg> --workspace <ws> [--cloud AzurePublic|AzureUSGovernment|AzureChina]
               Export live Sentinel content into a reusable GitOps directory and drover.yaml manifest.
+              Stops if the folder has a drover.yaml that was written or changed by hand; --force replaces it.
             """,
         "hub" => """
             Usage:

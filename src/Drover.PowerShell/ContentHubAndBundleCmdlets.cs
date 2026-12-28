@@ -164,9 +164,10 @@ public sealed class ExportDroverBundleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)] public string OutputDirectory { get; set; } = "";
     [Parameter] public SwitchParameter EnabledOnly { get; set; } [Parameter] public SwitchParameter AnalyticRulesOnly { get; set; }
+    [Parameter] public SwitchParameter Force { get; set; }
     protected override void EndProcessing()
     {
-        var options = new ExportOptions { EnabledOnly = EnabledOnly.IsPresent, AnalyticRulesOnly = AnalyticRulesOnly.IsPresent };
+        var options = new ExportOptions { EnabledOnly = EnabledOnly.IsPresent, AnalyticRulesOnly = AnalyticRulesOnly.IsPresent, ReplaceManifest = Force.IsPresent };
         var manifest = new BundleOrchestrator().ExportWorkspaceBundleAsync(DroverSession.RequireClient(), ResolvePsPath(OutputDirectory), options, CancellationToken).GetAwaiter().GetResult();
         foreach (var w in options.Warnings) WriteWarning(w);
         WriteObject(manifest);

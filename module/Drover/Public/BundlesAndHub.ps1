@@ -226,9 +226,10 @@ function Export-DroverBundle {
     param(
         [Parameter(Position = 0, Mandatory)][string]$OutputDirectory,
         [switch]$EnabledOnly,
-        [switch]$AnalyticRulesOnly
+        [switch]$AnalyticRulesOnly,
+        [switch]$Force
     )
-    Write-Output (Invoke-DroverExportBundle -Client (Get-DroverRequiredClient) -OutputDirectory (Resolve-DroverPath $OutputDirectory) -EnabledOnly:$EnabledOnly -AnalyticRulesOnly:$AnalyticRulesOnly)
+    Write-Output (Invoke-DroverExportBundle -Client (Get-DroverRequiredClient) -OutputDirectory (Resolve-DroverPath $OutputDirectory) -EnabledOnly:$EnabledOnly -AnalyticRulesOnly:$AnalyticRulesOnly -Force:$Force)
 }
 
 function Find-DroverAnalyticRule {

@@ -663,8 +663,48 @@ public sealed class ContentOpsTests
             await orch.ExportWorkspaceBundleAsync(c, dir, second);
             Assert.Contains(second.Warnings, w => w.StartsWith("1 file(s) in 'analytic-rules' are not part of this export", StringComparison.Ordinal));
             Assert.Equal(2, Directory.GetFiles(Path.Combine(dir, "analytic-rules")).Length); // reported, not deleted
+
+            // Somebody adds their tuning to the manifest
+            File.AppendAllText(manifest, "# tuning\n");
+            var edited = File.ReadAllText(manifest);
+            Directory.Delete(Path.Combine(dir, "analytic-rules"), true);
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => orch.ExportWorkspaceBundleAsync(c, dir, new ExportOptions()));
+            Assert.Contains("--force", ex.Message);
+            Assert.Equal(edited, File.ReadAllText(manifest));
+            Assert.False(Directory.Exists(Path.Combine(dir, "analytic-rules"))); // stopped before writing anything
+            Assert.Equal(0, await Drover.Cli.Program.ExportCoreAsync(c, dir, new(StringComparer.OrdinalIgnoreCase) { ["force"] = "true" }, default));
+            Assert.DoesNotContain("# tuning", File.ReadAllText(manifest));
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task ARepeatedExportReplacesItsOwnManifest()
+    {
+        var c = new InMemorySentinelClient();
+        c.AnalyticRules.Add(Rule("contoso-rule-1", "Rule", "T | take 1"));
+        await c.UpsertHuntingQueryAsync(new() { Id = "hunt-1", DisplayName = "Hunt", Query = "T | take 1" });
+        await c.UpsertWatchlistAsync(new() { Alias = "VIP", DisplayName = "VIP users", Description = "People", ItemsSearchKey = "User", Labels = ["soc"], Items = [new() { ["User"] = "a" }] });
+        c.InstalledPackages.Add(new() { ContentId = "contoso.pack", PackageId = "contoso.pack", DisplayName = "Pack", Version = "3.0.0", IsInstalled = true, InstalledVersion = "3.0.0" });
+        var dir = Directory.CreateTempSubdirectory("drover-export").FullName;
+        try
+        {
+            var orch = new BundleOrchestrator();
+            var manifest = await orch.ExportWorkspaceBundleAsync(c, dir);
+            foreach (var part in new[] { "contoso.pack", "./watchlists/", "./hunting-queries" }) Assert.Contains(part, File.ReadAllText(manifest));
+            c.AnalyticRules.Clear();
+            Assert.Equal(manifest, await orch.ExportWorkspaceBundleAsync(c, dir));
+            Assert.DoesNotContain("./analytic-rules", File.ReadAllText(manifest));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void AnExportOnlyReplacesAManifestThatAnExportWrote()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "exported-manifests.json")));
+        foreach (var c in doc.RootElement.GetProperty("cases").EnumerateArray())
+            Assert.True(BundleOrchestrator.IsUnchangedExport(c.GetProperty("yaml").GetString()!) == c.GetProperty("unchanged").GetBoolean(), c.GetProperty("name").GetString());
     }
 
     // ---------- helpers ----------

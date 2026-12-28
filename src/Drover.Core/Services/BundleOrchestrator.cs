@@ -40,6 +40,8 @@ public sealed class DeployOptions
 public sealed class ExportOptions
 {
     public bool EnabledOnly { get; set; } public bool AnalyticRulesOnly { get; set; }
+    /// <summary>Replace a drover.yaml in the folder even when it is not simply an earlier export.</summary>
+    public bool ReplaceManifest { get; set; }
     /// <summary>Filled in by the export: what it left out, and files in the folder that it did not write.</summary>
     public List<string> Warnings { get; } = [];
 }
@@ -617,6 +619,9 @@ public sealed class BundleOrchestrator
 
     public async Task<string> ExportWorkspaceBundleAsync(ISentinelClient client, string outputDirectory, ExportOptions options, CancellationToken ct = default)
     {
+        var manifestPath = Path.Combine(outputDirectory, "drover.yaml");
+        if (!options.ReplaceManifest && File.Exists(manifestPath) && !IsUnchangedExport(await File.ReadAllTextAsync(manifestPath, ct)))
+            throw new InvalidOperationException($"'{manifestPath}' was written or changed by hand, and this export would replace it. Export to another folder, or replace it with --force (-Force in PowerShell).");
         Directory.CreateDirectory(outputDirectory);
         var rules = await client.ListAnalyticRulesAsync(ct);
         if (options.EnabledOnly) rules = rules.Where(r => r.Enabled).ToList();
@@ -653,7 +658,6 @@ public sealed class BundleOrchestrator
             await ExportItemsAsync(Path.Combine(outputDirectory, "workbooks"), wbs, wb => $"{SanitizeFileName(wb.DisplayName)}-{ShortId(wb.ResolveWorkbookId())}.json", wb => { var env = SentinelPayloadBuilder.BuildWorkbookPayload(wb, client.Target); env["name"] = wb.ResolveWorkbookId(); return env.ToJsonString(DroverInternal.JsonIndented); }, wb => wb.ResolveWorkbookId(), options.Warnings, ct);
         }
 
-        var manifestPath = Path.Combine(outputDirectory, "drover.yaml");
         await File.WriteAllTextAsync(manifestPath, DroverInternal.YamlCamelSerializer.Serialize(new DroverManifest
         {
             Name = $"{client.Target.WorkspaceName}-export",
@@ -665,6 +669,37 @@ public sealed class BundleOrchestrator
             Watchlists = watchlistSources
         }), ct);
         return manifestPath;
+    }
+
+    /// <summary>
+    /// What an export writes, as "path=value" for each setting. Anything else in a manifest is somebody's work, such as overlays or rollout targets.
+    /// The PowerShell module has the same list.
+    /// </summary>
+    private static readonly Regex ExportedSetting = new("""
+        ^(?:(?:apiVersion|workspace\.\w+|contentHub\.(?:contentId|displayName|version)|watchlists\.(?!path=)\w+)=.*
+        |name=.*-export|description=Exported\ from\ Sentinel\ workspace\ .*|contentHub\.\w+=false|watchlists\.path=\./watchlists/.*
+        |analyticRules=\./analytic-rules|huntingQueries=\./hunting-queries|parsers=\./parsers|automationRules=\./automation-rules|workbooks=\./workbooks
+        |defaults\.(?:sigmaProfile=SentinelNative|yaraTargetMode=DefenderXDR|enableImportedRules=true|queryFrequency=PT1H|queryPeriod=PT1H|threatIntelSource=Drover
+        |threatIntelTlp=TLP:AMBER|threatIntelConfidence=75|threatIntelValidDays=90|maxConcurrency=4))$
+        """, RegexOptions.IgnorePatternWhitespace | RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+
+    internal static bool IsUnchangedExport(string yaml)
+    {
+        if (string.IsNullOrWhiteSpace(yaml)) return true;
+        if (yaml.Split('\n').Any(l => l.TrimStart().StartsWith('#'))) return false;
+        object? root;
+        try { root = DroverInternal.YamlRaw.Deserialize<object>(yaml); }
+        catch (YamlDotNet.Core.YamlException) { return false; }
+        var settings = Settings("", root).ToList();
+        return settings.Any(s => s.StartsWith("name=", StringComparison.OrdinalIgnoreCase)) && settings.All(s => ExportedSetting.IsMatch(s));
+
+        static IEnumerable<string> Settings(string path, object? value) => value switch
+        {
+            System.Collections.IDictionary map => map.Keys.Cast<object>().SelectMany(k => Settings(path.Length == 0 ? $"{k}" : $"{path}.{k}", map[k])),
+            System.Collections.IList list => list.Cast<object?>().SelectMany(v => Settings(path, v)),
+            null or "" => [],
+            _ => [$"{path}={value}"]
+        };
     }
 
     /// <summary>

@@ -93,7 +93,7 @@ $script:DroverCommandFlags = @{
     validate = 'schema', 'junit', 'html', 'redact-ti', 'redact-kql'
     plan     = 'offline', 'diff', 'redact-ti', 'redact-kql', 'prune', 'state', 'skip-existing-enabled', 'plan-out', 'html'
     apply    = 'dry-run', 'yes', 'auto-approve', 'force', 'prune', 'state', 'plan-in', 'max-changes', 'skip-existing-enabled', 'skip-validation', 'sync-revocations', 'force-target'
-    export   = 'enabled-only', 'analytic-rules-only'
+    export   = 'enabled-only', 'analytic-rules-only', 'force'
     backup   = 'out', 'storage-account', 'container', 'prefix', 'keep', 'dry-run'
     restore  = 'kinds', 'overwrite', 'disable-rules', 'dry-run'
     drift    = 'unmanaged', 'absorb', 'attribute'
@@ -127,7 +127,7 @@ function Show-DroverPsHelp {
         'validate' { Write-Output 'Usage: ./drover.ps1 validate [drover.yaml] [--schema <file.json>] [--junit <file>] [--html <file>] [--redact-ti] [--redact-kql] [--json]' }
         'plan'     { Write-Output 'Usage: ./drover.ps1 plan [drover.yaml] [--offline] [--diff] [--redact-kql] [--prune] [--state <file>] [--skip-existing-enabled] [--plan-out <file>] [--html <file>] [--redact-ti] [--cloud <cloud>] [--json]' }
         'apply'    { Write-Output 'Usage: ./drover.ps1 apply [drover.yaml] [--dry-run] [--yes] [--force] [--prune] [--state <file>] [--plan-in <file>] [--max-changes <n>] [--skip-existing-enabled] [--skip-validation] [--force-target] [--cloud <cloud>] [--json]' }
-        'export'   { Write-Output 'Usage: ./drover.ps1 export <out-dir> [--enabled-only] [--analytic-rules-only] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
+        'export'   { Write-Output 'Usage: ./drover.ps1 export <out-dir> [--enabled-only] [--analytic-rules-only] [--force] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'drift'    { Write-Output 'Usage: ./drover.ps1 drift [drover.yaml] [--unmanaged] [--absorb] [--attribute] [--json]' }
         'backup'   { Write-Output 'Usage: ./drover.ps1 backup create --out <file.zip> [--storage-account <acct> --container <name> --prefix <path> --keep <n>] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'restore'  { Write-Output 'Usage: ./drover.ps1 restore <backup.zip> [--kinds alertRules,...] [--overwrite] [--disable-rules] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
@@ -301,7 +301,7 @@ try {
         'export' {
             if ($pos.Count -eq 0) { Show-DroverPsHelp 'export'; exit 1 }
             Connect-FromCliFlags $f
-            $manifestOut = Export-DroverBundle -OutputDirectory $pos[0] -EnabledOnly:([bool]$f['enabled-only']) -AnalyticRulesOnly:([bool]$f['analytic-rules-only'])
+            $manifestOut = Export-DroverBundle -OutputDirectory $pos[0] -EnabledOnly:([bool]$f['enabled-only']) -AnalyticRulesOnly:([bool]$f['analytic-rules-only']) -Force:([bool]$f['force'])
             if ($f['json']) { [PSCustomObject]@{ manifestPath = $manifestOut } | ConvertTo-Json | Write-DroverJson } else { Write-Host "Exported bundle -> $manifestOut" }
             exit 0
         }

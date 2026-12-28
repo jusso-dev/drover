@@ -1,0 +1,75 @@
+{
+  "comment": "Whether a drover.yaml is only what an export wrote, so that a new export may replace it.",
+  "cases": [
+    {
+      "name": "PowerShell export",
+      "yaml": "apiVersion: drover/v1\nname: ws-export\nworkspace:\n  subscriptionId: s\n  workspaceName: ws\nanalyticRules:\n- ./analytic-rules\n",
+      "unchanged": true
+    },
+    {
+      "name": "CLI export",
+      "yaml": "apiVersion: drover/v1\nname: ws-export\ndescription: Exported from Sentinel workspace 'ws' on 2026-12-28.\nworkspace:\n  subscriptionId: s\ntargets: []\ndefaults:\n  sigmaProfile: SentinelNative\n  yaraTargetMode: DefenderXDR\n  enableImportedRules: true\n  queryFrequency: PT1H\n  queryPeriod: PT1H\n  threatIntelSource: Drover\n  threatIntelTlp: TLP:AMBER\n  threatIntelConfidence: 75\n  threatIntelValidDays: 90\n  maxConcurrency: 4\ncontentHub:\n- contentId: a.b\n  displayName: B\n  version: 3.0.0\n  deployAnalyticRuleTemplates: false\n  enableDeployedRules: false\n  includeTemplates: []\nanalyticRules:\n- ./analytic-rules\nsigma: []\nwatchlists:\n- path: ./watchlists/vip.csv\n  alias: VIP\n  itemsSearchKey: User\noverlays: []\n",
+      "unchanged": true
+    },
+    {
+      "name": "empty file",
+      "yaml": "\n",
+      "unchanged": true
+    },
+    {
+      "name": "comment",
+      "yaml": "# keep this\napiVersion: drover/v1\nname: ws-export\nworkspace:\n  subscriptionId: s\n  workspaceName: ws\nanalyticRules:\n- ./analytic-rules\n",
+      "unchanged": false
+    },
+    {
+      "name": "overlays",
+      "yaml": "apiVersion: drover/v1\nname: ws-export\nworkspace:\n  subscriptionId: s\n  workspaceName: ws\nanalyticRules:\n- ./analytic-rules\noverlays:\n- ./overlays.yaml\n",
+      "unchanged": false
+    },
+    {
+      "name": "rollout targets",
+      "yaml": "apiVersion: drover/v1\nname: ws-export\ndescription: Exported from Sentinel workspace 'ws' on 2026-12-28.\nworkspace:\n  subscriptionId: s\ntargets:\n- name: prod\n  workspaceName: p\ndefaults:\n  sigmaProfile: SentinelNative\n  yaraTargetMode: DefenderXDR\n  enableImportedRules: true\n  queryFrequency: PT1H\n  queryPeriod: PT1H\n  threatIntelSource: Drover\n  threatIntelTlp: TLP:AMBER\n  threatIntelConfidence: 75\n  threatIntelValidDays: 90\n  maxConcurrency: 4\ncontentHub:\n- contentId: a.b\n  displayName: B\n  version: 3.0.0\n  deployAnalyticRuleTemplates: false\n  enableDeployedRules: false\n  includeTemplates: []\nanalyticRules:\n- ./analytic-rules\nsigma: []\nwatchlists:\n- path: ./watchlists/vip.csv\n  alias: VIP\n  itemsSearchKey: User\noverlays: []\n",
+      "unchanged": false
+    },
+    {
+      "name": "another rule folder",
+      "yaml": "apiVersion: drover/v1\nname: ws-export\nworkspace:\n  subscriptionId: s\n  workspaceName: ws\nanalyticRules:\n- ./analytic-rules\n- ./my-rules\n",
+      "unchanged": false
+    },
+    {
+      "name": "another name",
+      "yaml": "apiVersion: drover/v1\nname: contoso\nworkspace:\n  subscriptionId: s\n  workspaceName: ws\nanalyticRules:\n- ./analytic-rules\n",
+      "unchanged": false
+    },
+    {
+      "name": "a changed default",
+      "yaml": "apiVersion: drover/v1\nname: ws-export\ndescription: Exported from Sentinel workspace 'ws' on 2026-12-28.\nworkspace:\n  subscriptionId: s\ntargets: []\ndefaults:\n  sigmaProfile: SentinelNative\n  yaraTargetMode: DefenderXDR\n  enableImportedRules: true\n  queryFrequency: PT1H\n  queryPeriod: PT1H\n  threatIntelSource: Drover\n  threatIntelTlp: TLP:AMBER\n  threatIntelConfidence: 75\n  threatIntelValidDays: 90\n  maxConcurrency: 8\ncontentHub:\n- contentId: a.b\n  displayName: B\n  version: 3.0.0\n  deployAnalyticRuleTemplates: false\n  enableDeployedRules: false\n  includeTemplates: []\nanalyticRules:\n- ./analytic-rules\nsigma: []\nwatchlists:\n- path: ./watchlists/vip.csv\n  alias: VIP\n  itemsSearchKey: User\noverlays: []\n",
+      "unchanged": false
+    },
+    {
+      "name": "imports switched off",
+      "yaml": "apiVersion: drover/v1\nname: ws-export\ndescription: Exported from Sentinel workspace 'ws' on 2026-12-28.\nworkspace:\n  subscriptionId: s\ntargets: []\ndefaults:\n  sigmaProfile: SentinelNative\n  yaraTargetMode: DefenderXDR\n  enableImportedRules: false\n  queryFrequency: PT1H\n  queryPeriod: PT1H\n  threatIntelSource: Drover\n  threatIntelTlp: TLP:AMBER\n  threatIntelConfidence: 75\n  threatIntelValidDays: 90\n  maxConcurrency: 4\ncontentHub:\n- contentId: a.b\n  displayName: B\n  version: 3.0.0\n  deployAnalyticRuleTemplates: false\n  enableDeployedRules: false\n  includeTemplates: []\nanalyticRules:\n- ./analytic-rules\nsigma: []\nwatchlists:\n- path: ./watchlists/vip.csv\n  alias: VIP\n  itemsSearchKey: User\noverlays: []\n",
+      "unchanged": false
+    },
+    {
+      "name": "solution templates switched on",
+      "yaml": "apiVersion: drover/v1\nname: ws-export\ndescription: Exported from Sentinel workspace 'ws' on 2026-12-28.\nworkspace:\n  subscriptionId: s\ntargets: []\ndefaults:\n  sigmaProfile: SentinelNative\n  yaraTargetMode: DefenderXDR\n  enableImportedRules: true\n  queryFrequency: PT1H\n  queryPeriod: PT1H\n  threatIntelSource: Drover\n  threatIntelTlp: TLP:AMBER\n  threatIntelConfidence: 75\n  threatIntelValidDays: 90\n  maxConcurrency: 4\ncontentHub:\n- contentId: a.b\n  displayName: B\n  version: 3.0.0\n  deployAnalyticRuleTemplates: true\n  enableDeployedRules: false\n  includeTemplates: []\nanalyticRules:\n- ./analytic-rules\nsigma: []\nwatchlists:\n- path: ./watchlists/vip.csv\n  alias: VIP\n  itemsSearchKey: User\noverlays: []\n",
+      "unchanged": false
+    },
+    {
+      "name": "a watchlist kept elsewhere",
+      "yaml": "apiVersion: drover/v1\nname: ws-export\ndescription: Exported from Sentinel workspace 'ws' on 2026-12-28.\nworkspace:\n  subscriptionId: s\ntargets: []\ndefaults:\n  sigmaProfile: SentinelNative\n  yaraTargetMode: DefenderXDR\n  enableImportedRules: true\n  queryFrequency: PT1H\n  queryPeriod: PT1H\n  threatIntelSource: Drover\n  threatIntelTlp: TLP:AMBER\n  threatIntelConfidence: 75\n  threatIntelValidDays: 90\n  maxConcurrency: 4\ncontentHub:\n- contentId: a.b\n  displayName: B\n  version: 3.0.0\n  deployAnalyticRuleTemplates: false\n  enableDeployedRules: false\n  includeTemplates: []\nanalyticRules:\n- ./analytic-rules\nsigma: []\nwatchlists:\n- path: ../shared/vip.csv\n  alias: VIP\n  itemsSearchKey: User\noverlays: []\n",
+      "unchanged": false
+    },
+    {
+      "name": "not a manifest",
+      "yaml": "just text\n",
+      "unchanged": false
+    },
+    {
+      "name": "unreadable YAML",
+      "yaml": "name: [\n",
+      "unchanged": false
+    }
+  ]
+}

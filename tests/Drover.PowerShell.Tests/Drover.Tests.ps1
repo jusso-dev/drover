@@ -2907,6 +2907,21 @@ rule YaraCommentSafety {
         [void](Export-DroverBundle -OutputDirectory $dir -WarningVariable said -WarningAction SilentlyContinue)
         "$said" | Should -BeLike "1 file(s) in 'analytic-rules' are not part of this export*"
         @([System.IO.Directory]::GetFiles((Join-Path $dir 'analytic-rules'))).Count | Should -Be 2 -Because 'it is reported, not deleted'
+
+        # Somebody adds their tuning to the manifest
+        Add-Content -LiteralPath $manifest -Value '# tuning'
+        [System.IO.Directory]::Delete((Join-Path $dir 'analytic-rules'), $true)
+        { Export-DroverBundle -OutputDirectory $dir } | Should -Throw '*changed by hand*-Force*'
+        [System.IO.File]::ReadAllText($manifest) | Should -Match '# tuning'
+        Test-Path (Join-Path $dir 'analytic-rules') | Should -BeFalse -Because 'it stopped before writing anything'
+        [void](Export-DroverBundle -OutputDirectory $dir -Force -WarningAction SilentlyContinue)
+        [System.IO.File]::ReadAllText($manifest) | Should -Not -Match '# tuning'
+
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/exported-manifests.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Cases = $shared.cases } {
+            param($Cases)
+            foreach ($c in $Cases) { Test-DroverUnchangedExport $c.yaml | Should -Be $c.unchanged -Because $c.name }
+        }
     }
 
     It 'Tests a query that ends in a comment or a semicolon' {
@@ -4763,6 +4778,7 @@ rule YaraCommentSafety {
                 $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $mock
                 ($plan.Items | ForEach-Object { $_.ResourceType } | Sort-Object) -join ',' | Should -Be 'AnalyticRule,AutomationRule,ContentHubSolution,HuntingQuery,KqlParser,Watchlist,Workbook'
                 @($plan.Items | Where-Object Operation -ne 'Unchanged' | ForEach-Object { "$($_.ResourceType): $($_.Reason)" }) -join '; ' | Should -BeExactly ''
+                Invoke-DroverExportBundle -Client $mock -OutputDirectory "$Dir/export" | Should -Be $manifest -Because 'a repeated export replaces its own manifest'
 
                 [void](Invoke-DroverExportBundle -Client $mock -OutputDirectory "$Dir/enabled" -EnabledOnly $true)
                 Test-Path "$Dir/enabled/automation-rules" | Should -BeFalse
