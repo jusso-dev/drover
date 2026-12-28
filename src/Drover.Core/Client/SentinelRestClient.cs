@@ -673,7 +673,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     public async Task<QueryTestResult> TestQueryAsync(string kqlQuery, TimeSpan? timespan = null, CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        var trimmed = kqlQuery.TrimEnd().TrimEnd(';');
+        var trimmed = Validation.KqlText.TrimTail(kqlQuery);
         var dryRun = TailTakeOrRenderRegex().IsMatch(trimmed) ? trimmed : $"{trimmed}\n| take 1";
         try
         {

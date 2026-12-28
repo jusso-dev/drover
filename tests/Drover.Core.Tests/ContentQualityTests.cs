@@ -342,6 +342,22 @@ public sealed class ContentQualityTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public async Task TemplateUpgrade_IsHeldWhenTheWorkspaceCannotBeReadToCheckIt()
+    {
+        var template = Tpl("tpl-new", "2.0.0", "T | where A == 1");
+        var c = WorkspaceHealthTests.Unreadable(["tables"], inner =>
+        {
+            var rule = Rule("Live", "T | where A == 1", template: "tpl-new"); rule.TemplateVersion = "1.0.0";
+            inner.AnalyticRules.Add(rule); inner.Templates.Add(template);
+        });
+        var held = Assert.Single(await TemplateUpgradeService.PlanAsync(c, null, new()));
+        Assert.True(held.GateFailed);
+        Assert.Contains("could not be read: No access. To upgrade without the check", Assert.Single(held.GateIssues!).Message);
+        Assert.Equal(2, await Drover.Cli.Program.TemplatesCoreAsync(c, "upgrade", [], new() { ["json"] = "true" }, default));
+        Assert.False(Assert.Single(await TemplateUpgradeService.PlanAsync(c, null, new() { Gate = false })).GateFailed);
+    }
+
     // ---------- review regressions ----------
     [Fact]
     public void KqlText_PinNowRewritesAgoAndNow_TrimTailDropsSemicolonAndComments()

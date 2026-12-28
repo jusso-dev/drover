@@ -2909,6 +2909,19 @@ rule YaraCommentSafety {
         @([System.IO.Directory]::GetFiles((Join-Path $dir 'analytic-rules'))).Count | Should -Be 2 -Because 'it is reported, not deleted'
     }
 
+    It 'Tests a query that ends in a comment or a semicolon' {
+        InModuleScope Drover {
+            $client = @{ Kind = 'Rest'; Target = (New-DroverMockClient -WorkspaceName 'ws-test').Target }; $client.Target.WorkspaceId = 'w'
+            Mock Invoke-DroverHttp { $script:Sent = $Body.query; @{ tables = @() } }
+            foreach ($q in 'T | where A == 1; // done', "T | where A == 1`n;", 'T | where A == 1') {
+                [void](Invoke-DroverClient -Client $client -Action 'TestQuery' -Payload @{ Kql = $q })
+                $script:Sent | Should -BeExactly "T | where A == 1`n| take 1"
+            }
+            [void](Invoke-DroverClient -Client $client -Action 'TestQuery' -Payload @{ Kql = 'T | take 5; // x' })
+            $script:Sent | Should -BeExactly 'T | take 5'
+        }
+    }
+
     It 'Reads threat feeds as the CLI does, and takes only an emptied one as empty' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/threat-feeds.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared; Root = (Join-Path $TestDrive 'feeds') } {
@@ -4991,6 +5004,38 @@ rule YaraCommentSafety {
             $res[0].QueryConflict | Should -BeTrue
             $script:TplMock.WriteCalls.Count | Should -Be 0
             $script:TplMock.AnalyticRules[0].TemplateVersion | Should -Be '1.0.0'
+        }
+
+        It 'Holds a version that would not run in this workspace, or that it could not check' {
+            $script:TplMock.SchemaCache = [PSCustomObject]@{ Tables = @([PSCustomObject]@{ Name = 'SecurityEvent'; Columns = @('TimeGenerated', 'EventId' | ForEach-Object { [PSCustomObject]@{ Name = $_; Type = 'string' } }) }) }
+            $warned = $null
+            $res = @(Update-DroverRuleTemplate -AcceptTemplateQuery -WarningVariable warned -WarningAction SilentlyContinue)
+            $res[0].Action | Should -Be 'GateFailed' -Because 'the new query uses EventID, and this workspace has EventId'
+            "$warned" | Should -Match 'was not upgraded to v2.0.0: It would not run here'
+            $script:TplMock.WriteCalls.Count | Should -Be 0
+
+            $script:TplMock.SchemaCache.Tables[0].Columns[1].Name = 'EventID'
+            $script:Asked = $null
+            $script:TplMock.QueryHandler = { param($kql) $script:Asked = $kql; [PSCustomObject]@{ Columns = @(); Rows = @() } }
+            (Update-DroverRuleTemplate -AcceptTemplateQuery -WhatIf).Action | Should -Be 'WouldUpgrade'
+            $script:Asked | Should -BeExactly "SecurityEvent | where EventID == 2`n| take 0" -Because 'the workspace compiles it, and returns nothing'
+
+            foreach ($case in @{ Status = 400; Says = 'It would not run here. The workspace rejected the new query: Semantic error' }, @{ Status = 503; Says = 'could not be checked against this workspace: Semantic error' }) {
+                $script:Status = $case.Status
+                $script:TplMock.QueryHandler = { param($kql) $e = [InvalidOperationException]::new("Semantic error`nmore"); $e.Data['StatusCode'] = $script:Status; throw $e }
+                $res = @(Update-DroverRuleTemplate -AcceptTemplateQuery -WarningAction SilentlyContinue)
+                $res[0].Action | Should -Be 'GateFailed'
+                $res[0].Message.Contains($case.Says) | Should -BeTrue -Because $res[0].Message
+            }
+            $script:TplMock.WriteCalls.Count | Should -Be 0
+            $script:TplMock.QueryHandler = $null
+
+            InModuleScope Drover { Mock Get-DroverUpgradeGate { @{ Schema = $null; Functions = @(); Problem = 'No access' } } }
+            $res = @(Update-DroverRuleTemplate -AcceptTemplateQuery -WarningAction SilentlyContinue)
+            $res[0].Action | Should -Be 'GateFailed'
+            $res[0].Message | Should -Match 'could not be read: No access. To upgrade without the check, pass -NoGate'
+            $script:TplMock.WriteCalls.Count | Should -Be 0
+            (Update-DroverRuleTemplate -AcceptTemplateQuery -NoGate).Action | Should -Be 'Upgraded'
         }
 
         It 'Takes the vendor content and keeps local settings when accepted' {

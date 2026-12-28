@@ -152,18 +152,19 @@ public sealed class SetDroverAnalyticRuleCmdlet : DroverCmdletBase
 public sealed class UpdateDroverRuleTemplateCmdlet : DroverCmdletBase
 {
     [Parameter] public string? OverlayPath { get; set; } [Parameter] public SwitchParameter AcceptTemplateQuery { get; set; }
+    [Parameter] public SwitchParameter NoGate { get; set; } [Parameter] public SwitchParameter Gcc { get; set; }
     protected override void EndProcessing()
     {
         var client = DroverSession.RequireClient();
         var overlays = string.IsNullOrWhiteSpace(OverlayPath) ? null : TemplateUpgradeService.LoadOverlays(ResolvePsPath(OverlayPath));
         foreach (var w in overlays?.Warnings ?? []) WriteWarning(w);
-        var items = TemplateUpgradeService.PlanAsync(client, null, new() { Overlays = overlays, AcceptTemplateQuery = AcceptTemplateQuery.IsPresent }, CancellationToken).GetAwaiter().GetResult();
+        var items = TemplateUpgradeService.PlanAsync(client, null, new() { Overlays = overlays, AcceptTemplateQuery = AcceptTemplateQuery.IsPresent, Gate = !NoGate.IsPresent, Gcc = Gcc.IsPresent }, CancellationToken).GetAwaiter().GetResult();
         foreach (var it in items)
         {
             if (it.Blocked is not null) { WriteWarning($"{it.Live.DisplayName}: not upgraded to v{it.ToVersion}. {it.Blocked}"); WriteObject(it); continue; }
             if (it.Note is not null) WriteWarning($"{it.Live.DisplayName}: {it.Note}");
             if (it.Pinned) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} is held by solutions.lock; skipping upgrade."); WriteObject(it); continue; }
-            if (it.GateFailed) { WriteWarning($"{it.Live.DisplayName}: template v{it.ToVersion} failed schema gate ({it.GateIssues?.Count ?? 0} issue(s)); skipping upgrade."); WriteObject(it); continue; }
+            if (it.GateFailed) { WriteWarning($"{it.Live.DisplayName}: not upgraded to v{it.ToVersion}, because it would not run here. {string.Join(" ", (it.GateIssues ?? []).Select(g => g.Message))}"); WriteObject(it); continue; }
             if (it.QueryConflict && !AcceptTemplateQuery.IsPresent) { WriteWarning($"{it.Live.DisplayName}: live query differs from template v{it.ToVersion}; add an overlay queryAppend or pass -AcceptTemplateQuery."); WriteObject(it); continue; }
             if (ShouldProcess(it.Live.DisplayName, $"Upgrade template v{it.FromVersion} -> v{it.ToVersion}"))
                 try { client.UpsertAnalyticRuleAsync(it.Merged, CancellationToken).GetAwaiter().GetResult(); }

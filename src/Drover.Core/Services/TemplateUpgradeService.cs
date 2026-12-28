@@ -35,11 +35,11 @@ public static class TemplateUpgradeService
             .GroupBy(t => t.ContentId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(t => ParseVersion(t.Version)).First(), StringComparer.OrdinalIgnoreCase);
         var items = new List<TemplateUpgradeItem>();
-        WorkspaceSchemaCache? schema = null;
+        WorkspaceSchemaCache? schema = null; string? notChecked = null;
         HashSet<string> functions = new(StringComparer.OrdinalIgnoreCase);
         if (options.Gate)
         {
-            try { schema = await client.ExportWorkspaceSchemaAsync(ct); if (schema.Tables.Count == 0) schema = null; } catch (Exception ex) when (ex is not OperationCanceledException) { schema = null; }
+            try { schema = await client.ExportWorkspaceSchemaAsync(ct); if (schema.Tables.Count == 0) schema = null; } catch (Exception ex) when (ex is not OperationCanceledException) { notChecked = ex.Message.Split('\n')[0].Trim(); }
             functions = await Validation.UpstreamContentChecker.ListFunctionsAsync(client, ct);
         }
         foreach (var rule in live)
@@ -63,7 +63,9 @@ public static class TemplateUpgradeService
             var item = Merge(rule, fresh, tpl.Version, FindOverlay(options.Overlays, rule));
             var pinned = options.Lock?.Templates.TryGetValue(rule.AlertRuleTemplateName, out var pin) == true && ParseVersion(tpl.Version) > ParseVersion(pin);
             List<ValidationIssue>? gate = null;
-            if (options.Gate && schema is not null)
+            if (notChecked is not null)
+                gate = [new(ValidationSeverity.Error, "DR-UP-000", "AnalyticRule", rule.DisplayName, $"The new version could not be checked against this workspace, because its tables could not be read: {notChecked}. To upgrade without the check, pass --no-gate (-NoGate in PowerShell).")];
+            else if (options.Gate && schema is not null)
                 gate = Validation.UpstreamContentChecker.Check([item.Merged], schema, new() { Gcc = options.Gcc, Functions = functions })[0].Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
             items.Add(item with { Pinned = pinned, GateIssues = gate, Note = LookbackNote(item, fresh) });
         }

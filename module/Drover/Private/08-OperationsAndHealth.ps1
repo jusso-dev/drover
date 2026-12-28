@@ -892,6 +892,36 @@ function Invoke-DroverTemplateRuleDeployment {
     }
 }
 
+function Get-DroverUpgradeGate {
+    <# What a new template version is checked against: the workspace's tables and saved functions. Problem says why they could not be read. #>
+    param([object]$Client)
+    $gate = @{ Client = $Client; Schema = $null; Functions = @(); Problem = $null }
+    try { $gate.Schema = Invoke-DroverClient -Client $Client -Action 'ExportSchema' }
+    catch { $gate.Problem = ($_.Exception.Message -split "`n")[0].Trim(); return $gate }
+    # A saved function called by its bare name looks like a missing table, which is only a warning, so the check can go on without them
+    try { $gate.Functions = @(Invoke-DroverClient -Client $Client -Action 'ListParsers' | ForEach-Object { $_.FunctionAlias } | Where-Object { $_ }) }
+    catch { Write-Verbose "Workspace functions unavailable: $($_.Exception.Message)" }
+    return $gate
+}
+
+function Test-DroverUpgradeGate {
+    <# Why an upgraded rule would not run in this workspace, or $null when nothing speaks against it #>
+    param([hashtable]$Gate, [object]$Rule, [switch]$Gcc)
+    if ($Gate.Problem) { return "The new version could not be checked against this workspace, because its tables could not be read: $($Gate.Problem). To upgrade without the check, pass -NoGate." }
+    if (@(Get-DroverSchemaTableNames $Gate.Schema).Count -eq 0) { return $null }
+    $verdict = @(Invoke-DroverUpstreamCheck -Rules @($Rule) -SchemaCache $Gate.Schema -Functions $Gate.Functions -Gcc:$Gcc | ForEach-Object { $_ })[0]
+    if ($verdict.Blocking) { return "It would not run here. $(@($verdict.Issues | Where-Object { $_.Severity -eq 'Error' } | ForEach-Object { $_.Message }) -join ' ')" }
+    # The module cannot compile KQL itself, so the workspace does it. A query on a table that is not there yet fails without being wrong.
+    if (-not $Gate['Client'] -or [string]::IsNullOrWhiteSpace($Rule.Query) -or @($verdict.Issues | Where-Object { $_.Code -eq 'DR-UP-001' }).Count -gt 0) { return $null }
+    try { [void](Invoke-DroverClient -Client $Gate['Client'] -Action 'QueryLogs' -Payload @{ Kql = "$(Get-DroverQueryBody $Rule.Query)`n| take 0"; Timespan = [TimeSpan]::FromHours(1) }) }
+    catch {
+        $why = ($_.Exception.Message -split "`n")[0].Trim(); if ($why.Length -gt 300) { $why = $why.Substring(0, 300) + '...' }
+        if ($_.Exception.Data['StatusCode'] -eq 400) { return "It would not run here. The workspace rejected the new query: $why" }
+        return "The new version could not be checked against this workspace: $why. To upgrade without the check, pass -NoGate."
+    }
+    return $null
+}
+
 function Merge-DroverTemplateRule {
     <#
     Builds the upgraded rule. The template supplies the query, description, MITRE mapping, entity mappings, custom details and alert

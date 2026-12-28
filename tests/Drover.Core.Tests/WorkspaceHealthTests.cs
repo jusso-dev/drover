@@ -111,8 +111,14 @@ public class WorkspaceHealthTests
             var list = found.ValueKind == JsonValueKind.Array ? found.EnumerateArray().ToList() : [found];
             return new() { Rows = list.Select(row => row.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString(), StringComparer.OrdinalIgnoreCase)).ToList() };
         };
+        return Wrap(c, unreadable);
+    }
+
+    internal static ISentinelClient Unreadable(HashSet<string> unreadable, Action<InMemorySentinelClient> fill) { var c = new InMemorySentinelClient(); fill(c); return Wrap(c, unreadable); }
+    private static ISentinelClient Wrap(InMemorySentinelClient inner, HashSet<string> unreadable)
+    {
         var proxy = DispatchProxy.Create<ISentinelClient, PartlyReadable>();
-        ((PartlyReadable)(object)proxy).Set(c, unreadable);
+        ((PartlyReadable)(object)proxy).Set(inner, unreadable);
         return proxy;
     }
 

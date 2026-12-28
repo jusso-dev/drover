@@ -208,7 +208,7 @@ function Set-DroverAnalyticRule {
 
 function Update-DroverRuleTemplate {
     [CmdletBinding(SupportsShouldProcess)]
-    param([string]$OverlayPath, [switch]$AcceptTemplateQuery)
+    param([string]$OverlayPath, [switch]$AcceptTemplateQuery, [switch]$NoGate, [switch]$Gcc)
     $client = Get-DroverRequiredClient
     $overlayWarnings = [System.Collections.Generic.List[string]]::new()
     $overlays = if (-not [string]::IsNullOrWhiteSpace($OverlayPath)) { Load-DroverOverlayFiles -Paths @((Resolve-DroverPath $OverlayPath)) -Warnings $overlayWarnings } else { $null }
@@ -224,6 +224,7 @@ function Update-DroverRuleTemplate {
         }
     }
 
+    $gate = $null
     $zeroVer = [version]::new(0, 0, 0, 0)
     foreach ($r in $live) {
         if ([string]::IsNullOrWhiteSpace($r.AlertRuleTemplateName)) { continue }
@@ -258,6 +259,15 @@ function Update-DroverRuleTemplate {
         $overlay = $null
         if ($overlays) { foreach ($key in (Get-DroverRuleKeys $r) + @($r.DisplayName)) { if ($key -and $overlays.Contains($key)) { $overlay = $overlays[$key]; if ($null -eq $overlay) { $overlay = @{} }; break } } }
         $merge = Merge-DroverTemplateRule -Live $r -Template $fresh -ToVersion $tpl.Version -Overlay $overlay
+        if (-not $NoGate) {
+            if ($null -eq $gate) { $gate = Get-DroverUpgradeGate -Client $client }
+            $broken = Test-DroverUpgradeGate -Gate $gate -Rule $merge.Rule -Gcc:$Gcc
+            if ($broken) {
+                Write-Warning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $broken"
+                & $report 'GateFailed' $merge.Changes $merge.QueryConflict $broken
+                continue
+            }
+        }
         if ($merge.QueryConflict -and -not $AcceptTemplateQuery) {
             Write-Warning "'$($r.DisplayName)' was not upgraded to v$($tpl.Version): $($merge.Note)"
             & $report 'SkippedQueryConflict' $merge.Changes $true $merge.Note

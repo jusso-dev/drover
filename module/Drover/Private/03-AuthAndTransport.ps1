@@ -1555,7 +1555,9 @@ function Invoke-DroverClient {
         'TestQuery' {
             $kql = $Payload.Kql
             if ($isMock) { return [PSCustomObject]@{ Succeeded = $true; Query = $kql; RowCount = 0; ErrorMessage = $null } }
-            $testKql = if ($kql -match '\|\s*(take|limit|render)\b[^|]*$') { $kql } else { "$kql`n| take 1" }
+            # A trailing ';' or comment would cut off or swallow what is added
+            $body = Get-DroverQueryBody $kql
+            $testKql = if ($body -match '\|\s*(take|limit|render)\b[^|]*$') { $body } else { "$body`n| take 1" }
             try {
                 $r = Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload @{ Kql = $testKql; Timespan = [TimeSpan]::FromHours(1) }
                 return [PSCustomObject]@{ Succeeded = $true; Query = $kql; RowCount = $r.Rows.Count; ErrorMessage = $null }

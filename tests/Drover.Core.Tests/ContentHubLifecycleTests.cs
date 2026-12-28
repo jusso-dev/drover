@@ -28,6 +28,24 @@ public sealed class ContentHubLifecycleTests
         ThreatIntelRequestsPerMinute = 0
     };
 
+    [Theory]
+    [InlineData("T | where A == 1; // done", "T | where A == 1\n| take 1")]
+    [InlineData("T | where A == 1\n;", "T | where A == 1\n| take 1")]
+    [InlineData("T | take 5; // x", "T | take 5")]
+    public async Task TestQuery_AddsItsLimitAfterTheLastRealToken(string query, string sent)
+    {
+        string? asked = null;
+        using var http = new HttpClient(new StubHandler((req, body) =>
+        {
+            if (!req.RequestUri!.AbsolutePath.EndsWith("/query", StringComparison.Ordinal)) return JsonResp("{\"properties\":{\"customerId\":\"00000000-0000-0000-0000-000000000001\"}}");
+            asked = (string?)JsonNode.Parse(body!)!["query"];
+            return JsonResp("{\"tables\":[]}");
+        }));
+        using var client = new SentinelRestClient(CreateTarget(), new StaticAccessTokenProvider("tok"), http, FastOptions());
+        Assert.True((await client.TestQueryAsync(query)).Succeeded);
+        Assert.Equal(sent, asked);
+    }
+
     [Fact]
     public async Task ResolvesPackageByContentIdAndDeploysPackagedContentViaArmDeploymentWithLro()
     {
