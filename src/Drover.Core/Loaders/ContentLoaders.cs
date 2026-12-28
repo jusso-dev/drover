@@ -25,6 +25,7 @@ public static partial class ContentLoaders
     public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip)
     {
         var rules = LoadAnalyticRules(filePath);
+        if (rules.Count == 0) onSkip($"No analytic rules were found in '{filePath}'.");
         rules.RemoveAll(r =>
         {
             if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
@@ -39,6 +40,7 @@ public static partial class ContentLoaders
     public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip)
     {
         var hunts = LoadHuntingQueries(filePath);
+        if (hunts.Count == 0) onSkip($"No hunting queries were found in '{filePath}'.");
         hunts.RemoveAll(h =>
         {
             if (!string.IsNullOrWhiteSpace(h.Query) || Validation.ContentKeys.Check("HuntingQuery", filePath).Count > 0) return false;
@@ -265,28 +267,35 @@ public static partial class ContentLoaders
         if (node is JsonArray arr) foreach (var item in arr.OfType<JsonObject>()) results.Add(ParseAnalyticRuleJsonObject(item, sourcePath));
         else if (node is JsonObject obj)
         {
-            if (obj["resources"] is JsonArray resources) { var (p, v) = ExtractArmTemplateContext(obj); ExtractArmRules(resources, sourcePath, p, v, results); }
+            if (obj["resources"] is JsonArray)
+            {
+                foreach (var (res, type, p, v) in ArmResources(obj))
+                    if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase) && !type.EndsWith("/actions", StringComparison.OrdinalIgnoreCase)) results.Add(ParseAnalyticRuleJsonObject(res, sourcePath, true, p, v));
+            }
             else results.Add(ParseAnalyticRuleJsonObject(obj, sourcePath));
         }
         return results;
     }
 
-    private static void ExtractArmRules(JsonArray resources, string? sourcePath, Dictionary<string, JsonNode?> armParams, Dictionary<string, JsonNode?> armVars, List<AnalyticRuleDefinition> results, int depth = 0)
+    /// <summary>The resources of a template, with the parameters and variables they can use. Solution packages keep their content one template deeper.</summary>
+    private static IEnumerable<(JsonObject Resource, string Type, Dictionary<string, JsonNode?> Params, Dictionary<string, JsonNode?> Vars)> ArmResources(JsonObject template)
     {
-        if (depth >= 16) return;
+        var (p, v) = ExtractArmTemplateContext(template);
+        return ArmResources(template["resources"] as JsonArray ?? [], p, v, 0);
+    }
+
+    private static IEnumerable<(JsonObject Resource, string Type, Dictionary<string, JsonNode?> Params, Dictionary<string, JsonNode?> Vars)> ArmResources(JsonArray resources, Dictionary<string, JsonNode?> armParams, Dictionary<string, JsonNode?> armVars, int depth)
+    {
+        if (depth >= 16) yield break;
         foreach (var res in resources.OfType<JsonObject>())
         {
             var type = GetJsonStr(res["type"], armParams, armVars) ?? "";
-            if (type.Contains("alertRule", StringComparison.OrdinalIgnoreCase) && !type.EndsWith("/actions", StringComparison.OrdinalIgnoreCase))
-                results.Add(ParseAnalyticRuleJsonObject(res, sourcePath, true, armParams, armVars));
-            else if (type.Contains("contentTemplates", StringComparison.OrdinalIgnoreCase) &&
-                     res["properties"] is JsonObject ctProps && ctProps["mainTemplate"] is JsonObject mt && mt["resources"] is JsonArray inner)
-            {
-                var (ip, iv) = ExtractArmTemplateContext(mt);
-                var mp = new Dictionary<string, JsonNode?>(armParams, StringComparer.OrdinalIgnoreCase); foreach (var (k, v) in ip) mp[k] = v;
-                var mv = new Dictionary<string, JsonNode?>(armVars, StringComparer.OrdinalIgnoreCase); foreach (var (k, v) in iv) mv[k] = v;
-                ExtractArmRules(inner, sourcePath, mp, mv, results, depth + 1);
-            }
+            yield return (res, type, armParams, armVars);
+            if (!type.Contains("contentTemplates", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject ctProps || ctProps["mainTemplate"] is not JsonObject mt || mt["resources"] is not JsonArray inner) continue;
+            var (ip, iv) = ExtractArmTemplateContext(mt);
+            var mp = new Dictionary<string, JsonNode?>(armParams, StringComparer.OrdinalIgnoreCase); foreach (var (k, v) in ip) mp[k] = v;
+            var mv = new Dictionary<string, JsonNode?>(armVars, StringComparer.OrdinalIgnoreCase); foreach (var (k, v) in iv) mv[k] = v;
+            foreach (var found in ArmResources(inner, mp, mv, depth + 1)) yield return found;
         }
     }
 
@@ -392,13 +401,12 @@ public static partial class ContentLoaders
         {
             throw new InvalidDataException($"Invalid hunting query JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
         }
-        if (node is JsonObject obj && obj["resources"] is JsonArray resources)
+        if (node is JsonObject obj && obj["resources"] is JsonArray)
         {
-            var (p, v) = ExtractArmTemplateContext(obj);
             var results = new List<HuntingQueryDefinition>();
-            foreach (var res in resources.OfType<JsonObject>())
+            foreach (var (res, type, p, v) in ArmResources(obj))
             {
-                if (!(GetJsonStr(res["type"], p, v) ?? "").Contains("savedSearches", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject props) continue;
+                if (!type.Contains("savedSearches", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject props) continue;
                 var cat = GetJsonStr(props["category"], p, v) ?? "";
                 if (!cat.Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase)) continue;
                 var hunt = new HuntingQueryDefinition { Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], p, v)) ?? "", IdFormula = IdFormula(GetJsonStr(res["name"], p, v)), DisplayName = GetJsonStr(props["displayName"], p, v) ?? Path.GetFileNameWithoutExtension(sourcePath ?? "HuntingQuery"), Category = cat, Query = GetJsonStr(props["query"], p, v) ?? "", SourcePath = sourcePath };

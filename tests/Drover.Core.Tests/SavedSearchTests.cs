@@ -74,6 +74,21 @@ public sealed class SavedSearchTests : IDisposable
         Assert.Contains(Problems("users:string", "SigninLogs | where UserPrincipalName has user"), m => m.Contains("'user'"));
     }
 
+    /// <summary>The PowerShell module reads the same package.</summary>
+    [Fact]
+    public void RulesAndHuntsOfASolutionPackage_AreFound_AndAFileWithoutAnyIsReported()
+    {
+        var shared = JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "solution-package.json"))))!;
+        var file = Path.Combine(_dir, "mainTemplate.json"); File.WriteAllText(file, shared["template"]!.ToJsonString());
+        var said = new List<string>();
+        Assert.Equal(shared["rules"]!.AsArray().Select(r => (string)r!), ContentLoaders.LoadDeployableAnalyticRules(file, said.Add).Select(r => $"{r.Id}|{r.DisplayName}|{r.Kind}|{r.Severity}|{r.Enabled}|{r.Query}"));
+        Assert.Equal(shared["hunts"]!.AsArray().Select(h => (string)h!), ContentLoaders.LoadDeployableHuntingQueries(file, said.Add).Select(h => $"{h.Id}|{h.DisplayName}|{string.Join(",", h.Tactics)}|{h.Query}"));
+        Assert.Empty(said);
+        File.WriteAllText(file, """{"resources":[{"type":"Microsoft.Insights/workbooks","name":"w","properties":{}}]}""");
+        Assert.Empty(ContentLoaders.LoadDeployableAnalyticRules(file, said.Add)); Assert.Empty(ContentLoaders.LoadDeployableHuntingQueries(file, said.Add));
+        Assert.Equal([$"No analytic rules were found in '{file}'.", $"No hunting queries were found in '{file}'."], said);
+    }
+
     private static JsonArray KqlFiles() =>
         JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "kql-names.json"))))!.AsArray();
 

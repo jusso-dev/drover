@@ -484,6 +484,30 @@ function ConvertFrom-DroverYamlAnalyticRuleDoc {
     return $r
 }
 
+function Get-DroverArmResources {
+    <# The resources of a template, with the parameters and variables they can use. Solution packages keep their content one template deeper. #>
+    param([System.Collections.IDictionary]$Template, [hashtable]$Parameters = @{}, [hashtable]$Variables = @{}, [int]$Depth = 0)
+    $out = [System.Collections.Generic.List[object]]::new()
+    if ($Depth -ge 16) { return , $out.ToArray() }
+    $params = $Parameters.Clone(); $vars = $Variables.Clone()
+    $own = Get-DroverDictValue $Template @('parameters')
+    if ($own -is [System.Collections.IDictionary]) { foreach ($k in $own.Keys) { if ($own[$k] -is [System.Collections.IDictionary] -and $own[$k].Contains('defaultValue')) { $params[$k] = $own[$k]['defaultValue'] } } }
+    $own = Get-DroverDictValue $Template @('variables')
+    if ($own -is [System.Collections.IDictionary]) { foreach ($k in $own.Keys) { $vars[$k] = $own[$k] } }
+    $resources = Get-DroverDictList $Template @('resources')
+    foreach ($res in $resources) {
+        if ($res -isnot [System.Collections.IDictionary]) { continue }
+        $type = [string](Get-DroverDictValue $res @('type') '')
+        $out.Add(@{ Resource = $res; Type = $type; Parameters = $params; Variables = $vars })
+        if ($type -notlike '*contentTemplates') { continue }
+        $inner = Get-DroverDictValue (Get-DroverDictValue $res @('properties')) @('mainTemplate')
+        if ($inner -isnot [System.Collections.IDictionary]) { continue }
+        $nested = Get-DroverArmResources -Template $inner -Parameters $params -Variables $vars -Depth ($Depth + 1)
+        foreach ($n in $nested) { $out.Add($n) }
+    }
+    return , $out.ToArray()
+}
+
 function Load-DroverAnalyticRulesFromFile {
     param(
         [string]$FilePath,
@@ -528,51 +552,13 @@ function Load-DroverAnalyticRulesFromFile {
             return ,$out.ToArray()
         }
 
-        $params = @{}
-        if ($doc['parameters'] -is [System.Collections.IDictionary]) {
-            foreach ($pk in $doc['parameters'].Keys) {
-                $pv = $doc['parameters'][$pk]
-                if ($pv -is [System.Collections.IDictionary] -and $pv.Contains('defaultValue')) { $params[$pk] = $pv['defaultValue'] }
-            }
-        }
-        $vars = if ($doc['variables'] -is [System.Collections.IDictionary]) { $doc['variables'] } else { @{} }
-
         if ($doc['resources'] -is [System.Collections.IEnumerable]) {
-            foreach ($res in $doc['resources']) {
-                if (-not ($res -is [System.Collections.IDictionary])) { continue }
-                $type = [string](Get-DroverDictValue $res @('type') '')
-                if (($type -ilike '*SecurityInsights/alertRules' -or $type -ilike '*alertRules') -and -not ($type -ilike '*/actions')) {
-                    $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $res -SourcePath $full -DefaultEnabled $true -Parameters $params -Variables $vars
-                    if ($r) { $out.Add($r) }
-                }
-                elseif ($type -ilike '*contentTemplates') {
-                    $resProps = Get-DroverDictValue $res @('properties')
-                    $mt = Get-DroverDictValue $resProps @('mainTemplate')
-                    if ($mt -is [System.Collections.IDictionary] -and $mt['resources']) {
-                        $mergedParams = @{}
-                        foreach ($pk in $params.Keys) { $mergedParams[$pk] = $params[$pk] }
-                        if ($mt['parameters'] -is [System.Collections.IDictionary]) {
-                            foreach ($pk in $mt['parameters'].Keys) {
-                                $pv = $mt['parameters'][$pk]
-                                if ($pv -is [System.Collections.IDictionary] -and $pv.Contains('defaultValue')) { $mergedParams[$pk] = $pv['defaultValue'] }
-                            }
-                        }
-                        $mergedVars = @{}
-                        foreach ($vk in $vars.Keys) { $mergedVars[$vk] = $vars[$vk] }
-                        if ($mt['variables'] -is [System.Collections.IDictionary]) {
-                            foreach ($vk in $mt['variables'].Keys) { $mergedVars[$vk] = $mt['variables'][$vk] }
-                        }
-                        foreach ($inner in $mt['resources']) {
-                            if ($inner -is [System.Collections.IDictionary]) {
-                                $innerType = [string](Get-DroverDictValue $inner @('type') '')
-                                if (($innerType -ilike '*alertRules') -and -not ($innerType -ilike '*/actions')) {
-                                    $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $inner -SourcePath $full -DefaultEnabled $true -Parameters $mergedParams -Variables $mergedVars
-                                    if ($r) { $out.Add($r) }
-                                }
-                            }
-                        }
-                    }
-                }
+            $found = Get-DroverArmResources $doc
+            foreach ($f in $found) {
+                # Solution packages call them AlertRuleTemplates
+                if ($f.Type -notlike '*alertRule*' -or $f.Type -like '*/actions') { continue }
+                $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $f.Resource -SourcePath $full -DefaultEnabled $true -Parameters $f.Parameters -Variables $f.Variables
+                if ($r) { $out.Add($r) }
             }
         }
         elseif ($doc['properties'] -is [System.Collections.IDictionary]) {
@@ -591,6 +577,7 @@ function Load-DroverAnalyticRulesFromFile {
             $topKeys = @($doc.Keys | ForEach-Object { [string]$_ }) -join ', '
             & $OnError 'JsonNotAnalyticRule' $fileName "[DR-JSON-004] No Microsoft.SecurityInsights/alertRules resources found in JSON file (top-level keys: $topKeys)." $full
         }
+        elseif ($out.Count -eq 0 -and $OnWarning) { & $OnWarning "No analytic rules were found in '$full'." }
     }
     elseif ($ext -eq '.yaml' -or $ext -eq '.yml') {
         $docs = $null
@@ -745,19 +732,10 @@ function Load-DroverHuntingQueriesFromFile {
 
     if ($ext -eq '.json') {
         $doc = ConvertFrom-DroverJson $text
-        $params = @{}
-        if ($doc['parameters'] -is [System.Collections.IDictionary]) {
-            foreach ($pk in $doc['parameters'].Keys) {
-                $pv = $doc['parameters'][$pk]
-                if ($pv -is [System.Collections.IDictionary] -and $pv.Contains('defaultValue')) { $params[$pk] = $pv['defaultValue'] }
-            }
-        }
-        $vars = if ($doc['variables'] -is [System.Collections.IDictionary]) { $doc['variables'] } else { @{} }
-        $resources = if ($doc['resources']) { @($doc['resources']) } else { @($doc) }
-        foreach ($res in $resources) {
-            if (-not ($res -is [System.Collections.IDictionary])) { continue }
-            $type = [string](Get-DroverDictValue $res @('type') '')
-            if ($type -and -not ($type -ilike '*savedSearches')) { continue }
+        $found = if ($doc['resources']) { Get-DroverArmResources $doc } else { , @(foreach ($one in @($doc)) { if ($one -is [System.Collections.IDictionary]) { @{ Resource = $one; Type = [string](Get-DroverDictValue $one @('type') ''); Parameters = @{}; Variables = @{} } } }) }
+        foreach ($f in $found) {
+            if ($f.Type -and $f.Type -notlike '*savedSearches') { continue }
+            $res = $f.Resource; $params = $f.Parameters; $vars = $f.Variables
             $resolved = Resolve-DroverArmValue -Value $res -Parameters $params -Variables $vars
             $p = Get-DroverDictValue $resolved @('properties')
             if (-not ($p -is [System.Collections.IDictionary])) {
@@ -813,6 +791,7 @@ function Load-DroverHuntingQueriesFromFile {
             $out.Add((New-DroverHuntFromDocument $doc $full))
         }
     }
+    if ($OnWarning -and $ext -eq '.json' -and $out.Count -eq 0) { & $OnWarning "No hunting queries were found in '$full'." }
     $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) -or $ext -in '.yaml', '.yml' })
     if ($OnWarning -and ($kept.Count -lt $out.Count -or $out.Count -eq 0) -and $ext -ne '.json') {
         $label = if ($ext -eq '.kql') { $out[0].DisplayName } else { [string](Get-DroverDictValue $doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full))) }

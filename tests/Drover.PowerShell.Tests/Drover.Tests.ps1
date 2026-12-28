@@ -2550,6 +2550,24 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Finds the rules and hunts of a solution package as the CLI does, and reports a file without any' {
+        $raw = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/solution-package.json') -Raw
+        InModuleScope Drover -Parameters @{ Shared = (ConvertFrom-Json $raw); File = (Join-Path $TestDrive 'mainTemplate.json') } {
+            param($Shared, $File)
+            [System.IO.File]::WriteAllText($File, ($Shared.template | ConvertTo-Json -Depth 30))
+            $said = [System.Collections.Generic.List[string]]::new(); $say = { param($w) $said.Add($w) }
+            $rules = Load-DroverAnalyticRulesFromFile $File -OnWarning $say
+            @($rules | ForEach-Object { "$($_.Id)|$($_.DisplayName)|$($_.Kind)|$($_.Severity)|$($_.Enabled)|$($_.Query)" }) -join ';' | Should -BeExactly ($Shared.rules -join ';')
+            $hunts = Load-DroverHuntingQueriesFromFile $File -OnWarning $say
+            @($hunts | ForEach-Object { "$($_.Id)|$($_.DisplayName)|$($_.Tactics -join ',')|$($_.Query)" }) -join ';' | Should -BeExactly ($Shared.hunts -join ';')
+            $said.Count | Should -Be 0
+            [System.IO.File]::WriteAllText($File, '{"resources":[{"type":"Microsoft.Insights/workbooks","name":"w","properties":{}}]}')
+            (Load-DroverAnalyticRulesFromFile $File -OnWarning $say).Count | Should -Be 0
+            (Load-DroverHuntingQueriesFromFile $File -OnWarning $say).Count | Should -Be 0
+            $said -join ';' | Should -BeExactly "No analytic rules were found in '$File'.;No hunting queries were found in '$File'."
+        }
+    }
+
     It 'Reads wrapped, folded and escaped text in YAML as the CLI does' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/yaml-text.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared } {

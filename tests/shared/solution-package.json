@@ -1,0 +1,124 @@
+{
+  "template": {
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+      "workspace": {
+        "type": "string",
+        "defaultValue": "ws"
+      }
+    },
+    "variables": {
+      "rule1": {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "version": "1.2.0"
+      },
+      "huntId": "22222222-2222-2222-2222-222222222222"
+    },
+    "resources": [
+      {
+        "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+        "name": "r",
+        "properties": {
+          "contentKind": "AnalyticsRule",
+          "mainTemplate": {
+            "parameters": {
+              "sev": {
+                "type": "string",
+                "defaultValue": "High"
+              }
+            },
+            "variables": {},
+            "resources": [
+              {
+                "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+                "name": "[variables('rule1').id]",
+                "kind": "NRT",
+                "properties": {
+                  "displayName": "Package rule",
+                  "enabled": false,
+                  "severity": "[parameters('sev')]",
+                  "query": "SigninLogs"
+                }
+              },
+              {
+                "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+                "name": "m",
+                "properties": {}
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+        "name": "h",
+        "properties": {
+          "contentKind": "HuntingQuery",
+          "mainTemplate": {
+            "resources": [
+              {
+                "type": "Microsoft.OperationalInsights/savedSearches",
+                "name": "[variables('huntId')]",
+                "properties": {
+                  "displayName": "Package hunt",
+                  "category": "Hunting Queries",
+                  "query": "AuditLogs",
+                  "tags": [
+                    {
+                      "name": "tactics",
+                      "value": "Execution"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+        "name": "p",
+        "properties": {
+          "contentKind": "Parser",
+          "mainTemplate": {
+            "resources": [
+              {
+                "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+                "name": "parser",
+                "properties": {
+                  "displayName": "Package parser",
+                  "category": "Microsoft Sentinel Parser",
+                  "functionAlias": "X",
+                  "query": "T"
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "Microsoft.SecurityInsights/alertRules",
+        "name": "33333333-3333-3333-3333-333333333333",
+        "kind": "Scheduled",
+        "properties": {
+          "displayName": "Own rule",
+          "severity": "Low",
+          "query": "T"
+        }
+      },
+      {
+        "type": "Microsoft.SecurityInsights/alertRules/actions",
+        "name": "x",
+        "properties": {}
+      }
+    ]
+  },
+  "rules": [
+    "11111111-1111-1111-1111-111111111111|Package rule|NRT|High|False|SigninLogs",
+    "33333333-3333-3333-3333-333333333333|Own rule|Scheduled|Low|True|T"
+  ],
+  "hunts": [
+    "22222222-2222-2222-2222-222222222222|Package hunt|Execution|AuditLogs"
+  ]
+}
