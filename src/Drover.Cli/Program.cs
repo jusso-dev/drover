@@ -1005,9 +1005,11 @@ public static partial class Program
     {
         var enabledOnly = opts.ContainsKey("enabled-only");
         var analyticRulesOnly = opts.ContainsKey("analytic-rules-only");
-        var manifestPath = await new BundleOrchestrator().ExportWorkspaceBundleAsync(client, outDir, new() { EnabledOnly = enabledOnly, AnalyticRulesOnly = analyticRulesOnly }, ct);
+        var options = new ExportOptions { EnabledOnly = enabledOnly, AnalyticRulesOnly = analyticRulesOnly };
+        var manifestPath = await new BundleOrchestrator().ExportWorkspaceBundleAsync(client, outDir, options, ct);
+        foreach (var w in options.Warnings) Console.Error.WriteLine($"  warning: {w}");
         if (opts.ContainsKey("json"))
-            PrintJson(new { workspace = client.Target.WorkspaceName, outputDirectory = Path.GetFullPath(outDir), manifestPath, enabledOnly, analyticRulesOnly });
+            PrintJson(new { workspace = client.Target.WorkspaceName, outputDirectory = Path.GetFullPath(outDir), manifestPath, enabledOnly, analyticRulesOnly, warnings = options.Warnings });
         else
             Console.WriteLine($"Exported workspace '{client.Target.WorkspaceName}' -> {manifestPath}");
         return 0;

@@ -37,7 +37,12 @@ public sealed class DeployOptions
     public bool RequireConfirmationForDestructive { get; set; }
 }
 
-public sealed class ExportOptions { public bool EnabledOnly { get; set; } public bool AnalyticRulesOnly { get; set; } }
+public sealed class ExportOptions
+{
+    public bool EnabledOnly { get; set; } public bool AnalyticRulesOnly { get; set; }
+    /// <summary>Filled in by the export: what it left out, and files in the folder that it did not write.</summary>
+    public List<string> Warnings { get; } = [];
+}
 
 public sealed class BundleOrchestrator
 {
@@ -580,7 +585,7 @@ public sealed class BundleOrchestrator
         Directory.CreateDirectory(outputDirectory);
         var rules = await client.ListAnalyticRulesAsync(ct);
         if (options.EnabledOnly) rules = rules.Where(r => r.Enabled).ToList();
-        await ExportItemsAsync(Path.Combine(outputDirectory, "analytic-rules"), rules, r => $"{SanitizeFileName(r.DisplayName)}-{ShortId(r.ResolveRuleId())}.yaml", r => DroverInternal.YamlCamelSerializer.Serialize(r), ct);
+        await ExportItemsAsync(Path.Combine(outputDirectory, "analytic-rules"), rules, r => $"{SanitizeFileName(r.DisplayName)}-{ShortId(r.ResolveRuleId())}.yaml", r => DroverInternal.YamlCamelSerializer.Serialize(r), r => r.ResolveRuleId(), options.Warnings, ct);
 
         List<HuntingQueryDefinition> hunts = []; List<KqlParserDefinition> parsers = []; List<AutomationRuleDefinition> autos = []; List<WorkbookDefinition> wbs = []; List<ContentHubPackageInfo> installed = [];
         var watchlistSources = new List<WatchlistSourceConfig>();
@@ -590,15 +595,19 @@ public sealed class BundleOrchestrator
             var autoT = client.ListAutomationRulesAsync(ct); var wbT = client.ListWorkbooksAsync(ct); var pkgT = client.ListInstalledContentHubPackagesAsync(ct);
             await Task.WhenAll(ssT, autoT, wbT, pkgT);
             (hunts, parsers) = ssT.Result; autos = options.EnabledOnly ? autoT.Result.Where(a => a.Enabled).ToList() : autoT.Result; wbs = wbT.Result; installed = pkgT.Result;
-            await ExportItemsAsync(Path.Combine(outputDirectory, "hunting-queries"), hunts, h => $"{SanitizeFileName(h.DisplayName)}-{DeterministicGuid.FromString(h.ResolveSearchId()).ToString("N")[..8]}.yaml", h => DroverInternal.YamlCamelSerializer.Serialize(h), ct);
-            await ExportItemsAsync(Path.Combine(outputDirectory, "parsers"), parsers, p => $"{SanitizeFileName(p.FunctionAlias)}-{DeterministicGuid.FromString(p.ResolveSearchId()).ToString("N")[..8]}.yaml", p => DroverInternal.YamlCamelSerializer.Serialize(p), ct);
-            await ExportItemsAsync(Path.Combine(outputDirectory, "automation-rules"), autos, a => $"{SanitizeFileName(a.DisplayName)}-{ShortId(a.ResolveRuleId())}.yaml", a => DroverInternal.YamlCamelSerializer.Serialize(a), ct);
+            await ExportItemsAsync(Path.Combine(outputDirectory, "hunting-queries"), hunts, h => $"{SanitizeFileName(h.DisplayName)}-{DeterministicGuid.FromString(h.ResolveSearchId()).ToString("N")[..8]}.yaml", h => DroverInternal.YamlCamelSerializer.Serialize(h), h => h.ResolveSearchId(), options.Warnings, ct);
+            await ExportItemsAsync(Path.Combine(outputDirectory, "parsers"), parsers, p => $"{SanitizeFileName(p.FunctionAlias)}-{DeterministicGuid.FromString(p.ResolveSearchId()).ToString("N")[..8]}.yaml", p => DroverInternal.YamlCamelSerializer.Serialize(p), p => p.ResolveSearchId(), options.Warnings, ct);
+            await ExportItemsAsync(Path.Combine(outputDirectory, "automation-rules"), autos, a => $"{SanitizeFileName(a.DisplayName)}-{ShortId(a.ResolveRuleId())}.yaml", a => DroverInternal.YamlCamelSerializer.Serialize(a), a => a.ResolveRuleId(), options.Warnings, ct);
             var wlDir = Path.Combine(outputDirectory, "watchlists");
             var seenWlFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var wl in await client.ListWatchlistsAsync(ct))
             {
                 var items = await client.ListWatchlistItemsAsync(wl.Alias, ct);
-                if (items.Count == 0) continue; // an empty CSV cannot be re-imported; the watchlist is still captured by 'drover backup'
+                if (items.Count == 0) // an empty CSV cannot be loaded again
+                {
+                    options.Warnings.Add($"Watchlist '{wl.Alias}' has no rows, so it was not exported. A backup does include it.");
+                    continue;
+                }
                 var def = new WatchlistDefinition { Alias = wl.Alias, ItemsSearchKey = wl.ItemsSearchKey, Items = items.Select(i => new Dictionary<string, object?>(i.Where(kv => !kv.Key.StartsWith('_')), StringComparer.OrdinalIgnoreCase)).ToList() };
                 Directory.CreateDirectory(wlDir);
                 var stem = SanitizeFileName(wl.Alias);
@@ -606,7 +615,7 @@ public sealed class BundleOrchestrator
                 await File.WriteAllTextAsync(Path.Combine(wlDir, file), SentinelPayloadBuilder.SerializeWatchlistToCsv(def), ct);
                 watchlistSources.Add(new() { Path = $"./watchlists/{file}", Alias = wl.Alias, DisplayName = wl.DisplayName, Description = wl.Description ?? "", ItemsSearchKey = wl.ItemsSearchKey, Provider = string.IsNullOrWhiteSpace(wl.Provider) ? null : wl.Provider, Labels = wl.Labels });
             }
-            await ExportItemsAsync(Path.Combine(outputDirectory, "workbooks"), wbs, wb => $"{SanitizeFileName(wb.DisplayName)}-{ShortId(wb.ResolveWorkbookId())}.json", wb => { var env = SentinelPayloadBuilder.BuildWorkbookPayload(wb, client.Target); env["name"] = wb.ResolveWorkbookId(); return env.ToJsonString(DroverInternal.JsonIndented); }, ct);
+            await ExportItemsAsync(Path.Combine(outputDirectory, "workbooks"), wbs, wb => $"{SanitizeFileName(wb.DisplayName)}-{ShortId(wb.ResolveWorkbookId())}.json", wb => { var env = SentinelPayloadBuilder.BuildWorkbookPayload(wb, client.Target); env["name"] = wb.ResolveWorkbookId(); return env.ToJsonString(DroverInternal.JsonIndented); }, wb => wb.ResolveWorkbookId(), options.Warnings, ct);
         }
 
         var manifestPath = Path.Combine(outputDirectory, "drover.yaml");
@@ -623,10 +632,26 @@ public sealed class BundleOrchestrator
         return manifestPath;
     }
 
-    private static async Task ExportItemsAsync<T>(string dir, List<T> items, Func<T, string> nameFn, Func<T, string> serFn, CancellationToken ct)
+    /// <summary>
+    /// Writes one file per item. The manifest deploys whole folders, so a file left by an earlier export would bring back what has been
+    /// deleted since: those are reported, not removed, because they may be someone's own.
+    /// </summary>
+    private static async Task ExportItemsAsync<T>(string dir, List<T> items, Func<T, string> nameFn, Func<T, string> serFn, Func<T, string> idFn, List<string> warnings, CancellationToken ct)
     {
         Directory.CreateDirectory(dir);
-        foreach (var item in items) await File.WriteAllTextAsync(Path.Combine(dir, nameFn(item)), serFn(item), ct);
+        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+        {
+            var file = nameFn(item);
+            // Same title and same start of the ID
+            if (!written.Add(file)) written.Add(file = $"{Path.GetFileNameWithoutExtension(file)}-{DeterministicGuid.FromString(idFn(item)).ToString("N")[..8]}{Path.GetExtension(file)}");
+            await File.WriteAllTextAsync(Path.Combine(dir, file), serFn(item), ct);
+        }
+        if (items.Count == 0) return;
+        string[] read = [".yaml", ".yml", ".json", ".kql"];
+        var old = Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dir, f)).Where(f => read.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase) && !written.Contains(f)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        if (old.Count > 0)
+            warnings.Add($"{old.Count} file(s) in '{Path.GetFileName(dir)}' are not part of this export, for example '{old[0]}'. The exported manifest deploys the whole folder, so they would be deployed too. Remove them, or export to an empty folder.");
     }
 
     public static List<string> ResolveFiles(string baseDir, string pathSpec, params string[] extensions)

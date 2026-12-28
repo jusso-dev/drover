@@ -1530,11 +1530,18 @@ function Invoke-DroverExportBundle {
     $short = { param([string]$Id) $s = & $slug $Id 'id'; $s.Substring(0, [Math]::Min(8, $s.Length)) }
     $hash = { param([string]$Id) (Get-DroverDeterministicGuid $Id).ToString('N').Substring(0, 8) }
     $write = { param([string]$Folder, [string]$File, [string]$Content) Write-DroverFileEnsuringDir -Path (Join-Path (Join-Path $root $Folder) $File) -Content $Content | Out-Null }
+    $written = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $writeItem = {
+        param([string]$Folder, [string]$File, [string]$Id, [string]$Content)
+        # Same title and same start of the ID
+        if (-not $written.Add("$Folder/$File")) { $File = "$([System.IO.Path]::GetFileNameWithoutExtension($File))-$(& $hash $Id)$([System.IO.Path]::GetExtension($File))"; [void]$written.Add("$Folder/$File") }
+        & $write $Folder $File $Content
+    }
 
     $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
     if ($EnabledOnly) { $rules = @($rules | Where-Object Enabled) }
     New-Item -ItemType Directory -Path (Join-Path $root 'analytic-rules') -Force | Out-Null
-    foreach ($r in $rules) { & $write 'analytic-rules' "$(& $slug $r.DisplayName 'rule')-$(& $short (Resolve-DroverRuleId $r)).yaml" (ConvertTo-DroverYaml $r) }
+    foreach ($r in $rules) { & $writeItem 'analytic-rules' "$(& $slug $r.DisplayName 'rule')-$(& $short (Resolve-DroverRuleId $r)).yaml" (Resolve-DroverRuleId $r) (ConvertTo-DroverYaml $r) }
 
     $t = $Client.Target
     $manifest = [ordered]@{
@@ -1549,24 +1556,24 @@ function Invoke-DroverExportBundle {
         if ($packages.Count -gt 0) { $manifest['contentHub'] = @($packages | ForEach-Object { [ordered]@{ contentId = $_.ContentId; displayName = $_.DisplayName; version = $_.Version } }) }
 
         $hunts = @(Invoke-DroverClient -Client $Client -Action 'ListHuntingQueries')
-        foreach ($h in $hunts) { & $write 'hunting-queries' "$(& $slug $h.DisplayName 'hunt')-$(& $hash (Resolve-DroverSearchId $h 'hunt')).yaml" (ConvertTo-DroverYaml $h) }
+        foreach ($h in $hunts) { & $writeItem 'hunting-queries' "$(& $slug $h.DisplayName 'hunt')-$(& $hash (Resolve-DroverSearchId $h 'hunt')).yaml" (Resolve-DroverSearchId $h 'hunt') (ConvertTo-DroverYaml $h) }
         if ($hunts.Count -gt 0) { $manifest['huntingQueries'] = @('./hunting-queries') }
 
         $parsers = @(Invoke-DroverClient -Client $Client -Action 'ListParsers')
-        foreach ($p in $parsers) { & $write 'parsers' "$(& $slug $p.FunctionAlias 'parser')-$(& $hash (Resolve-DroverSearchId $p 'parser')).yaml" (ConvertTo-DroverYaml $p) }
+        foreach ($p in $parsers) { & $writeItem 'parsers' "$(& $slug $p.FunctionAlias 'parser')-$(& $hash (Resolve-DroverSearchId $p 'parser')).yaml" (Resolve-DroverSearchId $p 'parser') (ConvertTo-DroverYaml $p) }
         if ($parsers.Count -gt 0) { $manifest['parsers'] = @('./parsers') }
 
         $autos = @(Invoke-DroverClient -Client $Client -Action 'ListAutomationRules')
         if ($EnabledOnly) { $autos = @($autos | Where-Object Enabled) }
-        foreach ($a in $autos) { & $write 'automation-rules' "$(& $slug $a.DisplayName 'automation-rule')-$(& $short (Resolve-DroverAutomationRuleId $a)).yaml" (ConvertTo-DroverYaml $a) }
+        foreach ($a in $autos) { & $writeItem 'automation-rules' "$(& $slug $a.DisplayName 'automation-rule')-$(& $short (Resolve-DroverAutomationRuleId $a)).yaml" (Resolve-DroverAutomationRuleId $a) (ConvertTo-DroverYaml $a) }
         if ($autos.Count -gt 0) { $manifest['automationRules'] = @('./automation-rules') }
 
         $sources = [System.Collections.Generic.List[object]]::new()
         $usedFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($w in @(Invoke-DroverClient -Client $Client -Action 'ListWatchlists')) {
             $rows = @(Invoke-DroverClient -Client $Client -Action 'ListWatchlistItems' -Payload @{ Alias = $w.Alias } | Where-Object { $_ })
-            # A file without rows cannot be loaded again; Backup-DroverWorkspace still captures the watchlist
-            if ($rows.Count -eq 0) { continue }
+            # A file without rows cannot be loaded again
+            if ($rows.Count -eq 0) { Write-Warning "Watchlist '$($w.Alias)' has no rows, so it was not exported. A backup does include it."; continue }
             $columns = [System.Collections.Generic.List[string]]::new()
             foreach ($row in $rows) { foreach ($c in @($row.Keys)) { if (-not ([string]$c).StartsWith('_') -and $columns -notcontains $c) { $columns.Add([string]$c) } } }
             $lines = @(($columns | ForEach-Object { Format-DroverCsvCell $_ }) -join ',') + @(foreach ($row in $rows) { ($columns | ForEach-Object { Format-DroverCsvCell (Get-DroverDictValue $row @($_) '') }) -join ',' })
@@ -1582,9 +1589,17 @@ function Invoke-DroverExportBundle {
         foreach ($b in $workbooks) {
             $id = Resolve-DroverWorkbookId $b
             $doc = [ordered]@{ name = $id; tags = (Get-DroverDictValue $b @('Tags')); properties = [ordered]@{ displayName = $b.DisplayName; category = $b.Category; version = (Get-DroverDictValue $b @('Version') 'Notebook/1.0'); serializedData = $b.SerializedData } }
-            & $write 'workbooks' "$(& $slug $b.DisplayName 'workbook')-$(& $short $id).json" ($doc | ConvertTo-Json -Depth 40)
+            & $writeItem 'workbooks' "$(& $slug $b.DisplayName 'workbook')-$(& $short $id).json" $id ($doc | ConvertTo-Json -Depth 40)
         }
         if ($workbooks.Count -gt 0) { $manifest['workbooks'] = @('./workbooks') }
+    }
+
+    # The manifest deploys whole folders, so a file left by an earlier export would bring back what has been deleted since. Such files
+    # are reported, not removed, because they may be someone's own.
+    foreach ($folder in @(@('analytic-rules') + @($written | ForEach-Object { $_.Split('/')[0] }) | Select-Object -Unique)) {
+        $dir = Join-Path $root $folder
+        $old = @([System.IO.Directory]::GetFiles($dir, '*', [System.IO.SearchOption]::AllDirectories) | ForEach-Object { $_.Substring($dir.Length + 1) } | Where-Object { $_ -match '\.(ya?ml|json|kql)$' -and -not $written.Contains("$folder/$($_ -replace '\\', '/')") } | Sort-Object)
+        if ($old.Count -gt 0) { Write-Warning "$($old.Count) file(s) in '$folder' are not part of this export, for example '$($old[0])'. The exported manifest deploys the whole folder, so they would be deployed too. Remove them, or export to an empty folder." }
     }
 
     $manifestPath = Join-Path $root 'drover.yaml'

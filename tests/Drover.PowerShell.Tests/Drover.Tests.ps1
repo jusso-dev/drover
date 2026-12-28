@@ -2889,6 +2889,26 @@ rule YaraCommentSafety {
         @((Get-DroverDrift -ManifestPath $path -WarningAction SilentlyContinue).Items).Count | Should -Be 0 -Because 'its own settings are not drift'
     }
 
+    It 'Exports rules that share a title, and reports what it left out or did not write' {
+        $mock = New-DroverMockClient -WorkspaceName 'ws-export'
+        foreach ($id in 'contoso-rule-1', 'contoso-rule-2') { $mock.AnalyticRules.Add((New-DroverAnalyticRule -Id $id -DisplayName 'Same title' -Query "T | where Id == '$id'")) }
+        $mock.Watchlists.Add([PSCustomObject]@{ Alias = 'Empty'; DisplayName = 'Empty'; ItemsSearchKey = 'K' })
+        Set-DroverTestClient -Client $mock
+        $dir = Join-Path $TestDrive 'export-titles'
+        $said = $null
+        $manifest = Export-DroverBundle -OutputDirectory $dir -WarningVariable said -WarningAction SilentlyContinue
+        "$said" | Should -BeLike "Watchlist 'Empty' has no rows*"
+        $plan = Get-DroverPlan -ManifestPath $manifest
+        $plan.UnchangedCount | Should -Be 2
+        $plan.TotalChangeCount | Should -Be 0
+
+        # One is deleted in the portal, and the folder is exported to again
+        $mock.AnalyticRules.RemoveAt(1); $mock.Watchlists.Clear()
+        [void](Export-DroverBundle -OutputDirectory $dir -WarningVariable said -WarningAction SilentlyContinue)
+        "$said" | Should -BeLike "1 file(s) in 'analytic-rules' are not part of this export*"
+        @([System.IO.Directory]::GetFiles((Join-Path $dir 'analytic-rules'))).Count | Should -Be 2 -Because 'it is reported, not deleted'
+    }
+
     It 'Reads threat feeds as the CLI does, and takes only an emptied one as empty' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/threat-feeds.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared; Root = (Join-Path $TestDrive 'feeds') } {

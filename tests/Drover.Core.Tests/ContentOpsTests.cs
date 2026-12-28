@@ -639,6 +639,34 @@ public sealed class ContentOpsTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public async Task Export_KeepsRulesThatShareATitle_AndReportsWhatItLeftOutOrDidNotWrite()
+    {
+        var c = new InMemorySentinelClient();
+        foreach (var id in new[] { "contoso-rule-1", "contoso-rule-2" }) c.AnalyticRules.Add(Rule(id, "Same title", $"T | where Id == '{id}'"));
+        await c.UpsertWatchlistAsync(new() { Alias = "Empty", DisplayName = "Empty", ItemsSearchKey = "K" });
+        var dir = Directory.CreateTempSubdirectory("drover-export").FullName;
+        try
+        {
+            var first = new ExportOptions();
+            var orch = new BundleOrchestrator();
+            var manifest = await orch.ExportWorkspaceBundleAsync(c, dir, first);
+            Assert.Equal(2, Directory.GetFiles(Path.Combine(dir, "analytic-rules")).Length);
+            var bundle = orch.LoadBundleFromManifest(manifest);
+            Assert.Equal(["contoso-rule-1", "contoso-rule-2"], bundle.AnalyticRules.Select(r => r.Id).Order(StringComparer.Ordinal));
+            Assert.Equal(2, (await orch.BuildPlanAsync(bundle, c)).UnchangedCount);
+            Assert.StartsWith("Watchlist 'Empty' has no rows", Assert.Single(first.Warnings));
+
+            // One is deleted in the portal, and the folder is exported to again
+            c.AnalyticRules.RemoveAt(1);
+            var second = new ExportOptions();
+            await orch.ExportWorkspaceBundleAsync(c, dir, second);
+            Assert.Contains(second.Warnings, w => w.StartsWith("1 file(s) in 'analytic-rules' are not part of this export", StringComparison.Ordinal));
+            Assert.Equal(2, Directory.GetFiles(Path.Combine(dir, "analytic-rules")).Length); // reported, not deleted
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     // ---------- helpers ----------
     private static KqlQueryResult Table(string[] cols, params string[][] rows) => new() { Columns = [.. cols], Rows = rows.Select(r => cols.Zip(r).ToDictionary(p => p.First, p => (string?)p.Second, StringComparer.OrdinalIgnoreCase)).ToList() };
 

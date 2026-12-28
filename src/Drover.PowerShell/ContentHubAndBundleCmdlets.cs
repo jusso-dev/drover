@@ -164,7 +164,13 @@ public sealed class ExportDroverBundleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)] public string OutputDirectory { get; set; } = "";
     [Parameter] public SwitchParameter EnabledOnly { get; set; } [Parameter] public SwitchParameter AnalyticRulesOnly { get; set; }
-    protected override void EndProcessing() => WriteObject(new BundleOrchestrator().ExportWorkspaceBundleAsync(DroverSession.RequireClient(), ResolvePsPath(OutputDirectory), new ExportOptions { EnabledOnly = EnabledOnly.IsPresent, AnalyticRulesOnly = AnalyticRulesOnly.IsPresent }, CancellationToken).GetAwaiter().GetResult());
+    protected override void EndProcessing()
+    {
+        var options = new ExportOptions { EnabledOnly = EnabledOnly.IsPresent, AnalyticRulesOnly = AnalyticRulesOnly.IsPresent };
+        var manifest = new BundleOrchestrator().ExportWorkspaceBundleAsync(DroverSession.RequireClient(), ResolvePsPath(OutputDirectory), options, CancellationToken).GetAwaiter().GetResult();
+        foreach (var w in options.Warnings) WriteWarning(w);
+        WriteObject(manifest);
+    }
 }
 
 [Cmdlet(VerbsCommon.Find, "DroverAnalyticRule", SupportsShouldProcess = true), OutputType(typeof(RuleDiscoveryResult))]
