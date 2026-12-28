@@ -3752,6 +3752,63 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Reports the same rule and log source health as the CLI, including when part of the workspace cannot be read' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/workspace-health.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared } {
+            param($Shared)
+            $script:Health = @{ Rows = $Shared.rows; Unreadable = @() }
+            $mock = New-DroverMockClient -WorkspaceName 'ws-shared-health'
+            foreach ($t in $Shared.tables) { $mock.Tables.Add([PSCustomObject]@{ Name = $t.name; Plan = $t.plan; SubType = ''; Columns = @($t.columns | ForEach-Object { [PSCustomObject]@{ Name = $_ } }) }) }
+            foreach ($f in $Shared.functions) { $mock.Parsers.Add([PSCustomObject]@{ Id = $f.alias; FunctionAlias = $f.alias; Query = $f.query }) }
+            foreach ($w in $Shared.watchlists) { $mock.Watchlists.Add([PSCustomObject]@{ Alias = $w }) }
+            foreach ($r in $Shared.rules) { $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id $r.id -DisplayName $r.name -Kind $r.kind -Enabled $r.enabled -Query $r.query)) }
+            $mock.QueryHandler = {
+                param($kql)
+                $table = if ($kql -match "^\['(\w+)'\]") { $Matches[1] } else { '' }
+                $key = if ($table) { if ($kql -like '*LagP95*') { 'stats' } else { 'fill' } }
+                       elseif ($kql -like '*_DroverTable*') { 'withData' } elseif ($kql -like 'SecurityAlert*') { 'alerts' } elseif ($kql -like 'SecurityIncident*') { 'incidents' }
+                       elseif ($kql -like '*Data connector*') { 'connectors' } elseif ($kql -like 'SentinelHealth*') { 'health' } elseif ($kql -like '*startofday*') { 'daily' } else { 'usage' }
+                if ($script:Health.Unreadable -contains $key) { throw "No access`nMore detail" }
+                $rows = $script:Health.Rows.$key
+                if ($table) { $rows = if ($rows.PSObject.Properties[$table]) { $rows.$table } else { @() } }
+                [PSCustomObject]@{ Rows = @(foreach ($row in @($rows)) { $h = @{}; foreach ($p in $row.PSObject.Properties) { $h[$p.Name] = $p.Value }; $h }) }
+            }
+            Mock Invoke-DroverClient {
+                if (@{ ListAnalyticRules = 'rules'; ListParsers = 'functions'; ListWatchlists = 'watchlists'; ListTables = 'tables' }[$Action] -in $script:Health.Unreadable) { throw "No access`nMore detail" }
+                switch ($Action) {
+                    'ListAnalyticRules' { $Client.AnalyticRules.ToArray() }
+                    'ListParsers' { $Client.Parsers.ToArray() }
+                    'ListWatchlists' { $Client.Watchlists.ToArray() }
+                    'ListTables' { $Client.Tables.ToArray() }
+                    'QueryLogs' { & $Client.QueryHandler $Payload.Kql }
+                }
+            }
+
+            $join = { param($Names) $l = [string[]]@($Names | Where-Object { $_ }); [Array]::Sort($l, [StringComparer]::OrdinalIgnoreCase); $l -join ',' }
+            $lines = { param($Items) (@($Items) | Where-Object { $_ }) -join "`n" }
+            foreach ($scenario in $Shared.scenarios) {
+                $script:Health.Unreadable = @($scenario.unreadable)
+                $rules = [PSCustomObject]@{ Rules = @(); Warnings = @() }
+                if ($scenario.unreadable -contains 'rules') { { Invoke-DroverRuleHealth -Client $mock -Days $Shared.days } | Should -Throw 'No access*' }
+                else { $rules = Invoke-DroverRuleHealth -Client $mock -Days $Shared.days }
+                $sources = Invoke-DroverSourceHealth -Client $mock -Days $Shared.days -DeepAll $false -IncludeConnectors $true -Tables @($Shared.deepTables) -Now ([DateTimeOffset]$Shared.now)
+
+                $actual = @($rules.Rules | ForEach-Object {
+                    "$($_.DisplayName): $($_.Flags -join ',') | reads $(& $join $_.Tables) | no data $(& $join $_.TablesWithoutData) | missing $(& $join $_.MissingTables)/$(& $join $_.MissingFunctions)/$(& $join $_.MissingWatchlists) | $($_.Runs),$($_.Failures),$($_.Alerts),$($_.ClosedIncidents) $($_.LastFailureReason)".TrimEnd()
+                })
+                & $lines $actual | Should -BeExactly (& $lines $scenario.ruleHealth) -Because $scenario.name
+                $actual = [string[]]@($sources.Sources | Where-Object { $_.Flags.Count -gt 0 } | ForEach-Object {
+                    "$($_.Table): $($_.Flags -join ',') | rules $(& $join $_.EnabledRules) | empty $(& $join $_.EmptyColumns) | $(& $join $_.RulesReadingEmptyColumns)".TrimEnd()
+                })
+                [Array]::Sort($actual, [StringComparer]::OrdinalIgnoreCase)
+                & $lines $actual | Should -BeExactly (& $lines $scenario.sourceHealth) -Because $scenario.name
+                & $lines @($sources.Connectors | ForEach-Object { "$($_.Name): $($_.Flags -join ',')" }) | Should -BeExactly (& $lines $scenario.connectors) -Because $scenario.name
+                & $lines (@($rules.Warnings) + @($sources.Warnings)) | Should -BeExactly (& $lines $scenario.warnings) -Because $scenario.name
+                $sources.UsageRead | Should -Be ($scenario.unreadable -notcontains 'usage')
+            }
+        }
+    }
+
     Context 'Finding the tables a query reads' {
         It 'Matches the cases shared with the CLI' {
             $path = Join-Path $PSScriptRoot '../shared/kql-dependencies.json'
@@ -3762,11 +3819,9 @@ rule YaraCommentSafety {
                 $list = { param($Case, [string]$Key) if ($Case.PSObject.Properties[$Key]) { @($Case.$Key | Sort-Object) -join ',' } else { '' } }
                 $wrong = @(foreach ($c in $cases) {
                     $d = Get-DroverKqlDependencies $c.query
-                    $expected = "$(& $list $c 'tables') | $(& $list $c 'remoteOnly') | $(& $list $c 'watchlists') | $(& $list $c 'remoteOnlyFunctions')"
-                    $actual = "$($d.Tables -join ',') | $($d.RemoteOnlyTables -join ',') | $($d.Watchlists -join ',') | $($d.RemoteOnlyFunctions -join ',')"
+                    $expected = "$(& $list $c 'tables') | $(& $list $c 'remoteOnly') | $(& $list $c 'watchlists') | $(& $list $c 'functions') | $(& $list $c 'remoteOnlyFunctions')"
+                    $actual = "$($d.Tables -join ',') | $($d.RemoteOnlyTables -join ',') | $($d.Watchlists -join ',') | $($d.Functions -join ',') | $($d.RemoteOnlyFunctions -join ',')"
                     if ($expected -cne $actual) { "$($c.name): expected $expected, got $actual" }
-                    # PowerShell also lists built-in functions, so check only that the workspace's own are there
-                    if ($c.PSObject.Properties['functions']) { foreach ($f in $c.functions) { if ($d.Functions -notcontains $f) { "$($c.name): function $f not found" } } }
                 })
                 $wrong -join "`n" | Should -BeExactly ''
             }

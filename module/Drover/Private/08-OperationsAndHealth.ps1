@@ -1085,7 +1085,7 @@ SecurityIncident
                 foreach ($x in (Invoke-DroverClient -Client $Client -Action $Action)) { if ($x.$Property) { [void]$set.Add([string]$x.$Property) } }
                 return , $set
             }
-            catch { $warnings.Add("$Label unavailable: $($_.Exception.Message)"); return $null }
+            catch { $warnings.Add("$Label unavailable: $(($_.Exception.Message -split "`n")[0])"); return $null }
         }
         $tables = & $listNames 'ListTables' 'Name' 'Workspace table list'
         if ($null -ne $tables -and $tables.Count -eq 0) { $tables = $null }
@@ -1118,9 +1118,11 @@ SecurityIncident
             FalsePositives    = $falsePositives
             BenignPositives   = ConvertTo-DroverCount (& $pick 'SecurityIncident' 'BenignPositive')
             FalsePositiveRate = if ($closed -gt 0) { [Math]::Round($falsePositives / $closed, 3) } else { $null }
+            Tables            = @()
+            TablesWithoutData = @()
             MissingTables     = @()
             MissingWatchlists = @()
-            TablesWithoutData = @()
+            MissingFunctions  = @()
             Flags             = @()
         }
         $flags = [System.Collections.Generic.List[string]]::new()
@@ -1134,8 +1136,14 @@ SecurityIncident
         if ($CheckDependencies -and $r.Query) {
             $deps = Get-DroverKqlDependencies $r.Query
             $local = Resolve-DroverLocalTables $deps $tables $parsers
-            $e.MissingTables = @($local.Missing)
+            # Without the list of saved functions, an unknown name could be one of them, so it is not called missing
+            $e.MissingTables = @($local.Missing | Where-Object { $null -ne $parsers -or $_.EndsWith('*') })
+            if ($null -ne $parsers) {
+                # Functions starting with _ are built into Sentinel
+                $e.MissingFunctions = @($deps.Functions | Where-Object { $deps.RemoteOnlyFunctions -notcontains $_ -and -not $_.StartsWith('_') -and -not $parsers.Contains($_) -and ($null -eq $tables -or -not $tables.Contains($_)) })
+            }
             $present = @($local.Present)
+            $e.Tables = $present
             if ($null -ne $watchlists) { $e.MissingWatchlists = @($deps.Watchlists | Where-Object { -not $watchlists.Contains($_) }) }
         }
         $entries.Add(@{ Entry = $e; Flags = $flags; Tables = $present })
@@ -1153,7 +1161,7 @@ SecurityIncident
             # A rule over several tables is only blind when none of them has data
             if ($x.Tables.Count -gt 0 -and $x.Entry.TablesWithoutData.Count -eq $x.Tables.Count) { $x.Flags.Add('no-data') }
             if ($x.Entry.MissingTables.Count -gt 0) { $x.Flags.Add('missing-table') }
-            if ($x.Entry.MissingWatchlists.Count -gt 0) { $x.Flags.Add('missing-dependency') }
+            if ($x.Entry.MissingWatchlists.Count -gt 0 -or $x.Entry.MissingFunctions.Count -gt 0) { $x.Flags.Add('missing-dependency') }
         }
         $x.Entry.Flags = $x.Flags.ToArray()
     }
@@ -1190,10 +1198,15 @@ function Invoke-DroverSourceHealth {
         try { return , @((Invoke-DroverClient -Client $Client -Action 'QueryLogs' -Payload $Payload).Rows | Where-Object { $_ }) }
         catch { $warnings.Add("${Label}: $(($_.Exception.Message -split "`n")[0])"); return $null }
     }
-    $list = { param([string]$Action) try { return , @(Invoke-DroverClient -Client $Client -Action $Action | Where-Object { $_ }) } catch { $warnings.Add("${Action}: $(($_.Exception.Message -split "`n")[0])"); return , @() } }
+    $unread = [System.Collections.Generic.List[string]]::new()
+    $list = {
+        param([string]$Action, [string]$Label)
+        try { return , @(Invoke-DroverClient -Client $Client -Action $Action | Where-Object { $_ }) }
+        catch { $warnings.Add("$Label unavailable: $(($_.Exception.Message -split "`n")[0])"); $unread.Add($Action); return , @() }
+    }
 
     $tableInfo = @{}
-    foreach ($t in (& $list 'ListTables')) { if ($t.Name) { $tableInfo[$t.Name.ToLowerInvariant()] = $t } }
+    foreach ($t in (& $list 'ListTables' 'Workspace table list')) { if ($t.Name) { $tableInfo[$t.Name.ToLowerInvariant()] = $t } }
     $planOf = { param([string]$Name) if ($tableInfo.ContainsKey($Name.ToLowerInvariant())) { [string]$tableInfo[$Name.ToLowerInvariant()].Plan } else { $null } }
     $span = [TimeSpan]::FromDays($Days + 1)
     $summary = & $query 'Usage table' @{ Timespan = $span; Kql = "Usage`n| where TimeGenerated > ago(${Days}d)`n| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Mb = sum(Quantity), Hours24 = dcountif(bin(TimeGenerated, 1h), TimeGenerated > ago(24h)) by DataType" }
@@ -1242,13 +1255,13 @@ function Invoke-DroverSourceHealth {
     }
 
     # Detections that read each source, following workspace functions, and templates nobody uses yet
-    $rules = & $list 'ListAnalyticRules'
-    $reads = Get-DroverParserDependencies (& $list 'ListParsers')
+    $rules = & $list 'ListAnalyticRules' 'Analytic rules'
+    $reads = Get-DroverParserDependencies (& $list 'ListParsers' 'Saved-search functions')
     $sourceNames = @($sources.Values | ForEach-Object { $_.Table })
     $tablesOf = { param([string]$Kql) Resolve-DroverContentTables $Kql $reads $sourceNames }
     $enabled = @($rules | Where-Object { $_.Enabled -and $_.Query } | ForEach-Object { @{ Name = $_.DisplayName; Query = $_.Query; Tables = @(& $tablesOf $_.Query) } })
     $usedTemplates = @($rules | ForEach-Object { $_.AlertRuleTemplateName } | Where-Object { $_ })
-    $templates = @(foreach ($t in (& $list 'ListContentTemplates')) {
+    $templates = @(foreach ($t in (& $list 'ListContentTemplates' 'Content Hub templates')) {
         if ($t.ContentKind -ine 'AnalyticsRule' -or $usedTemplates -contains $t.ContentId) { continue }
         $r = Get-DroverTemplateRule -Template $t -Target $Client.Target
         if ($r -and $r.Query) { @{ Name = $r.DisplayName; Tables = @((Get-DroverKqlDependencies $r.Query).Tables) } }
@@ -1268,7 +1281,8 @@ function Invoke-DroverSourceHealth {
             if ($e.MbLastDay -lt $e.MedianMbPerDay * 0.5) { $e.Flags.Add('volume-drop') }
             elseif ($e.MbLastDay -gt $e.MedianMbPerDay * 3) { $e.Flags.Add('volume-spike') }
         }
-        if ($e.MbPerDay -gt 0 -and $e.EnabledRules.Count -eq 0) { $e.Flags.Add('no-detections') }
+        # A rule list or function list that could not be read is no sign that nothing reads the table
+        if ($e.MbPerDay -gt 0 -and $e.EnabledRules.Count -eq 0 -and -not $unread.Contains('ListAnalyticRules') -and -not $unread.Contains('ListParsers')) { $e.Flags.Add('no-detections') }
         if ($e.Plan -and $e.Plan -ine 'Analytics' -and $e.EnabledRules.Count -gt 0) { $e.Flags.Add('rules-on-non-analytics-plan') }
     }
 
@@ -1342,8 +1356,7 @@ function Invoke-DroverSourceHealth {
 
     foreach ($e in $sources.Values) { $e.Flags = $e.Flags.ToArray() }
     $ordered = @($sources.Values | Sort-Object @{ Expression = 'IsNew'; Descending = $true }, @{ Expression = { $_.Flags.Count }; Descending = $true }, 'Table')
-    if ($Tables.Count -gt 0) { $ordered = @($ordered | Where-Object { $Tables -contains $_.Table }) }
-    return [PSCustomObject]@{ WorkspaceName = $Client.Target.WorkspaceName; Sources = $ordered; Connectors = $connectors; Warnings = $warnings.ToArray() }
+    return [PSCustomObject]@{ WorkspaceName = $Client.Target.WorkspaceName; UsageRead = ($null -ne $summary); Sources = $ordered; Connectors = $connectors; Warnings = $warnings.ToArray() }
 }
 
 function Get-DroverParserDependencies {

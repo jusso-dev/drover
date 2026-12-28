@@ -309,7 +309,7 @@ function Get-DroverSourceHealth {
     }
     $rep = Invoke-DroverSourceHealth -Client (Get-DroverRequiredClient) -Tables $Table -NewSinceDays $NewSinceDays -Days $Days -DeepAll:$DeepAll -IncludeConnectors:$IncludeConnectors
     foreach ($w in $rep.Warnings) { Write-Warning $w }
-    foreach ($s in $rep.Sources) { Write-Output $s }
+    foreach ($s in $rep.Sources) { if ($Table.Count -eq 0 -or $Table -contains $s.Table) { Write-Output $s } }
     if ($IncludeConnectors) { foreach ($c in $rep.Connectors) { Write-Output $c } }
 }
 

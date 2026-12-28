@@ -1,0 +1,412 @@
+{
+ "now": "2027-01-31T12:00:00Z", "days": 30, "deepTables": ["SigninLogs", "Absent_CL"],
+ "tables": [
+  {"name": "SecurityEvent", "plan": "Analytics", "columns": ["TimeGenerated", "EventID", "Account"]},
+  {"name": "SecurityAlert", "plan": "Analytics", "columns": ["TimeGenerated", "AlertName"]},
+  {"name": "SigninLogs", "plan": "Analytics", "columns": ["TimeGenerated", "UserPrincipalName", "ResultType"]},
+  {"name": "Custom_CL", "plan": "Analytics", "columns": ["TimeGenerated", "A"]},
+  {"name": "Empty_CL", "plan": "Analytics", "columns": ["TimeGenerated", "A"]},
+  {"name": "Fresh_CL", "plan": "Analytics", "columns": ["TimeGenerated", "user_s", "Action_s"]},
+  {"name": "RawOnly_CL", "plan": "Analytics", "columns": ["TimeGenerated", "RawData", "a_s"]},
+  {"name": "Unread_CL", "plan": "Analytics", "columns": ["TimeGenerated", "a_s"]},
+  {"name": "Cheap_CL", "plan": "Basic", "columns": ["TimeGenerated", "a_s"]}
+ ],
+ "functions": [
+  {"alias": "Outer", "query": "Inner | where A == 1"},
+  {"alias": "Inner", "query": "SigninLogs | extend Account = UserPrincipalName"}
+ ],
+ "rules": [
+  {"id": "00000001-0000-4000-8000-000000000001", "name": "Healthy", "kind": "Scheduled", "enabled": true, "query": "SecurityEvent | where EventID == 4625"},
+  {"id": "00000002-0000-4000-8000-000000000002", "name": "Failing", "kind": "Scheduled", "enabled": true, "query": "SecurityEvent | take 1"},
+  {"id": "00000003-0000-4000-8000-000000000003", "name": "Noisy", "kind": "Scheduled", "enabled": true, "query": "SigninLogs | summarize count() by UserPrincipalName"},
+  {"id": "00000004-0000-4000-8000-000000000004", "name": "Silent NRT", "kind": "NRT", "enabled": true, "query": "SigninLogs | where ResultType != 0"},
+  {"id": "00000005-0000-4000-8000-000000000005", "name": "Fusion", "kind": "Fusion", "enabled": true, "query": ""},
+  {"id": "00000006-0000-4000-8000-000000000006", "name": "Off and quiet", "kind": "Scheduled", "enabled": false, "query": "GoneTable | take 1"},
+  {"id": "00000007-0000-4000-8000-000000000007", "name": "AUTO DISABLED Old rule", "kind": "Scheduled", "enabled": false, "query": "SecurityEvent"},
+  {"id": "00000008-0000-4000-8000-000000000008", "name": "Mistyped table", "kind": "Scheduled", "enabled": true, "query": "SiginLogs | take 1"},
+  {"id": "00000009-0000-4000-8000-000000000009", "name": "Missing function and watchlist", "kind": "Scheduled", "enabled": true, "query": "SecurityEvent | invoke Enrich() | where A in ((_GetWatchlist('Vip') | project SearchKey)) and B in ((_GetWatchlist('Gone') | project SearchKey)) | extend X = format_ip(ip)"},
+  {"id": "00000010-0000-4000-8000-000000000010", "name": "Built-in functions only", "kind": "Scheduled", "enabled": true, "query": "SecurityEvent | extend A = coalesce(tostring(split(X, '\\\\')[0]), base64_decode_tostring(Y)), D = datetime(2027-01-01), E = dynamic([1]) | summarize arg_max(TimeGenerated, *), make_set_if(A, B has_any ('x')) by bin(TimeGenerated, 1h) | evaluate bag_unpack(E)"},
+  {"id": "00000011-0000-4000-8000-000000000011", "name": "Reads through functions", "kind": "Scheduled", "enabled": true, "query": "Outer | join kind=inner (_Im_ProcessCreate(starttime=ago(1h))) on Account"},
+  {"id": "00000012-0000-4000-8000-000000000012", "name": "Other workspace", "kind": "Scheduled", "enabled": true, "query": "workspace('soc').SocParser() | join (workspace('soc').SocTable) on Account | join (SecurityEvent) on Account"},
+  {"id": "00000013-0000-4000-8000-000000000013", "name": "Wildcard", "kind": "Scheduled", "enabled": true, "query": "union Security*, Custom_CL"},
+  {"id": "00000014-0000-4000-8000-000000000014", "name": "Wildcard with no match", "kind": "Scheduled", "enabled": true, "query": "union Nothing*, SecurityEvent"},
+  {"id": "00000015-0000-4000-8000-000000000015", "name": "Blind", "kind": "Scheduled", "enabled": true, "query": "Empty_CL | where A == 1"},
+  {"id": "00000016-0000-4000-8000-000000000016", "name": "Half blind", "kind": "Scheduled", "enabled": true, "query": "union Empty_CL, SecurityEvent"},
+  {"id": "00000017-0000-4000-8000-000000000017", "name": "Own let function", "kind": "Scheduled", "enabled": true, "query": "let Enrich = (T:(*)) { T | extend A = 1 }; SigninLogs | invoke Enrich()"},
+  {"id": "00000018-0000-4000-8000-000000000018", "name": "Reads new source", "kind": "Scheduled", "enabled": true, "query": "Fresh_CL | where Action_s == 'user_s' // user_s"},
+  {"id": "00000019-0000-4000-8000-000000000019", "name": "Reads a cheap table", "kind": "Scheduled", "enabled": true, "query": "Cheap_CL | take 1"}
+ ],
+ "watchlists": ["Vip"],
+ "rows": {
+  "health": [
+   {"RuleId": "00000002-0000-4000-8000-000000000002", "Runs": "24", "Failures": "3", "LastFailure": "2027-01-30T00:00:00Z", "LastFailureReason": "Query timed out"},
+   {"RuleId": "00000001-0000-4000-8000-000000000001", "Runs": "24", "Failures": "0", "LastFailure": "", "LastFailureReason": ""}
+  ],
+  "alerts": [
+   {"RuleId": "00000001-0000-4000-8000-000000000001", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000002-0000-4000-8000-000000000002", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000006-0000-4000-8000-000000000006", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000007-0000-4000-8000-000000000007", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000008-0000-4000-8000-000000000008", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000009-0000-4000-8000-000000000009", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000010-0000-4000-8000-000000000010", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000011-0000-4000-8000-000000000011", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000012-0000-4000-8000-000000000012", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000013-0000-4000-8000-000000000013", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000014-0000-4000-8000-000000000014", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000015-0000-4000-8000-000000000015", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000016-0000-4000-8000-000000000016", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000017-0000-4000-8000-000000000017", "Alerts": "2", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000003-0000-4000-8000-000000000003", "Alerts": "900", "LastAlert": "2027-01-30T00:00:00Z"},
+   {"RuleId": "00000018-0000-4000-8000-000000000018", "Alerts": "1", "LastAlert": ""},
+   {"RuleId": "00000019-0000-4000-8000-000000000019", "Alerts": "1", "LastAlert": ""}
+  ],
+  "incidents": [
+   {"RuleId": "00000003-0000-4000-8000-000000000003", "Closed": "10", "TruePositive": "1", "FalsePositive": "8", "BenignPositive": "1"},
+   {"RuleId": "00000001-0000-4000-8000-000000000001", "Closed": "4", "TruePositive": "0", "FalsePositive": "4", "BenignPositive": "0"}
+  ],
+  "withData": [
+   {"_DroverTable": "SecurityEvent"},
+   {"_DroverTable": "SecurityAlert"},
+   {"_DroverTable": "SigninLogs"}
+  ],
+  "usage": [
+   {"DataType": "SecurityEvent", "FirstSeen": "2027-01-01T13:00:00Z", "LastSeen": "2027-01-31T11:00:00Z", "Mb": "3000", "Hours24": "24"},
+   {"DataType": "SecurityAlert", "FirstSeen": "2027-01-01T13:00:00Z", "LastSeen": "2027-01-31T04:00:00Z", "Mb": "30", "Hours24": "6"},
+   {"DataType": "SigninLogs", "FirstSeen": "2027-01-01T13:00:00Z", "LastSeen": "2027-01-31T04:00:00Z", "Mb": "300", "Hours24": "20"},
+   {"DataType": "Fresh_CL", "FirstSeen": "2027-01-29T00:00:00Z", "LastSeen": "2027-01-31T11:00:00Z", "Mb": "30", "Hours24": "24"},
+   {"DataType": "RawOnly_CL", "FirstSeen": "2027-01-29T00:00:00Z", "LastSeen": "2027-01-31T11:00:00Z", "Mb": "30", "Hours24": "24"},
+   {"DataType": "Unread_CL", "FirstSeen": "2027-01-01T13:00:00Z", "LastSeen": "2027-01-31T11:00:00Z", "Mb": "60", "Hours24": "24"},
+   {"DataType": "Cheap_CL", "FirstSeen": "2027-01-01T13:00:00Z", "LastSeen": "2027-01-28T11:00:00Z", "Mb": "60", "Hours24": "0"},
+   {"DataType": "NotListed_CL", "FirstSeen": "2027-01-30T13:00:00Z", "LastSeen": "2027-01-31T11:00:00Z", "Mb": "60", "Hours24": "22"},
+   {"DataType": "Usage", "FirstSeen": "2027-01-01T13:00:00Z", "LastSeen": "2027-01-31T11:00:00Z", "Mb": "1", "Hours24": "24"}
+  ],
+  "daily": [
+   {"DataType": "SecurityEvent", "Day": "2027-01-26T00:00:00Z", "Mb": "100"},
+   {"DataType": "SecurityEvent", "Day": "2027-01-27T00:00:00Z", "Mb": "100"},
+   {"DataType": "SecurityEvent", "Day": "2027-01-28T00:00:00Z", "Mb": "100"},
+   {"DataType": "SecurityEvent", "Day": "2027-01-29T00:00:00Z", "Mb": "100"},
+   {"DataType": "SecurityEvent", "Day": "2027-01-30T00:00:00Z", "Mb": "40"},
+   {"DataType": "SecurityEvent", "Day": "2027-01-31T00:00:00Z", "Mb": "3"},
+   {"DataType": "SecurityAlert", "Day": "2027-01-26T00:00:00Z", "Mb": "1"},
+   {"DataType": "SecurityAlert", "Day": "2027-01-27T00:00:00Z", "Mb": "1"},
+   {"DataType": "SecurityAlert", "Day": "2027-01-28T00:00:00Z", "Mb": "1"},
+   {"DataType": "SecurityAlert", "Day": "2027-01-29T00:00:00Z", "Mb": "1"},
+   {"DataType": "SecurityAlert", "Day": "2027-01-30T00:00:00Z", "Mb": "1"},
+   {"DataType": "SecurityAlert", "Day": "2027-01-31T00:00:00Z", "Mb": "1"},
+   {"DataType": "SigninLogs", "Day": "2027-01-26T00:00:00Z", "Mb": "10"},
+   {"DataType": "SigninLogs", "Day": "2027-01-27T00:00:00Z", "Mb": "10"},
+   {"DataType": "SigninLogs", "Day": "2027-01-28T00:00:00Z", "Mb": "10"},
+   {"DataType": "SigninLogs", "Day": "2027-01-29T00:00:00Z", "Mb": "10"},
+   {"DataType": "SigninLogs", "Day": "2027-01-30T00:00:00Z", "Mb": "31"},
+   {"DataType": "SigninLogs", "Day": "2027-01-31T00:00:00Z", "Mb": "1"},
+   {"DataType": "Unread_CL", "Day": "2027-01-26T00:00:00Z", "Mb": "2"},
+   {"DataType": "Unread_CL", "Day": "2027-01-27T00:00:00Z", "Mb": "2"},
+   {"DataType": "Unread_CL", "Day": "2027-01-28T00:00:00Z", "Mb": "2"},
+   {"DataType": "Unread_CL", "Day": "2027-01-29T00:00:00Z", "Mb": "2"},
+   {"DataType": "Unread_CL", "Day": "2027-01-30T00:00:00Z", "Mb": "1"},
+   {"DataType": "Unread_CL", "Day": "2027-01-31T00:00:00Z", "Mb": "1"}
+  ],
+  "stats": {
+   "Fresh_CL": {"Rows": "1000", "LagP50": "60", "LagP95": "7200", "FutureRows": "11", "LastRow": "2027-01-31T11:30:00Z", "LastNonFutureRow": "2027-01-31T11:30:00Z"},
+   "RawOnly_CL": {"Rows": "50", "LagP50": "30", "LagP95": "60", "FutureRows": "0", "LastRow": "2027-01-31T11:30:00Z", "LastNonFutureRow": "2027-01-31T11:30:00Z"},
+   "SigninLogs": {"Rows": "50", "LagP50": "30", "LagP95": "60", "FutureRows": "0", "LastRow": "2027-01-31T11:50:00Z", "LastNonFutureRow": "2027-01-31T11:50:00Z"}
+  },
+  "fill": {
+   "Fresh_CL": [{"_k": "user_s", "Sampled": "1000", "NonEmpty": "1000"}, {"_k": "Action_s", "Sampled": "1000", "NonEmpty": "0"}],
+   "RawOnly_CL": [{"_k": "RawData", "Sampled": "50", "NonEmpty": "50"}, {"_k": "a_s", "Sampled": "50", "NonEmpty": "0"}],
+   "SigninLogs": [{"_k": "UserPrincipalName", "Sampled": "50", "NonEmpty": "50"}, {"_k": "ResultType", "Sampled": "50", "NonEmpty": "50"}]
+  },
+  "connectors": [
+   {"SentinelResourceName": "Good", "SentinelResourceKind": "Ccf", "Status": "Success", "TimeGenerated": "2027-01-31T10:00:00Z", "Failures": "0", "Description": "", "DestinationTable": "SecurityEvent"},
+   {"SentinelResourceName": "Quiet", "SentinelResourceKind": "Ccf", "Status": "Success", "TimeGenerated": "2027-01-31T10:00:00Z", "Failures": "0", "Description": "", "DestinationTable": "Cheap_CL"},
+   {"SentinelResourceName": "Bad", "SentinelResourceKind": "Ccf", "Status": "Failure", "TimeGenerated": "2027-01-31T10:00:00Z", "Failures": "4", "Description": "", "DestinationTable": "Fresh_CL"},
+   {"SentinelResourceName": "Nowhere", "SentinelResourceKind": "Ccf", "Status": "Success", "TimeGenerated": "2027-01-31T10:00:00Z", "Failures": "0", "Description": "", "DestinationTable": ""}
+  ]
+ },
+ "scenarios": [
+  {"name": "Everything readable", "unreadable": [],
+   "ruleHealth": [
+    "AUTO DISABLED Old rule: auto-disabled | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Blind: no-data | reads Empty_CL | no data Empty_CL | missing // | 0,0,2,0",
+    "Built-in functions only:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Failing: failing | reads SecurityEvent | no data  | missing // | 24,3,2,0 Query timed out",
+    "Fusion:  | reads  | no data  | missing // | 0,0,0,0",
+    "Half blind:  | reads Empty_CL,SecurityEvent | no data Empty_CL | missing // | 0,0,2,0",
+    "Healthy:  | reads SecurityEvent | no data  | missing // | 24,0,2,4",
+    "Missing function and watchlist: missing-dependency | reads SecurityEvent | no data  | missing /Enrich,format_ip/Gone | 0,0,2,0",
+    "Mistyped table: missing-table | reads  | no data  | missing SiginLogs// | 0,0,2,0",
+    "Noisy: noisy,high-false-positive | reads SigninLogs | no data  | missing // | 0,0,900,10",
+    "Off and quiet:  | reads  | no data  | missing GoneTable// | 0,0,2,0",
+    "Other workspace:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Own let function:  | reads SigninLogs | no data  | missing // | 0,0,2,0",
+    "Reads a cheap table: no-data | reads Cheap_CL | no data Cheap_CL | missing // | 0,0,1,0",
+    "Reads new source: no-data | reads Fresh_CL | no data Fresh_CL | missing // | 0,0,1,0",
+    "Reads through functions:  | reads  | no data  | missing // | 0,0,2,0",
+    "Silent NRT: never-fired | reads SigninLogs | no data  | missing // | 0,0,0,0",
+    "Wildcard:  | reads Custom_CL,SecurityAlert,SecurityEvent | no data Custom_CL | missing // | 0,0,2,0",
+    "Wildcard with no match: missing-table | reads SecurityEvent | no data  | missing Nothing*// | 0,0,2,0"
+   ],
+   "sourceHealth": [
+    "Absent_CL: stale | rules  | empty  |",
+    "Cheap_CL: stale,rules-on-non-analytics-plan | rules Reads a cheap table | empty  |",
+    "Fresh_CL: new,latency,future-timestamps,empty-columns,rule-reads-empty-column | rules Reads new source | empty Action_s | Reads new source: Action_s",
+    "NotListed_CL: new,no-detections | rules  | empty  |",
+    "RawOnly_CL: new,no-detections,empty-columns,parse-failure | rules  | empty a_s |",
+    "SecurityAlert: gappy | rules Wildcard | empty  |",
+    "SecurityEvent: volume-drop | rules Built-in functions only,Failing,Half blind,Healthy,Missing function and watchlist,Other workspace,Wildcard,Wildcard with no match | empty  |",
+    "SigninLogs: volume-spike | rules Noisy,Own let function,Reads through functions,Silent NRT | empty  |",
+    "Unread_CL: no-detections | rules  | empty  |"
+   ],
+   "connectors": [
+    "Good: ",
+    "Quiet: silent-connector",
+    "Bad: connector-failing",
+    "Nowhere: "
+   ],
+   "warnings": [
+    "NotListed_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables.",
+    "Absent_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."
+   ]},
+  {"name": "No rule list", "unreadable": ["rules"],
+   "ruleHealth": [],
+   "sourceHealth": [
+    "Absent_CL: stale | rules  | empty  |",
+    "Cheap_CL: stale | rules  | empty  |",
+    "Fresh_CL: new,latency,future-timestamps,empty-columns | rules  | empty Action_s |",
+    "NotListed_CL: new | rules  | empty  |",
+    "RawOnly_CL: new,empty-columns,parse-failure | rules  | empty a_s |",
+    "SecurityAlert: gappy | rules  | empty  |",
+    "SecurityEvent: volume-drop | rules  | empty  |",
+    "SigninLogs: volume-spike | rules  | empty  |"
+   ],
+   "connectors": [
+    "Good: ",
+    "Quiet: silent-connector",
+    "Bad: connector-failing",
+    "Nowhere: "
+   ],
+   "warnings": [
+    "Analytic rules unavailable: No access",
+    "NotListed_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables.",
+    "Absent_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."
+   ]},
+  {"name": "No function list", "unreadable": ["functions"],
+   "ruleHealth": [
+    "AUTO DISABLED Old rule: auto-disabled | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Blind: no-data | reads Empty_CL | no data Empty_CL | missing // | 0,0,2,0",
+    "Built-in functions only:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Failing: failing | reads SecurityEvent | no data  | missing // | 24,3,2,0 Query timed out",
+    "Fusion:  | reads  | no data  | missing // | 0,0,0,0",
+    "Half blind:  | reads Empty_CL,SecurityEvent | no data Empty_CL | missing // | 0,0,2,0",
+    "Healthy:  | reads SecurityEvent | no data  | missing // | 24,0,2,4",
+    "Missing function and watchlist: missing-dependency | reads SecurityEvent | no data  | missing //Gone | 0,0,2,0",
+    "Mistyped table:  | reads  | no data  | missing // | 0,0,2,0",
+    "Noisy: noisy,high-false-positive | reads SigninLogs | no data  | missing // | 0,0,900,10",
+    "Off and quiet:  | reads  | no data  | missing // | 0,0,2,0",
+    "Other workspace:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Own let function:  | reads SigninLogs | no data  | missing // | 0,0,2,0",
+    "Reads a cheap table: no-data | reads Cheap_CL | no data Cheap_CL | missing // | 0,0,1,0",
+    "Reads new source: no-data | reads Fresh_CL | no data Fresh_CL | missing // | 0,0,1,0",
+    "Reads through functions:  | reads  | no data  | missing // | 0,0,2,0",
+    "Silent NRT: never-fired | reads SigninLogs | no data  | missing // | 0,0,0,0",
+    "Wildcard:  | reads Custom_CL,SecurityAlert,SecurityEvent | no data Custom_CL | missing // | 0,0,2,0",
+    "Wildcard with no match: missing-table | reads SecurityEvent | no data  | missing Nothing*// | 0,0,2,0"
+   ],
+   "sourceHealth": [
+    "Absent_CL: stale | rules  | empty  |",
+    "Cheap_CL: stale,rules-on-non-analytics-plan | rules Reads a cheap table | empty  |",
+    "Fresh_CL: new,latency,future-timestamps,empty-columns,rule-reads-empty-column | rules Reads new source | empty Action_s | Reads new source: Action_s",
+    "NotListed_CL: new | rules  | empty  |",
+    "RawOnly_CL: new,empty-columns,parse-failure | rules  | empty a_s |",
+    "SecurityAlert: gappy | rules Wildcard | empty  |",
+    "SecurityEvent: volume-drop | rules Built-in functions only,Failing,Half blind,Healthy,Missing function and watchlist,Other workspace,Wildcard,Wildcard with no match | empty  |",
+    "SigninLogs: volume-spike | rules Noisy,Own let function,Silent NRT | empty  |"
+   ],
+   "connectors": [
+    "Good: ",
+    "Quiet: silent-connector",
+    "Bad: connector-failing",
+    "Nowhere: "
+   ],
+   "warnings": [
+    "Saved-search functions unavailable: No access",
+    "Saved-search functions unavailable: No access",
+    "NotListed_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables.",
+    "Absent_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."
+   ]},
+  {"name": "No table list", "unreadable": ["tables"],
+   "ruleHealth": [
+    "AUTO DISABLED Old rule: auto-disabled | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Blind: no-data | reads Empty_CL | no data Empty_CL | missing // | 0,0,2,0",
+    "Built-in functions only:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Failing: failing | reads SecurityEvent | no data  | missing // | 24,3,2,0 Query timed out",
+    "Fusion:  | reads  | no data  | missing // | 0,0,0,0",
+    "Half blind:  | reads Empty_CL,SecurityEvent | no data Empty_CL | missing // | 0,0,2,0",
+    "Healthy:  | reads SecurityEvent | no data  | missing // | 24,0,2,4",
+    "Missing function and watchlist: missing-dependency | reads SecurityEvent | no data  | missing /Enrich,format_ip/Gone | 0,0,2,0",
+    "Mistyped table: no-data | reads SiginLogs | no data SiginLogs | missing // | 0,0,2,0",
+    "Noisy: noisy,high-false-positive | reads SigninLogs | no data  | missing // | 0,0,900,10",
+    "Off and quiet:  | reads GoneTable | no data GoneTable | missing // | 0,0,2,0",
+    "Other workspace:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Own let function:  | reads SigninLogs | no data  | missing // | 0,0,2,0",
+    "Reads a cheap table: no-data | reads Cheap_CL | no data Cheap_CL | missing // | 0,0,1,0",
+    "Reads new source: no-data | reads Fresh_CL | no data Fresh_CL | missing // | 0,0,1,0",
+    "Reads through functions:  | reads  | no data  | missing // | 0,0,2,0",
+    "Silent NRT: never-fired | reads SigninLogs | no data  | missing // | 0,0,0,0",
+    "Wildcard: no-data | reads Custom_CL | no data Custom_CL | missing // | 0,0,2,0",
+    "Wildcard with no match:  | reads SecurityEvent | no data  | missing // | 0,0,2,0"
+   ],
+   "sourceHealth": [
+    "Absent_CL: stale | rules  | empty  |",
+    "Cheap_CL: stale | rules Reads a cheap table | empty  |",
+    "Fresh_CL: new | rules Reads new source | empty  |",
+    "NotListed_CL: new,no-detections | rules  | empty  |",
+    "RawOnly_CL: new,no-detections | rules  | empty  |",
+    "SecurityAlert: gappy | rules Wildcard | empty  |",
+    "SecurityEvent: volume-drop | rules Built-in functions only,Failing,Half blind,Healthy,Missing function and watchlist,Other workspace,Wildcard,Wildcard with no match | empty  |",
+    "SigninLogs: stale,volume-spike | rules Noisy,Own let function,Reads through functions,Silent NRT | empty  |",
+    "Unread_CL: no-detections | rules  | empty  |"
+   ],
+   "connectors": [
+    "Good: ",
+    "Quiet: silent-connector",
+    "Bad: connector-failing",
+    "Nowhere: "
+   ],
+   "warnings": [
+    "Workspace table list unavailable: No access",
+    "Workspace table list unavailable: No access",
+    "SigninLogs: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables.",
+    "Fresh_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables.",
+    "RawOnly_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables.",
+    "NotListed_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables.",
+    "Absent_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."
+   ]},
+  {"name": "No watchlist list", "unreadable": ["watchlists"],
+   "ruleHealth": [
+    "AUTO DISABLED Old rule: auto-disabled | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Blind: no-data | reads Empty_CL | no data Empty_CL | missing // | 0,0,2,0",
+    "Built-in functions only:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Failing: failing | reads SecurityEvent | no data  | missing // | 24,3,2,0 Query timed out",
+    "Fusion:  | reads  | no data  | missing // | 0,0,0,0",
+    "Half blind:  | reads Empty_CL,SecurityEvent | no data Empty_CL | missing // | 0,0,2,0",
+    "Healthy:  | reads SecurityEvent | no data  | missing // | 24,0,2,4",
+    "Missing function and watchlist: missing-dependency | reads SecurityEvent | no data  | missing /Enrich,format_ip/ | 0,0,2,0",
+    "Mistyped table: missing-table | reads  | no data  | missing SiginLogs// | 0,0,2,0",
+    "Noisy: noisy,high-false-positive | reads SigninLogs | no data  | missing // | 0,0,900,10",
+    "Off and quiet:  | reads  | no data  | missing GoneTable// | 0,0,2,0",
+    "Other workspace:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Own let function:  | reads SigninLogs | no data  | missing // | 0,0,2,0",
+    "Reads a cheap table: no-data | reads Cheap_CL | no data Cheap_CL | missing // | 0,0,1,0",
+    "Reads new source: no-data | reads Fresh_CL | no data Fresh_CL | missing // | 0,0,1,0",
+    "Reads through functions:  | reads  | no data  | missing // | 0,0,2,0",
+    "Silent NRT: never-fired | reads SigninLogs | no data  | missing // | 0,0,0,0",
+    "Wildcard:  | reads Custom_CL,SecurityAlert,SecurityEvent | no data Custom_CL | missing // | 0,0,2,0",
+    "Wildcard with no match: missing-table | reads SecurityEvent | no data  | missing Nothing*// | 0,0,2,0"
+   ],
+   "sourceHealth": [
+    "Absent_CL: stale | rules  | empty  |",
+    "Cheap_CL: stale,rules-on-non-analytics-plan | rules Reads a cheap table | empty  |",
+    "Fresh_CL: new,latency,future-timestamps,empty-columns,rule-reads-empty-column | rules Reads new source | empty Action_s | Reads new source: Action_s",
+    "NotListed_CL: new,no-detections | rules  | empty  |",
+    "RawOnly_CL: new,no-detections,empty-columns,parse-failure | rules  | empty a_s |",
+    "SecurityAlert: gappy | rules Wildcard | empty  |",
+    "SecurityEvent: volume-drop | rules Built-in functions only,Failing,Half blind,Healthy,Missing function and watchlist,Other workspace,Wildcard,Wildcard with no match | empty  |",
+    "SigninLogs: volume-spike | rules Noisy,Own let function,Reads through functions,Silent NRT | empty  |",
+    "Unread_CL: no-detections | rules  | empty  |"
+   ],
+   "connectors": [
+    "Good: ",
+    "Quiet: silent-connector",
+    "Bad: connector-failing",
+    "Nowhere: "
+   ],
+   "warnings": [
+    "Watchlists unavailable: No access",
+    "NotListed_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables.",
+    "Absent_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."
+   ]},
+  {"name": "No telemetry", "unreadable": ["health", "alerts", "incidents", "withData"],
+   "ruleHealth": [
+    "AUTO DISABLED Old rule: auto-disabled | reads SecurityEvent | no data  | missing // | 0,0,0,0",
+    "Blind:  | reads Empty_CL | no data  | missing // | 0,0,0,0",
+    "Built-in functions only:  | reads SecurityEvent | no data  | missing // | 0,0,0,0",
+    "Failing:  | reads SecurityEvent | no data  | missing // | 0,0,0,0",
+    "Fusion:  | reads  | no data  | missing // | 0,0,0,0",
+    "Half blind:  | reads Empty_CL,SecurityEvent | no data  | missing // | 0,0,0,0",
+    "Healthy:  | reads SecurityEvent | no data  | missing // | 0,0,0,0",
+    "Missing function and watchlist: missing-dependency | reads SecurityEvent | no data  | missing /Enrich,format_ip/Gone | 0,0,0,0",
+    "Mistyped table: missing-table | reads  | no data  | missing SiginLogs// | 0,0,0,0",
+    "Noisy:  | reads SigninLogs | no data  | missing // | 0,0,0,0",
+    "Off and quiet:  | reads  | no data  | missing GoneTable// | 0,0,0,0",
+    "Other workspace:  | reads SecurityEvent | no data  | missing // | 0,0,0,0",
+    "Own let function:  | reads SigninLogs | no data  | missing // | 0,0,0,0",
+    "Reads a cheap table:  | reads Cheap_CL | no data  | missing // | 0,0,0,0",
+    "Reads new source:  | reads Fresh_CL | no data  | missing // | 0,0,0,0",
+    "Reads through functions:  | reads  | no data  | missing // | 0,0,0,0",
+    "Silent NRT:  | reads SigninLogs | no data  | missing // | 0,0,0,0",
+    "Wildcard:  | reads Custom_CL,SecurityAlert,SecurityEvent | no data  | missing // | 0,0,0,0",
+    "Wildcard with no match: missing-table | reads SecurityEvent | no data  | missing Nothing*// | 0,0,0,0"
+   ],
+   "sourceHealth": [
+    "Absent_CL: stale | rules  | empty  |",
+    "Cheap_CL: stale,rules-on-non-analytics-plan | rules Reads a cheap table | empty  |",
+    "Fresh_CL: new,latency,future-timestamps,empty-columns,rule-reads-empty-column | rules Reads new source | empty Action_s | Reads new source: Action_s",
+    "NotListed_CL: new,no-detections | rules  | empty  |",
+    "RawOnly_CL: new,no-detections,empty-columns,parse-failure | rules  | empty a_s |",
+    "SecurityAlert: gappy | rules Wildcard | empty  |",
+    "SecurityEvent: volume-drop | rules Built-in functions only,Failing,Half blind,Healthy,Missing function and watchlist,Other workspace,Wildcard,Wildcard with no match | empty  |",
+    "SigninLogs: volume-spike | rules Noisy,Own let function,Reads through functions,Silent NRT | empty  |",
+    "Unread_CL: no-detections | rules  | empty  |"
+   ],
+   "connectors": [
+    "Good: ",
+    "Quiet: silent-connector",
+    "Bad: connector-failing",
+    "Nowhere: "
+   ],
+   "warnings": [
+    "SentinelHealth (enable health monitoring for run/failure data) unavailable: No access",
+    "SecurityAlert unavailable: No access",
+    "SecurityIncident unavailable: No access",
+    "Table freshness check failed: No access",
+    "NotListed_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables.",
+    "Absent_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."
+   ]},
+  {"name": "No usage", "unreadable": ["usage", "daily"],
+   "ruleHealth": [
+    "AUTO DISABLED Old rule: auto-disabled | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Blind: no-data | reads Empty_CL | no data Empty_CL | missing // | 0,0,2,0",
+    "Built-in functions only:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Failing: failing | reads SecurityEvent | no data  | missing // | 24,3,2,0 Query timed out",
+    "Fusion:  | reads  | no data  | missing // | 0,0,0,0",
+    "Half blind:  | reads Empty_CL,SecurityEvent | no data Empty_CL | missing // | 0,0,2,0",
+    "Healthy:  | reads SecurityEvent | no data  | missing // | 24,0,2,4",
+    "Missing function and watchlist: missing-dependency | reads SecurityEvent | no data  | missing /Enrich,format_ip/Gone | 0,0,2,0",
+    "Mistyped table: missing-table | reads  | no data  | missing SiginLogs// | 0,0,2,0",
+    "Noisy: noisy,high-false-positive | reads SigninLogs | no data  | missing // | 0,0,900,10",
+    "Off and quiet:  | reads  | no data  | missing GoneTable// | 0,0,2,0",
+    "Other workspace:  | reads SecurityEvent | no data  | missing // | 0,0,2,0",
+    "Own let function:  | reads SigninLogs | no data  | missing // | 0,0,2,0",
+    "Reads a cheap table: no-data | reads Cheap_CL | no data Cheap_CL | missing // | 0,0,1,0",
+    "Reads new source: no-data | reads Fresh_CL | no data Fresh_CL | missing // | 0,0,1,0",
+    "Reads through functions:  | reads  | no data  | missing // | 0,0,2,0",
+    "Silent NRT: never-fired | reads SigninLogs | no data  | missing // | 0,0,0,0",
+    "Wildcard:  | reads Custom_CL,SecurityAlert,SecurityEvent | no data Custom_CL | missing // | 0,0,2,0",
+    "Wildcard with no match: missing-table | reads SecurityEvent | no data  | missing Nothing*// | 0,0,2,0"
+   ],
+   "sourceHealth": [],
+   "connectors": [
+    "Good: ",
+    "Quiet: ",
+    "Bad: connector-failing",
+    "Nowhere: "
+   ],
+   "warnings": [
+    "Usage table: No access",
+    "Usage daily volume: No access",
+    "Absent_CL: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."
+   ]}
+ ]
+}

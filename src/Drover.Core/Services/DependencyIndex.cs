@@ -33,7 +33,7 @@ public sealed class TableUsage
 /// </summary>
 public static class DependencyIndex
 {
-    public static async Task<List<TableUsage>> BuildAsync(ISentinelClient client, int usageDays = 30, bool includeWorkbooks = true, CancellationToken ct = default)
+    public static async Task<List<TableUsage>> BuildAsync(ISentinelClient client, int usageDays = 30, bool includeWorkbooks = true, CancellationToken ct = default, List<string>? warnings = null)
     {
         usageDays = Math.Max(1, usageDays);
         var rules = await client.ListAnalyticRulesAsync(ct);
@@ -41,7 +41,8 @@ public static class DependencyIndex
         var parsers = await client.ListParsersAsync(ct);
         var workbooks = includeWorkbooks ? await client.ListWorkbooksAsync(ct) : [];
         List<TableInfo> tables = [];
-        try { tables = await client.ListTablesAsync(ct); } catch (Exception ex) when (ex is not OperationCanceledException) { }
+        try { tables = await client.ListTablesAsync(ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { warnings?.Add($"Workspace table list unavailable, so missing tables are not reported: {ex.Message.Split('\n')[0]}"); }
         var usage = new Dictionary<string, (double Mb, DateTimeOffset? Last)>(StringComparer.OrdinalIgnoreCase);
         try
         {
@@ -50,7 +51,7 @@ public static class DependencyIndex
                 if (row.GetValueOrDefault("DataType") is { Length: > 0 } dt)
                     usage[dt] = (double.TryParse(row.GetValueOrDefault("Mb"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mb) && double.IsFinite(mb) ? mb / usageDays : 0, DateTimeOffset.TryParse(row.GetValueOrDefault("Last"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var l) ? l : null);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { }
+        catch (Exception ex) when (ex is not OperationCanceledException) { warnings?.Add($"Table volumes unavailable: {ex.Message.Split('\n')[0]}"); }
         return Build(rules, hunts, parsers, workbooks, tables, usage);
     }
 
@@ -121,6 +122,7 @@ public static class DependencyIndex
         foreach (var wb in workbooks) foreach (var q in WorkbookQueries(wb.SerializedData)) AddQuery(q, new("Workbook", wb.ResolveWorkbookId(), wb.DisplayName, true, wb.SourcePath));
 
         foreach (var t in tables.Where(t => usage.ContainsKey(t.Name) || t.LegacyIngestion())) Get(t.Name);
+        foreach (var t in usage.Keys) Get(t);
         foreach (var u in index.Values)
         {
             u.References = u.References.DistinctBy(r => (r.ContentType, r.Id)).ToList();

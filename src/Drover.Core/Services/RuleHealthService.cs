@@ -149,7 +149,8 @@ public static class RuleHealthService
                     }
                     continue;
                 }
-                if (knownTables is not null && !knownTables.Contains(t)) { e.MissingTables.Add(t); continue; }
+                // Without the list of saved functions this could be one of them, so it is not called missing.
+                if (knownTables is not null && !knownTables.Contains(t)) { if (functions is not null) e.MissingTables.Add(t); continue; }
                 e.Tables.Add(t); allTables.Add(t);
             }
             // Functions starting with '_' are Sentinel built-ins (_GetWatchlist, _ASim_*, _Im_*), always present.

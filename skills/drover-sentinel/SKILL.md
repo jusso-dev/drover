@@ -198,7 +198,7 @@ drover migrate --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] --dis
 ### Content quality and data health (all read-only unless noted)
 
 ```bash
-drover sources health --json                            # failing[] lists source+flag; exit 2 when a --fail-on flag is present
+drover sources health --json                            # failing[] lists source+flag; exit 2 when a --fail-on flag is present, 1 when Usage could not be read
 drover sources health --table <NewTable_CL> --json      # deep checks for a just-onboarded source
 drover lint --upstream contenthub:* --json              # verdicts[].blocking = cannot run here; DR-UP-001 = table not ingested
 drover doctor unified --json                            # findings[].fix says exactly what to change

@@ -69,6 +69,7 @@ public static partial class Program
                 Flags: new, stale, gappy, volume-drop, volume-spike, latency, future-timestamps, empty-columns, parse-failure,
                        rule-reads-empty-column, no-detections, rules-on-non-analytics-plan, silent-connector, connector-failing.
                 Exit 2 when any --fail-on flag is present (default: stale, parse-failure, silent-connector, connector-failing).
+                Exit 1 when the Usage table cannot be read, because nothing was checked ('--fail-on none' turns this off too).
             """;
         if (args.Length == 0 || !args[0].Equals("health", StringComparison.OrdinalIgnoreCase)) return Err(usage);
         var opts = ParseOptions(args[1..], ["json", "deep-all", "all"], [.. WsOpts, "table", "new-since", "days", "fail-on", "junit", "summary"]);
@@ -97,16 +98,18 @@ public static partial class Program
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var shown = opts.ContainsKey("all") ? report.Sources : report.Sources.Where(s => s.Flags.Count > 0 || s.IsNew).ToList();
         var failing = report.Sources.SelectMany(s => s.Flags.Select(f => (s.Table, f))).Concat(report.Connectors.SelectMany(c => c.Flags.Select(f => (c.Name, f)))).Where(x => failOn.Contains(x.f)).ToList();
+        var notChecked = !report.UsageRead && !failOn.Contains("none");
         var json = opts.ContainsKey("json");
         var md = RenderSourcesMarkdown(report, shown);
         if (opts.TryGetValue("summary", out var sp)) WriteFile(sp, md, json ? null : "source health summary");
         if (opts.TryGetValue("junit", out var jp))
         {
             var vr = new ValidationReport();
+            if (notChecked) vr.Issues.Add(new(ValidationSeverity.Error, "DR-SRC-unchecked", "LogSource", "Usage", UsageNotRead));
             foreach (var (name, flag) in failing) vr.Issues.Add(new(ValidationSeverity.Error, $"DR-SRC-{flag}", "LogSource", name, $"{name}: {flag}"));
             WriteFile(jp, Core.AzureDevOps.AzureDevOpsReporter.BuildJUnitXml(new DroverBundle { Name = "source-health" }, vr), json ? null : "JUnit source health report");
         }
-        if (json) PrintJson(new { report.WorkspaceName, failing = failing.Select(f => new { source = f.Item1, flag = f.f }), sources = shown, connectors = report.Connectors, report.Warnings });
+        if (json) PrintJson(new { report.WorkspaceName, report.UsageRead, failing = failing.Select(f => new { source = f.Item1, flag = f.f }), sources = shown, connectors = report.Connectors, report.Warnings });
         else
         {
             foreach (var s in shown)
@@ -121,8 +124,13 @@ public static partial class Program
             foreach (var w in report.Warnings) Console.Error.WriteLine($"  warning: {w}");
             Console.WriteLine($"{report.Sources.Count} source(s), {report.Sources.Count(s => s.IsNew)} new, {failing.Count} failing check(s) [{string.Join(",", failOn)}].");
         }
-        return failing.Count > 0 ? 2 : 0;
+        if (failing.Count > 0) return 2;
+        if (!notChecked) return 0;
+        Console.Error.WriteLine($"  error: {UsageNotRead}");
+        return 1;
     }
+
+    private const string UsageNotRead = "The Usage table could not be read, so no log source was checked for silence, gaps or volume. See the warnings for the reason.";
 
     private static string RenderSourcesMarkdown(SourceHealthReport r, List<SourceHealthEntry> shown)
     {
@@ -156,7 +164,9 @@ public static partial class Program
             if (!int.TryParse(d, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out days) || days is < 1 or > 90) return Err("--days must be 1-90.");
         }
         using var client = CreateClient(target, opts);
-        var index = await DependencyIndex.BuildAsync(client, days, !opts.ContainsKey("no-workbooks"), ct);
+        var warnings = new List<string>();
+        var index = await DependencyIndex.BuildAsync(client, days, !opts.ContainsKey("no-workbooks"), ct, warnings);
+        foreach (var w in warnings) Console.Error.WriteLine($"  warning: {w}");
         if (opts.TryGetValue("table", out var only)) index = index.Where(u => u.Table.Equals(only, StringComparison.OrdinalIgnoreCase)).ToList();
         var json = opts.ContainsKey("json");
         if (opts.TryGetValue("csv", out var csv))

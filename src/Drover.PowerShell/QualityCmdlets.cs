@@ -77,7 +77,10 @@ public sealed class GetDroverTableUsageCmdlet : DroverCmdletBase
     [Parameter(Position = 0)] public string? Table { get; set; } [Parameter, ValidateRange(1, 90)] public int Days { get; set; } = 30;
     protected override void EndProcessing()
     {
-        foreach (var u in DependencyIndex.BuildAsync(DroverSession.RequireClient(), Days, true, CancellationToken).GetAwaiter().GetResult())
+        var warnings = new List<string>();
+        var usage = DependencyIndex.BuildAsync(DroverSession.RequireClient(), Days, true, CancellationToken, warnings).GetAwaiter().GetResult();
+        foreach (var w in warnings) WriteWarning(w);
+        foreach (var u in usage)
             if (string.IsNullOrWhiteSpace(Table) || u.Table.Equals(Table, StringComparison.OrdinalIgnoreCase)) WriteObject(u);
     }
 }

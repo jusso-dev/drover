@@ -42,6 +42,8 @@ public sealed class ConnectorHealthEntry
 public sealed class SourceHealthReport
 {
     public string WorkspaceName { get; set; } = ""; public DateTimeOffset GeneratedAt { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>False when the Usage table could not be read, so no source was checked for silence, gaps or volume.</summary>
+    public bool UsageRead { get; set; } = true;
     public List<SourceHealthEntry> Sources { get; set; } = []; public List<ConnectorHealthEntry> Connectors { get; set; } = []; public List<string> Warnings { get; set; } = [];
 }
 
@@ -116,10 +118,17 @@ public static class SourceHealthService
             catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"{label}: {ex.Message.Split('\n')[0]}"); return null; }
         }
 
+        async Task<List<T>?> List<T>(string label, Func<Task<List<T>>> read)
+        {
+            try { return await read(); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { report.Warnings.Add($"{label} unavailable: {ex.Message.Split('\n')[0]}"); return null; }
+        }
+
         var tables = new Dictionary<string, TableInfo>(StringComparer.OrdinalIgnoreCase);
-        foreach (var t in await Safe(() => client.ListTablesAsync(ct), []))
+        foreach (var t in await List("Workspace table list", () => client.ListTablesAsync(ct)) ?? [])
             if (!string.IsNullOrWhiteSpace(t.Name)) tables[t.Name] = t;
         var summary = await Q("Usage table", UsageSummaryQuery(o.LookbackDays), span);
+        report.UsageRead = summary is not null;
         var daily = await Q("Usage daily volume", UsageDailyQuery(o.LookbackDays), span);
         var perDay = new Dictionary<string, SortedDictionary<DateTime, double>>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in daily?.Rows ?? [])
@@ -153,13 +162,16 @@ public static class SourceHealthService
             bySource[dt] = e;
         }
         foreach (var t in o.Tables.Where(t => !bySource.ContainsKey(t)))
-            bySource[t] = new() { Table = t, Plan = tables.GetValueOrDefault(t)?.Plan, Flags = { FlagStale } };
+            bySource[t] = new() { Table = t, Plan = tables.GetValueOrDefault(t)?.Plan, Flags = summary is null ? [] : [FlagStale] };
 
         // Detection coverage: enabled rules (through parsers one level) and Content Hub templates nobody enabled.
-        var rules = await Safe(() => client.ListAnalyticRulesAsync(ct), []);
-        var parsers = await Safe(() => client.ListParsersAsync(ct), []);
-        var index = DependencyIndex.Build(rules.Where(r => r.Enabled).ToList(), [], parsers, [], [], []).ToDictionary(u => u.Table, StringComparer.OrdinalIgnoreCase);
-        var templates = await Safe(() => client.ListContentTemplatesAsync(null, ct), []);
+        var listedRules = await List("Analytic rules", () => client.ListAnalyticRulesAsync(ct));
+        var listedParsers = await List("Saved-search functions", () => client.ListParsersAsync(ct));
+        var rules = listedRules ?? []; var parsers = listedParsers ?? [];
+        // Sources count as tables, so a rule over a union wildcard (Security*) reads each one it matches.
+        var known = tables.Values.Concat(bySource.Keys.Where(t => !tables.ContainsKey(t)).Select(t => new TableInfo { Name = t })).ToList();
+        var index = DependencyIndex.Build(rules.Where(r => r.Enabled).ToList(), [], parsers, [], known, []).ToDictionary(u => u.Table, StringComparer.OrdinalIgnoreCase);
+        var templates = await List("Content Hub templates", () => client.ListContentTemplatesAsync(null, ct)) ?? [];
         var usedTemplates = rules.Select(r => r.AlertRuleTemplateName).Where(n => !string.IsNullOrWhiteSpace(n)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var templateTables = new List<(string Name, IReadOnlyList<string> Tables)>();
         foreach (var t in templates.Where(t => t.ContentKind.Equals("AnalyticsRule", StringComparison.OrdinalIgnoreCase) && !usedTemplates.Contains(t.ContentId)))
@@ -187,7 +199,8 @@ public static class SourceHealthService
                 if (last < med * 0.5) e.Flags.Add(FlagVolumeDrop);
                 else if (last > med * 3) e.Flags.Add(FlagVolumeSpike);
             }
-            if (e.MbPerDay > 0 && e.EnabledRules.Count == 0) e.Flags.Add(FlagNoDetections);
+            // A rule list or function list that could not be read is no sign that nothing reads the table.
+            if (e.MbPerDay > 0 && e.EnabledRules.Count == 0 && listedRules is not null && listedParsers is not null) e.Flags.Add(FlagNoDetections);
             if (e.Plan is { } plan && !plan.Equals("Analytics", StringComparison.OrdinalIgnoreCase) && e.EnabledRules.Count > 0) e.Flags.Add(FlagWrongPlan);
         }
 
@@ -195,7 +208,7 @@ public static class SourceHealthService
         var deep = bySource.Values.Where(e => e.IsNew || o.DeepAll || o.Tables.Contains(e.Table, StringComparer.OrdinalIgnoreCase)).ToList();
         foreach (var e in deep)
         {
-            if (e.Plan is null) { report.Warnings.Add($"{e.Table}: table plan unknown (table list unavailable), deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."); continue; }
+            if (e.Plan is null) { report.Warnings.Add($"{e.Table}: table plan unknown, deep checks skipped to avoid per-GB query charges on Basic/Auxiliary tables."); continue; }
             if (!e.Plan.Equals("Analytics", StringComparison.OrdinalIgnoreCase)) { report.Warnings.Add($"{e.Table}: {e.Plan} plan, deep checks skipped (queries are billed per GB scanned)."); continue; }
             // Window extends past now: the API filters TimeGenerated to the timespan, so future-dated rows are only visible if it does.
             KqlQueryResult? stats;
@@ -259,7 +272,6 @@ public static class SourceHealthService
         return report;
     }
 
-    private static async Task<T> Safe<T>(Func<Task<T>> f, T fallback) { try { return await f(); } catch (Exception ex) when (ex is not OperationCanceledException) { return fallback; } }
     private static double Num(Dictionary<string, string?> r, string k) => double.TryParse(r.GetValueOrDefault(k), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) ? v : 0;
     private static DateTimeOffset? Date(Dictionary<string, string?> r, string k) => DateTimeOffset.TryParse(r.GetValueOrDefault(k), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var v) && v.Year > 1970 ? v : null;
 }
