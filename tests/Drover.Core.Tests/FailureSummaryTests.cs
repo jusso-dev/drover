@@ -1,0 +1,100 @@
+using Drover.Core.AzureDevOps;
+using Xunit;
+
+namespace Drover.Core.Tests;
+
+[Collection("ConsoleCapture")]
+public sealed class FailureSummaryTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("drover-failure").FullName;
+    public void Dispose() => Directory.Delete(_dir, true);
+    private static readonly string[] Where = ["--subscription", "00000000-0000-0000-0000-000000000000", "--rg", "rg", "--workspace", "ws", "--token", "fake"];
+
+    private string Write(string name, string text) { var p = Path.Combine(_dir, name); File.WriteAllText(p, text); return p; }
+
+    private static async Task<(int Code, string Out, string Error)> Run(params string[] args)
+    {
+        var (oldOut, oldErr, stdout, stderr) = (Console.Out, Console.Error, new StringWriter(), new StringWriter());
+        Console.SetOut(stdout); Console.SetError(stderr);
+        try { return (await Drover.Cli.Program.Main(args), stdout.ToString(), stderr.ToString()); }
+        finally { Console.SetOut(oldOut); Console.SetError(oldErr); }
+    }
+
+    [Fact]
+    public async Task ACommandThatStopsReplacesTheSummaryOfAnEarlierRun()
+    {
+        var broken = Write("broken.yaml", "name: [broken\n");
+        var rule = Write("rule.yaml", "id: not a guid\nname: Bad | rule\nkind: Scheduled\nseverity: Urgent\nquery: T | take 1\nqueryFrequency: soon\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\n");
+        var list = Write("list.csv", "a;b");
+        foreach (var (args, expected) in new (string[], string)[]
+        {
+            (["import", "analytic-rules", broken, "--dry-run", .. Where], "Invalid analytic rule YAML"),
+            (["import", "analytic-rules", rule, "--dry-run", .. Where], "### Validation Notes"),
+            (["import", "analytic-rules", Path.Combine(_dir, "typo.yaml"), "--dry-run", .. Where], "does not exist"),
+            (["import", "watchlists", list, "--dry-run", .. Where], "DR-WL-002"),
+            (["plan", broken, "--offline"], "Failed to parse"),
+            (["exchange", "plan", Path.Combine(_dir, "typo.txt"), "--offline"], "does not exist"),
+        })
+        {
+            var summary = Write("summary.md", $"{AzureDevOpsReporter.PrCommentMarker}\n## An earlier plan\n");
+            var (code, stdout, _) = await Run([.. args, "--ado", $"--summary={summary}"]);
+            Assert.NotEqual(0, code);
+            var text = File.ReadAllText(summary);
+            Assert.StartsWith(AzureDevOpsReporter.PrCommentMarker, text);
+            Assert.Contains("## Drover could not finish", text);
+            Assert.DoesNotContain("An earlier plan", text);
+            Assert.Contains(expected, text);
+            Assert.Contains($"##vso[task.uploadsummary]{AzureDevOpsReporter.EscapeVsoData(summary)}", stdout);
+        }
+    }
+
+    [Fact]
+    public async Task ASummaryThatWasWrittenIsKept()
+    {
+        var manifest = Write("drover.yaml", "name: demo\nanalyticRules: []\nautomationRules: [./auto.yaml]\n");
+        Write("auto.yaml", "displayName: ''\norder: 5000\n");
+        var summary = Path.Combine(_dir, "summary.md");
+        var (code, _, _) = await Run("plan", manifest, "--offline", "--summary", summary);
+        Assert.Equal(2, code);
+        Assert.Contains("## Drover Sentinel Plan", File.ReadAllText(summary));
+        // Nothing is written for a command that was not asked for a summary
+        await Run("plan", Path.Combine(_dir, "typo.yaml"), "--offline");
+        Assert.Single(Directory.GetFiles(_dir, "*.md"));
+    }
+
+    [Fact]
+    public async Task JsonOutputStaysJson()
+    {
+        var summary = Path.Combine(_dir, "summary.md");
+        var (_, stdout, _) = await Run("plan", Write("broken.yaml", "name: [broken\n"), "--offline", "--ado", "--json", "--summary", summary);
+        using var doc = System.Text.Json.JsonDocument.Parse(stdout);
+        Assert.True(File.Exists(summary));
+    }
+
+    [Theory]
+    [InlineData("$(DROVER_STATE)", true)]
+    [InlineData("./rules/$(Build.Team)/*.yaml", true)]
+    [InlineData("--state=$(DROVER_STATE)", true)]
+    [InlineData("| where A matches regex 'x$(y)'", false)]
+    [InlineData("$left.Id", false)]
+    [InlineData("$()", false)]
+    public void AnUndefinedPipelineVariableIsNotAValue(string arg, bool found)
+    {
+        Assert.Equal(found, Drover.Cli.Program.UndefinedVariable(["plan", "drover.yaml", arg], n => n == "TF_BUILD" ? "True" : null) is not null);
+        Assert.Null(Drover.Cli.Program.UndefinedVariable(["plan", "drover.yaml", arg], _ => null));
+    }
+
+    [Fact]
+    public async Task AnUndefinedPipelineVariableStopsTheCommand()
+    {
+        var saved = Environment.GetEnvironmentVariable("TF_BUILD");
+        try
+        {
+            Environment.SetEnvironmentVariable("TF_BUILD", "True");
+            var (code, _, error) = await Run("plan", Write("drover.yaml", "name: demo\nanalyticRules: []\n"), "--offline", "--state", "$(DROVER_STATE)");
+            Assert.Equal(1, code);
+            Assert.Contains("'$(DROVER_STATE)' was given, but that pipeline variable is not defined", error);
+        }
+        finally { Environment.SetEnvironmentVariable("TF_BUILD", saved); }
+    }
+}

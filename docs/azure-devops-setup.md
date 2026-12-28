@@ -208,7 +208,7 @@ stages:
 | `subscriptionId` / `resourceGroupName` / `workspaceName` | `''` | Workspace to diff against. |
 | `cloud` | `''` | Optional sovereign cloud (`AzureCloud`, `AzureUSGovernment`, `AzureChinaCloud`). |
 | `skipExistingEnabled` | `false` | Report rules already enabled in Sentinel as skipped. |
-| `postPrComment` | `true` | Post/update a plan comment on Azure Repos PRs. Each pipeline job keeps its own comment. |
+| `postPrComment` | `true` | Post/update a plan comment on Azure Repos PRs. Each pipeline job keeps its own comment. When Drover cannot finish, the comment says why, so it does not go on showing the plan of an earlier commit. |
 | `extraArgs` | `''` | Extra `drover` flags, e.g. `--redact-kql`. |
 | `vmImage`, `droverVersion`, `droverSourcePath` | `ubuntu-latest`, `main`, `''` | Agent image; Drover branch/tag to build; or build from a local checkout instead. |
 

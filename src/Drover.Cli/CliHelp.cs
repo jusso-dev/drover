@@ -167,6 +167,7 @@ public static partial class Program
             _ => (1, "error", ex.Message, null)
         };
 
+        if (Failure.Value is { } notes) notes.Message ??= message;
         if (jsonMode && !JsonWritten.Value)
             PrintJson(new { error = message, category, exitCode, detail });
         Console.Error.WriteLine($"Error: {message}");

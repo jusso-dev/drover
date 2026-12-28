@@ -22,7 +22,81 @@ public static partial class Program
     private static readonly AsyncLocal<bool> JsonMode = new();
     private static readonly AsyncLocal<bool> JsonWritten = new();
 
+    /// <summary>What a command that fails leaves for the summary and the pull request comment.</summary>
+    private sealed class FailureNotes
+    {
+        public string? Message;
+        public ValidationReport? Validation;
+        public IReadOnlySet<string>? SensitiveThreatIntel;
+        public bool Commented;
+    }
+    private static readonly AsyncLocal<FailureNotes?> Failure = new();
+
     public static async Task<int> Main(string[] args)
+    {
+        if (UndefinedVariable(args) is { } undefined) args = ["\0undefined", undefined, .. args.Where(a => a.StartsWith("--json", StringComparison.OrdinalIgnoreCase))];
+        var summaryPath = OptionValue(args, "--summary");
+        var before = SummaryStamp(summaryPath);
+        var notes = Failure.Value = new FailureNotes();
+        try
+        {
+            var exitCode = await RunAsync(args);
+            if (exitCode != 0) await ReportFailureAsync(args, summaryPath, summaryPath is not null && SummaryStamp(summaryPath) == before, notes);
+            return exitCode;
+        }
+        finally { Failure.Value = null; }
+    }
+
+    /// <summary>Writes the summary, and updates the comment, that the command did not get to.</summary>
+    private static async Task ReportFailureAsync(string[] args, string? summaryPath, bool noSummary, FailureNotes notes)
+    {
+        var opts = args.Where(a => a.StartsWith("--", StringComparison.Ordinal)).ToDictionaryLast(a => a[2..].Split('=')[0]);
+        var env = AzureDevOpsEnvironment.FromEnvironmentVariables();
+        var comment = !notes.Commented && opts.ContainsKey("pr-comment") && env.CanCommentOnPullRequest;
+        if (!noSummary && !comment) return;
+        var markdown = AzureDevOpsReporter.RenderFailureMarkdown(notes.Message, notes.Validation, notes.SensitiveThreatIntel);
+        if (noSummary)
+            try
+            {
+                WriteFile(summaryPath!, markdown);
+                if (!opts.ContainsKey("json") && (env.IsAzurePipelines || opts.ContainsKey("ado"))) PipelineOutput.WriteCommand(Console.Out, $"##vso[task.uploadsummary]{AzureDevOpsReporter.EscapeVsoData(Path.GetFullPath(summaryPath!))}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { Console.Error.WriteLine($"Warning: the summary was not written: {ex.Message}"); }
+        if (comment) await PostPullRequestCommentAsync(env, () => markdown, opts, 1, true, CancellationToken.None);
+    }
+
+    private static Dictionary<string, string> ToDictionaryLast(this IEnumerable<string> flags, Func<string, string> key)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var flag in flags) if (!flag.EndsWith("=false", StringComparison.OrdinalIgnoreCase)) map[key(flag)] = "true"; else map.Remove(key(flag));
+        return map;
+    }
+
+    private static string? OptionValue(string[] args, string option)
+    {
+        for (var i = 1; i < args.Length; i++)
+        {
+            if (args[i].StartsWith(option + "=", StringComparison.OrdinalIgnoreCase)) return args[i][(option.Length + 1)..];
+            if (args[i].Equals(option, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) return args[i + 1];
+        }
+        return null;
+    }
+
+    private static (bool, DateTime, long) SummaryStamp(string? path) =>
+        path is not null && File.Exists(path) && new FileInfo(path) is var f ? (true, f.LastWriteTimeUtc, f.Length) : default;
+
+    /// <summary>
+    /// Azure Pipelines leaves $(name) as it is when the variable does not exist. Taken for a value, it would name another state file or
+    /// workspace. Text with spaces, such as a query, is left alone.
+    /// </summary>
+    internal static string? UndefinedVariable(string[] args, Func<string, string?>? getter = null) =>
+        !AzureDevOpsEnvironment.FromEnvironmentVariables(getter).IsAzurePipelines ? null
+        : args.Where(a => !a.Any(char.IsWhiteSpace)).Select(a => PipelineVariable().Match(a)).FirstOrDefault(m => m.Success) is { } match ? $"'{match.Value}' was given, but that pipeline variable is not defined." : null;
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\$\([A-Za-z_][\w.]*\)")]
+    private static partial System.Text.RegularExpressions.Regex PipelineVariable();
+
+    private static async Task<int> RunAsync(string[] args)
     {
         if (args.Length == 0 || args[0] is "-h" or "--help") { PrintUsage(); return 0; }
         var jsonMode = HasFlag(args, "--json");
@@ -31,6 +105,7 @@ public static partial class Program
         using var protectedConsole = PipelineOutput.IsPipeline() || HasFlag(args, "--ado") ? PipelineOutput.ProtectConsole(jsonMode) : null;
         try
         {
+            if (args[0] == "\0undefined") return Err(args[1]);
             if (args[0].Equals("help", StringComparison.OrdinalIgnoreCase))
             {
                 if (args.Length == 1) { PrintUsage(); return 0; }
@@ -106,10 +181,17 @@ public static partial class Program
         return missing.Count == 0 ? null : $"Nothing was changed, because this path does not exist: {string.Join(", ", missing)}";
     }
 
+    private static void NoteInvalid(ValidationReport report, IReadOnlySet<string>? sensitiveThreatIntel)
+    {
+        if (Failure.Value is not { } notes) return;
+        (notes.Message, notes.Validation, notes.SensitiveThreatIntel) = ($"Validation failed with {report.ErrorCount} error(s).", report, sensitiveThreatIntel);
+    }
+
     private static bool HasFlag(string[] args, string flag) => args.Any(a => a.Equals(flag, StringComparison.OrdinalIgnoreCase) || a.Equals(flag + "=true", StringComparison.OrdinalIgnoreCase));
 
     private static int Err(string msg, int code = 1)
     {
+        if (Failure.Value is { } notes) notes.Message ??= msg;
         if (JsonMode.Value && !JsonWritten.Value)
             PrintJson(new { error = msg, exitCode = code });
         Console.Error.WriteLine(msg);
@@ -582,6 +664,7 @@ public static partial class Program
         if (!opts.ContainsKey("pr-comment") || !env.CanCommentOnPullRequest) return exitCode;
         try
         {
+            if (Failure.Value is { } notes) notes.Commented = true;
             var result = await AzureDevOpsReporter.PostOrUpdatePullRequestCommentAsync(env, render(), ct: ct);
             if (!opts.ContainsKey("json")) Console.WriteLine($"Azure DevOps PR: {result}");
             return exitCode;
@@ -622,6 +705,7 @@ public static partial class Program
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
+            NoteInvalid(report, sensitiveTi);
             if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, outWriter, sensitiveTi);
             if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
             else

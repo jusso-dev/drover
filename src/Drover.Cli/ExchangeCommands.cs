@@ -185,6 +185,7 @@ public static partial class Program
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, report, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (!report.IsValid && !opts.ContainsKey("skip-validation"))
         {
+            NoteInvalid(report, sensitiveTi);
             if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, Console.Out, sensitiveTi);
             if (json) PrintJson(new { valid = false, errorCount = report.ErrorCount, errors = report.Issues.Where(x => x.Severity == ValidationSeverity.Error) });
             else
@@ -475,6 +476,7 @@ public static partial class Program
         if (opts.ContainsKey("skip-validation")) syncOpts.SkipValidation = true;
         if (!validation.IsValid && !syncOpts.SkipValidation)
         {
+            NoteInvalid(validation, null);
             if (adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(validation, Console.Out);
             if (json) PrintJson(new { valid = false, errorCount = validation.ErrorCount, errors = validation.Issues.Where(i => i.Severity == ValidationSeverity.Error) });
             else

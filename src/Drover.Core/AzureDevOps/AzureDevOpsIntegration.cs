@@ -272,17 +272,34 @@ public static class AzureDevOpsReporter
             }
             sb.AppendLine("</details>");
         }
-        if (plan.Validation.Issues.Count > 0)
+        AppendIssues(sb, plan.Validation.Issues, sensitiveThreatIntelNames);
+        return sb.ToString();
+    }
+
+    private static void AppendIssues(StringBuilder sb, IReadOnlyCollection<ValidationIssue> issues, IReadOnlySet<string>? sensitiveThreatIntelNames)
+    {
+        if (issues.Count == 0) return;
+        sb.AppendLine().AppendLine("### Validation Notes");
+        foreach (var i in issues)
         {
-            sb.AppendLine().AppendLine("### Validation Notes");
-            foreach (var i in plan.Validation.Issues)
-            {
-                var redactTi = sensitiveThreatIntelNames is { Count: > 0 } && i.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && sensitiveThreatIntelNames.Contains(i.ResourceName);
-                var resName = redactTi ? "[REDACTED - sensitive TLP]" : i.ResourceName;
-                var msg = redactTi ? $"[REDACTED sensitive indicator finding ({i.Code})]" : i.Message;
-                sb.AppendLine($"- **[{i.Severity}] `{EscapeMd(i.Code)}`** `{EscapeMd(i.ResourceType)}/{EscapeMd(resName)}`: {EscapeMd(msg)}");
-            }
+            var redactTi = sensitiveThreatIntelNames is { Count: > 0 } && i.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && sensitiveThreatIntelNames.Contains(i.ResourceName);
+            var resName = redactTi ? "[REDACTED - sensitive TLP]" : i.ResourceName;
+            var msg = redactTi ? $"[REDACTED sensitive indicator finding ({i.Code})]" : i.Message;
+            sb.AppendLine($"- **[{i.Severity}] `{EscapeMd(i.Code)}`** `{EscapeMd(i.ResourceType)}/{EscapeMd(resName)}`: {EscapeMd(msg)}");
         }
+    }
+
+    /// <summary>For a command that stopped before it had a plan or a result. Without it a pull request goes on showing the plan of an earlier commit.</summary>
+    public static string RenderFailureMarkdown(string? message, ValidationReport? validation = null, IReadOnlySet<string>? sensitiveThreatIntelNames = null)
+    {
+        var sb = new StringBuilder().AppendLine(PrCommentMarker).AppendLine("## Drover could not finish").AppendLine()
+            .AppendLine("There is no plan or result for the latest changes. Anything Drover reported before is out of date.");
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            var fence = MarkdownFenceFor(message);
+            sb.AppendLine().AppendLine(fence).AppendLine(message.Trim()).AppendLine(fence);
+        }
+        if (validation is not null) AppendIssues(sb, validation.Issues, sensitiveThreatIntelNames);
         return sb.ToString();
     }
 
