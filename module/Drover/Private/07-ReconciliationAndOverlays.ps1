@@ -1195,6 +1195,78 @@ function Invoke-DroverDeployBundle {
     try { return Invoke-DroverLockedDeployment @deploy } finally { Close-DroverStateLock $lock }
 }
 
+function Get-DroverNextState {
+    <#
+    The state file's content after a deployment. With -Stopped, only what the run got to is added, and what it had not deleted yet
+    stays tracked, so the next run can finish the job.
+    #>
+    param(
+        [object]$Bundle,
+        [object]$Target,
+        [object]$State,
+        [object]$Plan,
+        [object[]]$Results = @(),
+        [bool]$FeedsUploaded,
+        [bool]$Prune = $false,
+        [string[]]$Unavailable = @(),
+        [System.Collections.Generic.HashSet[string]]$Attempted = $null,
+        [switch]$Stopped
+    )
+
+    $failedUpserts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $failedDeletes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $deleted = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in $Results) {
+        if (-not $r.Succeeded -and $r.Action -eq 'Failed') { [void]$failedUpserts.Add("$($r.ResourceType):$($r.ResourceId)") }
+        if (-not $r.Succeeded -and $r.Action -eq 'DeleteFailed') { [void]$failedDeletes.Add("$($r.ResourceType):$($r.ResourceId)") }
+        if ($r.Succeeded -and $r.Action -eq 'Deleted') { [void]$deleted.Add("$($r.ResourceType):$($r.ResourceId)") }
+    }
+    $prevMap = @{}
+    if ($State -and $State.Resources) { foreach ($pr in $State.Resources) { $prevMap["$($pr.ResourceType):$($pr.ResourceId)".ToLowerInvariant()] = $pr } }
+    $tracked = [System.Collections.Generic.List[object]]::new()
+    $trackedKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($it in $Plan.Items) {
+        if ($it.Operation -eq 'Delete' -or $it.ResourceType -in 'ThreatIntel', 'ContentHubSolution') { continue }
+        $k = "$($it.ResourceType):$($it.ResourceId)"
+        if (($failedUpserts.Contains($k) -or ($Stopped -and -not $Attempted.Contains($k))) -and -not $prevMap.ContainsKey($k.ToLowerInvariant())) { continue }
+        if ($trackedKeys.Add($k)) {
+            $tracked.Add(@{ ResourceType = $it.ResourceType; ResourceId = $it.ResourceId; DisplayName = $it.DisplayName; SourcePath = $it.SourcePath })
+        }
+    }
+    foreach ($pk in $prevMap.Keys) {
+        # A run that was stopped may not have got to the deletions
+        $keep = if ($Stopped) { -not $deleted.Contains($pk) } else { -not $Prune -or $failedDeletes.Contains($pk) }
+        if ($keep -and $trackedKeys.Add($pk)) {
+            $tracked.Add($prevMap[$pk])
+        }
+    }
+    # Keep the sections only the CLI writes, such as Exchange block lists, when both tools share a file
+    $next = [ordered]@{ ApiVersion = 'drover-state/v1' }
+    foreach ($section in (Get-DroverStateMap $State)) { $next[$section.Name] = $section.Value }
+    $feeds = [ordered]@{}
+    foreach ($f in (Get-DroverStateMap (Get-DroverDictValue $State @('ThreatIntelFeeds')))) { $feeds[$f.Name] = @($f.Value | Where-Object { $_ }) }
+    if ($FeedsUploaded) {
+        $current = Get-DroverFeedPatterns $Bundle.ThreatIntelIndicators
+        foreach ($k in @($feeds.Keys)) { if (-not $current.ContainsKey($k) -and $Unavailable -notcontains $k) { $feeds[$k] = @() } }
+        foreach ($k in $current.Keys) { if ($Unavailable -notcontains $k) { $feeds[$k] = $current[$k].ToArray() } }
+    }
+    $ids = [ordered]@{}
+    $trackedPatterns = @($feeds.Values | ForEach-Object { $_ })
+    foreach ($known in (Get-DroverStateMap (Get-DroverDictValue $State @('ThreatIntelIds')))) { if ($trackedPatterns -contains $known.Name) { $ids[$known.Name] = $known.Value } }
+    if ($FeedsUploaded) {
+        foreach ($i in @($Bundle.ThreatIntelIndicators | Where-Object { $_ })) {
+            $id = [string](Get-DroverDictValue $i @('StixId', 'Id') ''); $pattern = [string](Get-DroverDictValue $i @('Pattern') '')
+            if ($id -match '^indicator--[0-9a-fA-F]{8}-' -and $id -ine (Get-DroverPatternStixId $pattern) -and $trackedPatterns -contains $pattern) { $ids[$pattern] = $id }
+        }
+    }
+    $next['ThreatIntelIds'] = $ids
+    $next['WorkspaceKey'] = Build-DroverWorkspaceKey $Target
+    $next['UpdatedAt'] = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
+    $next['Resources'] = $tracked.ToArray()
+    $next['ThreatIntelFeeds'] = $feeds
+    return $next
+}
+
 function Invoke-DroverLockedDeployment {
     <# The deployment itself. Call Invoke-DroverDeployBundle, which holds the lock on the state file meanwhile. #>
     param(
@@ -1223,6 +1295,7 @@ function Invoke-DroverLockedDeployment {
     $opMap = @{}
     foreach ($it in $plan.Items) { $opMap["$($it.ResourceType):$($it.ResourceId)".ToLowerInvariant()] = $it.Operation }
     $results = [System.Collections.Generic.List[object]]::new()
+    $attempted = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
     function Exec-Step([string]$Type, [string]$Id, [string]$Name, [scriptblock]$Work) {
         $op = $opMap["${Type}:${Id}".ToLowerInvariant()]
@@ -1232,7 +1305,7 @@ function Invoke-DroverLockedDeployment {
         }
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
-            if (-not $DryRun) { & $Work $op }
+            if (-not $DryRun) { [void]$attempted.Add("${Type}:${Id}"); & $Work $op }
             $act = if ($DryRun) { "Would$op" } elseif ($op -eq 'Replace') { 'Replaced' } else { 'Upserted' }
             $results.Add((New-DroverItemDeploymentResult $Type $Id $Name $true $act $null $sw.Elapsed))
         }
@@ -1241,152 +1314,118 @@ function Invoke-DroverLockedDeployment {
         }
     }
 
-    foreach ($sol in @($Bundle.ContentHubSolutions)) {
-        Exec-Step 'ContentHubSolution' $sol.ContentId (Get-DroverCoalesce $sol.DisplayName $sol.ContentId) {
-            param($op) Invoke-DroverClient -Client $Client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $sol.ContentId; Version = $sol.Version }
-        }
-        $installed = $results[$results.Count - 1]
-        if (-not $DryRun -and $installed.Succeeded -and $installed.Action -ne 'Skipped' -and (ConvertTo-DroverBool (Get-DroverDictValue $sol @('DeployAnalyticRuleTemplates')) $false)) {
-            try {
-                foreach ($r in @(Invoke-DroverTemplateRuleDeployment -Client $Client -Solution $sol)) {
-                    # The solution counts as installed from now on, so another deployment does not come back to its rules
-                    if (-not $r.Succeeded) { $r.Message = "$($r.Message) To try again, run Install-DroverContentHubSolution -ContentId '$($sol.ContentId)' -DeployAnalyticRules; deploying this bundle again does not." }
-                    $results.Add($r)
-                }
-            }
-            catch { $results.Add((New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $sol.ContentId $sol.ContentId $false 'Failed' "The solution's rule templates could not be read: $($_.Exception.Message)")) }
-        }
-    }
-    foreach ($p in @($Bundle.Parsers)) {
-        Exec-Step 'KqlParser' (Resolve-DroverSearchId $p 'parser') $p.FunctionAlias {
-            param($op) Invoke-DroverClient -Client $Client -Action 'UpsertParser' -Payload @{ Parser = $p }
-        }
-    }
-    foreach ($wl in @($Bundle.Watchlists)) {
-        Exec-Step 'Watchlist' $wl.Alias $wl.DisplayName {
-            param($op)
-            Invoke-DroverClient -Client $Client -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
-        }
-    }
-    foreach ($r in @($Bundle.AnalyticRules)) {
-        $id = Resolve-DroverRuleId $r
-        if ($opMap["AnalyticRule:$id".ToLowerInvariant()] -eq 'Replace') {
-            $change = $plan.Items | Where-Object { $_.ResourceType -eq 'AnalyticRule' -and $_.ResourceId -ieq $id } | ForEach-Object { $_.Changes } | Where-Object { $_ -and $_.Field -eq 'kind' } | Select-Object -First 1 -Wait
-            $results.Add((New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $false 'Failed' (Get-DroverKindChangeRefusal $(if ($change) { $change.Before } else { 'different' }) $r.Kind)))
-            continue
-        }
-        Exec-Step 'AnalyticRule' $id $r.DisplayName {
-            param($op)
-            Invoke-DroverClient -Client $Client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $r }
-        }
-    }
-    foreach ($h in @($Bundle.HuntingQueries)) {
-        Exec-Step 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName {
-            param($op) Invoke-DroverClient -Client $Client -Action 'UpsertHuntingQuery' -Payload @{ Hunt = $h }
-        }
-    }
-    foreach ($a in @($Bundle.AutomationRules)) {
-        Exec-Step 'AutomationRule' (Resolve-DroverAutomationRuleId $a) $a.DisplayName {
-            param($op) Invoke-DroverClient -Client $Client -Action 'UpsertAutomationRule' -Payload @{ Rule = $a }
-        }
-    }
-    foreach ($wb in @($Bundle.Workbooks)) {
-        Exec-Step 'Workbook' (Resolve-DroverWorkbookId $wb) $wb.DisplayName {
-            param($op) Invoke-DroverClient -Client $Client -Action 'UpsertWorkbook' -Payload @{ Workbook = $wb }
-        }
-    }
-    $indicators = @($Bundle.ThreatIntelIndicators | Where-Object { $_ })
     $unavailable = Get-DroverDictList $Bundle @('UnavailableThreatFeeds')
-    if ($SyncRevocations -and $state) { $indicators += @(Get-DroverFeedRevocations $Bundle.ThreatIntelIndicators $state $unavailable) }
     $tiSucceeded = $true
-    if ($indicators.Count -gt 0) {
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        try {
-            if (-not $DryRun) { [void](Invoke-DroverClient -Client $Client -Action 'UploadThreatIntel' -Payload @{ Indicators = $indicators }) }
-            $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($indicators.Count) indicator(s)" $true $(if ($DryRun) { 'WouldUpload' } else { 'Uploaded' }) $null $sw.Elapsed))
-        }
-        catch {
-            $tiSucceeded = $false
-            $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($indicators.Count) indicator(s)" $false 'Failed' $_.Exception.Message $sw.Elapsed))
-        }
-    }
-    if ($Prune) {
-        $failedTypes = @($results | Where-Object { -not $_.Succeeded } | ForEach-Object { $_.ResourceType } | Select-Object -Unique)
-        foreach ($del in ($plan.Items | Where-Object Operation -eq 'Delete')) {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            # What failed may be the renamed copy of this one, so deleting it could leave neither in place
-            if ($failedTypes -contains $del.ResourceType) {
-                $results.Add((New-DroverItemDeploymentResult $del.ResourceType $del.ResourceId $del.DisplayName $false 'DeleteFailed' "Kept, because another $($del.ResourceType) in this deployment failed. Fix that and deploy again to remove it."))
-                continue
+    $feedsReached = @($Bundle.ThreatIntelIndicators | Where-Object { $_ }).Count -eq 0
+    $finished = $false
+    try {
+        foreach ($sol in @($Bundle.ContentHubSolutions)) {
+            Exec-Step 'ContentHubSolution' $sol.ContentId (Get-DroverCoalesce $sol.DisplayName $sol.ContentId) {
+                param($op) Invoke-DroverClient -Client $Client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $sol.ContentId; Version = $sol.Version }
             }
-            try {
-                if (-not $DryRun) {
-                    switch ($del.ResourceType) {
-                        'AnalyticRule'   { Invoke-DroverClient -Client $Client -Action 'DeleteAnalyticRule' -Payload @{ RuleId = $del.ResourceId } }
-                        'HuntingQuery'   { Invoke-DroverClient -Client $Client -Action 'DeleteSavedSearch' -Payload @{ SearchId = $del.ResourceId } }
-                        'KqlParser'      { Invoke-DroverClient -Client $Client -Action 'DeleteSavedSearch' -Payload @{ SearchId = $del.ResourceId } }
-                        'Watchlist'      { Invoke-DroverClient -Client $Client -Action 'DeleteWatchlist' -Payload @{ Alias = $del.ResourceId } }
-                        'AutomationRule' { Invoke-DroverClient -Client $Client -Action 'DeleteAutomationRule' -Payload @{ RuleId = $del.ResourceId } }
-                        'Workbook'       { Invoke-DroverClient -Client $Client -Action 'DeleteWorkbook' -Payload @{ WorkbookId = $del.ResourceId } }
+            $installed = $results[$results.Count - 1]
+            if (-not $DryRun -and $installed.Succeeded -and $installed.Action -ne 'Skipped' -and (ConvertTo-DroverBool (Get-DroverDictValue $sol @('DeployAnalyticRuleTemplates')) $false)) {
+                try {
+                    foreach ($r in @(Invoke-DroverTemplateRuleDeployment -Client $Client -Solution $sol)) {
+                        # The solution counts as installed from now on, so another deployment does not come back to its rules
+                        if (-not $r.Succeeded) { $r.Message = "$($r.Message) To try again, run Install-DroverContentHubSolution -ContentId '$($sol.ContentId)' -DeployAnalyticRules; deploying this bundle again does not." }
+                        $results.Add($r)
                     }
                 }
-                $results.Add((New-DroverItemDeploymentResult $del.ResourceType $del.ResourceId $del.DisplayName $true $(if ($DryRun) { 'WouldDelete' } else { 'Deleted' }) $del.Reason $sw.Elapsed))
+                catch { $results.Add((New-DroverItemDeploymentResult 'ContentHubAnalyticRule' $sol.ContentId $sol.ContentId $false 'Failed' "The solution's rule templates could not be read: $($_.Exception.Message)")) }
+            }
+        }
+        foreach ($p in @($Bundle.Parsers)) {
+            Exec-Step 'KqlParser' (Resolve-DroverSearchId $p 'parser') $p.FunctionAlias {
+                param($op) Invoke-DroverClient -Client $Client -Action 'UpsertParser' -Payload @{ Parser = $p }
+            }
+        }
+        foreach ($wl in @($Bundle.Watchlists)) {
+            Exec-Step 'Watchlist' $wl.Alias $wl.DisplayName {
+                param($op)
+                Invoke-DroverClient -Client $Client -Action 'UpsertWatchlist' -Payload @{ Watchlist = $wl }
+            }
+        }
+        foreach ($r in @($Bundle.AnalyticRules)) {
+            $id = Resolve-DroverRuleId $r
+            if ($opMap["AnalyticRule:$id".ToLowerInvariant()] -eq 'Replace') {
+                $change = $plan.Items | Where-Object { $_.ResourceType -eq 'AnalyticRule' -and $_.ResourceId -ieq $id } | ForEach-Object { $_.Changes } | Where-Object { $_ -and $_.Field -eq 'kind' } | Select-Object -First 1 -Wait
+                $results.Add((New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $false 'Failed' (Get-DroverKindChangeRefusal $(if ($change) { $change.Before } else { 'different' }) $r.Kind)))
+                continue
+            }
+            Exec-Step 'AnalyticRule' $id $r.DisplayName {
+                param($op)
+                Invoke-DroverClient -Client $Client -Action 'UpsertAnalyticRule' -Payload @{ Rule = $r }
+            }
+        }
+        foreach ($h in @($Bundle.HuntingQueries)) {
+            Exec-Step 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName {
+                param($op) Invoke-DroverClient -Client $Client -Action 'UpsertHuntingQuery' -Payload @{ Hunt = $h }
+            }
+        }
+        foreach ($a in @($Bundle.AutomationRules)) {
+            Exec-Step 'AutomationRule' (Resolve-DroverAutomationRuleId $a) $a.DisplayName {
+                param($op) Invoke-DroverClient -Client $Client -Action 'UpsertAutomationRule' -Payload @{ Rule = $a }
+            }
+        }
+        foreach ($wb in @($Bundle.Workbooks)) {
+            Exec-Step 'Workbook' (Resolve-DroverWorkbookId $wb) $wb.DisplayName {
+                param($op) Invoke-DroverClient -Client $Client -Action 'UpsertWorkbook' -Payload @{ Workbook = $wb }
+            }
+        }
+        $indicators = @($Bundle.ThreatIntelIndicators | Where-Object { $_ })
+        if ($SyncRevocations -and $state) { $indicators += @(Get-DroverFeedRevocations $Bundle.ThreatIntelIndicators $state $unavailable) }
+        if ($indicators.Count -gt 0) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                if (-not $DryRun) { [void](Invoke-DroverClient -Client $Client -Action 'UploadThreatIntel' -Payload @{ Indicators = $indicators }) }
+                $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($indicators.Count) indicator(s)" $true $(if ($DryRun) { 'WouldUpload' } else { 'Uploaded' }) $null $sw.Elapsed))
             }
             catch {
-                $results.Add((New-DroverItemDeploymentResult $del.ResourceType $del.ResourceId $del.DisplayName $false 'DeleteFailed' $_.Exception.Message $sw.Elapsed))
+                $tiSucceeded = $false
+                $results.Add((New-DroverItemDeploymentResult 'ThreatIntel' 'stix-upload' "$($indicators.Count) indicator(s)" $false 'Failed' $_.Exception.Message $sw.Elapsed))
             }
         }
+        $feedsReached = $true
+        if ($Prune) {
+            $failedTypes = @($results | Where-Object { -not $_.Succeeded } | ForEach-Object { $_.ResourceType } | Select-Object -Unique)
+            foreach ($del in ($plan.Items | Where-Object Operation -eq 'Delete')) {
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                # What failed may be the renamed copy of this one, so deleting it could leave neither in place
+                if ($failedTypes -contains $del.ResourceType) {
+                    $results.Add((New-DroverItemDeploymentResult $del.ResourceType $del.ResourceId $del.DisplayName $false 'DeleteFailed' "Kept, because another $($del.ResourceType) in this deployment failed. Fix that and deploy again to remove it."))
+                    continue
+                }
+                try {
+                    if (-not $DryRun) {
+                        switch ($del.ResourceType) {
+                            'AnalyticRule'   { Invoke-DroverClient -Client $Client -Action 'DeleteAnalyticRule' -Payload @{ RuleId = $del.ResourceId } }
+                            'HuntingQuery'   { Invoke-DroverClient -Client $Client -Action 'DeleteSavedSearch' -Payload @{ SearchId = $del.ResourceId } }
+                            'KqlParser'      { Invoke-DroverClient -Client $Client -Action 'DeleteSavedSearch' -Payload @{ SearchId = $del.ResourceId } }
+                            'Watchlist'      { Invoke-DroverClient -Client $Client -Action 'DeleteWatchlist' -Payload @{ Alias = $del.ResourceId } }
+                            'AutomationRule' { Invoke-DroverClient -Client $Client -Action 'DeleteAutomationRule' -Payload @{ RuleId = $del.ResourceId } }
+                            'Workbook'       { Invoke-DroverClient -Client $Client -Action 'DeleteWorkbook' -Payload @{ WorkbookId = $del.ResourceId } }
+                        }
+                    }
+                    $results.Add((New-DroverItemDeploymentResult $del.ResourceType $del.ResourceId $del.DisplayName $true $(if ($DryRun) { 'WouldDelete' } else { 'Deleted' }) $del.Reason $sw.Elapsed))
+                }
+                catch {
+                    $results.Add((New-DroverItemDeploymentResult $del.ResourceType $del.ResourceId $del.DisplayName $false 'DeleteFailed' $_.Exception.Message $sw.Elapsed))
+                }
+            }
+        }
+        $finished = $true
     }
-
-    if (-not $DryRun -and $StatePath) {
-        $failedUpserts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        $failedDeletes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($r in $results) {
-            if (-not $r.Succeeded -and $r.Action -eq 'Failed') { [void]$failedUpserts.Add("$($r.ResourceType):$($r.ResourceId)") }
-            if (-not $r.Succeeded -and $r.Action -eq 'DeleteFailed') { [void]$failedDeletes.Add("$($r.ResourceType):$($r.ResourceId)") }
+    finally {
+        # This also runs after Ctrl+C. Content that was deployed but not recorded could never be pruned
+        if (-not $DryRun -and $StatePath) {
+            $next = Get-DroverNextState -Bundle $Bundle -Target $Client.Target -State $state -Plan $plan -Results $results.ToArray() -FeedsUploaded ($tiSucceeded -and $feedsReached) -Prune $Prune -Unavailable $unavailable -Attempted $attempted -Stopped:(-not $finished)
+            Save-DroverState -StatePath $StatePath -State $next
         }
-        $prevMap = @{}
-        if ($state -and $state.Resources) { foreach ($pr in $state.Resources) { $prevMap["$($pr.ResourceType):$($pr.ResourceId)".ToLowerInvariant()] = $pr } }
-        $tracked = [System.Collections.Generic.List[object]]::new()
-        $trackedKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($it in $plan.Items) {
-            if ($it.Operation -eq 'Delete' -or $it.ResourceType -in 'ThreatIntel', 'ContentHubSolution') { continue }
-            $k = "$($it.ResourceType):$($it.ResourceId)"
-            if ($failedUpserts.Contains($k) -and -not $prevMap.ContainsKey($k.ToLowerInvariant())) { continue }
-            if ($trackedKeys.Add($k)) {
-                $tracked.Add(@{ ResourceType = $it.ResourceType; ResourceId = $it.ResourceId; DisplayName = $it.DisplayName; SourcePath = $it.SourcePath })
-            }
+        if (-not $finished -and -not $DryRun) {
+            $made = @($results | Where-Object { $_.Succeeded -and $_.Action -ne 'Skipped' }).Count
+            Write-Warning "The deployment was stopped before it finished: $made change(s) made. Run it again to do the rest."
         }
-        foreach ($pk in $prevMap.Keys) {
-            if ((-not $Prune -or $failedDeletes.Contains($pk)) -and $trackedKeys.Add($pk)) {
-                $tracked.Add($prevMap[$pk])
-            }
-        }
-        # Keep the sections only the CLI writes, such as Exchange block lists, when both tools share a file
-        $next = [ordered]@{ ApiVersion = 'drover-state/v1' }
-        foreach ($section in (Get-DroverStateMap $state)) { $next[$section.Name] = $section.Value }
-        $feeds = [ordered]@{}
-        foreach ($f in (Get-DroverStateMap (Get-DroverDictValue $state @('ThreatIntelFeeds')))) { $feeds[$f.Name] = @($f.Value | Where-Object { $_ }) }
-        if ($tiSucceeded) {
-            $current = Get-DroverFeedPatterns $Bundle.ThreatIntelIndicators
-            foreach ($k in @($feeds.Keys)) { if (-not $current.ContainsKey($k) -and $unavailable -notcontains $k) { $feeds[$k] = @() } }
-            foreach ($k in $current.Keys) { if ($unavailable -notcontains $k) { $feeds[$k] = $current[$k].ToArray() } }
-        }
-        $ids = [ordered]@{}
-        $trackedPatterns = @($feeds.Values | ForEach-Object { $_ })
-        foreach ($known in (Get-DroverStateMap (Get-DroverDictValue $state @('ThreatIntelIds')))) { if ($trackedPatterns -contains $known.Name) { $ids[$known.Name] = $known.Value } }
-        if ($tiSucceeded) {
-            foreach ($i in @($Bundle.ThreatIntelIndicators | Where-Object { $_ })) {
-                $id = [string](Get-DroverDictValue $i @('StixId', 'Id') ''); $pattern = [string](Get-DroverDictValue $i @('Pattern') '')
-                if ($id -match '^indicator--[0-9a-fA-F]{8}-' -and $id -ine (Get-DroverPatternStixId $pattern) -and $trackedPatterns -contains $pattern) { $ids[$pattern] = $id }
-            }
-        }
-        $next['ThreatIntelIds'] = $ids
-        $next['WorkspaceKey'] = Build-DroverWorkspaceKey $Client.Target
-        $next['UpdatedAt'] = [DateTimeOffset]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
-        $next['Resources'] = $tracked.ToArray()
-        $next['ThreatIntelFeeds'] = $feeds
-        Save-DroverState -StatePath $StatePath -State $next
     }
 
     return New-DroverDeploymentSummary -DryRun $DryRun -Results $results.ToArray() -StartedAt $startedAt

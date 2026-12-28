@@ -2451,6 +2451,46 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Records what a stopped deployment did, and what it had not deleted yet' {
+        $statePath = Join-Path $TestDrive 'stopped/state.json'
+        $signal = [hashtable]::Synchronized(@{ Reached = $false })
+        # Stopping a pipeline from outside is what Ctrl+C does
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            param($Manifest, $StatePath, $Signal)
+            Import-Module $Manifest -Force
+            & (Get-Module Drover) {
+                param($StatePath, $Signal)
+                $script:Signal = $Signal
+                $script:RealClient = ${function:Invoke-DroverClient}
+                function script:Invoke-DroverClient {
+                    param([object]$Client, [string]$Action, [hashtable]$Payload = @{})
+                    if ($Action -eq 'UpsertAnalyticRule' -and $Payload.Rule.DisplayName -eq 'R2') { $script:Signal.Reached = $true; Start-Sleep -Seconds 60 }
+                    & $script:RealClient @PSBoundParameters
+                }
+                $client = New-DroverMockClient -WorkspaceName 'ws-stop'
+                $bundle = { param([int[]]$Numbers) [PSCustomObject]@{
+                    Name = 'b'; ContentHubSolutions = @(); HuntingQueries = @(); ThreatIntelIndicators = @(); Watchlists = @(); AutomationRules = @(); Workbooks = @(); Parsers = @(); LoadWarnings = @()
+                    AnalyticRules = @($Numbers | ForEach-Object { New-DroverAnalyticRule -Id "${_}1111111-1111-4111-8111-111111111111" -DisplayName "R$_" -Query 'SigninLogs | take 1' })
+                } }
+                [void](Invoke-DroverDeployBundle -Bundle (& $bundle 9) -Client $client -StatePath $StatePath)
+                Invoke-DroverDeployBundle -Bundle (& $bundle 1, 2, 3) -Client $client -StatePath $StatePath -Prune $true
+            } $StatePath $Signal
+        }).AddArgument($script:ModuleManifest).AddArgument($statePath).AddArgument($signal)
+        try {
+            $run = $ps.BeginInvoke()
+            for ($i = 0; $i -lt 300 -and -not $signal.Reached -and -not $run.IsCompleted; $i++) { Start-Sleep -Milliseconds 100 }
+            $signal.Reached | Should -BeTrue
+            $ps.Stop()
+            $state = [System.IO.File]::ReadAllText($statePath) | ConvertFrom-Json
+            # R2 may have reached the workspace, R3 was never sent, and R9 was still to be deleted
+            (@($state.Resources | ForEach-Object { $_.DisplayName }) | Sort-Object) -join ',' | Should -Be 'R1,R2,R9'
+            "$($ps.Streams.Warning)" | Should -Match 'stopped before it finished: 1 change\(s\) made'
+            Test-Path -LiteralPath "$statePath.lock" | Should -BeFalse
+        }
+        finally { $ps.Dispose() }
+    }
+
     It 'Keeps deployed content when the manifest names something that cannot be found' {
         # ConvertFrom-Json does not read an empty property name, which the file uses for the top level
         $shared = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/manifest-keys.json') -Raw).Replace('"":', '"top":') | ConvertFrom-Json
