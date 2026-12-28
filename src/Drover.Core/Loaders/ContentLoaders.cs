@@ -113,7 +113,10 @@ public static partial class ContentLoaders
         rules.RemoveAll(r =>
         {
             if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
-            if (Validation.ContentKeys.Check("AnalyticRule", filePath).Count > 0) return false; // More likely a misspelt 'query', which validation reports
+            // More likely a misspelt 'query', which validation reports. Retired rules are published as YAML, so JSON without a query is a mistake too, and
+            // skipping the rule would have --prune delete the live one
+            if (Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase) && !r.FromPackage) return false;
+            if (Validation.ContentKeys.Check("AnalyticRule", filePath).Count > 0) return false;
             onSkip($"Skipped analytic rule '{r.DisplayName}' ({filePath}): no KQL query - retired or placeholder rule.");
             if (r.FromPackage) return true;
             onUnused?.Invoke(r.ResolveRuleId());

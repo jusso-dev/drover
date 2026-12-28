@@ -155,8 +155,29 @@ public sealed class SavedSearchTests : IDisposable
             if (c["damaged"] is not null) { Assert.Contains(copy.ResolveRuleId(), ContentLoaders.ReadRuleIds(file)); continue; }
             if (c["module"] is not null) continue;
             var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, $"analyticRules: [./{c["file"]}, ./mainTemplate.json]\n");
-            Assert.True(new BundleOrchestrator().LoadBundleFromManifest(manifest).AnalyticRules.Count == 0, (string)c["name"]!);
+            var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+            // A JSON rule without a query is kept, so validation stops the deployment
+            if (c["stops"] is not null) Assert.Contains(new ContentValidator().ValidateBundle(bundle).Issues, i => i.Code == "DR-AR-004" && i.Severity == ValidationSeverity.Error);
+            Assert.True(bundle.AnalyticRules.All(r => r.Enabled && !r.FromPackage) && bundle.AnalyticRules.Count == (c["stops"] is null ? 0 : 1), (string)c["name"]!);
         }
+    }
+
+    /// <summary>The rule is still wanted, so a misspelt query must stop the deployment and not have --prune delete the live rule.</summary>
+    [Theory]
+    [InlineData("""{"id":"ID","displayName":"R","severity":"High","qurey":"T"}""")]
+    [InlineData("""[{"name":"ID","kind":"NRT","properties":{"displayName":"R","severity":"High","query":""}}]""")]
+    [InlineData("""{"resources":[{"type":"Microsoft.SecurityInsights/alertRules","name":"ID","kind":"Scheduled","properties":{"displayName":"R","severity":"High","kql":"T"}}]}""")]
+    public async Task AJsonRuleWithAMisspeltQuery_IsNotPruned(string json)
+    {
+        const string id = "11111111-1111-1111-1111-111111111111";
+        File.WriteAllText(Path.Combine(_dir, "a.json"), json.Replace("ID", id));
+        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: ['.']\n");
+        var client = new InMemorySentinelClient();
+        await client.UpsertAnalyticRuleAsync(new() { Id = id, DisplayName = "R", Query = "T" });
+        var state = new DroverStateManifest { Resources = [new() { ResourceType = "AnalyticRule", ResourceId = id, DisplayName = "R" }] };
+        var plan = await new BundleOrchestrator().BuildPlanAsync(new BundleOrchestrator().LoadBundleFromManifest(manifest), client, state, includeOrphans: true);
+        Assert.DoesNotContain(plan.Items, i => i.Operation is PlanOperation.Delete);
+        Assert.Contains(plan.Validation.Issues, i => i.Code == "DR-AR-004" && i.Severity == ValidationSeverity.Error);
     }
 
     /// <summary>The PowerShell module does the same.</summary>
