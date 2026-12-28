@@ -2819,6 +2819,30 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Edits rules in bulk as the CLI does, and leaves alone a rule Sentinel would refuse' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/rule-edits.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($c in $shared) {
+            $mock = New-DroverMockClient -WorkspaceName 'ws-edits'
+            $r = $c.rule
+            $rule = New-DroverAnalyticRule -Id '11111111-1111-1111-1111-111111111111' -DisplayName 'R' -Query $r.query -Severity $r.severity -Tactics @($r.tactics)
+            foreach ($p in 'Kind', 'QueryFrequency', 'QueryPeriod', 'SuppressionEnabled', 'SuppressionDuration') { $rule.$p = $r.$p }
+            $mock.AnalyticRules.Add($rule)
+            Set-DroverTestClient -Client $mock
+            $edit = @{}; foreach ($p in $c.edit.PSObject.Properties) { $edit[$p.Name] = $p.Value }
+            $preview = Set-DroverAnalyticRule -Name 'R' @edit -WhatIf -ErrorAction SilentlyContinue
+            "$($preview.Action)$(if ($preview.Action -eq 'WouldUpdate') { " $($preview.Message)" })" | Should -BeExactly $c.expected -Because $c.name
+            ([string]$preview.Message).Contains($c.why) | Should -BeTrue -Because "$($c.name): $($preview.Message)"
+            $mock.WriteCalls.Count | Should -Be 0
+            $done = Set-DroverAnalyticRule -Name 'R' @edit -ErrorAction SilentlyContinue
+            $done.Action | Should -Be $preview.Action.Replace('WouldUpdate', 'Updated') -Because $c.name
+            $mock.WriteCalls.Count | Should -Be $(if ($preview.Action -eq 'WouldUpdate') { 1 } else { 0 }) -Because $c.name
+        }
+        { Set-DroverAnalyticRule -WhereSeverity 'Hgh' -Severity High } | Should -Throw "*no severity 'Hgh' to filter by*"
+        { Set-DroverAnalyticRule -WhereKind 'Schedule' -Severity High } | Should -Throw "*no rule kind 'Schedule' to filter by*"
+        $said = @(Set-DroverAnalyticRule -WhereTactic 'Persistance' -Severity High 3>&1)
+        "$said" | Should -Be 'No analytic rules matched, so nothing was changed.'
+    }
+
     It 'Reads threat feeds as the CLI does, and takes only an emptied one as empty' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/threat-feeds.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared; Root = (Join-Path $TestDrive 'feeds') } {

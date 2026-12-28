@@ -133,6 +133,13 @@ function Set-DroverAnalyticRule {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Nothing to change.'), 'NoEdit', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
     }
 
+    # A misspelt value would match nothing, which looks the same as having nothing to do
+    $badFilter = if ($WhereSeverity -and -not $script:DroverValidSeverities.Contains((Normalize-DroverSeverity $WhereSeverity))) { "There is no severity '$WhereSeverity' to filter by. Use High, Medium, Low or Informational." }
+                 elseif ($WhereKind -and $WhereKind -notin $script:DroverRuleKinds) { "There is no rule kind '$WhereKind' to filter by. Use one of: $($script:DroverRuleKinds -join ', ')." }
+    if ($badFilter) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new($badFilter), 'InvalidFilter', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
+    }
+
     $hasFilter = $WhereSeverity -or $WhereTactic -or $WhereTechnique -or $WhereSource -or $WhereKind -or $EnabledOnly -or $DisabledOnly
     if ($Name.Count -eq 0 -and -not $hasFilter) {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Pass -Name and/or a -Where* filter; refusing to edit every rule.'), 'Unscoped', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))
@@ -167,6 +174,7 @@ function Set-DroverAnalyticRule {
     if ($RemoveTactic.Count -gt 0) { $edit['removeTactics'] = $RemoveTactic }
     if (-not [string]::IsNullOrWhiteSpace($AppendQuery)) { $edit['queryAppend'] = $AppendQuery }
 
+    if ($targets.Count -eq 0) { Write-Warning 'No analytic rules matched, so nothing was changed.'; return }
     $dry = -not $PSCmdlet.ShouldProcess("$($targets.Count) analytic rule(s)", 'Update analytic rule properties')
     foreach ($r in $targets) {
         $id = Resolve-DroverRuleId $r
@@ -174,6 +182,12 @@ function Set-DroverAnalyticRule {
         $fields = Edit-DroverRuleProperties -Properties $preview -Kind $r.Kind -Edit $edit
         if ($fields.Count -eq 0) {
             Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $true 'Unchanged' 'Already matches, or the change does not apply to this kind of rule')
+            continue
+        }
+        $problem = Get-DroverEditProblem -Rule $r -Properties $preview
+        if ($problem) {
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("'$($r.DisplayName)' was not changed: $problem"), 'EditAnalyticRuleBlocked', [System.Management.Automation.ErrorCategory]::InvalidData, $r))
+            Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $r.DisplayName $false 'Blocked' "Not changed: $problem")
             continue
         }
         if ($dry) {

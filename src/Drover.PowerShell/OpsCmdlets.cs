@@ -127,6 +127,7 @@ public sealed class SetDroverAnalyticRuleCmdlet : DroverCmdletBase
         }
         foreach (var t in AddTactic) if (!ContentValidator.IsValidTactic(t)) { ThrowTerminatingError(new ErrorRecord(new ArgumentException($"Invalid MITRE tactic '{t}' passed to -AddTactic."), "InvalidTactic", ErrorCategory.InvalidArgument, t)); return; }
         var filter = new RuleFilter { Severity = WhereSeverity, Tactic = WhereTactic, Technique = WhereTechnique, Source = WhereSource, Kind = WhereKind, Enabled = EnabledOnly.IsPresent ? true : DisabledOnly.IsPresent ? false : null };
+        if (filter.InvalidValue() is { } badFilter) { ThrowTerminatingError(new ErrorRecord(new ArgumentException(badFilter), "InvalidFilter", ErrorCategory.InvalidArgument, null)); return; }
         var edit = new RuleEdit { Severity = Severity, QueryFrequency = normFreq, QueryPeriod = normPeriod, SuppressionEnabled = SuppressionEnabled, SuppressionDuration = normSupp, CreateIncident = CreateIncident, AddTactics = [.. AddTactic], RemoveTactics = [.. RemoveTactic], QueryAppend = AppendQuery };
         if (edit.IsEmpty) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("Nothing to change."), "NoEdit", ErrorCategory.InvalidArgument, null)); return; }
         if (Name.Length == 0 && filter.IsEmpty) { ThrowTerminatingError(new ErrorRecord(new ArgumentException("Pass -Name and/or a -Where* filter; refusing to edit every rule."), "Unscoped", ErrorCategory.InvalidArgument, null)); return; }
@@ -139,6 +140,7 @@ public sealed class SetDroverAnalyticRuleCmdlet : DroverCmdletBase
             rules = sel.Rules.Where(filter.Matches).ToList();
         }
         else rules = live.Where(filter.Matches).ToList();
+        if (rules.Count == 0) { WriteWarning("No analytic rules matched, so nothing was changed."); return; }
         var dry = !ShouldProcess($"{rules.Count} analytic rule(s)", "Update analytic rule properties");
         foreach (var r in BulkRuleEditor.ApplyAsync(client, rules, edit, dry, CancellationToken).GetAwaiter().GetResult()) WriteObject(r);
     }

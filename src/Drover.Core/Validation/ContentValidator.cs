@@ -19,11 +19,11 @@ public sealed partial class ContentValidator
         "ImpairProcessControl", "InhibitResponseFunction"
     };
     public static bool IsValidTactic(string tactic) => ValidTactics.Contains(tactic);
+    public static bool IsValidSeverity(string severity) => ValidSeverities.Contains(severity);
     private static readonly HashSet<string> ValidSeverities = new(StringComparer.OrdinalIgnoreCase) { "Informational", "Low", "Medium", "High" };
-    private static readonly HashSet<string> ValidRuleKinds = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Scheduled", "NRT", "Fusion", "ThreatIntelligence", "MicrosoftSecurityIncidentCreation", "MLBehaviorAnalytics"
-    };
+    /// <summary>The kinds of analytic rule Drover supports.</summary>
+    public static readonly IReadOnlyList<string> RuleKinds = ["Scheduled", "NRT", "Fusion", "ThreatIntelligence", "MicrosoftSecurityIncidentCreation", "MLBehaviorAnalytics"];
+    private static readonly HashSet<string> ValidRuleKinds = new(RuleKinds, StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> ValidEventGroupingKinds = new(StringComparer.OrdinalIgnoreCase) { "SingleAlert", "AlertPerResult" };
     private static readonly HashSet<string> ValidMatchingMethods = new(StringComparer.OrdinalIgnoreCase) { "AllEntities", "AnyAlert", "Selected" };
     private static readonly HashSet<string> ValidAutomationTriggersOn = new(StringComparer.OrdinalIgnoreCase) { "Incidents", "Alerts" };

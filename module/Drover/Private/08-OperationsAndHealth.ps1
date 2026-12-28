@@ -969,6 +969,20 @@ function Edit-DroverRuleProperties {
     return , $changed.ToArray()
 }
 
+function Get-DroverEditProblem {
+    <#
+    Why Sentinel would refuse an edited rule, or $null. A new frequency can be longer than the lookback the rule keeps, for example.
+    Problems the rule had before are left out: this edit did not cause them.
+    #>
+    param([object]$Rule, [System.Collections.IDictionary]$Properties)
+    $errorsOf = { param($Item) $report = New-DroverValidationReport; Invoke-DroverValidateAnalyticRule -Rule $Item -Report $report; $report.Issues | Where-Object { $_.Severity -eq 'Error' } }
+    $after = @(& $errorsOf (ConvertFrom-DroverArmAnalyticRule -ArmObject @{ name = $Rule.Id; kind = $Rule.Kind; properties = $Properties }))
+    if ($after.Count -eq 0) { return $null }
+    $before = @(& $errorsOf $Rule | ForEach-Object { $_.Code })
+    $caused = @($after | Where-Object { $before -notcontains $_.Code } | ForEach-Object { $_.Message })
+    return $(if ($caused.Count -gt 0) { $caused -join ' ' } else { $null })
+}
+
 function Select-DroverAnalyticRules {
     param([object[]]$LiveRules, [string[]]$Selectors, [bool]$AllowMultiple = $false)
     $selected = [System.Collections.Generic.List[object]]::new()

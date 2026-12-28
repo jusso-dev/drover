@@ -289,6 +289,8 @@ public static partial class Program
         var f = new RuleFilter { Severity = opts.GetValueOrDefault("where-severity"), Kind = opts.GetValueOrDefault("where-kind"), Tactic = opts.GetValueOrDefault("where-tactic"), Technique = opts.GetValueOrDefault("where-technique"), Source = opts.GetValueOrDefault("where-source"), QueryContains = opts.GetValueOrDefault("where-query") };
         if (opts.ContainsKey("enabled-only") && opts.ContainsKey("disabled-only")) error = "Specify either --enabled-only or --disabled-only, not both.";
         else if (opts.ContainsKey("enabled-only")) f.Enabled = true; else if (opts.ContainsKey("disabled-only")) f.Enabled = false;
+        // A misspelt value would match nothing, which looks the same as having nothing to do
+        if (error is null) error = f.InvalidValue();
         if (error is null && f.Source is not null && !f.Source.Equals("contenthub", StringComparison.OrdinalIgnoreCase) && !f.Source.Equals("custom", StringComparison.OrdinalIgnoreCase))
             error = "--where-source must be 'contenthub' or 'custom'.";
         return f;

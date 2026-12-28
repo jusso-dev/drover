@@ -7,6 +7,8 @@ $script:DroverValidTactics = [System.Collections.Generic.HashSet[string]]::new([
     'ImpairProcessControl', 'InhibitResponseFunction'
 ), [StringComparer]::OrdinalIgnoreCase)
 
+$script:DroverRuleKinds = @('Scheduled', 'NRT', 'Fusion', 'ThreatIntelligence', 'MicrosoftSecurityIncidentCreation', 'MLBehaviorAnalytics')
+
 $script:DroverValidSeverities = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
     'Informational', 'Low', 'Medium', 'High'
 ), [StringComparer]::OrdinalIgnoreCase)
@@ -974,7 +976,7 @@ function Invoke-DroverValidateAnalyticRule {
     if ([string]::IsNullOrWhiteSpace($Rule.DisplayName)) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-001' 'AnalyticRule' $name 'Analytic rule displayName (or name) is required.' $p }
     elseif ($Rule.DisplayName.Length -gt 256) { Add-DroverValidationIssue $Report 'Error' 'DR-AR-002' 'AnalyticRule' $name "DisplayName length ($($Rule.DisplayName.Length)) exceeds Sentinel's 256-character limit." $p }
 
-    $validKinds = @('Scheduled', 'NRT', 'Fusion', 'ThreatIntelligence', 'MicrosoftSecurityIncidentCreation', 'MLBehaviorAnalytics')
+    $validKinds = $script:DroverRuleKinds
     if (-not [string]::IsNullOrWhiteSpace($Rule.Kind) -and -not ($validKinds -contains $Rule.Kind)) {
         Add-DroverValidationIssue $Report 'Error' 'DR-AR-021' 'AnalyticRule' $name "Unsupported analytic rule kind '$($Rule.Kind)' (allowed: $($validKinds -join ', '))." $p
     }

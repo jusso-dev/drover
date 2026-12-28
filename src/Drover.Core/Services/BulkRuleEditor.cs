@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Drover.Core.Client;
 using Drover.Core.Models;
+using Drover.Core.Validation;
 
 namespace Drover.Core.Services;
 
@@ -13,6 +14,12 @@ public sealed class RuleFilter
     public string? Source { get; set; }
     public string? QueryContains { get; set; }
     public bool IsEmpty => Severity is null && Kind is null && Tactic is null && Technique is null && Enabled is null && Source is null && QueryContains is null;
+
+    /// <summary>Says when a severity or kind to look for is not one Sentinel has, so no rule could match it.</summary>
+    public string? InvalidValue() =>
+        Severity is not null && !ContentValidator.IsValidSeverity(SentinelPayloadBuilder.NormalizeSeverity(Severity)) ? $"There is no severity '{Severity}' to filter by. Use High, Medium, Low or Informational."
+        : Kind is not null && !ContentValidator.RuleKinds.Contains(Kind, StringComparer.OrdinalIgnoreCase) ? $"There is no rule kind '{Kind}' to filter by. Use one of: {string.Join(", ", ContentValidator.RuleKinds)}."
+        : null;
 
     public bool Matches(AnalyticRuleDefinition r) =>
         (Severity is null || r.Severity.Equals(SentinelPayloadBuilder.NormalizeSeverity(Severity), StringComparison.OrdinalIgnoreCase)) &&
@@ -93,11 +100,27 @@ public static class BulkRuleEditor
             var preview = (JsonObject)SentinelPayloadBuilder.BuildAnalyticRulePayload(r)["properties"]!;
             var fields = edit.Apply(preview, r.Kind);
             if (fields.Count == 0) { results.Add(new("AnalyticRule", id, r.DisplayName, true, "Unchanged", "Already matches or not applicable to this rule kind")); continue; }
+            if (NewProblem(r, preview) is { } problem) { results.Add(new("AnalyticRule", id, r.DisplayName, false, "Blocked", $"Not changed: {problem}")); continue; }
             var note = string.Join(", ", fields);
             if (dryRun) { results.Add(new("AnalyticRule", id, r.DisplayName, true, "WouldUpdate", note)); continue; }
             try { await client.UpdateAnalyticRuleRawAsync(r, props => edit.Apply(props, r.Kind), ct); results.Add(new("AnalyticRule", id, r.DisplayName, true, "Updated", note)); }
             catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new("AnalyticRule", id, r.DisplayName, false, "Failed", ex.Message)); }
         }
         return results;
+    }
+
+    /// <summary>
+    /// Why Sentinel would refuse the edited rule, or null. A new frequency can be longer than the lookback the rule keeps, for example.
+    /// Problems the rule had before are left out: this edit did not cause them.
+    /// </summary>
+    private static string? NewProblem(AnalyticRuleDefinition rule, JsonObject edited)
+    {
+        var validator = new ContentValidator();
+        List<ValidationIssue> Errors(AnalyticRuleDefinition r) => validator.ValidateAnalyticRule(r).Issues.Where(i => i.Severity == ValidationSeverity.Error).ToList();
+        var after = Errors(Loaders.ContentLoaders.ParseAnalyticRuleJsonObject(new JsonObject { ["kind"] = rule.Kind, ["properties"] = edited.DeepClone() }));
+        if (after.Count == 0) return null;
+        var before = Errors(rule).Select(i => i.Code).ToHashSet(StringComparer.Ordinal);
+        var caused = after.Where(i => !before.Contains(i.Code)).Select(i => i.Message).ToList();
+        return caused.Count == 0 ? null : string.Join(" ", caused);
     }
 }
