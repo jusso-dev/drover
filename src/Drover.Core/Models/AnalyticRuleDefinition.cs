@@ -39,11 +39,11 @@ public sealed class AnalyticRuleDefinition : Services.IDeployable
     {
         var byId = Services.DeployedNames.ForGuidNamed(Id, DisplayName, "analytic-rule", "analytic");
         var byName = Services.DeployedNames.ForGuidNamed(null, DisplayName, "analytic-rule", "analytic");
-        return new[] { Deployed?.Name, byId.Current, byId.Legacy, byName.Current, byName.Legacy }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+        return new[] { Deployed?.Name, byId.Current }.Concat(byId.Legacy).Append(byName.Current).Concat(byName.Legacy).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
     }
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
-    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "analytic-rule", "analytic");
+    (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "analytic-rule", "analytic");
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     internal static bool IsCanonicalLowerGuid(string? s)

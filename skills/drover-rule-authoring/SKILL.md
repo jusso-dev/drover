@@ -103,7 +103,7 @@ Fix every error, rerun until it prints `WouldUpsert`. Common codes:
 | DR-CV-001 | warning: Sigma or YARA conversion warning (e.g. skipped binary hex, `wide`/`xor` modifier, clamped timeframe) |
 | DR-LD-001 | warning only - file skipped (e.g. retired placeholder with no query) |
 | DR-LD-002 | misspelt setting: the message names the one that was probably meant. Other unknown settings are not reported |
-| DR-ID-001 | warning: the same content is live twice, under its current ID and under the ID PowerShell releases up to 0.3.0 used. Drover manages the current one; check the older copy and delete it yourself |
+| DR-ID-001 | warning: the same content is live twice, under its current ID and under one an earlier PowerShell release gave it. Drover manages the current one; check the older copy and delete it yourself |
 
 For bundle-level validation in CI or automation, run `drover validate drover.yaml --json` (exits `0` when valid, `2` on blocking errors or malformed YAML/JSON).
 When converting Sigma or YARA rules, pass `--strict` to `drover convert sigma|yara` to fail with exit `2` if any fallback or unsupported-construct warnings occur.

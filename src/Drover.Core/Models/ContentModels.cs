@@ -12,7 +12,9 @@ public sealed class HuntingQueryDefinition : Services.IDeployable
     public string ResolveSearchId() => Deployed?.Name ?? (!string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-hunt-{DeterministicGuid.FromString($"hunting:{DisplayName}"):N}");
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
-    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForSavedSearch(Id, DisplayName, "drover-hunt-", "hunting", "hunt");
+    (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForSavedSearch(Id, DisplayName, "drover-hunt-", "hunting", "hunt", FormerNames);
+    /// <summary>The names earlier PowerShell releases gave a query from a .kql file, newest first. Null for other files.</summary>
+    internal string[]? FormerNames;
 }
 
 public sealed class KqlParserDefinition : Services.IDeployable
@@ -25,7 +27,7 @@ public sealed class KqlParserDefinition : Services.IDeployable
     public string ResolveSearchId() => Deployed?.Name ?? (!string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-parser-{DeterministicGuid.FromString($"parser:{FunctionAlias}"):N}");
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
-    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForSavedSearch(Id, FunctionAlias, "drover-parser-", "parser", "parser");
+    (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForSavedSearch(Id, FunctionAlias, "drover-parser-", "parser", "parser");
 }
 
 public sealed class ThreatIntelIndicator
@@ -81,7 +83,7 @@ public sealed class AutomationRuleDefinition : Services.IDeployable
     public string ResolveRuleId() => Deployed?.Name ?? (AnalyticRuleDefinition.IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var p) ? p.ToString() : DeterministicGuid.FromString($"automation-rule:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString());
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
-    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "automation-rule", "analytic");
+    (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "automation-rule", "analytic");
 }
 
 public sealed class AutomationRuleCondition
@@ -111,7 +113,7 @@ public sealed class WorkbookDefinition : Services.IDeployable
     public string ResolveWorkbookId() => Deployed?.Name ?? (AnalyticRuleDefinition.IsCanonicalLowerGuid(Id) ? Id : Guid.TryParse(Id, out var p) ? p.ToString() : DeterministicGuid.FromString($"workbook:{(!string.IsNullOrWhiteSpace(Id) ? Id : DisplayName)}").ToString());
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
-    (string Current, string? Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "workbook", "workbook");
+    (string Current, string[] Legacy) Services.IDeployable.ResourceNames() => Services.DeployedNames.ForGuidNamed(Id, DisplayName, "workbook", "workbook");
 }
 
 public sealed class ContentHubSolutionSpec

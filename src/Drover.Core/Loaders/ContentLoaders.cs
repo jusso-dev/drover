@@ -437,16 +437,26 @@ public static partial class ContentLoaders
         var lines = content.Replace("\r\n", "\n").Split('\n');
         var exIdx = new List<int>();
         for (var i = 0; i < lines.Length; i++) if (KqlExampleHeadingRegex().IsMatch(lines[i].Trim())) exIdx.Add(i);
-        if (exIdx.Count < 2) return [ParseKqlHuntingFile(content, sourcePath)];
+        // The PowerShell module used to name these after a '// Name:' line anywhere in the file, or else the file itself
+        var formerName = lines.Select(l => KqlNameLineRegex().Match(l.Trim())).LastOrDefault(m => m.Success)?.Groups["name"].Value.Trim() ?? Path.GetFileNameWithoutExtension(sourcePath ?? "HuntingQuery");
+        if (exIdx.Count < 2) return [Single()];
 
         var headerLines = new List<string>();
         for (var i = 0; i < exIdx[0]; i++) { if (!lines[i].TrimStart().StartsWith("//")) break; headerLines.Add(lines[i]); }
         if (lines.Skip(headerLines.Count).Take(Math.Max(0, exIdx[0] - headerLines.Count)).Any(l => !string.IsNullOrWhiteSpace(l) && !l.TrimStart().StartsWith("//")))
-            return [ParseKqlHuntingFile(content, sourcePath)];
+            return [Single()];
+
+        HuntingQueryDefinition Single()
+        {
+            var hunt = ParseKqlHuntingFile(content, sourcePath);
+            // It read the '// Id:' line of these files after 0.3.0, and used it as the CLI does
+            hunt.FormerNames = FormerHuntNames(formerName)[(string.IsNullOrWhiteSpace(hunt.Id) ? 0 : 1)..];
+            return hunt;
+        }
 
         var headerBlock = string.Join("\n", headerLines);
         var baseMeta = ParseKqlHuntingFile(headerBlock + "\n", sourcePath);
-        var parts = new List<HuntingQueryDefinition>(exIdx.Count);
+        var parts = new List<HuntingQueryDefinition>(exIdx.Count); var titles = new HashSet<string>(StringComparer.Ordinal);
         for (var idx = 0; idx < exIdx.Count; idx++)
         {
             var start = exIdx[idx]; var end = idx + 1 < exIdx.Count ? exIdx[idx + 1] : lines.Length;
@@ -457,11 +467,16 @@ public static partial class ContentLoaders
                 Id = string.IsNullOrWhiteSpace(baseMeta.Id) ? "" : $"{baseMeta.Id}-part-{idx + 1}",
                 DisplayName = $"{baseMeta.DisplayName}, part {idx + 1}: {exTitle}", Description = baseMeta.Description, Author = baseMeta.Author, Category = baseMeta.Category,
                 Tactics = [.. baseMeta.Tactics], Techniques = [.. baseMeta.Techniques], Tags = new(baseMeta.Tags, StringComparer.OrdinalIgnoreCase),
-                Query = string.IsNullOrWhiteSpace(headerBlock) ? block : $"{headerBlock}\n\n{block}", SourcePath = sourcePath
+                Query = string.IsNullOrWhiteSpace(headerBlock) ? block : $"{headerBlock}\n\n{block}", SourcePath = sourcePath,
+                // Queries with the same title used to share one name, so only the first can take it over
+                FormerNames = titles.Add(exTitle) ? FormerHuntNames($"{formerName} - {exTitle}") : []
             });
         }
         return parts;
     }
+
+    private static string[] FormerHuntNames(string name) =>
+        [$"drover-hunt-{DeterministicGuid.FromString($"hunting:{name}"):N}", DeterministicGuid.FromString($"hunt:{name}").ToString()];
 
     public static HuntingQueryDefinition ParseKqlHuntingFile(string content, string? sourcePath = null)
     {
@@ -1007,6 +1022,7 @@ public static partial class ContentLoaders
 
     [GeneratedRegex(@"^(?<k>[A-Za-z0-9_]+)\s*:\s*(?<v>.+)$")] private static partial Regex KqlMetaRegex();
     [GeneratedRegex(@"^//\s*Example:\s*(?<title>.+)$", RegexOptions.IgnoreCase)] private static partial Regex KqlExampleHeadingRegex();
+    [GeneratedRegex(@"^//\s*name\s*:\s*(?<name>.+)$", RegexOptions.IgnoreCase)] private static partial Regex KqlNameLineRegex();
     [GeneratedRegex(@"\bT\d{4}(?:\.\d{3})?\b", RegexOptions.IgnoreCase)] private static partial Regex MitreTechniqueExtractRegex();
     [GeneratedRegex(@"^\[\s*parameters\(\s*'?(?<name>[^')]+)'?\s*\)\s*\]$", RegexOptions.IgnoreCase)] private static partial Regex ArmParameterExprRegex();
     [GeneratedRegex(@"^\[\s*variables\(\s*'?(?<name>[^')]+)'?\s*\)(?:\.(?<prop>[A-Za-z0-9_.]+))?\s*\]$", RegexOptions.IgnoreCase)] private static partial Regex ArmVariableExprRegex();

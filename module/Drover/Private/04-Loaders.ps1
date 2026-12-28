@@ -602,13 +602,83 @@ function Load-DroverAnalyticRulesFromFile {
     return ,$out.ToArray()
 }
 
-function Remove-DroverKqlHeader {
-    <# The query in a .kql file: everything after the comment lines at the top. Comments inside the query stay. #>
-    param([string[]]$Lines)
-    $start = 0
-    while ($start -lt $Lines.Count -and (-not $Lines[$start].Trim() -or $Lines[$start].Trim().StartsWith('//'))) { $start++ }
-    if ($start -ge $Lines.Count) { return '' }
-    return ($Lines[$start..($Lines.Count - 1)] -join "`n").Trim()
+function Read-DroverKqlFile {
+    <#
+    Splits a .kql file into the details in the comment lines at the top and the query below them, as the CLI does. Without a
+    '// Name:' line, the first line of prose is the name and the rest the description. Comments inside the query stay.
+    #>
+    param([string]$Text, [string]$FileName)
+    $info = @{ Id = ''; Name = $FileName; Description = ''; Author = ''; Tactics = @(); Techniques = @(); Tags = [ordered]@{}; Query = '' }
+    $prose = [System.Collections.Generic.List[string]]::new(); $query = [System.Collections.Generic.List[string]]::new()
+    $hasName = $false; $hasDescription = $false; $inHeader = $true
+    foreach ($line in $Text.Split("`n")) {
+        $trimmed = $line.Trim()
+        if (-not $inHeader -or -not $trimmed.StartsWith('//')) {
+            if ($trimmed) { $inHeader = $false }
+            $query.Add($line.TrimEnd("`r"))
+            continue
+        }
+        $body = $trimmed.Substring(2).Trim()
+        if ($body -match '^ATT&CK:') {
+            $info.Techniques = @(@($info.Techniques) + @([Regex]::Matches($body, '\bT\d{4}(?:\.\d{3})?\b', 'IgnoreCase') | ForEach-Object { $_.Value.ToUpperInvariant() }) | Select-Object -Unique)
+        }
+        elseif ($body -match '^([A-Za-z0-9_]+)\s*:\s*(.+)$') {
+            $key = $Matches[1].ToLowerInvariant(); $value = $Matches[2].Trim()
+            $list = @($value.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            if ($key -eq 'id') { $info.Id = $value }
+            elseif ($key -in 'name', 'title', 'displayname') { $info.Name = $value; $hasName = $true }
+            elseif ($key -eq 'description') { $info.Description = $value; $hasDescription = $true }
+            elseif ($key -eq 'author') { $info.Author = $value }
+            elseif ($key -eq 'tactics') { $info.Tactics = @($info.Tactics) + $list }
+            elseif ($key -eq 'techniques') { $info.Techniques = @($info.Techniques) + $list }
+            elseif ($key.Length -le 24 -and $body -notlike 'http*') { $info.Tags[$key] = $value }
+            else { $prose.Add($body) }
+        }
+        elseif ($body) { $prose.Add($body) }
+    }
+    if (-not $hasName -and $prose.Count -gt 0) { $info.Name = $prose[0] }
+    if (-not $hasDescription -and $prose.Count -gt 1) { $info.Description = (@($prose | Select-Object -Skip $(if ($hasName) { 0 } else { 1 })) -join ' ').Trim() }
+    $info.Query = ($query -join "`n").Trim()
+    return $info
+}
+
+function Get-DroverKqlHunts {
+    <#
+    The hunting queries in a .kql file: one, or one for each '// Example:' heading when there are several. They have the same names,
+    and so the same IDs, as in the CLI. FormerIds holds the IDs earlier releases of this module gave them, newest first.
+    #>
+    param([string]$Text, [string]$FileName)
+    $lines = ($Text -replace "`r`n", "`n").Split("`n")
+    # Those releases named a query after a '// Name:' line anywhere in the file, or else the file itself
+    $formerName = $FileName
+    foreach ($l in $lines) { if ($l.Trim() -match '^//\s*name\s*:\s*(.+)$') { $formerName = $Matches[1].Trim() } }
+    $formerIds = { param([string]$Name) "drover-hunt-$((Get-DroverDeterministicGuid "hunting:$Name").ToString('N'))"; (Get-DroverDeterministicGuid "hunt:$Name").ToString('D') }
+
+    $starts = @(for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim() -match '^//\s*Example:\s*(.+)$') { $i } })
+    $head = 0
+    if ($starts.Count -gt 1) { while ($head -lt $starts[0] -and $lines[$head].Trim().StartsWith('//')) { $head++ } }
+    $codeFirst = $starts.Count -gt 1 -and @($lines[0..$starts[0]] | Select-Object -Skip $head | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('//') }).Count -gt 0
+    if ($starts.Count -lt 2 -or $codeFirst) {
+        $hunt = Read-DroverKqlFile -Text $Text -FileName $FileName
+        # The '// Id:' line of these files has been read since 0.3.0
+        $hunt.FormerIds = @(& $formerIds $formerName | Select-Object -Skip $(if ($hunt.Id) { 1 } else { 0 }))
+        return $hunt
+    }
+
+    $header = @($lines | Select-Object -First $head -Wait) -join "`n"
+    $titles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    for ($n = 0; $n -lt $starts.Count; $n++) {
+        $end = if ($n + 1 -lt $starts.Count) { $starts[$n + 1] - 1 } else { $lines.Count - 1 }
+        $title = ($lines[$starts[$n]].Trim() -replace '^//\s*Example:\s*', '').Trim()
+        $block = ($lines[$starts[$n]..$end] -join "`n").Trim()
+        $hunt = Read-DroverKqlFile -Text "$header`n" -FileName $FileName
+        if ($hunt.Id) { $hunt.Id = "$($hunt.Id)-part-$($n + 1)" }
+        $hunt.Name = "$($hunt.Name), part $($n + 1): $title"
+        $hunt.Query = if ($header.Trim()) { "$header`n`n$block" } else { $block }
+        # Queries with the same title used to share one ID, so only the first can take it over
+        $hunt.FormerIds = @(if ($titles.Add($title)) { & $formerIds "$formerName - $title" })
+        $hunt
+    }
 }
 
 function New-DroverHuntFromDocument {
@@ -684,60 +754,22 @@ function Load-DroverHuntingQueriesFromFile {
         }
     }
     elseif ($ext -eq '.kql') {
-        $lines = ($text -replace "`r`n", "`n" -replace "`r", "`n").Split("`n")
         $baseName = [System.IO.Path]::GetFileNameWithoutExtension($full)
-        $desc = ''; $tactics = @(); $techs = @(); $kqlId = ''; $author = $null
-        $exampleIndices = [System.Collections.Generic.List[int]]::new()
-        for ($i = 0; $i -lt $lines.Length; $i++) {
-            $l = $lines[$i].Trim()
-            if ($l -match '^//\s*name\s*:\s*(.+)$') { $baseName = $Matches[1].Trim() }
-            elseif ($l -match '^//\s*id\s*:\s*(.+)$') { $kqlId = $Matches[1].Trim() }
-            elseif ($l -match '^//\s*ATT&CK\s*:') { $techs = @([Regex]::Matches($l, '\bT\d{4}(?:\.\d{3})?\b', 'IgnoreCase') | ForEach-Object { $_.Value.ToUpperInvariant() } | Select-Object -Unique) }
-            elseif ($l -match '^//\s*description\s*:\s*(.+)$') { $desc = $Matches[1].Trim() }
-            elseif ($l -match '^//\s*tactics\s*:\s*(.+)$') { $tactics = @($Matches[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-            elseif ($l -match '^//\s*techniques\s*:\s*(.+)$') { $techs = @($Matches[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-            elseif ($l -match '^//\s*author\s*:\s*(.+)$') { $author = $Matches[1].Trim() }
-            elseif ($l -match '^//\s*Example\s*:\s*(.+)$') { $exampleIndices.Add($i) }
-        }
-        if ($exampleIndices.Count -gt 1) {
-            for ($e = 0; $e -lt $exampleIndices.Count; $e++) {
-                $start = $exampleIndices[$e]
-                $end = if ($e + 1 -lt $exampleIndices.Count) { $exampleIndices[$e + 1] - 1 } else { $lines.Length - 1 }
-                $exTitle = ($lines[$start].Trim() -replace '^//\s*Example\s*:\s*', '').Trim()
-                $qBody = (($lines[($start + 1)..$end] | Where-Object { -not $_.Trim().StartsWith('//') }) -join "`n").Trim()
-                if ($qBody) {
-                    $out.Add([PSCustomObject]@{
-                        PSTypeName  = 'Drover.HuntingQuery'
-                        Id          = ''
-                        DisplayName = "$baseName - $exTitle"
-                        Category    = 'Hunting Queries'
-                        Description = $desc
-                        Query       = $qBody
-                        Tactics     = $tactics
-                        Techniques  = $techs
-                        Author      = $author
-                        SourcePath  = $full
-                    })
-                }
-            }
-        }
-        else {
-            $qBody = Remove-DroverKqlHeader $lines
-            if ($qBody) {
-                $out.Add([PSCustomObject]@{
-                    PSTypeName  = 'Drover.HuntingQuery'
-                    Id          = $kqlId
-                    IdFromKqlHeader = [bool]$kqlId
-                    DisplayName = $baseName
-                    Category    = 'Hunting Queries'
-                    Description = $desc
-                    Query       = $qBody
-                    Tactics     = $tactics
-                    Techniques  = $techs
-                    Author      = $author
-                    SourcePath  = $full
-                })
-            }
+        foreach ($h in (Get-DroverKqlHunts -Text $text -FileName $baseName)) {
+            $out.Add([PSCustomObject]@{
+                PSTypeName  = 'Drover.HuntingQuery'
+                Id          = $h.Id
+                FormerIds   = $h.FormerIds
+                DisplayName = $h.Name
+                Category    = 'Hunting Queries'
+                Description = $h.Description
+                Query       = $h.Query
+                Tactics     = $h.Tactics
+                Techniques  = $h.Techniques
+                Author      = $h.Author
+                Tags        = $h.Tags
+                SourcePath  = $full
+            })
         }
     }
     else {
@@ -750,7 +782,7 @@ function Load-DroverHuntingQueriesFromFile {
     }
     $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) -or $ext -in '.yaml', '.yml' })
     if ($OnWarning -and ($kept.Count -lt $out.Count -or $out.Count -eq 0) -and $ext -ne '.json') {
-        $label = if ($ext -eq '.kql') { $baseName } else { [string](Get-DroverDictValue $doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full))) }
+        $label = if ($ext -eq '.kql') { $out[0].DisplayName } else { [string](Get-DroverDictValue $doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full))) }
         & $OnWarning "Skipped hunting query '$label' ($full): no KQL query - retired or placeholder query."
     }
     elseif ($OnWarning) { foreach ($empty in @($out | Where-Object { [string]::IsNullOrWhiteSpace($_.Query) })) { & $OnWarning "Skipped hunting query '$($empty.DisplayName)' ($full): no KQL query - retired or placeholder query." } }
@@ -1030,28 +1062,18 @@ function Load-DroverParserFromFile {
     $full = [System.IO.Path]::GetFullPath($FilePath)
     $text = [System.IO.File]::ReadAllText($full)
     if ($full.EndsWith('.kql', [StringComparison]::OrdinalIgnoreCase)) {
-        $lines = ($text -replace "`r`n", "`n" -replace "`r", "`n").Split("`n")
-        $name = [System.IO.Path]::GetFileNameWithoutExtension($full)
-        $alias = $name; $desc = ''; $funcParams = $null; $kqlId = ''
-        foreach ($l in $lines) {
-            $t = $l.Trim()
-            if ($t -match '^//\s*name\s*:\s*(.+)$') { $name = $Matches[1].Trim() }
-            elseif ($t -match '^//\s*(?:function)?alias\s*:\s*(.+)$') { $alias = $Matches[1].Trim() }
-            elseif ($t -match '^//\s*id\s*:\s*(.+)$') { $kqlId = $Matches[1].Trim() }
-            elseif ($t -match '^//\s*description\s*:\s*(.+)$') { $desc = $Matches[1].Trim() }
-            elseif ($t -match '^//\s*(?:function)?parameters\s*:\s*(.+)$') { $funcParams = $Matches[1].Trim() }
-        }
-        $q = Remove-DroverKqlHeader $lines
+        $file = Read-DroverKqlFile -Text $text -FileName ([System.IO.Path]::GetFileNameWithoutExtension($full))
+        $alias = [string](Get-DroverDictValue $file.Tags @('alias', 'functionalias') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
         return [PSCustomObject]@{
             PSTypeName         = 'Drover.KqlParser'
-            Id                 = $kqlId
-            IdFromKqlHeader    = [bool]$kqlId
-            DisplayName        = $name
+            Id                 = $file.Id
+            FormerIds          = @(if ($file.Id) { (Get-DroverDeterministicGuid "parser:$alias").ToString('D') })
+            DisplayName        = $file.Name
             FunctionAlias      = $alias
-            FunctionParameters = $funcParams
+            FunctionParameters = [string](Get-DroverDictValue $file.Tags @('parameters', 'functionparameters') $null)
             Category           = '' # Not given, which leaves the category of a deployed parser as it is
-            Description        = $desc
-            Query              = $q
+            Description        = $file.Description
+            Query              = $file.Query
             SourcePath         = $full
         }
     }

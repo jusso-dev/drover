@@ -43,6 +43,64 @@ public sealed class SavedSearchTests : IDisposable
         }
     }
 
+    private static JsonArray KqlFiles() =>
+        JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "kql-names.json"))))!.AsArray();
+
+    private static string[] Former(JsonNode query) => [.. query["former"]!.AsArray().Select(f => (string)f!)];
+
+    /// <summary>The earlier IDs in the shared file were written by the PowerShell releases that used them.</summary>
+    [Fact]
+    public void KqlFiles_HaveTheSameNamesInBothTools()
+    {
+        foreach (var c in KqlFiles())
+        {
+            var file = Path.Combine(_dir, (string)c!["file"]!); File.WriteAllText(file, (string)c["text"]!);
+            var expected = c["queries"]!.AsArray(); var hunts = ContentLoaders.LoadHuntingQueries(file);
+            Assert.Equal(expected.Count, hunts.Count);
+            foreach (var (q, hunt) in expected.Zip(hunts))
+            {
+                Assert.Equal((string)q!["name"]!, hunt.DisplayName);
+                Assert.Equal((string)q["query"]!, hunt.Query);
+                var (current, legacy) = ((IDeployable)hunt).ResourceNames();
+                Assert.Equal((string)q["id"]!, current);
+                Assert.Equal(Former(q), legacy);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task KqlFiles_DeployedByAnEarlierPowerShellRelease_AreNotDeployedTwice(int release)
+    {
+        foreach (var c in KqlFiles())
+        {
+            var file = Path.Combine(_dir, (string)c!["file"]!); File.WriteAllText(file, (string)c["text"]!);
+            var ids = c["queries"]!.AsArray().Select(q => Former(q!).ElementAtOrDefault(release)).OfType<string>().ToList();
+            var client = new InMemorySentinelClient(workspaceName: "ws-kql");
+            client.HuntingQueries.AddRange(ids.Select(id => new HuntingQueryDefinition { Id = id, DisplayName = "old", Query = "T" }));
+            DroverBundle Bundle() => new() { Name = "b", HuntingQueries = ContentLoaders.LoadHuntingQueries(file) };
+
+            await new BundleOrchestrator().DeployBundleAsync(Bundle(), client, new DeployOptions());
+            Assert.Equal(c["queries"]!.AsArray().Count, client.HuntingQueries.Count);
+            Assert.All(ids, id => Assert.Contains(client.HuntingQueries, h => DeployedNames.LiveName(h) == id && h.DisplayName != "old"));
+            var again = await new BundleOrchestrator().BuildPlanAsync(Bundle(), client);
+            Assert.All(again.Items, i => Assert.Equal(PlanOperation.Unchanged, i.Operation));
+        }
+    }
+
+    [Fact]
+    public async Task AnEarlierName_IsNotTakenFromAnotherFileThatUsesItNow()
+    {
+        // The first file used to be named after itself, which is what the second is called
+        var first = Path.Combine(_dir, "shared.kql"); File.WriteAllText(first, "// Something else\nT\n");
+        var second = Path.Combine(_dir, "b.yaml"); File.WriteAllText(second, "name: shared\nquery: U\n");
+        var client = new InMemorySentinelClient(workspaceName: "ws-kql");
+        await new BundleOrchestrator().DeployBundleAsync(new() { Name = "b", HuntingQueries = ContentLoaders.LoadHuntingQueries(second) }, client, new DeployOptions());
+        await new BundleOrchestrator().DeployBundleAsync(new() { Name = "b", HuntingQueries = [.. ContentLoaders.LoadHuntingQueries(first), .. ContentLoaders.LoadHuntingQueries(second)] }, client, new DeployOptions());
+        Assert.Equal(["Something else", "shared"], client.HuntingQueries.Select(h => h.DisplayName).Order(StringComparer.Ordinal));
+    }
+
     private sealed class Api(JsonObject? live, List<JsonNode> puts) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)

@@ -953,13 +953,17 @@ function Sync-DroverDeployedIds {
         $liveItems = if ($Live.ContainsKey($kind)) { $Live[$kind] } else { @(Invoke-DroverClient -Client $Client -Action $sources[$kind].List) }
         $names = @{}
         foreach ($l in $liveItems) { $n = Get-DroverLiveResourceId $l $kind; $names[$n.ToLowerInvariant()] = $n }
+        # A name one item uses now, or has just been matched to, cannot also be an earlier name of another
+        $taken = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($item in $items) { [void]$taken.Add((Get-DroverResourceIds -Item $item -Kind $kind).Current) }
         foreach ($item in $items) {
             $ids = Get-DroverResourceIds -Item $item -Kind $kind
-            $hasCurrent = $names.ContainsKey($ids.Current.ToLowerInvariant())
-            $hasLegacy = $ids.Legacy -and $names.ContainsKey($ids.Legacy.ToLowerInvariant())
-            $id = if ($hasLegacy -and -not $hasCurrent) { $names[$ids.Legacy.ToLowerInvariant()] } else { $ids.Current }
-            Set-DroverDeployedId -Item $item -Workspace $workspace -Id $id
-            if ($hasCurrent -and $hasLegacy) { $duplicates.Add([PSCustomObject]@{ Kind = $kind; Item = $item; Id = $ids.Current; LegacyId = $ids.Legacy }) }
+            $found = @(
+                if ($names.ContainsKey($ids.Current.ToLowerInvariant())) { $ids.Current }
+                foreach ($old in $ids.Legacy) { if ($names.ContainsKey($old.ToLowerInvariant()) -and $taken.Add($old)) { $names[$old.ToLowerInvariant()] } }
+            )
+            Set-DroverDeployedId -Item $item -Workspace $workspace -Id $(if ($found.Count -gt 0) { $found[0] } else { $ids.Current })
+            foreach ($other in @($found | Select-Object -Skip 1)) { $duplicates.Add([PSCustomObject]@{ Kind = $kind; Item = $item; Id = $found[0]; LegacyId = $other }) }
         }
     }
     return , $duplicates.ToArray()
@@ -1125,7 +1129,7 @@ function Build-DroverDeploymentPlan {
         foreach ($group in @{ Kind = 'AnalyticRule'; Items = $Bundle.AnalyticRules }, @{ Kind = 'AutomationRule'; Items = $Bundle.AutomationRules }, @{ Kind = 'HuntingQuery'; Items = $Bundle.HuntingQueries }, @{ Kind = 'KqlParser'; Items = $Bundle.Parsers }, @{ Kind = 'Workbook'; Items = $Bundle.Workbooks }) {
             foreach ($item in @($group.Items | Where-Object { $_ })) {
                 $ids = Get-DroverResourceIds -Item $item -Kind $group.Kind
-                foreach ($known in $ids.Current, $ids.Legacy) { if ($known) { [void]$desiredKeys.Add("$($group.Kind):$known") } }
+                foreach ($known in @($ids.Current; $ids.Legacy)) { [void]$desiredKeys.Add("$($group.Kind):$known") }
             }
         }
         $unresolved = Get-DroverDictList $Bundle @('UnresolvedContent')

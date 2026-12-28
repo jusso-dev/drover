@@ -477,8 +477,8 @@ function Resolve-DroverFiles {
 
 function Get-DroverResourceIds {
     <#
-    Returns the resource name Drover gives an item (Current, shared with the C# CLI) and the name PowerShell releases up to
-    0.3.0 gave it (Legacy, $null when it is the same). Content already deployed under the legacy name keeps it.
+    Returns the resource name Drover gives an item (Current, shared with the C# CLI) and the other names earlier PowerShell
+    releases gave it (Legacy, newest first). Content already deployed under a legacy name keeps it.
     #>
     param(
         [object]$Item,
@@ -487,22 +487,19 @@ function Get-DroverResourceIds {
     $id = ([string](Get-DroverDictValue $Item @('Id') '')).Trim()
     $name = [string](Get-DroverDictValue $Item @('DisplayName', 'Name') '')
     if ($Kind -in 'HuntingQuery', 'KqlParser') {
-        if ($id) {
-            # Releases up to 0.3.0 ignored the '// id:' line of a .kql file and named the resource after its display name or alias
-            $old = if (-not (Get-DroverDictValue $Item @('IdFromKqlHeader') $false)) { $null }
-                   elseif ($Kind -eq 'KqlParser') { (Get-DroverDeterministicGuid "parser:$([string](Get-DroverDictValue $Item @('FunctionAlias', 'DisplayName') ''))").ToString('D') }
-                   else { (Get-DroverDeterministicGuid "hunt:$name").ToString('D') }
-            return @{ Current = $id; Legacy = $old }
-        }
         if ($Kind -eq 'KqlParser') {
-            $alias = [string](Get-DroverDictValue $Item @('FunctionAlias', 'DisplayName', 'Name') '')
-            $guid = Get-DroverDeterministicGuid "parser:$alias"
-            return @{ Current = "drover-parser-$($guid.ToString('N'))"; Legacy = $guid.ToString('D') }
+            $guid = Get-DroverDeterministicGuid "parser:$([string](Get-DroverDictValue $Item @('FunctionAlias', 'DisplayName', 'Name') ''))"
+            $current = "drover-parser-$($guid.ToString('N'))"; $legacy = $guid.ToString('D')
         }
-        return @{
-            Current = "drover-hunt-$((Get-DroverDeterministicGuid "hunting:$name").ToString('N'))"
-            Legacy  = (Get-DroverDeterministicGuid "hunt:$name").ToString('D')
+        else {
+            $current = "drover-hunt-$((Get-DroverDeterministicGuid "hunting:$name").ToString('N'))"
+            $legacy = (Get-DroverDeterministicGuid "hunt:$name").ToString('D')
         }
+        if ($id) { $current = $id; $legacy = $null }
+        # A .kql file comes with its own list, because earlier releases took other names from it or ignored its '// Id:' line
+        $former = Get-DroverDictList $Item @('FormerIds')
+        $legacy = if ($former.Count -gt 0) { $former } else { $legacy }
+        return @{ Current = $current; Legacy = @($legacy | Where-Object { $_ -and $_ -ine $current }) }
     }
     $seed = @{ AnalyticRule = 'analytic-rule'; AutomationRule = 'automation-rule'; Workbook = 'workbook' }[$Kind]
     $oldSeed = if ($Kind -eq 'Workbook') { 'workbook' } else { 'analytic' }
@@ -510,7 +507,7 @@ function Get-DroverResourceIds {
     if ($id -and [Guid]::TryParse($id, [ref]$parsed)) { $current = $parsed.ToString('D') }
     else { $current = (Get-DroverDeterministicGuid "${seed}:$(if ($id) { $id } else { $name })").ToString('D') }
     $legacy = if ($id) { $id } else { (Get-DroverDeterministicGuid "${oldSeed}:$name").ToString('D') }
-    return @{ Current = $current; Legacy = $(if ($legacy -ine $current) { $legacy } else { $null }) }
+    return @{ Current = $current; Legacy = @(if ($legacy -ine $current) { $legacy }) }
 }
 
 function Set-DroverDeployedId {
@@ -563,7 +560,7 @@ function Get-DroverRuleKeys {
     $keys = [System.Collections.Generic.List[string]]::new()
     $byName = Get-DroverResourceIds -Item @{ DisplayName = $Rule.DisplayName } -Kind 'AnalyticRule'
     $byId = Get-DroverResourceIds -Item $Rule -Kind 'AnalyticRule'
-    foreach ($k in $Rule.AlertRuleTemplateName, $Rule.Id, (Resolve-DroverRuleId $Rule), $byId.Current, $byId.Legacy, $byName.Current, $byName.Legacy) {
+    foreach ($k in @($Rule.AlertRuleTemplateName; $Rule.Id; Resolve-DroverRuleId $Rule; $byId.Current; $byId.Legacy; $byName.Current; $byName.Legacy)) {
         if (-not [string]::IsNullOrWhiteSpace($k) -and -not $keys.Contains($k)) { $keys.Add($k) }
     }
     return , $keys.ToArray()

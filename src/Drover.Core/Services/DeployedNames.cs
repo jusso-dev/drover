@@ -12,29 +12,32 @@ internal interface IDeployable
     DeployedName? Deployed { get; set; }
 
     /// <summary>
-    /// Current is the name Drover gives new content. Legacy is the name native PowerShell releases up to 0.3.0 gave the same
-    /// content, or null when it is identical. Content already live under its legacy name keeps it.
+    /// Current is the name Drover gives new content. Legacy holds the other names earlier PowerShell releases gave the same
+    /// content, newest first. Content already live under a legacy name keeps it.
     /// </summary>
-    (string Current, string? Legacy) ResourceNames();
+    (string Current, string[] Legacy) ResourceNames();
 }
 
-/// <summary>Content live under both its current and its legacy name, which happens when both tools deployed it before they agreed on names.</summary>
+/// <summary>Content live under more than one of its names, which happens when both tools deployed it before they agreed on names.</summary>
 internal sealed record DuplicateDeployment(string ResourceType, string DisplayName, string Current, string Legacy, string? SourcePath);
 
 /// <summary>Finds the name each item is already deployed under, so neither tool creates a second copy of the other's content.</summary>
 internal static class DeployedNames
 {
-    internal static (string Current, string? Legacy) ForGuidNamed(string? id, string? displayName, string seed, string legacySeed)
+    internal static (string Current, string[] Legacy) ForGuidNamed(string? id, string? displayName, string seed, string legacySeed)
     {
         var hasId = !string.IsNullOrWhiteSpace(id);
         var current = Guid.TryParse(id, out var parsed) ? parsed.ToString() : DeterministicGuid.FromString($"{seed}:{(hasId ? id : displayName)}").ToString();
         var legacy = hasId ? id!.Trim() : DeterministicGuid.FromString($"{legacySeed}:{displayName}").ToString();
-        return (current, legacy.Equals(current, StringComparison.OrdinalIgnoreCase) ? null : legacy);
+        return (current, legacy.Equals(current, StringComparison.OrdinalIgnoreCase) ? [] : [legacy]);
     }
 
-    internal static (string Current, string? Legacy) ForSavedSearch(string? id, string name, string prefix, string seed, string legacySeed) =>
-        !string.IsNullOrWhiteSpace(id) ? (id.Trim(), null)
-        : ($"{prefix}{DeterministicGuid.FromString($"{seed}:{name}"):N}", DeterministicGuid.FromString($"{legacySeed}:{name}").ToString());
+    internal static (string Current, string[] Legacy) ForSavedSearch(string? id, string name, string prefix, string seed, string legacySeed, string[]? former = null)
+    {
+        var current = !string.IsNullOrWhiteSpace(id) ? id.Trim() : $"{prefix}{DeterministicGuid.FromString($"{seed}:{name}"):N}";
+        var legacy = former ?? (!string.IsNullOrWhiteSpace(id) ? [] : [DeterministicGuid.FromString($"{legacySeed}:{name}").ToString()]);
+        return (current, [.. legacy.Where(l => !l.Equals(current, StringComparison.OrdinalIgnoreCase))]);
+    }
 
     /// <summary>The name of a resource read from a workspace, exactly as Sentinel returned it.</summary>
     internal static string LiveName(IDeployable item) =>
@@ -53,12 +56,17 @@ internal static class DeployedNames
     {
         var workspace = ReconciliationEngine.BuildWorkspaceKey(target);
         var names = new HashSet<string>(live.Select(l => LiveName(l)), StringComparer.OrdinalIgnoreCase);
-        foreach (var item in desired)
+        var items = desired.ToList();
+        // A name one item uses now, or has just been matched to, cannot also be an earlier name of another
+        var taken = new HashSet<string>(items.Select(i => i.ResourceNames().Current), StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
         {
             var (current, legacy) = item.ResourceNames();
-            var hasCurrent = names.Contains(current); var hasLegacy = legacy is not null && names.Contains(legacy);
-            item.Deployed = new(workspace, hasLegacy && !hasCurrent ? legacy! : current);
-            if (hasCurrent && hasLegacy) duplicates?.Add(new(type, displayName(item), current, legacy!, sourcePath(item)));
+            var found = legacy.Where(l => names.Contains(l) && !taken.Contains(l)).ToList();
+            if (names.Contains(current)) found.Insert(0, current);
+            item.Deployed = new(workspace, found.FirstOrDefault() ?? current);
+            taken.UnionWith(found);
+            foreach (var other in found.Skip(1)) duplicates?.Add(new(type, displayName(item), found[0], other, sourcePath(item)));
         }
     }
 
@@ -71,7 +79,7 @@ internal static class DeployedNames
     internal static IEnumerable<string> StateKeys(DroverBundle bundle)
     {
         static IEnumerable<string> Keys(string type, IEnumerable<IDeployable> items) =>
-            items.Select(i => i.ResourceNames()).SelectMany(n => n.Legacy is null ? [n.Current] : new[] { n.Current, n.Legacy }).Select(n => $"{type}:{n}");
+            items.Select(i => i.ResourceNames()).SelectMany(n => n.Legacy.Prepend(n.Current)).Select(n => $"{type}:{n}");
         return Keys("AnalyticRule", bundle.AnalyticRules).Concat(Keys("HuntingQuery", bundle.HuntingQueries)).Concat(Keys("KqlParser", bundle.Parsers))
             .Concat(Keys("AutomationRule", bundle.AutomationRules)).Concat(Keys("Workbook", bundle.Workbooks));
     }
@@ -83,7 +91,7 @@ internal static class DeployedNames
         async Task One<T>(List<T> desired, Func<Task<List<T>>> list) where T : IDeployable
         {
             if (desired.All(d => d.Deployed?.Workspace == workspace)) return;
-            var live = desired.Any(d => d.ResourceNames().Legacy is not null) ? await list() : [];
+            var live = desired.Any(d => d.ResourceNames().Legacy.Length > 0) ? await list() : [];
             Adopt(desired, live, client.Target, "", _ => "", _ => null);
         }
         await One(bundle.AnalyticRules, () => client.ListAnalyticRulesAsync(ct));
@@ -99,7 +107,10 @@ internal static class DeployedNames
         var workspace = ReconciliationEngine.BuildWorkspaceKey(target);
         if (item.Deployed is { } known && known.Workspace == workspace) return known.Name;
         var (current, legacy) = item.ResourceNames();
-        var name = legacy is not null && !await exists(current) && await exists(legacy) ? legacy : current;
+        var name = current;
+        if (legacy.Length > 0 && !await exists(current))
+            foreach (var old in legacy)
+                if (await exists(old)) { name = old; break; }
         item.Deployed = new(workspace, name);
         return name;
     }

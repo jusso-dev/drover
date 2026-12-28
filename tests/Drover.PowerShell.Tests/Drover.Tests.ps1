@@ -2487,6 +2487,49 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Names the queries in .kql files as the CLI does, and reuses what earlier releases deployed' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/kql-names.json') -Raw | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'kql-names')).FullName } {
+            param($Shared, $Dir)
+            $bundle = { param([string[]]$Files) [PSCustomObject]@{
+                Name = 'b'; ContentHubSolutions = @(); AnalyticRules = @(); ThreatIntelIndicators = @(); Watchlists = @(); AutomationRules = @(); Workbooks = @(); Parsers = @(); LoadWarnings = @()
+                HuntingQueries = @(foreach ($f in $Files) { $h = Load-DroverHuntingQueriesFromFile -FilePath $f; $h })
+            } }
+            foreach ($c in $Shared) {
+                $file = Join-Path $Dir $c.file
+                [System.IO.File]::WriteAllText($file, $c.text)
+                $hunts = (& $bundle $file).HuntingQueries
+                $hunts.Count | Should -Be @($c.queries).Count -Because $c.file
+                for ($i = 0; $i -lt $hunts.Count; $i++) {
+                    $q = @($c.queries)[$i]; $ids = Get-DroverResourceIds -Item $hunts[$i] -Kind 'HuntingQuery'
+                    $hunts[$i].DisplayName | Should -BeExactly $q.name
+                    $hunts[$i].Query | Should -BeExactly $q.query
+                    $ids.Current | Should -BeExactly $q.id -Because $c.file
+                    if (@($q.former).Count -gt 0) { $ids.Legacy -join ',' | Should -BeExactly ($q.former -join ',') -Because $c.file }
+                }
+                # 0: names used on the way to the next release. 1: names 0.3.0 used
+                foreach ($release in 0, 1) {
+                    $old = @($c.queries | Where-Object { @($_.former).Count -gt $release } | ForEach-Object { @($_.former)[$release] })
+                    $client = New-DroverMockClient -WorkspaceName 'ws-kql'
+                    foreach ($id in $old) { $client.HuntingQueries.Add([PSCustomObject]@{ PSTypeName = 'Drover.HuntingQuery'; Id = $id; DisplayName = 'old'; Query = 'T'; Description = ''; Tactics = @(); Techniques = @() }) }
+                    [void](Invoke-DroverDeployBundle -Bundle (& $bundle $file) -Client $client)
+                    $client.HuntingQueries.Count | Should -Be @($c.queries).Count -Because "$($c.file) $release"
+                    foreach ($id in $old) { @($client.HuntingQueries | Where-Object { $_.Id -eq $id -and $_.DisplayName -ne 'old' }).Count | Should -Be 1 -Because "$($c.file) $id" }
+                    $plan = Build-DroverDeploymentPlan -Bundle (& $bundle $file) -Client $client
+                    @($plan.Items | Where-Object Operation -ne 'Unchanged').Count | Should -Be 0 -Because $c.file
+                }
+            }
+
+            # The first file used to be named after itself, which is what the second is called now
+            $first = Join-Path $Dir 'shared.kql'; $second = Join-Path $Dir 'b.yaml'
+            [System.IO.File]::WriteAllText($first, "// Something else`nT`n"); [System.IO.File]::WriteAllText($second, "name: shared`nquery: U`n")
+            $client = New-DroverMockClient -WorkspaceName 'ws-kql'
+            [void](Invoke-DroverDeployBundle -Bundle (& $bundle $second) -Client $client)
+            [void](Invoke-DroverDeployBundle -Bundle (& $bundle $first, $second) -Client $client)
+            (@($client.HuntingQueries | ForEach-Object { $_.DisplayName }) | Sort-Object) -join ',' | Should -Be 'shared,Something else'
+        }
+    }
+
     It 'Plans no change for a parser whose file gives no category' {
         $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'parser-plan')).FullName
         [System.IO.File]::WriteAllText((Join-Path $dir 'p.yaml'), "id: p1`nfunctionAlias: imX`nquery: T`n")

@@ -889,7 +889,9 @@ function Resolve-DroverUpsertId {
     if ($mark -and $mark.Workspace -eq $workspace) { return $mark.Id }
     $ids = Get-DroverResourceIds -Item $Item -Kind $Kind
     $id = $ids.Current
-    if ($ids.Legacy -and -not (Test-DroverResourceExists $Client $Kind $ids.Current) -and (Test-DroverResourceExists $Client $Kind $ids.Legacy)) { $id = $ids.Legacy }
+    if ($ids.Legacy.Count -gt 0 -and -not (Test-DroverResourceExists $Client $Kind $ids.Current)) {
+        foreach ($old in $ids.Legacy) { if (Test-DroverResourceExists $Client $Kind $old) { $id = $old; break } }
+    }
     Set-DroverDeployedId -Item $Item -Workspace $workspace -Id $id
     return $id
 }
