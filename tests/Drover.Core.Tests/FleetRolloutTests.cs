@@ -133,6 +133,20 @@ public sealed class FleetRolloutTests : IDisposable
     }
 
     [Fact]
+    public void OfTwoStateFilesForAWorkspace_TheLaterOneIsUsed()
+    {
+        var (target, workspace) = (Target("law", "s1"), new SentinelWorkspaceTarget { SubscriptionId = "s1", ResourceGroupName = "r", WorkspaceName = "law" });
+        var paths = new[] { false, true }.Select(d => MultiWorkspaceOrchestrator.DeriveWorkspaceStatePath(Path.Combine(_dir, "state.json"), target, d)).ToArray();
+        foreach (var newest in new[] { 0, 1 })
+        {
+            for (var i = 0; i < 2; i++)
+                File.WriteAllText(paths[i], $$"""{"ApiVersion":"drover-state/v1","WorkspaceKey":"s1/r/law","UpdatedAt":"2026-12-0{{(i == newest ? 2 : 1)}}T00:00:00Z","Resources":[]}""");
+            foreach (var disambiguate in new[] { false, true })
+                Assert.Equal(paths[newest], MultiWorkspaceOrchestrator.WorkspaceStatePath(Path.Combine(_dir, "state.json"), target, disambiguate, workspace));
+        }
+    }
+
+    [Fact]
     public async Task AStoppedRollout_ReportsEveryWorkspace()
     {
         using var stop = new CancellationTokenSource();

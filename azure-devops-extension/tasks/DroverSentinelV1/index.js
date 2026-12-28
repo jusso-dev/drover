@@ -568,8 +568,34 @@ function escapeVso(value) {
     .replace(/;/g, '%3B');
 }
 
+/**
+ * The plan comment for a run that ended before Drover was started, or null when no comment was asked for. The inputs are read as they
+ * are, because one of them may be what failed.
+ */
+function failureComment(message, env = process.env) {
+  const input = (name) => (env[`INPUT_${name}`] || '').trim().toLowerCase();
+  if (!['true', 'yes', 'on', '1'].includes(input('POSTPRCOMMENT')) || !['', 'plan'].includes(input('COMMAND'))) return null;
+  if (!env.SYSTEM_PULLREQUEST_PULLREQUESTID || !env.SYSTEM_ACCESSTOKEN) return null;
+  const reason = String(message).split(/\r?\n/).map((line) => `    ${line}`).join('\n');
+  return `## Drover could not finish\n\nThere is no plan or result for the latest changes. Anything Drover reported before is out of date.\n\n${reason}\n`;
+}
+
+async function postFailureComment(message) {
+  const text = failureComment(message);
+  if (!text) return;
+  const file = path.join(process.env.AGENT_TEMPDIRECTORY || os.tmpdir(), 'drover-failure.md');
+  try {
+    fs.writeFileSync(file, text);
+    const { cmd, prefixArgs } = resolveDroverBinary();
+    if ((await runDrover(cmd, [...prefixArgs, 'pr-comment', file], process.env)) !== 0) throw new Error('drover pr-comment failed');
+  } catch {
+    console.error('##vso[task.logissue type=warning]The comment on the pull request was not updated, so it may be out of date.');
+  }
+}
+
 if (require.main === module) {
-  main().catch((err) => {
+  main().catch(async (err) => {
+    await postFailureComment(err && err.message ? err.message : err);
     const safeMsg = escapeVso(err && err.message ? err.message : err);
     console.error(`##vso[task.logissue type=error]${safeMsg}`);
     console.error(`##vso[task.complete result=Failed;]${safeMsg}`);
@@ -577,4 +603,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { getInput, getBoolInput, resolveCloudEndpoints, assertSecureTokenUrl, escapeVso, parseRetryAfterMs, parseSafeInt };
+module.exports = { getInput, getBoolInput, resolveCloudEndpoints, assertSecureTokenUrl, escapeVso, failureComment, parseRetryAfterMs, parseSafeInt };

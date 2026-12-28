@@ -1446,7 +1446,7 @@ function Parse-DroverThreatIntel {
         $columns = @((@($normCsv.Trim([char]0xFEFF, ' ', "`n").Split("`n"))[0]).Split(',') | ForEach-Object { $_.Trim().Trim('"') })
         if (@($columns | Where-Object { $valueColumns -contains $_ }).Count -eq 0 -and ($rows.Count -gt 0 -or $columns.Count -eq 1) -and $normCsv.Trim()) {
             # An empty result here would look like a feed that was cleared
-            throw (Protect-DroverLogText "Threat intelligence CSV has no indicator column. Expected a comma-separated header with one of: $($valueColumns -join ', '). Found: $(@($columns | Select-Object -First 8 -Wait) -join ', ').")
+            throw (Protect-DroverLogText "Threat intelligence CSV has no indicator column. Expected a comma-separated header with one of: $($valueColumns -join ', '). The first row has $(@($columns).Count) cell(s) and none of those names.")
         }
         foreach ($r in $rows) {
             $val = [string](Get-DroverDictValue $r $valueColumns '')

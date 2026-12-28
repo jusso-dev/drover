@@ -525,7 +525,7 @@ public sealed class ThreatIntelParser
         {
             // An empty result here would look like a feed that was cleared, and revocation sync would then revoke all of it
             if (content.AsSpan(pos).Trim().IsEmpty && hdr.Count > 1) return [];
-            throw new InvalidDataException($"Threat intelligence CSV has no indicator column. Expected a comma-separated header with one of: indicator, value, ioc, observable, ip, domain, hash, url. Found: {string.Join(", ", hdr.Take(8))}.");
+            throw new InvalidDataException($"Threat intelligence CSV has no indicator column. Expected a comma-separated header with one of: indicator, value, ioc, observable, ip, domain, hash, url. The first row has {hdr.Count} cell(s) and none of those names.");
         }
 
         if (content.AsSpan(pos).IndexOf('"') < 0)

@@ -18,7 +18,7 @@ public static partial class Program
     private const string ExchangeUsage = """
         Usage:
           drover exchange plan            <path-or-glob...> [--domain <d1,d2>] [--list-type Sender|Url] [--notes <text>] [--expires-days <N>] [--protect <d1,d2>] [--state <file>] [--prune] [--prune-unmanaged] [--offline] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--ado] [--junit <file>] [--html <file>] [--summary <file>] [--pr-comment] [--json]
-          drover exchange block-domains   <path-or-glob...> [--domain <d1,d2>] [--list-type Sender|Url] [--notes <text>] [--expires-days <N>] [--protect <d1,d2>] [--state <file>] [--prune] [--prune-unmanaged] [--yes] [--max-changes <N>] [--dry-run] [--force] [--skip-validation] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--ado] [--junit <file>] [--html <file>] [--summary <file>] [--json]
+          drover exchange block-domains   <path-or-glob...> [--domain <d1,d2>] [--list-type Sender|Url] [--notes <text>] [--expires-days <N>] [--protect <d1,d2>] [--state <file>] [--prune] [--prune-unmanaged] [--yes] [--max-changes <N>] [--dry-run] [--force] [--skip-validation] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--ado] [--junit <file>] [--html <file>] [--summary <file>] [--pr-comment] [--json]
           drover exchange unblock-domains <domain...>       [--file <path-or-glob>] [--list-type Sender|Url] [--dry-run] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--json]
           drover exchange list-blocked    [--filter <wildcard>] [--list-type Sender|Url] [--tenant <id>] [--organization <domain>] [--cloud Commercial|USGov] [--json]
           (tenant: --tenant / --organization, or EXCHANGE_TENANT_ID / EXCHANGE_ORGANIZATION / AZURE_TENANT_ID)
@@ -225,6 +225,7 @@ public static partial class Program
             if (!deployOpts.Force) deployOpts.ReviewedPlan = preview;
         }
         if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
+        ChangesBegin(deployOpts.DryRun);
         var summary = await new BundleOrchestrator().DeployBundleAsync(bundle, client, deployOpts, ct);
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), json ? null : "HTML deployment report");
         var summaryPath = opts.GetValueOrDefault("summary");
@@ -518,6 +519,7 @@ public static partial class Program
             }
         }
 
+        ChangesBegin(syncOpts.DryRun);
         var summary = await ExchangeBlockService.ApplyAsync(entries, client, syncOpts, ct);
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderDeploymentReport(summary, bundle.Name, label), json ? null : "HTML deployment report");
         var summaryPath = opts.GetValueOrDefault("summary");

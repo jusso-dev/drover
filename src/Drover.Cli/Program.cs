@@ -30,20 +30,25 @@ public static partial class Program
         public IReadOnlySet<string>? SensitiveThreatIntel;
         /// <summary>The plan to show, when the command stopped to have it confirmed.</summary>
         public string? Markdown;
-        public bool Commented, Stopped;
-        /// <summary>Null until the command has accepted its options: a mistyped command must not write to a file it took for the summary.</summary>
+        /// <summary>Changing is set when live changes begin, so a later failure does not read as if nothing had happened.</summary>
+        public bool Commented, Changing;
+        /// <summary>Null until the command has accepted its options.</summary>
         public Dictionary<string, string>? Options;
+        private bool _guessed;
         private (bool, DateTime, long) _before;
 
-        public void Accept(Dictionary<string, string> options)
+        /// <param name="guessed">The command did not accept these options, so what follows --summary may be a file of another kind.</param>
+        public void Accept(Dictionary<string, string> options, bool guessed = false)
         {
-            (Options, SummaryPath) = (options, options.GetValueOrDefault("summary"));
+            (Options, SummaryPath, _guessed) = (options, options.GetValueOrDefault("summary"), guessed);
             _before = Stamp();
         }
 
         /// <summary>Whether the command wrote no summary, and the file may be written: it is new, or an earlier summary.</summary>
         public bool NeedsSummary => !string.IsNullOrWhiteSpace(SummaryPath) && Stamp() == _before && !Directory.Exists(SummaryPath)
-            && (!File.Exists(SummaryPath) || Path.GetExtension(SummaryPath).ToLowerInvariant() is ".md" or ".markdown" || File.ReadLines(SummaryPath).FirstOrDefault() == AzureDevOpsReporter.PrCommentMarker);
+            && (File.Exists(SummaryPath) && File.ReadLines(SummaryPath).FirstOrDefault() == AzureDevOpsReporter.PrCommentMarker
+                || Path.GetExtension(SummaryPath).ToLowerInvariant() is ".md" or ".markdown" && !(_guessed && File.Exists(SummaryPath))
+                || !_guessed && !File.Exists(SummaryPath));
 
         private (bool, DateTime, long) Stamp() => !string.IsNullOrWhiteSpace(SummaryPath) && File.Exists(SummaryPath) && new FileInfo(SummaryPath) is var f ? (true, f.LastWriteTimeUtc, f.Length) : default;
     }
@@ -55,9 +60,8 @@ public static partial class Program
         try
         {
             var undefined = UndefinedVariable(args);
-            if (undefined is not null) notes.Accept(LooseOptions(args));
             var exitCode = await RunAsync(undefined is null ? args : [UndefinedCommand, undefined, .. HasFlag(args, "--json") ? new[] { "--json" } : [], .. HasFlag(args, "--ado") ? new[] { "--ado" } : []]);
-            if (exitCode != 0) await ReportFailureAsync(args[0], notes);
+            if (exitCode != 0) await ReportFailureAsync(args, notes);
             return exitCode;
         }
         finally { Failure.Value = null; }
@@ -66,27 +70,27 @@ public static partial class Program
     private const string UndefinedCommand = "\0undefined";
 
     /// <summary>Writes the summary, and updates the comment, that the command did not get to.</summary>
-    private static async Task ReportFailureAsync(string command, FailureNotes notes)
+    private static async Task ReportFailureAsync(string[] args, FailureNotes notes)
     {
-        if (notes.Options is not { } opts) return;
+        if (notes.Options is null) notes.Accept(LooseOptions(args), guessed: true);
+        var opts = notes.Options!;
         var env = AzureDevOpsEnvironment.FromEnvironmentVariables();
-        var comment = !notes.Commented && opts.ContainsKey("pr-comment") && env.CanCommentOnPullRequest;
+        var markdown = notes.Markdown ?? AzureDevOpsReporter.RenderFailureMarkdown(notes.Message, notes.Validation, notes.SensitiveThreatIntel, notes.Changing);
         try
         {
-            var write = notes.NeedsSummary;
-            if (!write && !comment) return;
-            var markdown = notes.Markdown ?? AzureDevOpsReporter.RenderFailureMarkdown(notes.Message, notes.Validation, notes.SensitiveThreatIntel, notes.Stopped);
-            if (write)
+            if (notes.NeedsSummary)
             {
                 WriteFile(notes.SummaryPath!, markdown);
                 // The pipeline templates upload the summary of the other commands themselves
-                if (command.ToLowerInvariant() is "plan" or "apply" or "import" or "exchange" && !opts.ContainsKey("json") && (env.IsAzurePipelines || opts.ContainsKey("ado")))
+                if (args[0].ToLowerInvariant() is "plan" or "apply" or "import" or "exchange" && !opts.ContainsKey("json") && (env.IsAzurePipelines || opts.ContainsKey("ado")))
                     PipelineOutput.WriteCommand(Console.Out, $"##vso[task.uploadsummary]{AzureDevOpsReporter.EscapeVsoData(Path.GetFullPath(notes.SummaryPath!))}");
             }
-            if (comment) await PostPullRequestCommentAsync(env, () => markdown, opts, 1, true, CancellationToken.None);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { Console.Error.WriteLine($"Warning: the summary was not written: {ex.Message}"); }
+        if (!notes.Commented && opts.ContainsKey("pr-comment") && env.CanCommentOnPullRequest) await PostPullRequestCommentAsync(env, () => markdown, opts, 1, true, CancellationToken.None);
     }
+
+    private static void ChangesBegin(bool dryRun) { if (!dryRun && Failure.Value is { } notes) notes.Changing = true; }
 
     /// <summary>The options of a command that was not run, because one of its values is an undefined variable. Those are left out.</summary>
     private static Dictionary<string, string> LooseOptions(string[] args)
@@ -167,7 +171,7 @@ public static partial class Program
             catch (OperationCanceledException ex)
             {
                 var message = ex is DeploymentStoppedException ? ex.Message : "Operation cancelled.";
-                if (Failure.Value is { } notes) (notes.Message, notes.Stopped) = (message, ex is DeploymentStoppedException);
+                if (Failure.Value is { } notes) notes.Message = message;
                 if (jsonMode && !JsonWritten.Value) PrintJson(new { error = message, category = "cancelled", exitCode = 130 });
                 Console.Error.WriteLine(message);
                 return 130;
@@ -808,6 +812,7 @@ public static partial class Program
             }
         }
 
+        ChangesBegin(deployOpts.DryRun);
         var summary = await orch.DeployBundleAsync(bundle, client, deployOpts, ct);
         if (bundle.ExchangeBlockedDomains.Count > 0)
         {
@@ -841,6 +846,7 @@ public static partial class Program
         if (opts.ContainsKey("subscription")) warnings.Add("--subscription is not used here: each target names its own subscription.");
         if (manifest.ExchangeBlockedDomains.Count > 0) warnings.Add("Exchange blocked domains belong to a tenant, not a workspace, so a multi-workspace rollout does not deploy them. Use 'drover exchange block-domains'.");
         foreach (var w in warnings) Console.Error.WriteLine($"Warning: {w}");
+        ChangesBegin(planOnly || deployOpts.DryRun);
         var outcomes = await new MultiWorkspaceOrchestrator().ExecuteFleetAsync(manifest, baseDir, targets, clientFactory ?? (ws => CreateClient(ws, opts)), planOnly, deployOpts, opts.GetValueOrDefault("canary"), opts.ContainsKey("check-rbac"), ct, showDiff);
         var sensitiveTi = htmlOpts.RedactThreatIntel ? outcomes.Where(o => o.Bundle is not null).SelectMany(o => AzureDevOpsReporter.CollectSensitiveThreatIntelNames(o.Bundle!)).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
         if (sensitiveTi is { Count: > 0 })
@@ -868,6 +874,7 @@ public static partial class Program
         if (ct.IsCancellationRequested)
         {
             Console.Error.WriteLine($"The rollout was stopped before it finished: {outcomes.Count(o => o.Succeeded)} of {outcomes.Count} workspace(s) done. Run it again to do the rest.");
+            if (Failure.Value is { } notes) notes.Markdown = AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi);
             return 130;
         }
         var exitCode = needsConfirm ? ExitConfirmationRequired : outcomes.All(o => o.Succeeded) ? 0 : (planOnly ? 2 : 1);

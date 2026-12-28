@@ -214,7 +214,7 @@ public static class AzureDevOpsReporter
         {
             PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_SUCCEEDED_COUNT;isOutput=true]{outcomes.Sum(o => o.Summary?.SucceededCount ?? 0)}");
             // A workspace that was never deployed to counts as one failure, so the variable is not 0 when the rollout stopped early.
-            PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_FAILED_COUNT;isOutput=true]{outcomes.Sum(o => o.Summary?.FailedCount ?? (o.Succeeded ? 0 : 1))}");
+            PipelineOutput.WriteCommand(output, $"##vso[task.setvariable variable=DROVER_FAILED_COUNT;isOutput=true]{outcomes.Sum(o => Math.Max(o.Summary?.FailedCount ?? 0, o.Succeeded ? 0 : 1))}");
         }
         WriteSummary(summaryMarkdownPath, () => RenderFleetMarkdown(bundleName, outcomes, planOnly, redactKql, sensitiveThreatIntelNames), output);
     }
@@ -290,11 +290,11 @@ public static class AzureDevOpsReporter
     }
 
     /// <summary>For a command that stopped before it had a plan or a result. Without it a pull request goes on showing the plan of an earlier commit.</summary>
-    /// <param name="stopped">Whether a deployment had started, so changes may have been made.</param>
-    public static string RenderFailureMarkdown(string? message, ValidationReport? validation = null, IReadOnlySet<string>? sensitiveThreatIntelNames = null, bool stopped = false)
+    /// <param name="changing">Whether a deployment had started, so changes may have been made.</param>
+    public static string RenderFailureMarkdown(string? message, ValidationReport? validation = null, IReadOnlySet<string>? sensitiveThreatIntelNames = null, bool changing = false)
     {
         var sb = new StringBuilder().AppendLine(PrCommentMarker).AppendLine("## Drover could not finish").AppendLine()
-            .AppendLine(stopped ? "The deployment was stopped after it had started. Anything Drover reported before is out of date." : "There is no plan or result for the latest changes. Anything Drover reported before is out of date.");
+            .AppendLine(changing ? "This ended after changes had begun, so some may have been made. Anything Drover reported before is out of date." : "There is no plan or result for the latest changes. Anything Drover reported before is out of date.");
         if (!string.IsNullOrWhiteSpace(message))
         {
             var fence = MarkdownFenceFor(message);

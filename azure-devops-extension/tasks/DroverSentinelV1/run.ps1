@@ -6,10 +6,16 @@ $ErrorActionPreference = 'Stop'
 trap {
     $text = $_.Exception.Message.Replace('%', '%AZP25').Replace("`r", '%0D').Replace("`n", '%0A') -replace '##vso\[', '##vso%5B'
     Write-Host "##vso[task.logissue type=error]$text"
-    # Without this the pull request goes on showing the plan of an earlier commit
-    if ($env:INPUT_POSTPRCOMMENT -eq 'true' -and $env:INPUT_COMMAND -in $null, '', 'plan' -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID -and $env:SYSTEM_ACCESSTOKEN -and (Get-Command Publish-DroverAdoPrComment -ErrorAction SilentlyContinue)) {
+    # Without this the pull request goes on showing the plan of an earlier commit. The inputs are read here again, because one of them may be what failed
+    $read = { param([string]$Name) ([string][Environment]::GetEnvironmentVariable("INPUT_$Name")).Trim() }
+    if ((& $read 'POSTPRCOMMENT') -in 'true', 'yes', 'on', '1' -and (& $read 'COMMAND') -in '', 'plan' -and $env:SYSTEM_PULLREQUEST_PULLREQUESTID -and $env:SYSTEM_ACCESSTOKEN) {
         $reason = ($_.Exception.Message -split "`r?`n" | ForEach-Object { "    $_" }) -join "`n"
-        try { [void](Publish-DroverAdoPrComment -Markdown "## Drover could not finish`n`nThere is no plan or result for the latest changes. Anything Drover reported before is out of date.`n`n$reason`n") }
+        try {
+            if (-not (Get-Command Publish-DroverAdoPrComment -ErrorAction SilentlyContinue)) {
+                Import-Module (@((Join-Path $PSScriptRoot 'module/Drover/Drover.psd1'), (Join-Path ($env:BUILD_SOURCESDIRECTORY ?? (Get-Location).Path) 'module/Drover/Drover.psd1')) | Where-Object { Test-Path $_ } | Select-Object -First 1)
+            }
+            [void](Publish-DroverAdoPrComment -Markdown "## Drover could not finish`n`nThere is no plan or result for the latest changes. Anything Drover reported before is out of date.`n`n$reason`n")
+        }
         catch { Write-Host '##vso[task.logissue type=warning]The comment on the pull request was not updated, so it may be out of date.' }
     }
     exit 1

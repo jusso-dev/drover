@@ -71,6 +71,26 @@ public sealed class FailureSummaryTests : IDisposable
         Assert.NotEqual(0, (await Run("import", "analytic-rules", "--summary", manifest)).Code);
         Assert.NotEqual(0, (await Run("plan", Path.Combine(_dir, "typo.yaml"), "--offline", "--summary", manifest)).Code);
         Assert.Equal("name: demo\n", File.ReadAllText(manifest));
+
+        // A summary is recognised by its name or its first line, so a mistyped option is reported there
+        var (readme, summary) = (Write("README.md", "# Rules\n"), Path.Combine(_dir, "summary.md"));
+        Assert.NotEqual(0, (await Run("plan", manifest, "--redact-kq", "--summary", readme)).Code);
+        Assert.Equal("# Rules\n", File.ReadAllText(readme));
+        Assert.NotEqual(0, (await Run("plan", manifest, "--redact-kq", "--summary", summary)).Code);
+        Assert.Contains("--redact-kq", File.ReadAllText(summary));
+        Assert.NotEqual(0, (await Run("plan", manifest, "--other", "--summary", summary)).Code);
+        Assert.Contains("--other", File.ReadAllText(summary));
+    }
+
+    [Fact]
+    public async Task AFeedThatCannotBeReadIsNotQuoted()
+    {
+        var feed = Write("feed.csv", "198.51.100.7,evil.example,high\n198.51.100.8,bad.example,high\n");
+        var summary = Path.Combine(_dir, "summary.md");
+        var (code, _, error) = await Run(["import", "threat-intel", feed, "--dry-run", "--summary", summary, .. Where]);
+        Assert.Equal(2, code);
+        Assert.Contains("no indicator column", File.ReadAllText(summary));
+        foreach (var text in new[] { File.ReadAllText(summary), error }) Assert.DoesNotContain("evil.example", text);
     }
 
     [Fact]
@@ -97,7 +117,7 @@ public sealed class FailureSummaryTests : IDisposable
         Assert.Contains("**Nothing was changed.** This would delete 1 and replace 0 item(s)", text);
         Assert.Contains("Old rule", text);
         Assert.DoesNotContain("could not finish", text);
-        Assert.Contains("stopped after it had started", AzureDevOpsReporter.RenderFailureMarkdown("40 change(s) made", stopped: true));
+        Assert.Contains("some may have been made", AzureDevOpsReporter.RenderFailureMarkdown("40 change(s) made", changing: true));
     }
 
     [Fact]

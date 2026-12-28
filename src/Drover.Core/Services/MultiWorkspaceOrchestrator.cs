@@ -212,13 +212,15 @@ public sealed class MultiWorkspaceOrchestrator
         var path = DeriveWorkspaceStatePath(basePath, cfg, disambiguate);
         var other = DeriveWorkspaceStatePath(basePath, cfg, !disambiguate);
         var workspace = ReconciliationEngine.BuildWorkspaceKey(target);
-        string? Owner(string file) => File.Exists(file) ? ReconciliationEngine.LoadState(file).WorkspaceKey : null;
-        bool Mine(string? owner) => workspace.Equals(owner, StringComparison.OrdinalIgnoreCase);
-        var owner = Owner(path);
-        if (Mine(owner)) return path;
-        if (Mine(Owner(other))) return other;
+        static DroverStateManifest? Load(string file) => File.Exists(file) ? ReconciliationEngine.LoadState(file) : null;
+        bool Mine(DroverStateManifest? state) => state is not null && workspace.Equals(state.WorkspaceKey, StringComparison.OrdinalIgnoreCase);
+        var (here, there) = (Load(path), Load(other));
+        // Earlier versions left a file behind under each name
+        if (Mine(here) && Mine(there)) return there!.UpdatedAt > here!.UpdatedAt ? other : path;
+        if (Mine(here)) return path;
+        if (Mine(there)) return other;
         // The name is taken by another workspace, which is not listed now
-        return !string.IsNullOrWhiteSpace(owner) && !File.Exists(other) ? other : path;
+        return !string.IsNullOrWhiteSpace(here?.WorkspaceKey) && there is null ? other : path;
     }
 
     internal static string DeriveWorkspaceStatePath(string basePath, WorkspaceTargetConfig cfg, bool disambiguate)

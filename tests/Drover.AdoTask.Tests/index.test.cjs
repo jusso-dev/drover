@@ -8,6 +8,7 @@ const {
   resolveCloudEndpoints,
   assertSecureTokenUrl,
   escapeVso,
+  failureComment,
   parseRetryAfterMs,
   parseSafeInt
 } = require('../../azure-devops-extension/tasks/DroverSentinelV1/index.js');
@@ -89,6 +90,14 @@ test('switch inputs never fall back to false when the value cannot be read', () 
   // An undefined pipeline variable arrives as its own name, and would have made a dry run a live deployment
   assert.throws(() => read('$(dryRun)'), /'dryRun' is '\$\(dryRun\)'.*not defined/);
   assert.throws(() => read('ture'), /Invalid value 'ture' for input 'dryRun'/);
+});
+
+test('a run that fails before Drover starts still updates the plan comment', () => {
+  const env = { INPUT_POSTPRCOMMENT: ' Yes ', SYSTEM_PULLREQUEST_PULLREQUESTID: '7', SYSTEM_ACCESSTOKEN: 'fake' };
+  assert.match(failureComment("Input 'statePath' is '$(X)'", env), /^## Drover could not finish\n[^]*\n {4}Input 'statePath' is '\$\(X\)'\n$/);
+  assert.equal(failureComment('x', { ...env, INPUT_COMMAND: 'apply' }), null);
+  assert.equal(failureComment('x', { ...env, INPUT_POSTPRCOMMENT: 'false' }), null);
+  assert.equal(failureComment('x', { ...env, SYSTEM_ACCESSTOKEN: '' }), null);
 });
 
 test('inputs that are an undefined pipeline variable are refused', () => {
@@ -174,4 +183,14 @@ test('a plan without a workspace says that it compares with nothing', { skip: pr
   const online = (await startTask('echo "ARGS $*"', { INPUT_COMMAND: 'plan', INPUT_SUBSCRIPTIONID: 's', INPUT_RESOURCEGROUPNAME: 'r', INPUT_WORKSPACENAME: 'w', INPUT_STATEPATH: 'state.json', INPUT_PRUNE: 'true' }).exited).output;
   assert.match(online, /ARGS plan .*--subscription s --rg r --workspace w .*--prune --state state\.json/);
   assert.doesNotMatch(online, /--offline|not compared/);
+});
+
+test('an input that cannot be read is reported on the pull request', { skip: process.platform === 'win32' }, async () => {
+  const pr = { SYSTEM_PULLREQUEST_PULLREQUESTID: '7', SYSTEM_ACCESSTOKEN: 'fake', INPUT_POSTPRCOMMENT: 'true', INPUT_STATEPATH: '$(DROVER_STATE)' };
+  const { code, output } = await startTask('echo "ARGS $1"; cat "$2"', pr).exited;
+  assert.equal(code, 1);
+  assert.match(output, /ARGS pr-comment/);
+  assert.match(output, /## Drover could not finish[^]*'\$\(DROVER_STATE\)'/);
+  assert.match((await startTask('exit 1', pr).exited).output, /comment on the pull request was not updated/);
+  assert.doesNotMatch((await startTask('echo "ARGS $1"', { ...pr, INPUT_POSTPRCOMMENT: '' }).exited).output, /ARGS/);
 });
