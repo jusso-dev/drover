@@ -2728,6 +2728,18 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
                 @($all | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] } | ForEach-Object { "$($_.DisplayName)=$($_.Action)" }) -join ',' | Should -Be 'A=Upserted,B=Upserted'
                 "$said" | Should -BeLike "*Skipped hunting query 'Empty'*"
             }
+
+            # A query left out by mistake must not be deleted, whether its file is named or its folder is
+            $dir = Split-Path $File
+            foreach ($json in '{"id":"x","displayName":"H","query":""}', '{"id":"x","displayName":"H","qurey":"T"}', $json) {
+                [System.IO.File]::WriteAllText($File, $json)
+                foreach ($path in './hunts.json', './*.json') {
+                    @((Load-DroverBundle -Manifest @{ huntingQueries = @($path) } -BaseDir $dir).UnresolvedContent) -join ',' | Should -Be 'HuntingQuery' -Because "$path $json"
+                }
+            }
+            # Data next to rules can have a severity too
+            [System.IO.File]::WriteAllText($File, '[{"ip":"192.0.2.1","severity":"High"},{"ip":"192.0.2.2","severity":"Low"}]')
+            @((Load-DroverBundle -Manifest @{ analyticRules = @('./*.json') } -BaseDir $dir).AnalyticRules).Count | Should -Be 0
         }
     }
 

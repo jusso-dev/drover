@@ -79,7 +79,8 @@ public static class BacktestService
         {
             var id = r.ResolveRuleId();
             var scheduled = r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase); var nrt = r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase);
-            if ((!scheduled && !nrt) || string.IsNullOrWhiteSpace(r.Query)) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, false, VerdictSkipped, $"{r.Kind} rules have no query to replay.", null)); continue; }
+            if ((scheduled || nrt) && string.IsNullOrWhiteSpace(r.Query)) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, false, VerdictError, "The rule has no query. Is 'query' misspelt?", null)); continue; }
+            if (!scheduled && !nrt) { results.Add(new(id, r.DisplayName, 0, 0, 0, 0, false, VerdictSkipped, $"{r.Kind} rules have no query to replay.", null)); continue; }
             var extracted = KqlDependencyExtractor.Extract(r.Query);
             var remoteOnly = extracted.RemoteOnlyTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var deps = extracted.Tables.Where(t => !remoteOnly.Contains(t) && !t.EndsWith('*') && !t.StartsWith("_ASim_", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("_Im_", StringComparison.OrdinalIgnoreCase) && knownParsers?.Contains(t) != true).ToList();

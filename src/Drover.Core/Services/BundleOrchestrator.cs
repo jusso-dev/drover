@@ -136,6 +136,11 @@ public sealed class BundleOrchestrator
         }
         // Two entries can lead to the same file, which is only read once
         var nothingIn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Lost(string type, string file)
+        {
+            if (nothingIn.Add($"lost {type}:{file}")) bundle.LoadWarnings.Add($"'{Path.GetRelativePath(baseDir, file)}' holds content without a query. Deployed content of this type is not pruned until it is corrected or removed.");
+            bundle.UnresolvedContent.Add(type);
+        }
         // A folder can hold other files as well. A file that is named itself and holds nothing is more likely a mistake.
         void Nothing(string spec, List<string> files, string what, string type)
         {
@@ -154,7 +159,7 @@ public sealed class BundleOrchestrator
             foreach (var f in Find("analyticRules", p, ["AnalyticRule"], ".yaml", ".yml", ".json"))
             {
                 if (seenAnalyticRuleFiles.Add(Path.GetFullPath(f)))
-                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"AnalyticRule:{Path.GetFullPath(x)}"), id => bundle.UnusedRuleIds.Add(id)));
+                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"AnalyticRule:{Path.GetFullPath(x)}"), id => bundle.UnusedRuleIds.Add(id), () => Lost("AnalyticRule", f)));
                 if (nothingIn.Contains($"AnalyticRule:{Path.GetFullPath(f)}")) without.Add(f);
             }
             Nothing(p, without, "analytic rules", "AnalyticRule");
@@ -183,7 +188,7 @@ public sealed class BundleOrchestrator
                     continue;
                 }
                 if (seenHuntingFiles.Add(Path.GetFullPath(f)))
-                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"HuntingQuery:{Path.GetFullPath(x)}"), name => bundle.UnusedHuntNames.Add(name)));
+                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"HuntingQuery:{Path.GetFullPath(x)}"), name => bundle.UnusedHuntNames.Add(name), () => Lost("HuntingQuery", f)));
                 if (nothingIn.Contains($"HuntingQuery:{Path.GetFullPath(f)}")) without.Add(f);
             }
             Nothing(p, without, "hunting queries", "HuntingQuery");

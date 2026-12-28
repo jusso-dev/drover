@@ -99,12 +99,14 @@ public static partial class ContentLoaders
     /// Loads analytic rules but drops Scheduled/NRT rules that carry no KQL query (e.g. Azure-Sentinel "retired" stubs that only
     /// keep id/name/description/version). Each dropped rule is reported through <paramref name="onSkip"/> instead of failing the import.
     /// </summary>
-    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip) => LoadDeployableAnalyticRules(filePath, onSkip, null, null);
+    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip) => LoadDeployableAnalyticRules(filePath, onSkip, null, null, null);
 
     /// <param name="onNothing">Called instead of <paramref name="onSkip"/> when the file does not hold any rules at all.</param>
     /// <param name="onUnused">Called with the ID of each rule whose own file is here but cannot be used, so its copy in a solution package is not used either.</param>
-    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip, Action<string>? onNothing, Action<string>? onUnused)
+    /// <param name="onLost">Called when JSON content without a query is left out. That is more likely a mistake than a retired item, so what is deployed must stay.</param>
+    public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip, Action<string>? onNothing, Action<string>? onUnused, Action? onLost = null)
     {
+        var json = Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase);
         var rules = LoadAnalyticRules(filePath);
         if (rules.Count == 0)
         {
@@ -114,11 +116,11 @@ public static partial class ContentLoaders
         {
             if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
             // More likely a misspelt 'query', which validation reports. Retired rules are published as YAML, so JSON without a query is a mistake too, and
-            // skipping the rule would have --prune delete the live one
-            if (Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase) && !r.FromPackage) return false;
+            // skipping the rule would have --prune delete the live one. Rows of data that only have a severity are no rules.
+            if (json && !r.FromPackage && (r.Id.Length > 0 || r.DisplayName != UnnamedRule)) return false;
             if (Validation.ContentKeys.Check("AnalyticRule", filePath).Count > 0) return false;
             onSkip($"Skipped analytic rule '{r.DisplayName}' ({filePath}): no KQL query - retired or placeholder rule.");
-            if (r.FromPackage) return true;
+            if (r.FromPackage) { if (json) onLost?.Invoke(); return true; }
             onUnused?.Invoke(r.ResolveRuleId());
             onUnused?.Invoke(new AnalyticRuleDefinition { DisplayName = r.DisplayName }.ResolveRuleId()); // The copy's own ID can be a formula, and then comes from its name
             return true;
@@ -127,10 +129,10 @@ public static partial class ContentLoaders
     }
 
     /// <summary>Hunting-query counterpart of <see cref="LoadDeployableAnalyticRules"/>: drops queries with no KQL body and reports them.</summary>
-    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip) => LoadDeployableHuntingQueries(filePath, onSkip, null, null);
+    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip) => LoadDeployableHuntingQueries(filePath, onSkip, null, null, null);
 
     /// <param name="onUnused">Called with the name of each hunting query whose own file is here but cannot be used. In a package it has another ID.</param>
-    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip, Action<string>? onNothing, Action<string>? onUnused)
+    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip, Action<string>? onNothing, Action<string>? onUnused, Action? onLost = null)
     {
         var hunts = LoadHuntingQueries(filePath);
         if (hunts.Count == 0) { if (onNothing is null) onSkip($"No hunting queries were found in '{filePath}'."); else onNothing(filePath); }
@@ -139,6 +141,7 @@ public static partial class ContentLoaders
             if (!string.IsNullOrWhiteSpace(h.Query) || Validation.ContentKeys.Check("HuntingQuery", filePath).Count > 0) return false;
             onSkip($"Skipped hunting query '{h.DisplayName}' ({filePath}): no KQL query - retired or placeholder query.");
             if (!h.FromPackage) onUnused?.Invoke(h.DisplayName);
+            if (Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase)) onLost?.Invoke();
             return true;
         });
         return hunts;
@@ -373,6 +376,7 @@ public static partial class ContentLoaders
         return RuleSettings.Any(props.ContainsKey) && IsRuleContent(props.ContainsKey, k => S(props[k]), S(o["kind"]) ?? S(props["kind"]), S(o["type"]), filePath);
     }
     private static bool HuntingCategory(JsonObject props) => (GetJsonStr(props["category"], null, null) ?? "").Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase);
+    private const string UnnamedRule = "Analytic Rule";
     private static readonly string[] RuleSettings = ["query", "severity", "queryFrequency", "queryPeriod", "triggerOperator", "productFilter", "alertRuleTemplateName"];
 
     public static List<AnalyticRuleDefinition> ParseAnalyticRuleJson(string json, string? sourcePath = null)
@@ -441,7 +445,7 @@ public static partial class ContentLoaders
         {
             Id = S(props["id"]) ?? ExtractArmResourceLeafName(S(obj["name"])) ?? "", IdFormula = IdFormula(S(obj["name"])),
             Etag = S(obj["etag"]), Kind = NormalizeKind(S(obj["kind"]) ?? S(props["kind"])),
-            DisplayName = S(props["displayName"]) ?? S(props["name"]) ?? "Analytic Rule",
+            DisplayName = S(props["displayName"]) ?? S(props["name"]) ?? UnnamedRule,
             Description = S(props["description"]) ?? "", Severity = SentinelPayloadBuilder.NormalizeSeverity(S(props["severity"])),
             Enabled = B(props["enabled"], defaultEnabled), Query = S(props["query"]) ?? "",
             QueryFrequency = NormalizeDuration(S(props["queryFrequency"]), "PT1H"), QueryPeriod = NormalizeDuration(S(props["queryPeriod"]), "PT1H"),

@@ -972,7 +972,11 @@ function Load-DroverBundle {
             if ($nothingIn.Contains("hunts:$f")) { $without.Add($f) }
             if (-not $seenHuntFiles.Add($f)) { continue }
             if ($f -like '*.kql' -and (Test-DroverEmptiedFile @find -Path $f -Type 'HuntingQuery')) { $emptied.Add('HuntingQuery'); continue }
-            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'HuntingQuery')) { $without.Add($file); [void]$nothingIn.Add("hunts:$file") } else { $emptied.Add('HuntingQuery') } } -OnUnused { param($name) $unusedNames.Add($name) })) { $hunts.Add($h) }
+            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'HuntingQuery')) { $without.Add($file); [void]$nothingIn.Add("hunts:$file") } else { $emptied.Add('HuntingQuery') } } -OnUnused { param($name) $unusedNames.Add($name) } -OnLost {
+                        param($file)
+                        $warnings.Add("'$(Get-DroverRelativePath $BaseDir $file)' holds content without a query. Deployed content of this type is not pruned until it is corrected or removed.")
+                        [void]$unresolved.Add('HuntingQuery')
+                    })) { $hunts.Add($h) }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'hunting queries' -Type 'HuntingQuery'
     }

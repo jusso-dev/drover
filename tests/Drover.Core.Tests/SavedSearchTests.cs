@@ -180,6 +180,28 @@ public sealed class SavedSearchTests : IDisposable
         Assert.Contains(plan.Validation.Issues, i => i.Code == "DR-AR-004" && i.Severity == ValidationSeverity.Error);
     }
 
+    /// <summary>The PowerShell module does the same. A query left out by mistake must not be deleted, whether its file is named or its folder is.</summary>
+    [Theory]
+    [InlineData("""{"id":"x","displayName":"H","query":""}""", "a.json")]
+    [InlineData("""{"id":"x","displayName":"H","qurey":"T"}""", ".")]
+    [InlineData("""[{"displayName":"H","category":"Hunting Queries","query":"T"},{"displayName":"I","category":"Hunting Queries","query":""}]""", ".")]
+    public void AJsonHuntingQueryWithoutItsQuery_KeepsPruningOff(string json, string path)
+    {
+        File.WriteAllText(Path.Combine(_dir, "a.json"), json);
+        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, $"huntingQueries: ['{path}']\n");
+        Assert.Equal(["HuntingQuery"], new BundleOrchestrator().LoadBundleFromManifest(manifest).UnresolvedContent);
+    }
+
+    /// <summary>Data next to rules can have a severity too.</summary>
+    [Fact]
+    public void RowsOfData_DoNotStopADeployment()
+    {
+        File.WriteAllText(Path.Combine(_dir, "alerts.json"), """[{"ip":"192.0.2.1","severity":"High"},{"ip":"192.0.2.2","severity":"Low"}]"""); File.WriteAllText(Path.Combine(_dir, "r.yaml"), "name: R\nseverity: Low\nquery: T\n");
+        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: ['.']\n");
+        var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+        Assert.Equal("R", Assert.Single(bundle.AnalyticRules).DisplayName); Assert.Empty(bundle.UnresolvedContent);
+    }
+
     /// <summary>The PowerShell module does the same.</summary>
     [Theory]
     [InlineData("title: S\nlogsource: {product: windows}\ndetection: {condition: x}\n")]

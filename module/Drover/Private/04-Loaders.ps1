@@ -601,6 +601,8 @@ function Load-DroverAnalyticRulesFromFile {
                 # Workbooks and files of parameters are not rules. The CLI looks for the same names.
                 if (@($props.Keys | Where-Object { $_ -in 'query', 'severity', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'productFilter', 'alertRuleTemplateName' }).Count -eq 0) { continue }
                 $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true
+                # Rows of data that only have a severity are no rules
+                if ($r -and -not $r.Query -and -not $r.Id -and -not $r.DisplayName) { continue }
                 if ($r) { $out.Add($r) }
             }
         }
@@ -802,8 +804,9 @@ function New-DroverHuntFromDocument {
 }
 
 function Load-DroverHuntingQueriesFromFile {
-    # -OnUnused gets the name of each query whose own file is here but cannot be used
-    param([string]$FilePath, [scriptblock]$OnWarning = $null, [scriptblock]$OnNothing = $null, [scriptblock]$OnUnused = $null)
+    # -OnUnused gets the name of each query whose own file is here but cannot be used. -OnLost is called when JSON content without a query is
+    # left out: that is more likely a mistake than a retired query, so what is deployed must stay.
+    param([string]$FilePath, [scriptblock]$OnWarning = $null, [scriptblock]$OnNothing = $null, [scriptblock]$OnUnused = $null, [scriptblock]$OnLost = $null)
     $full = [System.IO.Path]::GetFullPath($FilePath)
     if (-not $OnNothing -and $OnWarning) { $OnNothing = { param($file) & $OnWarning "No hunting queries were found in '$file'." } }
     $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
@@ -823,7 +826,7 @@ function Load-DroverHuntingQueriesFromFile {
             if (-not ($p -is [System.Collections.IDictionary])) {
                 # Drover's own layout as JSON. A list can hold rules as well, so only what says it is a hunting query is taken from one
                 if ($isList -and [string](Get-DroverDictValue $res @('category') '') -ine 'Hunting Queries') { continue }
-                if ($f['Flat'] -and ((Get-DroverDictValue $res @('query')) -or (Get-DroverDictValue $res @('displayName')))) { $out.Add((New-DroverHuntFromDocument $res $full)) }
+                if ($f['Flat'] -and @($res.Keys | Where-Object { $_ -in 'query', 'displayName' }).Count -gt 0) { $out.Add((New-DroverHuntFromDocument $res $full)) }
                 continue
             }
             # Templates can hold other saved searches as well, with another category or none
@@ -881,6 +884,7 @@ function Load-DroverHuntingQueriesFromFile {
         elseif ($OnUnused) { & $OnUnused (New-DroverHuntFromDocument $doc $full).DisplayName }
     }
     if ($OnUnused) { foreach ($h in $out) { if ([string]::IsNullOrWhiteSpace($h.Query) -and $ext -notin '.yaml', '.yml' -and -not $h.PSObject.Properties['FromPackage']) { & $OnUnused $h.DisplayName } } }
+    if ($OnLost -and $ext -eq '.json' -and @($out | Where-Object { [string]::IsNullOrWhiteSpace($_.Query) }).Count -gt 0) { & $OnLost $full }
     if ($OnNothing -and $ext -eq '.json' -and $out.Count -eq 0) { & $OnNothing $full }
     $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) -or $ext -in '.yaml', '.yml' })
     if ($OnWarning -and ($kept.Count -lt $out.Count -or $out.Count -eq 0) -and $ext -ne '.json') {

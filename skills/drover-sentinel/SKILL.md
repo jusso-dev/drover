@@ -99,7 +99,7 @@ drover import exchange-domains ./exchange/blocked-domains.* --tenant <tenant-id>
 
 Accepts native Sentinel YAML, ARM JSON, Content Hub `mainTemplate.json` for analytic rules; CSV, TXT, STIX JSON, MISP JSON for threat intel; CSV, JSON, or YAML descriptors (plus optional sibling `<name>.meta.yaml` sidecars, with alias and `itemsSearchKey` auto-inferred when omitted) for watchlists; and TXT, CSV, YAML, JSON, or STIX for Exchange Online blocked domains. Globs: `*.yaml`, `dir/*/x/*.yaml`, `**/*.yaml`
 (quote them). Upsert is keyed by rule `id` - re-importing the same file updates the rule in place.
-Retired placeholder files (no `query`) are skipped with a `DR-LD-001` warning. Validation runs before any write;
+Retired placeholder rules in YAML (no `query`) are skipped with a `DR-LD-001` warning; in JSON a rule without a `query` is an error. Validation runs before any write;
 `--skip-validation` bypasses it (only if the user insists).
 
 ### Threat intel (IOCs)

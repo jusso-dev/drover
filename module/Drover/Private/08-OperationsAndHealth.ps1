@@ -1923,7 +1923,8 @@ function Invoke-DroverBacktest {
     for ($ri = 0; $ri -lt $Rules.Count; $ri++) {
         $r = $Rules[$ri]
         $nrt = $r.Kind -ieq 'NRT'
-        if ([string]::IsNullOrWhiteSpace($r.Query) -or -not ($nrt -or $r.Kind -ieq 'Scheduled')) { & $result $r 0 0 0 0 $false 'skipped' "$($r.Kind) rules have no query to replay."; continue }
+        if ([string]::IsNullOrWhiteSpace($r.Query) -and ($nrt -or $r.Kind -ieq 'Scheduled')) { & $result $r 0 0 0 0 $false 'error' "The rule has no query. Is 'query' misspelt?"; continue }
+        if (-not ($nrt -or $r.Kind -ieq 'Scheduled')) { & $result $r 0 0 0 0 $false 'skipped' "$($r.Kind) rules have no query to replay."; continue }
         if ($null -ne $withData -and $tablesOf[$ri].Count -gt 0 -and @($tablesOf[$ri] | Where-Object { $withData.Contains($_) }).Count -eq 0) {
             & $result $r 0 0 0 0 $false 'no-data' "No data in the last ${Days}d for: $($tablesOf[$ri] -join ', ')."
             continue
