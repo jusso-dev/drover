@@ -2716,6 +2716,29 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
         }
     }
 
+    It 'Tells rules from data in JSON as the CLI does' {
+        $cases = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/json-entries.json') -Raw
+        InModuleScope Drover -Parameters @{ Cases = $cases; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'entries')).FullName } {
+            param($Cases, $Dir)
+            foreach ($c in (ConvertFrom-DroverJson $Cases)) {
+                $entry = ConvertTo-Json $c['entry'] -Depth 6 -Compress
+                foreach ($json in $entry, "[$entry]", "[$entry,{`"displayName`":`"Good`",`"query`":`"T`"}]") {
+                    [System.IO.File]::WriteAllText("$Dir/a.json", $json)
+                    $bundle = Load-DroverBundle -Manifest @{ analyticRules = @('./*.json') } -BaseDir $Dir
+                    $rule = @($bundle.AnalyticRules | Where-Object { $_.DisplayName -ne 'Good' }).Count -gt 0
+                    $(if ($rule) { 'rule' } elseif (@($bundle.UnresolvedContent) -contains 'AnalyticRule') { 'unclear' } else { 'other' }) | Should -Be $c['is'] -Because $json
+                    @($bundle.AnalyticRules | Where-Object { $_.DisplayName -eq 'Good' }).Count | Should -Be ([int]$json.Contains('Good')) -Because $json
+                }
+            }
+            # An import says what it left out, and imports the rest
+            [System.IO.File]::WriteAllText("$Dir/a.json", '[{"id":"INC-1","severity":"High"},{"displayName":"Good","query":"T"}]')
+            $mock = New-DroverMockClient -WorkspaceName 'ws-j'; Set-DroverTestClient $mock
+            $all = @(Import-DroverAnalyticRule -Path "$Dir/a.json" 3>&1)
+            "$($all | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })" | Should -BeLike '*Left out 1 entry(s)*'
+            @($mock.AnalyticRules | ForEach-Object { $_.DisplayName }) -join ',' | Should -Be 'Good'
+        }
+    }
+
     It 'Imports the other hunting queries of a JSON file when one has no query' {
         InModuleScope Drover -Parameters @{ File = (Join-Path $TestDrive 'hunts.json') } {
             param($File)

@@ -107,8 +107,10 @@ public static partial class ContentLoaders
     public static List<AnalyticRuleDefinition> LoadDeployableAnalyticRules(string filePath, Action<string> onSkip, Action<string>? onNothing, Action<string>? onUnused, Action? onLost = null)
     {
         var json = Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase);
-        var rules = LoadAnalyticRules(filePath);
-        if (rules.Count == 0)
+        var unclear = 0;
+        var rules = !json ? LoadAnalyticRules(filePath) : ParseAnalyticRuleJson(File.ReadAllText(filePath), filePath, r => { unclear++; onUnused?.Invoke(r.ResolveRuleId()); });
+        if (unclear > 0) { if (onLost is null) onSkip($"Left out {unclear} entry(s) in '{filePath}': they have a severity but no query, so they may be data."); else onLost(); }
+        else if (rules.Count == 0)
         {
             if (onNothing is null) onSkip($"No analytic rules were found in '{filePath}'."); else onNothing(filePath);
         }
@@ -116,8 +118,8 @@ public static partial class ContentLoaders
         {
             if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
             // More likely a misspelt 'query', which validation reports. Retired rules are published as YAML, so JSON without a query is a mistake too, and
-            // skipping the rule would have --prune delete the live one. Rows of data that only have a severity are no rules.
-            if (json && !r.FromPackage && (r.Id.Length > 0 || r.DisplayName != UnnamedRule)) return false;
+            // skipping the rule would have --prune delete the live one.
+            if (json && !r.FromPackage) return false;
             if (Validation.ContentKeys.Check("AnalyticRule", filePath).Count > 0) return false;
             onSkip($"Skipped analytic rule '{r.DisplayName}' ({filePath}): no KQL query - retired or placeholder rule.");
             if (r.FromPackage) { if (json) onLost?.Invoke(); return true; }
@@ -368,18 +370,31 @@ public static partial class ContentLoaders
         };
     }
 
-    /// <summary>Whether a JSON object without resources is a rule, and not a workbook or a file of parameters. The PowerShell module looks for the same names.</summary>
-    private static bool IsRule(JsonObject o, string? filePath)
+    private enum JsonEntry { Rule, Unclear, Other }
+
+    /// <summary>
+    /// What an object in a JSON file is that says so only by its settings. A rule whose query is missing or misspelt is still a rule, so
+    /// validation stops it. Data can have an ID and a severity too, such as exported incidents: that is unclear, so it is left out, and what
+    /// is deployed stays. The PowerShell module has the same function, and tests/shared/json-entries.json holds both to the same answers.
+    /// </summary>
+    private static JsonEntry WhatIs(JsonObject o, string? filePath)
     {
         var props = o["properties"] as JsonObject ?? o;
         string? S(JsonNode? n) => GetJsonStr(n, null, null);
-        return RuleSettings.Any(props.ContainsKey) && IsRuleContent(props.ContainsKey, k => S(props[k]), S(o["kind"]) ?? S(props["kind"]), S(o["type"]), filePath);
+        var kind = S(o["kind"]) ?? S(props["kind"]); var type = S(o["type"]);
+        if (!IsRuleContent(props.ContainsKey, k => S(props[k]), kind, type, filePath)) return JsonEntry.Other;
+        if (kind is not null && RuleKinds.Contains(kind.Trim()) || type?.Contains("alertRule", StringComparison.OrdinalIgnoreCase) == true || RuleOnlySettings.Any(props.ContainsKey)) return JsonEntry.Rule;
+        if (props.ContainsKey("query") || Validation.ContentKeys.Misspelt("AnalyticRule", props.Select(p => p.Key)).Any(m => m.Meant == "query")) return JsonEntry.Rule;
+        if (!props.ContainsKey("severity")) return JsonEntry.Other;
+        return props.ContainsKey("displayName") ? JsonEntry.Rule : new[] { o, props }.Any(x => x.ContainsKey("id") || x.ContainsKey("name")) ? JsonEntry.Unclear : JsonEntry.Other;
     }
+    private static readonly string[] RuleOnlySettings = ["queryFrequency", "queryPeriod", "triggerOperator", "triggerThreshold", "suppressionDuration", "suppressionEnabled", "eventGroupingSettings", "eventGroupingAggregationKind", "incidentConfiguration", "alertDetailsOverride", "productFilter", "alertRuleTemplateName"];
     private static bool HuntingCategory(JsonObject props) => (GetJsonStr(props["category"], null, null) ?? "").Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase);
-    private const string UnnamedRule = "Analytic Rule";
-    private static readonly string[] RuleSettings = ["query", "severity", "queryFrequency", "queryPeriod", "triggerOperator", "productFilter", "alertRuleTemplateName"];
 
-    public static List<AnalyticRuleDefinition> ParseAnalyticRuleJson(string json, string? sourcePath = null)
+    public static List<AnalyticRuleDefinition> ParseAnalyticRuleJson(string json, string? sourcePath = null) => ParseAnalyticRuleJson(json, sourcePath, null);
+
+    /// <param name="onUnclear">Called with each entry that could be a rule or something else, which is not in the result.</param>
+    private static List<AnalyticRuleDefinition> ParseAnalyticRuleJson(string json, string? sourcePath, Action<AnalyticRuleDefinition>? onUnclear)
     {
         var results = new List<AnalyticRuleDefinition>();
         JsonNode? node;
@@ -388,7 +403,13 @@ public static partial class ContentLoaders
         {
             throw new InvalidDataException($"Invalid analytic rule JSON{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
         }
-        if (node is JsonArray arr) foreach (var item in arr.OfType<JsonObject>().Where(o => IsRule(o, sourcePath))) results.Add(ParseAnalyticRuleJsonObject(item, sourcePath));
+        void Take(JsonObject o)
+        {
+            var what = WhatIs(o, sourcePath);
+            if (what == JsonEntry.Rule) results.Add(ParseAnalyticRuleJsonObject(o, sourcePath));
+            else if (what == JsonEntry.Unclear) onUnclear?.Invoke(ParseAnalyticRuleJsonObject(o, sourcePath));
+        }
+        if (node is JsonArray arr) foreach (var item in arr.OfType<JsonObject>()) Take(item);
         else if (node is JsonObject obj)
         {
             if (obj["resources"] is JsonArray)
@@ -399,7 +420,7 @@ public static partial class ContentLoaders
                     var rule = ParseAnalyticRuleJsonObject(res, sourcePath, true, p, v); rule.FromPackage = nested; results.Add(rule);
                 }
             }
-            else if (IsRule(obj, sourcePath)) results.Add(ParseAnalyticRuleJsonObject(obj, sourcePath));
+            else Take(obj);
         }
         return results;
     }
@@ -445,7 +466,7 @@ public static partial class ContentLoaders
         {
             Id = S(props["id"]) ?? ExtractArmResourceLeafName(S(obj["name"])) ?? "", IdFormula = IdFormula(S(obj["name"])),
             Etag = S(obj["etag"]), Kind = NormalizeKind(S(obj["kind"]) ?? S(props["kind"])),
-            DisplayName = S(props["displayName"]) ?? S(props["name"]) ?? UnnamedRule,
+            DisplayName = S(props["displayName"]) ?? S(props["name"]) ?? "Analytic Rule",
             Description = S(props["description"]) ?? "", Severity = SentinelPayloadBuilder.NormalizeSeverity(S(props["severity"])),
             Enabled = B(props["enabled"], defaultEnabled), Query = S(props["query"]) ?? "",
             QueryFrequency = NormalizeDuration(S(props["queryFrequency"]), "PT1H"), QueryPeriod = NormalizeDuration(S(props["queryPeriod"]), "PT1H"),

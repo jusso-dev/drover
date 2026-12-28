@@ -192,6 +192,27 @@ public sealed class SavedSearchTests : IDisposable
         Assert.Equal(["HuntingQuery"], new BundleOrchestrator().LoadBundleFromManifest(manifest).UnresolvedContent);
     }
 
+    /// <summary>
+    /// What is a rule stops the deployment when it has no query, what is unclear is left out and keeps pruning off, and other JSON does neither.
+    /// The PowerShell module gives the same answers, also for lists.
+    /// </summary>
+    [Fact]
+    public void AJsonEntry_IsARule_Unclear_OrSomethingElse()
+    {
+        foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "json-entries.json"))))!.AsArray())
+        {
+            var entry = c!["entry"]!.ToJsonString(); var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: ['./*.json']\n");
+            foreach (var json in new[] { entry, $"[{entry}]", $$"""[{{entry}},{"displayName":"Good","query":"T"}]""" })
+            {
+                File.WriteAllText(Path.Combine(_dir, "a.json"), json);
+                var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+                var rule = bundle.AnalyticRules.Any(r => r.DisplayName != "Good");
+                Assert.Equal((json, (string)c["is"]!), (json, rule ? "rule" : bundle.UnresolvedContent.Contains("AnalyticRule") ? "unclear" : "other"));
+                Assert.Equal(json.Contains("Good"), bundle.AnalyticRules.Any(r => r.DisplayName == "Good"));
+            }
+        }
+    }
+
     /// <summary>Data next to rules can have a severity too.</summary>
     [Fact]
     public void RowsOfData_DoNotStopADeployment()

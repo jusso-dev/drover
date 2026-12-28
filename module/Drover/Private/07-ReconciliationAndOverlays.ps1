@@ -921,7 +921,11 @@ function Load-DroverBundle {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'analyticRules' -Spec $p -Types 'AnalyticRule' -Extensions '.yaml', '.yml', '.json')) {
             if ($nothingIn.Contains("rules:$f")) { $without.Add($f) }
             if ($seenRuleFiles.Add($f)) {
-                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'AnalyticRule')) { $without.Add($file); [void]$nothingIn.Add("rules:$file") } else { $emptied.Add('AnalyticRule') } } -OnUnused { param($id) $unusedIds.Add($id) })) { $rules.Add($r) }
+                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'AnalyticRule')) { $without.Add($file); [void]$nothingIn.Add("rules:$file") } else { $emptied.Add('AnalyticRule') } } -OnUnused { param($id) $unusedIds.Add($id) } -OnLost {
+                        param($file)
+                        $warnings.Add("'$(Get-DroverRelativePath $BaseDir $file)' holds content without a query. Deployed content of this type is not pruned until it is corrected or removed.")
+                        [void]$unresolved.Add('AnalyticRule')
+                    })) { $rules.Add($r) }
             }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'analytic rules' -Type 'AnalyticRule'

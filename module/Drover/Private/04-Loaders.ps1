@@ -175,6 +175,8 @@ function ConvertFrom-DroverArmAnalyticRule {
     return Add-DroverFormerArmId $rule $armId.FormerId 'analytic-rule'
 }
 
+$script:DroverRuleKindNames = @('Scheduled', 'NRT', 'NearRealTime', 'Fusion', 'ThreatIntelligence', 'MicrosoftSecurityIncidentCreation', 'MLBehaviorAnalytics')
+
 function Test-DroverRuleContent {
     <#
     Tells a rule from a hunting query or a parser, which have a name and a query too and would raise alerts as a rule. A rule's kind or a
@@ -184,7 +186,7 @@ function Test-DroverRuleContent {
     param([System.Collections.IDictionary]$Settings, [string]$Kind, [string]$Type, [string]$Path)
     $keys = @($Settings.Keys)
     if ($keys -contains 'functionAlias' -or $Type -like '*savedSearches*') { return $false }
-    if ($Kind.Trim() -in 'Scheduled', 'NRT', 'NearRealTime', 'Fusion', 'ThreatIntelligence', 'MicrosoftSecurityIncidentCreation', 'MLBehaviorAnalytics') { return $true }
+    if ($Kind.Trim() -in $script:DroverRuleKindNames) { return $true }
     foreach ($k in 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold') { if ($keys -contains $k) { return $true } }
     if ($Kind.Trim() -like 'hunting*' -or ([string](Get-DroverDictValue $Settings @('category') '')).Trim() -ieq 'Hunting Queries') { return $false }
     if (-not $Path -or $keys -notcontains 'query') { return $true }
@@ -195,6 +197,29 @@ function Test-DroverRuleContent {
         if ($folders[$i] -match '^(analytic[ _-]?)?(rules?|detections?)$') { return $true }
     }
     return $true
+}
+
+function Get-DroverJsonEntryKind {
+    <#
+    'Rule', 'Unclear' or 'Other' for an object in a JSON file that says so only by its settings. A rule whose query is missing or misspelt is
+    still a rule, so validation stops it. Data can have an ID and a severity too, such as exported incidents: that is unclear, so it is left
+    out, and what is deployed stays. The CLI has the same function, and tests/shared/json-entries.json holds both to the same answers.
+    #>
+    param([System.Collections.IDictionary]$Entry, [string]$Path)
+    $props = Get-DroverDictValue $Entry @('properties')
+    if ($props -isnot [System.Collections.IDictionary]) { $props = $Entry }
+    $kind = ([string](Get-DroverCoalesce (Get-DroverDictValue $Entry @('kind')) (Get-DroverDictValue $props @('kind') ''))).Trim()
+    $type = [string](Get-DroverDictValue $Entry @('type') '')
+    if (-not (Test-DroverRuleContent -Settings $props -Kind $kind -Type $type -Path $Path)) { return 'Other' }
+    $keys = @($props.Keys | ForEach-Object { [string]$_ })
+    if ($kind -in $script:DroverRuleKindNames -or $type -like '*alertRule*') { return 'Rule' }
+    foreach ($k in 'query', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold', 'suppressionDuration', 'suppressionEnabled', 'eventGroupingSettings',
+        'eventGroupingAggregationKind', 'incidentConfiguration', 'alertDetailsOverride', 'productFilter', 'alertRuleTemplateName') { if ($keys -contains $k) { return 'Rule' } }
+    if (@(Get-DroverMisspeltKeys -Type 'AnalyticRule' -Keys $keys | Where-Object { $_.Meant -eq 'query' }).Count -gt 0) { return 'Rule' }
+    if ($keys -notcontains 'severity') { return 'Other' }
+    if ($keys -contains 'displayName') { return 'Rule' }
+    if (@(@($Entry.Keys) + $keys | Where-Object { $_ -in 'id', 'name' }).Count -gt 0) { return 'Unclear' }
+    return 'Other'
 }
 
 function Get-DroverFileNames {
@@ -555,7 +580,9 @@ function Load-DroverAnalyticRulesFromFile {
         # Called instead of -OnWarning when the file does not hold any rules at all
         [scriptblock]$OnNothing = $null,
         # Gets the ID of each rule whose own file is here but cannot be used, so its copy in a solution package is not used either
-        [scriptblock]$OnUnused = $null
+        [scriptblock]$OnUnused = $null,
+        # Called instead of -OnWarning when JSON entries are left out that could be rules, so what is deployed must stay
+        [scriptblock]$OnLost = $null
     )
 
     $full = [System.IO.Path]::GetFullPath($FilePath)
@@ -576,6 +603,7 @@ function Load-DroverAnalyticRulesFromFile {
         throw
     }
 
+    $unclear = 0
     if ($ext -eq '.json') {
         $doc = $null
         try {
@@ -593,18 +621,22 @@ function Load-DroverAnalyticRulesFromFile {
             # One rule or a list of them, with or without 'properties' around the settings
             foreach ($one in @($doc)) {
                 if ($one -isnot [System.Collections.IDictionary]) { continue }
-                $props = Get-DroverDictValue $one @('properties'); $type = [string](Get-DroverDictValue $one @('type') '')
-                $kindText = [string](Get-DroverDictValue $one @('kind') '')
+                $what = Get-DroverJsonEntryKind -Entry $one -Path $full
+                $props = Get-DroverDictValue $one @('properties')
                 if ($props -isnot [System.Collections.IDictionary]) { $props = $one; $one = @{ name = [string](Get-DroverDictValue $one @('id', 'name') ''); kind = [string](Get-DroverDictValue $one @('kind') 'Scheduled'); properties = $props } }
-                # Hunting queries and parsers have a query too, but as a rule they would raise alerts
-                if (-not (Test-DroverRuleContent -Settings $props -Kind $kindText -Type $type -Path $full)) { continue }
-                # Workbooks and files of parameters are not rules. The CLI looks for the same names.
-                if (@($props.Keys | Where-Object { $_ -in 'query', 'severity', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'productFilter', 'alertRuleTemplateName' }).Count -eq 0) { continue }
+                if ($what -eq 'Other') { continue }
                 $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true
-                # Rows of data that only have a severity are no rules
-                if ($r -and -not $r.Query -and -not $r.Id -and -not $r.DisplayName) { continue }
+                if ($what -eq 'Unclear') {
+                    $unclear++
+                    if ($r -and $OnUnused) { & $OnUnused (Resolve-DroverRuleId $r) }
+                    continue
+                }
                 if ($r) { $out.Add($r) }
             }
+        }
+        if ($unclear -gt 0) {
+            if ($OnLost) { & $OnLost $full } elseif ($OnWarning) { & $OnWarning "Left out $unclear entry(s) in '$full': they have a severity but no query, so they may be data." }
+            if ($out.Count -eq 0 -and -not $OnError) { return , $out.ToArray() }
         }
         if ($out.Count -eq 0 -and -not ($doc -is [System.Collections.IDictionary])) {
             if (-not $OnError -and $OnNothing) { & $OnNothing $full }

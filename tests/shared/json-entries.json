@@ -1,0 +1,159 @@
+[
+ {
+  "is": "rule",
+  "entry": {
+   "displayName": "R",
+   "query": "T"
+  }
+ },
+ {
+  "is": "rule",
+  "entry": {
+   "id": "11111111-1111-1111-1111-111111111111",
+   "displayName": "R",
+   "severity": "High",
+   "qurey": "T"
+  }
+ },
+ {
+  "is": "rule",
+  "entry": {
+   "displayNmae": "R",
+   "severity": "High",
+   "queryFrequency": "PT1H",
+   "qurey": "T"
+  }
+ },
+ {
+  "is": "rule",
+  "entry": {
+   "severity": "High",
+   "qurey": "T"
+  }
+ },
+ {
+  "is": "rule",
+  "entry": {
+   "severity": "High",
+   "queryFrequency": "PT1H",
+   "kql": "T"
+  }
+ },
+ {
+  "is": "rule",
+  "entry": {
+   "id": "11111111-1111-1111-1111-111111111111",
+   "displayName": "R",
+   "qurey": "T"
+  }
+ },
+ {
+  "is": "rule",
+  "entry": {
+   "id": "11111111-1111-1111-1111-111111111111",
+   "displayName": "R",
+   "severity": "Low"
+  }
+ },
+ {
+  "is": "rule",
+  "entry": {
+   "kind": "Fusion",
+   "alertRuleTemplateName": "x"
+  }
+ },
+ {
+  "is": "rule",
+  "entry": {
+   "kind": "NRT",
+   "properties": {
+    "displayName": "R"
+   }
+  }
+ },
+ {
+  "is": "rule",
+  "entry": {
+   "type": "Microsoft.SecurityInsights/alertRules",
+   "name": "r",
+   "properties": {
+    "displayName": "R"
+   }
+  }
+ },
+ {
+  "is": "unclear",
+  "entry": {
+   "id": "INC-1",
+   "severity": "High"
+  }
+ },
+ {
+  "is": "unclear",
+  "entry": {
+   "name": "x",
+   "severity": "High",
+   "owner": "a"
+  }
+ },
+ {
+  "is": "unclear",
+  "entry": {
+   "name": "r",
+   "properties": {
+    "severity": "High"
+   }
+  }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "ip": "192.0.2.1",
+   "severity": "High"
+  }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "id": "x",
+   "displayName": "W"
+  }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "kind": "shared",
+   "properties": {
+    "displayName": "W",
+    "serializedData": "{}"
+   }
+  }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "parameters": {
+    "a": {
+     "value": 1
+    }
+   }
+  }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "displayName": "H",
+   "category": "Hunting Queries",
+   "severity": "Low",
+   "qurey": "T"
+  }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "displayName": "P",
+   "functionAlias": "P",
+   "query": "T"
+  }
+ }
+]
