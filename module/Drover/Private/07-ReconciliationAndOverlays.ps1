@@ -744,7 +744,7 @@ function Remove-DroverPackageCopies {
     A solution folder has its content as files and again in its package, with the rules switched off and other IDs for the hunting
     queries. The files count, whatever the order they were read in.
     #>
-    param([System.Collections.Generic.List[object]]$Rules, [System.Collections.Generic.List[object]]$Hunts, [System.Collections.Generic.List[string]]$Warnings, [string[]]$UnusedIds = @(), [string[]]$UnusedNames = @())
+    param([System.Collections.Generic.List[object]]$Rules, [System.Collections.Generic.List[object]]$Hunts, [System.Collections.Generic.List[string]]$Warnings, [string[]]$UnusedIds = @(), [string[]]$UnusedNames = @(), [string[]]$Emptied = @())
     $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if (@(@($Rules) + @($Hunts) | Where-Object { $_ -and $_.PSObject.Properties['FromPackage'] }).Count -eq 0) { return }
     # Rules and hunting queries whose own files could not be used
@@ -756,16 +756,23 @@ function Remove-DroverPackageCopies {
     for ($i = $Rules.Count - 1; $i -ge 0; $i--) { if ($Rules[$i].PSObject.Properties['FromPackage'] -and $ids.Contains((Resolve-DroverRuleId $Rules[$i]))) { $Rules.RemoveAt($i); $n++ } }
     for ($i = $Hunts.Count - 1; $i -ge 0; $i--) { if ($Hunts[$i].PSObject.Properties['FromPackage'] -and $names.Contains([string]$Hunts[$i].DisplayName)) { $Hunts.RemoveAt($i); $n++ } }
     if ($n -gt 0) { $Warnings.Add("$n item(s) in solution packages were left out, because their own files are here as well.") }
+    # Nobody knows which rule an emptied file held, and its copy in the package would switch the live one off
+    $n = 0
+    if ($Emptied -contains 'AnalyticRule') { $n += $Rules.RemoveAll({ param($r) $null -ne $r.PSObject.Properties['FromPackage'] }) }
+    if ($Emptied -contains 'HuntingQuery') { $n += $Hunts.RemoveAll({ param($h) $null -ne $h.PSObject.Properties['FromPackage'] }) }
+    if ($n -gt 0) { $Warnings.Add("$n item(s) in solution packages were left out, because a file here is empty and one of them may be its copy.") }
 }
 
-function Test-DroverEmptyYaml {
+function Test-DroverEmptiedFile {
     <#
-    Whether a YAML file is empty, holds only comments or is a list. It is more likely damaged than meant that way, also in a folder, and
-    what it held before may still be deployed. So this reports it, and nothing of its type is pruned.
+    Whether a YAML file is empty, holds only comments or is a list, or a .kql file is empty. It is more likely damaged than meant that way,
+    also in a folder, and what it held before may still be deployed. So this reports it, and nothing of its type is pruned.
     #>
     param([string]$BaseDir, [string]$Path, [string]$Type, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
-    if ($Path -notmatch '\.ya?ml$') { return $false }
-    $docs = ConvertFrom-DroverYamlDocuments -Yaml ([System.IO.File]::ReadAllText($Path))
+    if ($Path -notmatch '\.(ya?ml|kql)$') { return $false }
+    $text = [System.IO.File]::ReadAllText($Path)
+    if ($Path -like '*.kql' -and $text.Trim()) { return $false }
+    $docs = if ($Path -like '*.kql') { , @() } else { ConvertFrom-DroverYamlDocuments -Yaml $text }
     if (@($docs | Where-Object { $_ -is [System.Collections.IDictionary] -and $_.Count -gt 0 }).Count -gt 0) { return $false }
     $Warnings.Add("'$(Get-DroverRelativePath $BaseDir $Path)' is empty or a list. Deployed content of this type is not pruned until the file is corrected or removed.")
     [void]$Unresolved.Add($Type)
@@ -905,7 +912,7 @@ function Load-DroverBundle {
         }
     }
 
-    $unusedIds = [System.Collections.Generic.List[string]]::new(); $unusedNames = [System.Collections.Generic.List[string]]::new()
+    $unusedIds = [System.Collections.Generic.List[string]]::new(); $unusedNames = [System.Collections.Generic.List[string]]::new(); $emptied = [System.Collections.Generic.List[string]]::new()
     # Two entries can lead to the same file, which is only read once
     $nothingIn = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $seenRuleFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -915,8 +922,8 @@ function Load-DroverBundle {
             if ($nothingIn.Contains("rules:$f")) { $without.Add($f) }
             if ($seenRuleFiles.Add($f)) {
                 $before = $rules.Count
-                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptyYaml @find -Path $file -Type 'AnalyticRule')) { $without.Add($file); [void]$nothingIn.Add("rules:$file") } })) { $rules.Add($r) }
-                if ($rules.Count -eq $before) { $unusedIds.Add([string](Get-DroverFileRuleId $f)) }
+                foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'AnalyticRule')) { $without.Add($file); [void]$nothingIn.Add("rules:$file") } else { $emptied.Add('AnalyticRule') } } -OnUnused { param($id) $unusedIds.Add($id) })) { $rules.Add($r) }
+                if ($rules.Count -eq $before) { foreach ($id in (Get-DroverFileRuleIds $f)) { $unusedIds.Add($id) } }
             }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'analytic rules' -Type 'AnalyticRule'
@@ -966,12 +973,13 @@ function Load-DroverBundle {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'huntingQueries' -Spec $p -Types 'HuntingQuery' -Extensions '.yaml', '.yml', '.json', '.kql')) {
             if ($nothingIn.Contains("hunts:$f")) { $without.Add($f) }
             if (-not $seenHuntFiles.Add($f)) { continue }
-            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptyYaml @find -Path $file -Type 'HuntingQuery')) { $without.Add($file); [void]$nothingIn.Add("hunts:$file") } } -OnUnused { param($name) $unusedNames.Add($name) })) { $hunts.Add($h) }
+            if ($f -like '*.kql' -and (Test-DroverEmptiedFile @find -Path $f -Type 'HuntingQuery')) { $emptied.Add('HuntingQuery'); continue }
+            foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'HuntingQuery')) { $without.Add($file); [void]$nothingIn.Add("hunts:$file") } else { $emptied.Add('HuntingQuery') } } -OnUnused { param($name) $unusedNames.Add($name) })) { $hunts.Add($h) }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'hunting queries' -Type 'HuntingQuery'
     }
 
-    Remove-DroverPackageCopies -Rules $rules -Hunts $hunts -Warnings $warnings -UnusedIds $unusedIds.ToArray() -UnusedNames $unusedNames.ToArray()
+    Remove-DroverPackageCopies -Rules $rules -Hunts $hunts -Warnings $warnings -UnusedIds $unusedIds.ToArray() -UnusedNames $unusedNames.ToArray() -Emptied $emptied.ToArray()
 
     $unavailableFeeds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($src in (Get-DroverDictList $Manifest @('threatIntel'))) {

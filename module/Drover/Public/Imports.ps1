@@ -121,12 +121,17 @@ function Import-DroverAnalyticRule {
             $fileErrors = [System.Collections.Generic.List[object]]::new()
             $loaded = Load-DroverAnalyticRulesFromFile -FilePath $full `
                 -OnWarning { param($w) Write-DroverWarning $w } `
+                -OnUnused { param($id) [void]$ownIds.Add($id) } `
                 -OnError {
                     param($errId, $disp, $msg, $src)
                     $fileErrors.Add([PSCustomObject]@{ ErrorId = $errId; DisplayName = $disp; Message = $msg; SourcePath = $src })
                 }
 
-            if ($fileErrors.Count -gt 0 -or @($loaded).Count -eq 0) { $unused = Get-DroverFileRuleId $full; if ($unused) { [void]$ownIds.Add($unused) } }
+            if ($fileErrors.Count -gt 0 -or @($loaded).Count -eq 0) {
+                foreach ($unused in (Get-DroverFileRuleIds $full)) { [void]$ownIds.Add($unused) }
+                # Nobody knows which rule an emptied file held, and its copy in a package would switch the live one off
+                if (@($fileErrors | Where-Object { $_.ErrorId -in 'EmptyAnalyticRuleYaml', 'InvalidAnalyticRuleYamlStructure' }).Count -gt 0) { [void]$ownIds.Add('*') }
+            }
             foreach ($fe in $fileErrors) {
                 $fullMsg = "Cannot import analytic rule from '$($fe.SourcePath)': $($fe.Message)"
                 $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg), $fe.ErrorId, [System.Management.Automation.ErrorCategory]::InvalidData, $fe.SourcePath))))
@@ -175,7 +180,7 @@ function Import-DroverAnalyticRule {
             $own = Resolve-DroverRuleId $rule
             $srcPath = [string](Get-DroverDictValue $rule @('SourcePath') '')
             # A solution has its rules as files and, switched off, in its package
-            $note = if ($rule.PSObject.Properties['FromPackage'] -and $ownIds.Contains($own)) { 'The rule has its own file here, so its copy in the package was left out.' }
+            $note = if ($rule.PSObject.Properties['FromPackage'] -and ($ownIds.Contains($own) -or $ownIds.Contains('*'))) { 'The rule has its own file here, so its copy in the package was left out.' }
                     elseif ($read.ContainsKey($own)) { 'Another rule with the same ID was read first, so this one was left out.' }
             if ($note) {
                 Write-DroverWarning "$($rule.DisplayName): $note"
@@ -242,6 +247,7 @@ function Import-DroverHuntingQuery {
                 }
                 catch {
                     $fullMsg = "Cannot import hunting query from '$f': $($_.Exception.Message)"
+                    foreach ($n in (Get-DroverFileNames $f)) { [void]$unusedNames.Add($n.Value) }
                     $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'HuntingQueryLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
                     $missing.Add((New-DroverItemDeploymentResult 'HuntingQuery' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f))
                 }

@@ -142,7 +142,8 @@ drover schema export ./schema.json [--json]            # export workspace table/
 
 `validate` and `plan` warn (`DR-LD-001`) about manifest settings Drover does not know and paths that match no files. Read
 these before using `--prune`: Drover keeps deployed content of the affected type instead of treating it as removed, and plans
-show it as "Kept". An empty folder that exists does count as removed. Start a setting with `x-` if it is your own note.
+show it as "Kept". An empty folder that exists does count as removed. To retire a rule, delete its file: an
+empty or comment-only YAML file stops the CLI, and in the PowerShell module it keeps everything of its type. Start a setting with `x-` if it is your own note.
 
 `apply --plan-in <plan.json>` deploys a plan saved with `plan --plan-out`. It is refused, and nothing is deployed, when the files
 or the live resources it would change are no longer what was reviewed. Make a new plan and have that reviewed. A plan that was only

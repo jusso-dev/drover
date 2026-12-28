@@ -71,7 +71,8 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
         catch (Exception ex)
         {
             _failed++;
-            if (ContentLoaders.ReadRuleId(f) is { } own) _own.Add(own);
+            var ids = ContentLoaders.ReadRuleIds(f);
+            _own.UnionWith(ids.Count > 0 ? ids : ["*"]); // Nobody knows which rule an emptied file held
             var fullMsg = $"Cannot import analytic rule from '{f}': {ex.GetType().Name}: {ex.Message}";
             WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "AnalyticRuleLoadFailed", ErrorCategory.InvalidData, f));
             WriteObject(new ItemDeploymentResult("AnalyticRule", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));
@@ -94,7 +95,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
         {
             var id = rule.ResolveRuleId();
             // A solution has its rules as files and, switched off, in its package
-            var note = rule.FromPackage && _own.Contains(id) ? "The rule has its own file here, so its copy in the package was left out." : !read.Add(id) ? "Another rule with the same ID was read first, so this one was left out." : null;
+            var note = rule.FromPackage && (_own.Contains(id) || _own.Contains("*")) ? "The rule has its own file here, so its copy in the package was left out." : !read.Add(id) ? "Another rule with the same ID was read first, so this one was left out." : null;
             if (note is not null) { WriteWarning($"{rule.DisplayName}: {note}"); WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", note)); continue; }
             if (SkipExistingEnabled.IsPresent && ((enabledIds?.Contains(id) == true) || (!string.IsNullOrWhiteSpace(rule.DisplayName) && enabledNames?.Contains(rule.DisplayName.Trim()) == true)))
             { WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", "Already enabled in workspace")); continue; }
@@ -132,6 +133,7 @@ public sealed class ImportDroverHuntingQueryCmdlet : DroverCmdletBase
                 }
                 catch (Exception ex)
                 {
+                    _unused.UnionWith(ContentLoaders.ReadNames(f).Select(n => n.Value));
                     var fullMsg = $"Cannot import hunting query from '{f}': {ex.GetType().Name}: {ex.Message}";
                     WriteError(new ErrorRecord(new InvalidOperationException(fullMsg, ex), "HuntingQueryLoadFailed", ErrorCategory.InvalidData, f));
                     WriteObject(new ItemDeploymentResult("HuntingQuery", "", System.IO.Path.GetFileName(f), false, "Failed", fullMsg));

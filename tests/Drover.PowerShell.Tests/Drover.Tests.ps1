@@ -2699,7 +2699,48 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
                 @($bundle.AnalyticRules).Count | Should -Be 1 -Because $text
                 @($bundle.UnresolvedContent | Sort-Object) -join ',' | Should -Be 'AnalyticRule,HuntingQuery' -Because $text
                 @($bundle.LoadWarnings | Where-Object { $_ -like "*a.yaml' is empty or a list.*" }).Count | Should -Be 2 -Because $text
+
+                # Its copy in a package would switch the live rule off
+                New-Item -ItemType Directory -Path "$Dir/r/Package" -Force | Out-Null
+                [System.IO.File]::WriteAllText("$Dir/r/Package/mainTemplate.json", '{"resources":[{"type":"x/contentTemplates","properties":{"mainTemplate":{"resources":[{"type":"y/AlertRuleTemplates","name":"r","kind":"Scheduled","properties":{"displayName":"A","enabled":false,"query":"T"}},{"type":"y/savedSearches","name":"h","properties":{"displayName":"H","category":"Hunting Queries","query":"T"}}]}}}]}')
+                $bundle = Load-DroverBundle -Manifest @{ analyticRules = @('./r'); huntingQueries = @('./r') } -BaseDir $Dir
+                @(@($bundle.AnalyticRules) + @($bundle.HuntingQueries) | Where-Object { $_.PSObject.Properties['FromPackage'] }).Count | Should -Be 0 -Because $text
+                $mock = New-DroverMockClient -WorkspaceName 'ws-e'; Set-DroverTestClient $mock
+                [void](Import-DroverAnalyticRule -Path "$Dir/r" -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
+                @($mock.AnalyticRules | ForEach-Object { $_.DisplayName }) -join ',' | Should -Be 'B' -Because $text
+                Remove-Item "$Dir/r/Package" -Recurse
             }
+            Remove-Item "$Dir/r/a.yaml"; [System.IO.File]::WriteAllText("$Dir/r/a.kql", "`n")
+            $bundle = Load-DroverBundle -Manifest @{ huntingQueries = @('./r/*.kql') } -BaseDir $Dir
+            @($bundle.UnresolvedContent) -join ',' | Should -Be 'HuntingQuery'
+        }
+    }
+
+    It 'Leaves out the copy in a package when the rule''s own file cannot be used' {
+        $cases = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/unusable-rule-files.json') -Raw
+        InModuleScope Drover -Parameters @{ Cases = $cases; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'unusable')).FullName } {
+            param($Cases, $Dir)
+            $id = '11111111-1111-1111-1111-111111111111'; $n = 0
+            foreach ($c in (ConvertFrom-DroverJson $Cases)) {
+                $n++; $at = "$Dir/$n"; New-Item -ItemType Directory -Path "$at/Rules", "$at/Package" | Out-Null
+                [System.IO.File]::WriteAllText("$at/Rules/$($c['file'])", $c['text'].Replace('ID', $id))
+                $copy = if ($c.Contains('copy')) { $c['copy'] } else { $id }
+                [System.IO.File]::WriteAllText("$at/Package/mainTemplate.json", '{"resources":[{"type":"x/contentTemplates","properties":{"mainTemplate":{"resources":[{"type":"y/AlertRuleTemplates","name":"ID","kind":"Scheduled","properties":{"displayName":"R","enabled":false,"query":"T"}}]}}}]}'.Replace('ID', $copy))
+                if (-not $c.Contains('damaged')) {
+                    $bundle = Load-DroverBundle -Manifest @{ analyticRules = @('.') } -BaseDir $at
+                    @($bundle.AnalyticRules | Where-Object { -not $_.Enabled }).Count | Should -Be 0 -Because $c['name']
+                }
+                $mock = New-DroverMockClient -WorkspaceName 'ws-u'; Set-DroverTestClient $mock
+                [void](Import-DroverAnalyticRule -Path $at -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
+                @($mock.AnalyticRules | Where-Object { -not $_.Enabled }).Count | Should -Be 0 -Because $c['name']
+            }
+
+            # A hunting query has another ID in a package, so its name counts
+            [System.IO.File]::WriteAllText("$Dir/1/Rules/h.yaml", "name: 'Hunt'`nquery: [T`n")
+            [System.IO.File]::WriteAllText("$Dir/1/Package/mainTemplate.json", '{"resources":[{"type":"x/contentTemplates","properties":{"mainTemplate":{"resources":[{"type":"y/savedSearches","name":"other","properties":{"displayName":"Hunt","category":"Hunting Queries","query":"T"}}]}}}]}')
+            $mock = New-DroverMockClient -WorkspaceName 'ws-u'; Set-DroverTestClient $mock
+            [void](Import-DroverHuntingQuery -Path "$Dir/1/Rules/h.yaml", "$Dir/1/Package/mainTemplate.json" -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
+            $mock.HuntingQueries.Count | Should -Be 0
         }
     }
 

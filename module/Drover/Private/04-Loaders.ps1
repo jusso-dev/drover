@@ -197,12 +197,26 @@ function Test-DroverRuleContent {
     return $true
 }
 
-function Get-DroverFileRuleId {
-    <# The ID a rule has by its YAML file, also when the rest of the file cannot be used #>
+function Get-DroverFileNames {
+    <# What stands after id, name and displayName in a file, whatever its format and also when it is damaged #>
     param([string]$Path)
-    if ($Path -notmatch '\.ya?ml$') { return }
-    try { $line = [regex]::Match([System.IO.File]::ReadAllText($Path), '(?m)^id:\s*[''"]?([^\s''"#]+)') } catch { return }
-    if ($line.Success) { Resolve-DroverRuleId ([PSCustomObject]@{ Id = $line.Groups[1].Value; DisplayName = '' }) }
+    try { $text = [System.IO.File]::ReadAllText($Path) } catch { return }
+    foreach ($m in [regex]::Matches($text, '(?mi)(?:^[ \t\-/]*|[{,]\s*)["'']?(?<key>id|name|displayName)["'']?\s*:[ \t]*(?:"(?<value>[^"\r\n]*)"|''(?<value>[^''\r\n]*)''|(?<value>[^"''\r\n#,}]+))')) {
+        $value = $m.Groups['value'].Value.Trim()
+        if ($value) { [PSCustomObject]@{ Key = $m.Groups['key'].Value; Value = $value } }
+    }
+}
+
+function Get-DroverFileRuleIds {
+    <#
+    The IDs of the rules a file seems to hold, also when it cannot be read as YAML or JSON. It rather gives too many: they are only used to
+    leave out the switched-off copies in a solution package.
+    #>
+    param([string]$Path)
+    foreach ($n in (Get-DroverFileNames $Path)) {
+        Resolve-DroverRuleId ([PSCustomObject]@{ Id = $n.Value; DisplayName = '' })
+        if ($n.Key -ne 'id') { Resolve-DroverRuleId ([PSCustomObject]@{ Id = ''; DisplayName = $n.Value }) }
+    }
 }
 
 function Get-DroverNonAnalyticYamlDiagnostic {
@@ -538,7 +552,9 @@ function Load-DroverAnalyticRulesFromFile {
         [scriptblock]$OnWarning = $null,
         [scriptblock]$OnError = $null,
         # Called instead of -OnWarning when the file does not hold any rules at all
-        [scriptblock]$OnNothing = $null
+        [scriptblock]$OnNothing = $null,
+        # Gets the ID of each rule whose own file is here but cannot be used, so its copy in a solution package is not used either
+        [scriptblock]$OnUnused = $null
     )
 
     $full = [System.IO.Path]::GetFullPath($FilePath)
@@ -559,6 +575,7 @@ function Load-DroverAnalyticRulesFromFile {
         throw
     }
 
+    $retired = $false
     if ($ext -eq '.json') {
         $doc = $null
         try {
@@ -586,9 +603,8 @@ function Load-DroverAnalyticRulesFromFile {
                 $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true
                 if ($r) { $out.Add($r) }
             }
-            if ($out.Count -gt 0) { return , $out.ToArray() }
         }
-        if (-not ($doc -is [System.Collections.IDictionary])) {
+        if ($out.Count -eq 0 -and -not ($doc -is [System.Collections.IDictionary])) {
             if (-not $OnError -and $OnNothing) { & $OnNothing $full }
             if ($OnError) {
                 & $OnError 'InvalidAnalyticRuleJsonStructure' $fileName "[DR-JSON-002] Expected a JSON object at document root, got '$(if ($null -eq $doc) { 'null' } else { $doc.GetType().Name })'." $full
@@ -596,7 +612,8 @@ function Load-DroverAnalyticRulesFromFile {
             return ,$out.ToArray()
         }
 
-        if ((Get-DroverDictValue $doc @('resources')) -is [System.Collections.IEnumerable]) {
+        if ($out.Count -gt 0) { }
+        elseif ((Get-DroverDictValue $doc @('resources')) -is [System.Collections.IEnumerable]) {
             $found = Get-DroverArmResources $doc
             foreach ($f in $found) {
                 # Solution packages call them AlertRuleTemplates
@@ -618,6 +635,17 @@ function Load-DroverAnalyticRulesFromFile {
             }
         }
 
+        if (-not $OnError) {
+            # Without a query it is a retired or placeholder rule
+            foreach ($r in $out.ToArray()) {
+                if ($r.Kind -notin 'Scheduled', 'NRT' -or -not [string]::IsNullOrWhiteSpace($r.Query)) { continue }
+                [void]$out.Remove($r)
+                if ($OnWarning) { & $OnWarning "Skipped retired/placeholder analytic rule '$($r.DisplayName)' in '$full' (no KQL query)." }
+                if ($OnUnused -and -not $r.PSObject.Properties['FromPackage']) { & $OnUnused (Resolve-DroverRuleId $r) }
+                $retired = $true
+            }
+            if ($out.Count -eq 0 -and $retired) { return , $out.ToArray() }
+        }
         if ($out.Count -eq 0 -and $OnError) {
             $topKeys = @($doc.Keys | ForEach-Object { [string]$_ }) -join ', '
             & $OnError 'JsonNotAnalyticRule' $fileName "[DR-JSON-004] No Microsoft.SecurityInsights/alertRules resources found in JSON file (top-level keys: $topKeys)." $full
@@ -664,6 +692,7 @@ function Load-DroverAnalyticRulesFromFile {
             }
             $r = ConvertFrom-DroverYamlAnalyticRuleDoc -Doc $doc -FilePath $full -OnWarning $OnWarning -OnError $OnError
             if ($null -ne $r) { $out.Add($r) }
+            elseif ($OnUnused) { & $OnUnused (Resolve-DroverRuleId ([PSCustomObject]@{ Id = [string](Get-DroverDictValue $doc @('id') ''); DisplayName = [string](Get-DroverDictValue $doc @('displayName', 'name') '') })) }
         }
         # Next to rules in the same file, a hunting query would go unnoticed
         if ($out.Count -gt 0 -and $OnWarning) { foreach ($name in $left) { & $OnWarning "Skipped '$name' in '$full': it is a hunting query, by its category, its kind or its folder. To make it a rule, give it a rule's kind, such as Scheduled." } }

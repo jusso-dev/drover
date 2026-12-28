@@ -29,15 +29,13 @@ public static partial class ContentLoaders
         Dictionary<string, object?> doc;
         try { doc = DroverInternal.ParseYamlMap(content); } catch (YamlDotNet.Core.YamlException) { return false; }
         bool Has(params string[] keys) => keys.Any(doc.ContainsKey);
-        if (!Has(RuleKeys)) return true; // Also when the file is empty or a list
+        if (doc.Count == 0) return false; // An empty file or a list is more likely damaged, so reading it as a rule fails
+        if (!Has(RuleKeys)) return true;
         if (GetStr(doc, "apiVersion")?.StartsWith("drover/", StringComparison.OrdinalIgnoreCase) == true || (doc.ContainsKey("logsource") && doc.ContainsKey("detection")) || (Has("triggersOn", "triggersWhen") && doc.ContainsKey("actions"))) return true;
         if (Has("functionName", "functionQuery", "parserName", "parserQuery")) return true;
         if (!Has("query", "kind", "severity") && (Has("analyticRules", "contentHub", "watchlists", "rules") || PipelineKeys.Count(doc.ContainsKey) >= 2)) return true;
         return !IsRuleContent(doc.ContainsKey, k => GetStr(doc, k), GetStr(doc, "kind"), null, filePath);
     }
-    /// <summary>Whether a YAML file is empty, holds only comments or is a list. It is more likely damaged than meant that way.</summary>
-    internal static bool IsEmptyYaml(string filePath) =>
-        !Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase) && !Path.GetExtension(filePath).Equals(".kql", StringComparison.OrdinalIgnoreCase) && DroverInternal.ParseYamlMap(File.ReadAllText(filePath)).Count == 0;
     private static readonly string[] OtherWords = ["hunting", "functionAlias", "functionName", "functionQuery", "parserName", "parserQuery", "logsource", "triggersOn", "triggersWhen", "drover/"];
     private static readonly string[] PipelineKeys = ["stages", "jobs", "steps", "pool", "on", "pr", "trigger"];
     private static readonly string[] RuleKeys = ["query", "kind", "severity", "queryFrequency", "queryPeriod", "triggerOperator", "triggerThreshold", "productFilter", "alertRuleTemplateName", "entityMappings", "incidentConfiguration", "suppressionDuration", "suppressionEnabled", "eventGroupingSettings", "eventGroupingAggregationKind", "displayName", "name"];
@@ -70,14 +68,29 @@ public static partial class ContentLoaders
         return false;
     }
 
-    /// <summary>The ID a rule has by its YAML file, also when the rest of the file cannot be used.</summary>
-    internal static string? ReadRuleId(string filePath)
+    /// <summary>
+    /// The IDs of the rules a file seems to hold, also when it cannot be read as YAML or JSON. It rather gives too many: they are only used to
+    /// leave out the switched-off copies in a solution package.
+    /// </summary>
+    internal static HashSet<string> ReadRuleIds(string filePath)
     {
-        try { return IdLine().Match(File.ReadAllText(filePath)) is { Success: true } m ? new AnalyticRuleDefinition { Id = m.Groups[1].Value }.ResolveRuleId() : null; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in ReadNames(filePath))
+        {
+            ids.Add(new AnalyticRuleDefinition { Id = value }.ResolveRuleId());
+            if (!key.Equals("id", StringComparison.OrdinalIgnoreCase)) ids.Add(new AnalyticRuleDefinition { DisplayName = value }.ResolveRuleId());
+        }
+        return ids;
     }
 
-    [System.Text.RegularExpressions.GeneratedRegex(@"(?m)^id:\s*['""]?([^\s'""#]+)")] private static partial System.Text.RegularExpressions.Regex IdLine();
+    /// <summary>What stands after id, name and displayName in a file, whatever its format.</summary>
+    internal static List<(string Key, string Value)> ReadNames(string filePath)
+    {
+        try { return [.. NameLine().Matches(File.ReadAllText(filePath)).Select(m => (m.Groups["key"].Value, m.Groups["value"].Value.Trim())).Where(n => n.Item2.Length > 0)]; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?mi)(?:^[ \t\-/]*|[{,]\s*)[""']?(?<key>id|name|displayName)[""']?\s*:[ \t]*(?:""(?<value>[^""\r\n]*)""|'(?<value>[^'\r\n]*)'|(?<value>[^""'\r\n#,}]+))")] private static partial System.Text.RegularExpressions.Regex NameLine();
     [System.Text.RegularExpressions.GeneratedRegex(@"^(analytic[ _-]?)?(rules?|detections?)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)] private static partial System.Text.RegularExpressions.Regex RuleFolder();
     [System.Text.RegularExpressions.GeneratedRegex(@"^hunting[ _-]?quer(y|ies)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)] private static partial System.Text.RegularExpressions.Regex HuntingFolder();
 
@@ -95,7 +108,7 @@ public static partial class ContentLoaders
         if (rules.Count == 0)
         {
             if (onNothing is null) onSkip($"No analytic rules were found in '{filePath}'."); else onNothing(filePath);
-            if (ReadRuleId(filePath) is { } id) onUnused?.Invoke(id);
+            if (onUnused is not null) foreach (var id in ReadRuleIds(filePath)) onUnused(id);
         }
         rules.RemoveAll(r =>
         {
@@ -485,7 +498,7 @@ public static partial class ContentLoaders
         {
             throw new InvalidDataException($"Invalid hunting query YAML '{filePath}': {ex.Message}", ex);
         }
-        if (dict.Count == 0) return []; // Empty or a list
+        if (dict.Count == 0) throw new InvalidDataException($"Empty hunting query YAML '{filePath}'.");
         return
         [
             new HuntingQueryDefinition

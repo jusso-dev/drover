@@ -136,13 +136,6 @@ public sealed class BundleOrchestrator
         }
         // Two entries can lead to the same file, which is only read once
         var nothingIn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        void NothingIn(string type, string file)
-        {
-            if (!ContentLoaders.IsEmptyYaml(file)) { nothingIn.Add($"{type}:{Path.GetFullPath(file)}"); return; }
-            // Also in a folder: what the file held before may still be deployed
-            bundle.LoadWarnings.Add($"'{Path.GetRelativePath(baseDir, file)}' is empty or a list. Deployed content of this type is not pruned until the file is corrected or removed.");
-            bundle.UnresolvedContent.Add(type);
-        }
         // A folder can hold other files as well. A file that is named itself and holds nothing is more likely a mistake.
         void Nothing(string spec, List<string> files, string what, string type)
         {
@@ -161,7 +154,7 @@ public sealed class BundleOrchestrator
             foreach (var f in Find("analyticRules", p, ["AnalyticRule"], ".yaml", ".yml", ".json"))
             {
                 if (seenAnalyticRuleFiles.Add(Path.GetFullPath(f)))
-                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add, x => NothingIn("AnalyticRule", x), id => bundle.UnusedRuleIds.Add(id)));
+                    bundle.AnalyticRules.AddRange(ContentLoaders.LoadDeployableAnalyticRules(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"AnalyticRule:{Path.GetFullPath(x)}"), id => bundle.UnusedRuleIds.Add(id)));
                 if (nothingIn.Contains($"AnalyticRule:{Path.GetFullPath(f)}")) without.Add(f);
             }
             Nothing(p, without, "analytic rules", "AnalyticRule");
@@ -182,8 +175,15 @@ public sealed class BundleOrchestrator
             var without = new List<string>();
             foreach (var f in Find("huntingQueries", p, ["HuntingQuery"], ".yaml", ".yml", ".json", ".kql"))
             {
+                if (Path.GetExtension(f).Equals(".kql", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(File.ReadAllText(f)))
+                {
+                    // More likely damaged than retired, and what it held before may still be deployed
+                    if (seenHuntingFiles.Add(Path.GetFullPath(f))) bundle.LoadWarnings.Add($"'{Path.GetRelativePath(baseDir, f)}' is empty. Deployed content of this type is not pruned until the file is corrected or removed.");
+                    bundle.UnresolvedContent.Add("HuntingQuery");
+                    continue;
+                }
                 if (seenHuntingFiles.Add(Path.GetFullPath(f)))
-                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, x => NothingIn("HuntingQuery", x), name => bundle.UnusedHuntNames.Add(name)));
+                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"HuntingQuery:{Path.GetFullPath(x)}"), name => bundle.UnusedHuntNames.Add(name)));
                 if (nothingIn.Contains($"HuntingQuery:{Path.GetFullPath(f)}")) without.Add(f);
             }
             Nothing(p, without, "hunting queries", "HuntingQuery");

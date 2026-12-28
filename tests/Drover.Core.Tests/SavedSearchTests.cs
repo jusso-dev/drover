@@ -140,25 +140,27 @@ public sealed class SavedSearchTests : IDisposable
         Assert.Contains(bundle.LoadWarnings, w => w.StartsWith("2 item(s) in solution packages were left out"));
     }
 
-    /// <summary>Whatever a rule's own file looks like, its switched-off copy in the package must not replace the live rule.</summary>
-    [Theory]
-    [InlineData("a.yaml", "id: ID\nname: R\nseverity: Low\n", "11111111-1111-1111-1111-111111111111")]
-    [InlineData("a.json", """{"id":"ID","name":"ID","displayName":"R","severity":"Low"}""", "11111111-1111-1111-1111-111111111111")]
-    [InlineData("a.json", """[{"name":"ID","kind":"Scheduled","properties":{"displayName":"R","severity":"Low"}}]""", "11111111-1111-1111-1111-111111111111")]
-    [InlineData("a.yaml", "id: ID\nname: R\nseverity: Low\n", "contoso-rule")]
-    public void ACopyInAPackage_IsNotUsed_WhenTheOwnFileLostItsQuery(string name, string text, string id)
+    /// <summary>Whatever a rule's own file looks like, its switched-off copy in the package must not replace the live rule. The PowerShell module runs the same files.</summary>
+    [Fact]
+    public void ACopyInAPackage_IsNotUsed_WhenTheOwnFileCannotBe()
     {
-        File.WriteAllText(Path.Combine(_dir, name), text.Replace("ID", id));
-        File.WriteAllText(Path.Combine(_dir, "mainTemplate.json"), """{"resources":[{"type":"x/contentTemplates","name":"c","properties":{"mainTemplate":{"resources":[{"type":"Microsoft.SecurityInsights/AlertRuleTemplates","name":"ID","kind":"Scheduled","properties":{"displayName":"R","enabled":false,"query":"T"}}]}}}]}""".Replace("ID", id));
-        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, $"analyticRules: [./{name}, ./mainTemplate.json]\n");
-        Assert.Empty(new BundleOrchestrator().LoadBundleFromManifest(manifest).AnalyticRules);
+        const string id = "11111111-1111-1111-1111-111111111111";
+        foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "unusable-rule-files.json"))))!.AsArray())
+        {
+            var file = Path.Combine(_dir, (string)c!["file"]!); File.WriteAllText(file, ((string)c["text"]!).Replace("ID", id));
+            File.WriteAllText(Path.Combine(_dir, "mainTemplate.json"), """{"resources":[{"type":"x/contentTemplates","name":"c","properties":{"mainTemplate":{"resources":[{"type":"Microsoft.SecurityInsights/AlertRuleTemplates","name":"ID","kind":"Scheduled","properties":{"displayName":"R","enabled":false,"query":"T"}}]}}}]}""".Replace("ID", (string?)c["copy"] ?? id));
+            var copy = Assert.Single(ContentLoaders.LoadAnalyticRules(Path.Combine(_dir, "mainTemplate.json")));
+            // Damaged files stop a bundle, and the import cmdlets ask for the IDs; YAML with several rules is only read by the module
+            if (c["damaged"] is not null) { Assert.Contains(copy.ResolveRuleId(), ContentLoaders.ReadRuleIds(file)); continue; }
+            if (c["module"] is not null) continue;
+            var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, $"analyticRules: [./{c["file"]}, ./mainTemplate.json]\n");
+            Assert.True(new BundleOrchestrator().LoadBundleFromManifest(manifest).AnalyticRules.Count == 0, (string)c["name"]!);
+        }
     }
 
     /// <summary>The PowerShell module does the same.</summary>
     [Theory]
     [InlineData("title: S\nlogsource: {product: windows}\ndetection: {condition: x}\n")]
-    [InlineData("- a\n- b\n")]
-    [InlineData("# nothing\n")]
     [InlineData("name: P\nfunctionName: P\nfunctionQuery: T\n")]
     public void ANamedYamlFileThatIsSomethingElse_KeepsPruningOff(string text)
     {
@@ -168,20 +170,28 @@ public sealed class SavedSearchTests : IDisposable
         Assert.Empty(bundle.AnalyticRules); Assert.Equal(["AnalyticRule"], bundle.UnresolvedContent);
     }
 
-    /// <summary>A merge can leave a file empty. The PowerShell module does the same.</summary>
+    /// <summary>A merge can leave a file empty. Going on could delete the live rule, or replace it with the switched-off copy in a package.</summary>
     [Theory]
     [InlineData("")]
     [InlineData("# nothing\n")]
     [InlineData("- a\n")]
-    public void AnEmptyYamlFileInAFolder_KeepsPruningOff(string text)
+    public void AnEmptyYamlFile_StopsThePlan(string text)
     {
-        Directory.CreateDirectory(Path.Combine(_dir, "r"));
-        File.WriteAllText(Path.Combine(_dir, "r", "a.yaml"), text); File.WriteAllText(Path.Combine(_dir, "r", "b.yaml"), "name: B\nseverity: Low\nquery: T\n");
-        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: [./r]\nhuntingQueries: [./r]\n");
+        Directory.CreateDirectory(Path.Combine(_dir, "r")); File.WriteAllText(Path.Combine(_dir, "r", "a.yaml"), text);
+        foreach (var section in new[] { "analyticRules", "huntingQueries" })
+        {
+            var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, $"{section}: [./r]\n");
+            Assert.Contains("a.yaml", Assert.Throws<InvalidDataException>(() => new BundleOrchestrator().LoadBundleFromManifest(manifest)).Message);
+        }
+    }
+
+    [Fact]
+    public void AnEmptyKqlFile_KeepsPruningOff()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "r")); File.WriteAllText(Path.Combine(_dir, "r", "a.kql"), "\n"); File.WriteAllText(Path.Combine(_dir, "r", "b.kql"), "// Name: B\nT\n");
+        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "huntingQueries: [./r]\n");
         var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
-        Assert.Equal("B", Assert.Single(bundle.AnalyticRules).DisplayName);
-        Assert.Equal(["AnalyticRule", "HuntingQuery"], bundle.UnresolvedContent.Order());
-        Assert.Contains(bundle.LoadWarnings, w => w.Contains("a.yaml' is empty or a list."));
+        Assert.Equal("B", Assert.Single(bundle.HuntingQueries).DisplayName); Assert.Equal(["HuntingQuery"], bundle.UnresolvedContent);
     }
 
     /// <summary>The PowerShell module gives the same answers. JSON is YAML too, so the content is written the same way for both.</summary>
