@@ -351,7 +351,7 @@ public static partial class Program
             Usage:
               drover tuning show <drover.yaml> [--full] [--json]           What each overlay does to each rule (merged query preview) and stale/unmatched overlays.
               drover tuning catalog list [--json]                          Community false-positive fixes (with upstream issue links).
-              drover tuning catalog export <id...|--all> [--out <overlays.yaml>] [--dry-run] [--json]  Write chosen fixes as an overlay file to add to drover.yaml 'overlays:'.
+              drover tuning catalog export <id...|--all> [--out <overlays.yaml>] [--force] [--dry-run] [--json]  Write chosen fixes as an overlay file to add to drover.yaml 'overlays:'.
               drover tuning catalog match [--json]                         Which catalogue fixes apply to rules in the live workspace.
             """;
         if (args.Length == 0) return Err(usage);
@@ -386,7 +386,7 @@ public static partial class Program
             {
                 var ids = new List<string>(); var i = 2;
                 while (i < args.Length && !args[i].StartsWith("--")) ids.Add(args[i++]);
-                var opts = ParseOptions(args[i..], ["all", "dry-run", "json"], ["out"]);
+                var opts = ParseOptions(args[i..], ["all", "dry-run", "force", "json"], ["out"]);
                 var chosen = opts.ContainsKey("all") ? catalog.Entries : catalog.Entries.Where(e => ids.Contains(e.Id, StringComparer.OrdinalIgnoreCase)).ToList();
                 var unknown = ids.Where(id => !catalog.Entries.Any(e => e.Id.Equals(id, StringComparison.OrdinalIgnoreCase))).ToList();
                 if (unknown.Count > 0) return Err($"Unknown catalogue id(s): {string.Join(", ", unknown)}. See 'drover tuning catalog list'.");
@@ -400,6 +400,7 @@ public static partial class Program
                     else Console.WriteLine(exportedYaml);
                     return 0;
                 }
+                FpCatalogService.CheckExportTarget(Path.GetFullPath(outPath), exportedYaml, opts.ContainsKey("force"));
                 if (!dryRun) WriteFile(outPath, exportedYaml, json ? null : $"{chosen.Count} overlay(s)");
                 else if (!json) Console.WriteLine($"Would write {chosen.Count} overlay(s) -> {Path.GetFullPath(outPath)}");
                 if (json) PrintJson(new { dryRun, count = chosen.Count, ids = chosen.Select(c => c.Id), outputPath = Path.GetFullPath(outPath) });

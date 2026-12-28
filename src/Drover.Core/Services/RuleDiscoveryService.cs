@@ -188,8 +188,17 @@ public static class RuleDiscoveryService
         var written = false;
         if (!dryRun && (addedEntries.Count > 0 || !exists))
         {
-            manifest.AnalyticRules.AddRange(addedEntries);
-            DroverInternal.AtomicWriteAllText(fullManifest, DroverInternal.YamlCamelSerializer.Serialize(manifest));
+            string? text;
+            if (exists)
+                // Comments, and settings that Drover does not use, stay as they are
+                text = YamlFieldEditor.AppendToList(File.ReadAllText(fullManifest), "analyticRules", addedEntries)
+                    ?? throw new InvalidOperationException($"'{fullManifest}' cannot be changed without losing part of what is in it. Add this to 'analyticRules' yourself: {string.Join(", ", addedEntries)}");
+            else
+            {
+                manifest.AnalyticRules.AddRange(addedEntries);
+                text = DroverInternal.YamlCamelSerializer.Serialize(manifest);
+            }
+            DroverInternal.AtomicWriteAllText(fullManifest, text);
             written = true;
         }
 

@@ -93,6 +93,53 @@ function Edit-DroverYamlFields {
     return $edited.Replace("`n", $newline)
 }
 
+function Add-DroverYamlListItems {
+    <# Adds items after the ones in a top-level list and leaves everything else as it is. Returns $null when that cannot be done safely. #>
+    param([string]$Text, [string]$Key, [string[]]$Items)
+    $newline = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.AddRange([string[]]($Text.Replace("`r`n", "`n").TrimEnd("`n").Split("`n")))
+    $before = ConvertFrom-DroverYamlDocuments -Yaml $Text -CaptureError
+    if (-not $before.Succeeded -or @($before.Documents).Count -ne 1 -or $before.Documents[0] -isnot [System.Collections.IDictionary]) { return $null }
+    $expected = [ordered]@{}
+    foreach ($k in $before.Documents[0].Keys) { $expected[$k] = $before.Documents[0][$k] }
+    $name = @($expected.Keys | Where-Object { $_ -ieq $Key }) | Select-Object -First 1 -Wait
+    if (-not $name) { $name = $Key }
+    $all = [string[]]@(@($expected[$name] | Where-Object { $null -ne $_ }) + $Items)
+    $expected[$name] = $all
+    $render = { param([string[]]$Values) [string[]]((ConvertTo-DroverYaml ([ordered]@{ $name = $Values })).TrimEnd("`n").Split("`n")) }
+
+    $top = '^(?:[A-Za-z_][\w-]*|"[^"]+"|''[^'']+'')\s*:(?:\s|$)'
+    $start = $lines.FindIndex([Predicate[string]] { param($l) $l -match ('^["'']?' + [regex]::Escape($name) + '["'']?\s*:(?:\s|$)') })
+    if ($start -lt 0) { $lines.AddRange([string[]](& $render $Items)) }
+    else {
+        # The list runs to the next top-level key, less the blank lines and comments before it
+        $end = $start + 1
+        while ($end -lt $lines.Count -and $lines[$end] -notmatch $top -and $lines[$end] -notin '---', '...') { $end++ }
+        while ($end -gt $start + 1 -and ([string]::IsNullOrWhiteSpace($lines[$end - 1]) -or $lines[$end - 1].StartsWith('#'))) { $end-- }
+        $body = @(if ($end -gt $start + 1) { $lines.GetRange($start + 1, $end - $start - 1) })
+        $first = @($body | Where-Object { $_ -match '^\s*- ' }) | Select-Object -First 1 -Wait
+        if ($first) {
+            $indent = $first.Substring(0, $first.Length - $first.TrimStart().Length)
+            $lines.InsertRange($end, [string[]]@(& $render $Items | Select-Object -Skip 1 | ForEach-Object { $indent + $_.TrimStart() }))
+        }
+        else {
+            # Nothing in the list yet, or a list on one line such as [./a, ./b]
+            $empty = [regex]::Match($lines[$start], '^(?<key>[^#]*?:)\s*(?:\[\s*\])?(?<comment>\s+#.*)?\s*$')
+            if (-not $empty.Success -and (@($lines[$start]) + $body | Where-Object { $_.Contains('#') })) { return $null }
+            $block = [string[]](& $render $all)
+            if ($empty.Success) { $block[0] = $empty.Groups['key'].Value + $empty.Groups['comment'].Value }
+            $lines.RemoveRange($start, $(if ($empty.Success) { 1 } else { $end - $start }))
+            $lines.InsertRange($start, $block)
+        }
+    }
+    $edited = ($lines -join "`n") + "`n"
+    $after = ConvertFrom-DroverYamlDocuments -Yaml $edited -CaptureError
+    if (-not $after.Succeeded -or @($after.Documents).Count -ne 1) { return $null }
+    if ((ConvertTo-DroverCanonicalText $expected -Ordered) -cne (ConvertTo-DroverCanonicalText $after.Documents[0] -Ordered)) { return $null }
+    return $edited.Replace("`n", $newline)
+}
+
 function Get-DroverAbsorbedRule {
     <#
     Works out what a rule file should hold after a portal edit: the file's own text with only the changed fields replaced.

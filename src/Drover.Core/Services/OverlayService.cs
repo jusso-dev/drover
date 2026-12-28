@@ -23,6 +23,14 @@ public static class FpCatalogService
         return DroverInternal.YamlCamel.Deserialize<FpCatalog>(r.ReadToEnd()) ?? new();
     }
 
+    /// <summary>Exported overlays are meant to be reviewed and edited, so a file that holds anything else is not replaced unless asked.</summary>
+    public static void CheckExportTarget(string path, string content, bool force)
+    {
+        static string Lines(string s) => s.Replace("\r\n", "\n", StringComparison.Ordinal);
+        if (!force && File.Exists(path) && File.ReadAllText(path) is var old && !string.IsNullOrWhiteSpace(old) && Lines(old) != Lines(content))
+            throw new InvalidOperationException($"'{path}' already has other content, and this export would replace it. Export to another file and list both under 'overlays', or replace it with --force (-Force in PowerShell).");
+    }
+
     /// <summary>Overlay YAML for the chosen entries, keyed by template id, with the source as a comment. Ready for a manifest's <c>overlays:</c>.</summary>
     public static string Export(IEnumerable<FpCatalogEntry> entries)
     {

@@ -1,0 +1,99 @@
+{
+  "comment": "What 'discover --add' puts in an existing drover.yaml. 'result' is the whole file afterwards, where the exact text matters.",
+  "cases": [
+    {
+      "name": "comments and unknown settings stay",
+      "files": {
+        "new/a.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "# Owned by the SOC\napiVersion: drover/v1\nname: demo\nanalyticRules:\n    # reviewed weekly\n    - ./rules   # core\n\n# Tuning\noverlays:\n  - ./overlays.yaml\nx-team: soc\n",
+      "added": [
+        "./new"
+      ],
+      "result": "# Owned by the SOC\napiVersion: drover/v1\nname: demo\nanalyticRules:\n    # reviewed weekly\n    - ./rules   # core\n    - ./new\n\n# Tuning\noverlays:\n  - ./overlays.yaml\nx-team: soc\n"
+    },
+    {
+      "name": "items in the first column, Windows line endings",
+      "files": {
+        "new/a.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "apiVersion: drover/v1\r\nname: demo\r\nanalyticRules:\r\n- ./rules\r\nparsers: []\r\n",
+      "added": [
+        "./new"
+      ],
+      "result": "apiVersion: drover/v1\r\nname: demo\r\nanalyticRules:\r\n- ./rules\r\n- ./new\r\nparsers: []\r\n"
+    },
+    {
+      "name": "an empty list",
+      "files": {
+        "new/a.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "apiVersion: drover/v1\nname: demo\nanalyticRules: []  # none yet\nparsers: []\n",
+      "added": [
+        "./new"
+      ],
+      "result": null
+    },
+    {
+      "name": "no list",
+      "files": {
+        "new/a.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "apiVersion: drover/v1\nname: demo\nparsers: [] # later\n",
+      "added": [
+        "./new"
+      ],
+      "result": null
+    },
+    {
+      "name": "a list on one line",
+      "files": {
+        "new/a.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "apiVersion: drover/v1\nname: demo\nanalyticRules: [./rules, ./more]\n# end\n",
+      "added": [
+        "./new"
+      ],
+      "result": null
+    },
+    {
+      "name": "a folder with other content",
+      "files": {
+        "root.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: Root\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n",
+        "mixed/a.yaml": "id: 22222222-1111-4111-8111-111111111112\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n",
+        "mixed/b.yaml": "id: 22222222-1111-4111-8111-111111111113\nname: B\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n",
+        "mixed/sigma.yaml": "title: S\nlogsource:\n  product: windows\ndetection:\n  sel:\n    A: b\n  condition: sel\n",
+        "mixed/pure/c.yaml": "id: 22222222-1111-4111-8111-111111111114\nname: C\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n",
+        "mixed/pure/deep/d.yaml": "id: 22222222-1111-4111-8111-111111111115\nname: D\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "apiVersion: drover/v1\nname: demo\nanalyticRules:\n- ./mixed/a.yaml\n",
+      "added": [
+        "./mixed/b.yaml",
+        "./mixed/pure",
+        "./root.yaml"
+      ],
+      "result": "apiVersion: drover/v1\nname: demo\nanalyticRules:\n- ./mixed/a.yaml\n- ./mixed/b.yaml\n- ./mixed/pure\n- ./root.yaml\n"
+    },
+    {
+      "name": "nothing new",
+      "files": {
+        "rules/a.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "apiVersion: drover/v1\nname: demo\nanalyticRules: ['./rules'] # core\n",
+      "added": [],
+      "result": "apiVersion: drover/v1\nname: demo\nanalyticRules: ['./rules'] # core\n"
+    },
+    {
+      "name": "a list that cannot be edited safely",
+      "files": {
+        "new/a.yaml": "id: 22222222-1111-4111-8111-111111111111\nname: A\nkind: Scheduled\nseverity: High\nquery: SigninLogs | take 1\nqueryFrequency: PT1H\nqueryPeriod: PT1H\ntriggerOperator: gt\ntriggerThreshold: 0\ntactics: [InitialAccess]\n"
+      },
+      "manifest": "apiVersion: drover/v1\nname: demo\nanalyticRules: ['./rules'] # core\n",
+      "added": [
+        "./new"
+      ],
+      "error": true,
+      "result": "apiVersion: drover/v1\nname: demo\nanalyticRules: ['./rules'] # core\n"
+    }
+  ]
+}

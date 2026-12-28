@@ -99,7 +99,7 @@ $script:DroverCommandFlags = @{
     drift    = 'unmanaged', 'absorb', 'attribute'
     coverage = 'navigator', 'enabled-only'
     lint     = @('defender-portal')
-    tuning   = 'out', 'dry-run'
+    tuning   = 'out', 'dry-run', 'force'
 }
 
 function Assert-CliArguments {
@@ -133,7 +133,7 @@ function Show-DroverPsHelp {
         'restore'  { Write-Output 'Usage: ./drover.ps1 restore <backup.zip> [--kinds alertRules,...] [--overwrite] [--disable-rules] [--dry-run] --subscription <id> --rg <rg> --workspace <ws> [--json]' }
         'coverage' { Write-Output 'Usage: ./drover.ps1 coverage [drover.yaml] [--navigator <layer.json>] [--enabled-only] [--json]' }
         'lint'     { Write-Output 'Usage: ./drover.ps1 lint [drover.yaml] [--json]' }
-        'tuning'   { Write-Output 'Usage: ./drover.ps1 tuning [--out <overlays.yaml>] [--dry-run] [--json]' }
+        'tuning'   { Write-Output 'Usage: ./drover.ps1 tuning [--out <overlays.yaml>] [--force] [--dry-run] [--json]' }
         default {
             Write-Output 'Drover (Pure Native PowerShell CLI - zero .NET build required)'
             Write-Output 'Commands: init, discover, validate, plan, apply, export, drift, backup, restore, coverage, lint, tuning, version'
@@ -356,7 +356,7 @@ try {
             exit $(if ($rep.IsValid) { 0 } else { 2 })
         }
         'tuning' {
-            $entries = Get-DroverFalsePositiveFix -ExportPath:($f['out']) -WhatIf:([bool]$f['dry-run'])
+            $entries = Get-DroverFalsePositiveFix -ExportPath:($f['out']) -Force:([bool]$f['force']) -WhatIf:([bool]$f['dry-run'])
             if ($f['json']) { $entries | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $entries | Format-Table Id, Rule, CheckedVersion | Write-DroverText }
             exit 0
         }

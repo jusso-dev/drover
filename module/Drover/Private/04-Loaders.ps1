@@ -1333,17 +1333,42 @@ function Invoke-DroverRuleDiscoveryAndAdd {
     )
     $fullManifest = [System.IO.Path]::GetFullPath($ManifestPath)
     $res = Invoke-DroverRuleDiscovery -RootDirectory $RootDirectory -ManifestPath $fullManifest
-    $toAdd = @($res.Folders | Where-Object { -not $_.AlreadyCovered } | ForEach-Object { $_.RelativeFolder })
+    $manifestDir = [System.IO.Path]::GetDirectoryName($fullManifest)
+    $relative = { param([string]$File) $r = (Get-DroverRelativePath $manifestDir $File).Replace('\', '/'); if ($r.StartsWith('../') -or [System.IO.Path]::IsPathRooted($r)) { $r } else { "./$r" } }
+    $normalise = { param([string]$Entry) $n = $Entry.Replace('\', '/').TrimEnd('/'); while ($n.StartsWith('./')) { $n = $n.Substring(2) }; $n }
+    $ignoreCase = [StringComparer]::OrdinalIgnoreCase
+    $known = [System.Collections.Generic.HashSet[string]]::new($ignoreCase)
+    if ([System.IO.File]::Exists($fullManifest)) { foreach ($e in (ConvertTo-DroverStringList (Get-DroverDictValue (Load-DroverManifest $fullManifest) @('analyticRules')))) { [void]$known.Add((& $normalise $e)) } }
+    $ruleFiles = [System.Collections.Generic.HashSet[string]]::new($ignoreCase)
+    foreach ($fld in $res.Folders) { foreach ($r in $fld.Rules) { [void]$ruleFiles.Add($r.FilePath) } }
+
+    # The manifest loads whole folders. One that also holds other content, such as Sigma rules or overlays, gets its rules added one by one
+    $addedDirs = [System.Collections.Generic.List[string]]::new()
+    $entries = [System.Collections.Generic.List[string]]::new()
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    foreach ($fld in @($res.Folders | Where-Object { -not $_.AlreadyCovered } | Sort-Object { $_.FolderPath.Length }, RelativeFolder)) {
+        $path = $fld.FolderPath
+        if (@($addedDirs | Where-Object { $path.StartsWith("$_$sep", [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) { continue }
+        $onlyRules = $path -ine $manifestDir -and @(Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.yaml', '.yml', '.json' -and -not $ruleFiles.Contains($_.FullName) -and $_.FullName.Substring($path.Length) -notmatch '[\\/](?:\.[^\\/]+|bin|obj|node_modules)[\\/]' }).Count -eq 0
+        if ($onlyRules) { if ($known.Add((& $normalise $fld.RelativeFolder))) { $entries.Add($fld.RelativeFolder); $addedDirs.Add($path) } }
+        else {
+            foreach ($r in @($fld.Rules | Where-Object { -not $_.AlreadyCovered })) {
+                $entry = & $relative $r.FilePath
+                if ($known.Add((& $normalise $entry))) { $entries.Add($entry) }
+            }
+        }
+    }
+    $entries.Sort($ignoreCase)
+    $toAdd = $entries.ToArray()
     $written = $false
 
     if ($toAdd.Count -gt 0 -and -not $DryRun) {
         if (Test-Path -LiteralPath $fullManifest) {
-            $manifest = Load-DroverManifest $fullManifest
-            $existing = [System.Collections.Generic.List[string]]::new()
-            foreach ($e in (ConvertTo-DroverStringList (Get-DroverDictValue $manifest @('analyticRules')))) { $existing.Add($e) }
-            foreach ($a in $toAdd) { if (-not ($existing -contains $a)) { $existing.Add($a) } }
-            $manifest['analyticRules'] = $existing.ToArray()
-            Write-DroverFileEnsuringDir -Path $fullManifest -Content (ConvertTo-DroverYaml $manifest) | Out-Null
+            # Comments, and settings that Drover does not use, stay as they are
+            $text = Add-DroverYamlListItems -Text ([System.IO.File]::ReadAllText($fullManifest)) -Key 'analyticRules' -Items $toAdd
+            if (-not $text) { throw "'$fullManifest' cannot be changed without losing part of what is in it. Add this to 'analyticRules' yourself: $($toAdd -join ', ')" }
+            Write-DroverFileEnsuringDir -Path $fullManifest -Content $text | Out-Null
         }
         else {
             $name = if (-not [string]::IsNullOrWhiteSpace($BundleName)) { $BundleName } else { [System.IO.Path]::GetFileName([System.IO.Path]::GetFullPath($RootDirectory)) }

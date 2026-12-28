@@ -117,7 +117,7 @@ public sealed class TestDroverWorkspaceDoctorCmdlet : DroverCmdletBase
 [Cmdlet(VerbsCommon.Get, "DroverFalsePositiveFix", SupportsShouldProcess = true), OutputType(typeof(FpCatalogEntry))]
 public sealed class GetDroverFalsePositiveFixCmdlet : DroverCmdletBase
 {
-    [Parameter(Position = 0)] public string[] Id { get; set; } = []; [Parameter] public string? ExportPath { get; set; }
+    [Parameter(Position = 0)] public string[] Id { get; set; } = []; [Parameter] public string? ExportPath { get; set; } [Parameter] public SwitchParameter Force { get; set; }
     protected override void EndProcessing()
     {
         var all = FpCatalogService.Load().Entries;
@@ -128,8 +128,9 @@ public sealed class GetDroverFalsePositiveFixCmdlet : DroverCmdletBase
         if (!string.IsNullOrWhiteSpace(ExportPath))
         {
             var resolvedOut = ResolvePsPath(ExportPath);
-            if (ShouldProcess(resolvedOut, "Export false-positive fix overlays"))
-                WriteFileEnsuringDir(resolvedOut, FpCatalogService.Export(entries));
+            var yaml = FpCatalogService.Export(entries);
+            FpCatalogService.CheckExportTarget(resolvedOut, yaml, Force.IsPresent);
+            if (ShouldProcess(resolvedOut, "Export false-positive fix overlays")) WriteFileEnsuringDir(resolvedOut, yaml);
         }
         foreach (var e in entries) WriteObject(e);
     }

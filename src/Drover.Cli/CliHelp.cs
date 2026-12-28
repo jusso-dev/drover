@@ -126,7 +126,7 @@ public static partial class Program
             Usage:
               drover tuning show <drover.yaml> [--full] [--json]
               drover tuning catalog list [--json]
-              drover tuning catalog export <id...|--all> [--out <overlays.yaml>] [--dry-run] [--json]
+              drover tuning catalog export <id...|--all> [--out <overlays.yaml>] [--force] [--dry-run] [--json]
               drover tuning catalog match [--json]
             """,
         "adopt" => """

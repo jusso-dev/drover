@@ -5353,4 +5353,41 @@ rule YaraCommentSafety {
             $script:prComments['72'] | Should -Match 'feeds 2, without a marker'
         }
     }
+
+    It 'Adds rules to a manifest and keeps the rest of it' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/rule-discovery.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $n = 0
+        foreach ($c in $shared.cases) {
+            $dir = Join-Path $TestDrive "discovery-$((++$n))"
+            foreach ($f in $c.files.PSObject.Properties) {
+                $file = Join-Path $dir $f.Name
+                [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($file))
+                [System.IO.File]::WriteAllText($file, $f.Value)
+            }
+            $path = Join-Path $dir 'drover.yaml'
+            [System.IO.File]::WriteAllText($path, $c.manifest)
+            if ($c.PSObject.Properties['error']) { { Find-DroverAnalyticRule -Path $dir -Add } | Should -Throw '*./new*' }
+            else { @((Find-DroverAnalyticRule -Path $dir -Add).AddedEntries) -join ',' | Should -BeExactly ($c.added -join ',') -Because $c.name }
+            $after = [System.IO.File]::ReadAllText($path)
+            if ($null -ne $c.result) { $after | Should -BeExactly $c.result -Because $c.name; continue }
+            InModuleScope Drover -Parameters @{ Case = $c; After = $after } {
+                param($Case, $After)
+                $old = ConvertFrom-DroverYaml $Case.manifest; $now = ConvertFrom-DroverYaml $After
+                @($now['analyticRules']) -join ',' | Should -BeExactly (@(@($old['analyticRules']) + $Case.added | Where-Object { $_ }) -join ',') -Because $Case.name
+                foreach ($m in [regex]::Matches($Case.manifest, '#.*')) { $After.Contains($m.Value) | Should -BeTrue -Because "$($Case.name) keeps '$($m.Value)'" }
+            }
+        }
+    }
+
+    It 'Does not replace edited overlays when it exports false-positive fixes' {
+        $path = Join-Path $TestDrive 'fp-overlays.yaml'
+        [void](Get-DroverFalsePositiveFix -ExportPath $path)
+        $exported = [System.IO.File]::ReadAllText($path)
+        [void](Get-DroverFalsePositiveFix -ExportPath $path)
+        [System.IO.File]::AppendAllText($path, "# reviewed`n")
+        { Get-DroverFalsePositiveFix -ExportPath $path } | Should -Throw '*already has other content*'
+        [System.IO.File]::ReadAllText($path) | Should -Match '# reviewed'
+        [void](Get-DroverFalsePositiveFix -ExportPath $path -Force)
+        [System.IO.File]::ReadAllText($path) | Should -BeExactly $exported
+    }
 }

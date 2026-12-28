@@ -420,7 +420,7 @@ function Test-DroverWorkspaceDoctor {
 
 function Get-DroverFalsePositiveFix {
     [CmdletBinding(SupportsShouldProcess)]
-    param([Parameter(Position = 0)][string[]]$Id = @(), [string]$ExportPath)
+    param([Parameter(Position = 0)][string[]]$Id = @(), [string]$ExportPath, [switch]$Force)
     $allEntries = Load-DroverFpCatalog
     $unknown = @($Id | Where-Object { @($allEntries | ForEach-Object { $_.Id }) -notcontains $_ })
     if ($unknown.Count -gt 0) {
@@ -429,14 +429,21 @@ function Get-DroverFalsePositiveFix {
     $entries = @($allEntries | Where-Object { $Id.Count -eq 0 -or ($Id -contains $_.Id) })
     if (-not [string]::IsNullOrWhiteSpace($ExportPath)) {
         $target = Resolve-DroverPath $ExportPath
-        if ($PSCmdlet.ShouldProcess($target, 'Export false-positive fix overlays')) {
-            $rulesMap = [ordered]@{}
-            $about = [System.Text.StringBuilder]::new("# Exported from the Drover false-positive catalogue. Review each entry before enabling it.`n")
-            foreach ($e in $entries) {
-                [void]$about.Append("#   $($e.TemplateId): $($e.Rule) (catalogue id $($e.Id), checked against v$($e.CheckedVersion)) $($e.Source)`n")
-                $rulesMap[$e.TemplateId] = $e.Overlay
+        $rulesMap = [ordered]@{}
+        $about = [System.Text.StringBuilder]::new("# Exported from the Drover false-positive catalogue. Review each entry before enabling it.`n")
+        foreach ($e in $entries) {
+            [void]$about.Append("#   $($e.TemplateId): $($e.Rule) (catalogue id $($e.Id), checked against v$($e.CheckedVersion)) $($e.Source)`n")
+            $rulesMap[$e.TemplateId] = $e.Overlay
+        }
+        $yaml = $about.ToString() + (ConvertTo-DroverYaml @{ rules = $rulesMap })
+        # Exported overlays are meant to be reviewed and edited, so a file that holds anything else is not replaced unless asked
+        if (-not $Force -and [System.IO.File]::Exists($target)) {
+            $old = [System.IO.File]::ReadAllText($target)
+            if (-not [string]::IsNullOrWhiteSpace($old) -and $old.Replace("`r`n", "`n") -cne $yaml.Replace("`r`n", "`n")) {
+                throw "'$target' already has other content, and this export would replace it. Export to another file and list both under 'overlays', or replace it with -Force (--force in drover.ps1)."
             }
-            $yaml = $about.ToString() + (ConvertTo-DroverYaml @{ rules = $rulesMap })
+        }
+        if ($PSCmdlet.ShouldProcess($target, 'Export false-positive fix overlays')) {
             Write-DroverFileEnsuringDir -Path $target -Content $yaml | Out-Null
         }
     }

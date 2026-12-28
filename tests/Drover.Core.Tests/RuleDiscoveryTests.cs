@@ -229,4 +229,56 @@ public sealed class RuleDiscoveryTests
         }
         finally { Directory.Delete(dir, true); }
     }
+
+    [Fact]
+    public void AddingRulesKeepsTheRestOfTheManifest()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "rule-discovery.json")));
+        foreach (var c in doc.RootElement.GetProperty("cases").EnumerateArray())
+        {
+            var (name, dir) = (c.GetProperty("name").GetString()!, NewDir());
+            try
+            {
+                foreach (var f in c.GetProperty("files").EnumerateObject()) Write(dir, f.Name, f.Value.GetString()!);
+                var (path, before) = (Path.Combine(dir, "drover.yaml"), c.GetProperty("manifest").GetString()!);
+                File.WriteAllText(path, before);
+                var added = c.GetProperty("added").EnumerateArray().Select(a => a.GetString()!).ToList();
+                if (c.TryGetProperty("error", out _)) Assert.Contains("./new", Assert.Throws<InvalidOperationException>(() => RuleDiscoveryService.DiscoverAndAdd(dir, path)).Message);
+                else Assert.Equal(added, RuleDiscoveryService.DiscoverAndAdd(dir, path).AddedEntries);
+
+                var after = File.ReadAllText(path);
+                if (c.GetProperty("result").GetString() is { } result) Assert.True(result == after, $"{name}: {after}");
+                else
+                {
+                    var (old, now) = (new BundleOrchestrator().LoadManifest(WriteTemp(dir, before)), new BundleOrchestrator().LoadManifest(path));
+                    Assert.Equal([.. old.AnalyticRules, .. added], now.AnalyticRules);
+                    foreach (var comment in before.Split('\n').Where(l => l.Contains('#')).Select(l => l[l.IndexOf('#')..])) Assert.Contains(comment, after);
+                }
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        static string WriteTemp(string dir, string text) { var p = Path.Combine(dir, "before.txt"); File.WriteAllText(p, text); return p; }
+    }
+
+    [Fact]
+    public async Task TuningExportDoesNotReplaceEditedOverlays()
+    {
+        var dir = NewDir();
+        try
+        {
+            var path = Path.Combine(dir, "overlays.yaml");
+            Task<int> Export(params string[] extra) => Drover.Cli.Program.RunTuningForTestAsync(["catalog", "export", "--all", "--out", path, .. extra]);
+            Assert.Equal(0, await Export());
+            var exported = File.ReadAllText(path);
+            Assert.Equal(0, await Export()); // the same again
+            File.AppendAllText(path, "# reviewed\n");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Export("--dry-run"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Export());
+            Assert.EndsWith("# reviewed\n", File.ReadAllText(path));
+            Assert.Equal(0, await Export("--force"));
+            Assert.Equal(exported, File.ReadAllText(path));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

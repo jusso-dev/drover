@@ -208,7 +208,7 @@ drover tables usage --table <T> --json                  # who reads T (rules, hu
 drover migrate-tables --json                            # retired tables / Data Collector API; --out <dir> writes one rewrite per query (files only); read each `detail` for columns left empty
 drover backtest <rules|contenthub:<id>> --json          # alerts/day estimate; verdict ok|noisy|no-data|error
 drover tuning show drover.yaml --json                   # overlays applied per rule, stale/unmatched overlays
-drover tuning catalog list --json                       # community FP fixes; 'export <id> --out f.yaml [--dry-run] [--json]' WRITES a repo file
+drover tuning catalog list --json                       # community FP fixes; 'export <id> --out f.yaml [--force] [--dry-run] [--json]' WRITES a repo file (stops if it holds other content)
 drover templates lock --out solutions.lock [--dry-run] [--json]  # WRITES a repo file
 drover rules enable --from-solution <id> --profile baseline --dry-run --json   # WRITES Sentinel without --dry-run
 drover adopt drover.yaml --dry-run --json               # WRITES repo files without --dry-run

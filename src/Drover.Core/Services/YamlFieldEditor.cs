@@ -41,6 +41,42 @@ internal static partial class YamlFieldEditor
         return OnlyEditsChanged(yaml, edited, edits) ? edited.Replace("\n", newline, StringComparison.Ordinal) : null;
     }
 
+    /// <summary>Adds items after the ones in a top-level list. Null when the file is not laid out in a way that can be edited safely.</summary>
+    public static string? AppendToList(string yaml, string key, IReadOnlyList<string> items)
+    {
+        var newline = yaml.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var lines = yaml.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n').Split('\n').ToList();
+        if (!lines.Any(l => TopLevelKey().IsMatch(l))) return null;
+        try
+        {
+            var expected = DroverInternal.ParseYamlMap(yaml);
+            var all = (expected.GetValueOrDefault(key) as IEnumerable<object?> ?? []).Select(i => i?.ToString() ?? "").Concat(items).ToList();
+            expected[key] = all;
+            if (FindBlock(lines, key) is not { } at) lines.AddRange(Render(key, items));
+            else if (lines.FindIndex(at.Start + 1, at.Count - 1, l => l.TrimStart().StartsWith("- ", StringComparison.Ordinal)) is var first and >= 0)
+            {
+                var indent = lines[first][..^lines[first].TrimStart().Length];
+                lines.InsertRange(at.Start + at.Count, Render(key, items).Skip(1).Select(l => indent + l));
+            }
+            else
+            {
+                // Nothing in the list yet, or a list on one line such as [./a, ./b]
+                var header = EmptyList().Match(lines[at.Start]);
+                if (!header.Success && lines.GetRange(at.Start, at.Count).Any(l => l.Contains('#'))) return null;
+                var block = Render(key, all);
+                if (header.Success) block[0] = header.Groups["key"].Value + header.Groups["comment"].Value;
+                lines.RemoveRange(at.Start, header.Success ? 1 : at.Count);
+                lines.InsertRange(at.Start, block);
+            }
+            var edited = string.Join('\n', lines) + "\n";
+            return Canonical(expected) == Canonical(DroverInternal.ParseYamlMap(edited)) ? edited.Replace("\n", newline, StringComparison.Ordinal) : null;
+        }
+        catch (YamlDotNet.Core.YamlException) { return null; }
+    }
+
+    [GeneratedRegex("""^(?<key>[^#]*?:)\s*(?:\[\s*\])?(?<comment>\s+#.*)?\s*$""")]
+    private static partial Regex EmptyList();
+
     private static bool OnlyEditsChanged(string before, string after, IReadOnlyList<Edit> edits)
     {
         try
