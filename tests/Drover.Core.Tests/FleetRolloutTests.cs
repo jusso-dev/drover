@@ -107,6 +107,63 @@ public sealed class FleetRolloutTests : IDisposable
         Assert.All(outcomes.Skip(1), o => Assert.Contains("Aborted: canary", o.ErrorMessage));
     }
 
+    private static WorkspaceTargetConfig Target(string name, string subscription = "s") => new() { Name = $"{subscription}-{name}", SubscriptionId = subscription, ResourceGroupName = "r", WorkspaceName = name };
+
+    [Fact]
+    public async Task AWorkspaceKeepsItsState_WhenAnotherOneWithTheSameNameIsAddedOrRemoved()
+    {
+        var workspaces = new Dictionary<string, InMemorySentinelClient> { ["s1"] = new("s1", "r", "law"), ["s2"] = new("s2", "r", "law") };
+        var options = new DeployOptions { StatePath = Path.Combine(_dir, "state.json"), Prune = true };
+        Task<List<WorkspaceRolloutOutcome>> Deploy(string[] rules, params string[] subscriptions) =>
+            new MultiWorkspaceOrchestrator().ExecuteFleetAsync(new() { Name = "fleet", AnalyticRules = [.. rules] }, _dir, [.. subscriptions.Select(s => Target("law", s))], t => workspaces[t.SubscriptionId], false, options);
+
+        Assert.True((await Deploy([WriteRule()], "s1"))[0].Succeeded);
+        Assert.Single(workspaces["s1"].AnalyticRules);
+        // Without its state the rule would stay, because Drover only removes what it knows it deployed
+        Assert.All(await Deploy([], "s1", "s2"), o => Assert.True(o.Succeeded, o.ErrorMessage));
+        Assert.Empty(workspaces["s1"].AnalyticRules);
+
+        // And back: the second one keeps the file it got while both were listed
+        await Deploy([WriteRule()], "s1", "s2");
+        Assert.Equal(2, Directory.GetFiles(_dir, "state.*.json").Length);
+        Assert.True((await Deploy([], "s2"))[0].Succeeded);
+        Assert.Empty(workspaces["s2"].AnalyticRules);
+        Assert.Single(workspaces["s1"].AnalyticRules);
+        Assert.Equal(2, Directory.GetFiles(_dir, "state.*.json").Length);
+    }
+
+    [Fact]
+    public async Task AStoppedRollout_ReportsEveryWorkspace()
+    {
+        using var stop = new CancellationTokenSource();
+        var manifest = new DroverManifest { Name = "fleet", AnalyticRules = [WriteRule()] };
+        var outcomes = await new MultiWorkspaceOrchestrator().ExecuteFleetAsync(manifest, _dir, [Target("a"), Target("b"), Target("c")], t =>
+        {
+            if (t.WorkspaceName == "b") stop.Cancel();
+            return new InMemorySentinelClient(t.SubscriptionId, t.ResourceGroupName, t.WorkspaceName);
+        }, false, new DeployOptions { MaxConcurrency = 1 }, ct: stop.Token);
+        Assert.Equal(["s-a", "s-b", "s-c"], outcomes.Select(o => o.TargetName));
+        Assert.True(outcomes[0].Succeeded, outcomes[0].ErrorMessage);
+        Assert.False(outcomes[1].Succeeded);
+        Assert.Equal("Not started: the rollout was stopped.", outcomes[2].ErrorMessage);
+
+        var (oldOut, oldErr, stdout, stderr) = (Console.Out, Console.Error, new StringWriter(), new StringWriter());
+        Console.SetOut(stdout); Console.SetError(stderr);
+        try { Assert.Equal(130, await Program.RunFleetAsync(manifest, "drover.yaml", _dir, [Target("a"), Target("b")], [], false, new DeployOptions(), stop.Token, t => new InMemorySentinelClient(t.SubscriptionId, t.ResourceGroupName, t.WorkspaceName))); }
+        finally { Console.SetOut(oldOut); Console.SetError(oldErr); }
+        Assert.Contains("[FAIL] s-b (b)", stdout.ToString());
+        Assert.Contains("0 of 2 workspace(s) done", stderr.ToString());
+    }
+
+    [Fact]
+    public async Task ATimeoutInOneWorkspace_DoesNotEndTheRollout()
+    {
+        var outcomes = await new MultiWorkspaceOrchestrator().ExecuteFleetAsync(new() { Name = "fleet", AnalyticRules = [WriteRule()] }, _dir, [Target("a"), Target("b"), Target("c")],
+            t => t.WorkspaceName == "b" ? throw new TaskCanceledException("no answer") : new InMemorySentinelClient(t.SubscriptionId, t.ResourceGroupName, t.WorkspaceName), false, new DeployOptions { MaxConcurrency = 1 });
+        Assert.Equal([true, false, true], outcomes.Select(o => o.Succeeded));
+        Assert.Contains("timed out", outcomes[1].ErrorMessage);
+    }
+
     [Fact]
     public async Task EachTarget_SignsInToItsOwnTenant()
     {

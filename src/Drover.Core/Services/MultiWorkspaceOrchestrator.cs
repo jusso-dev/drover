@@ -105,23 +105,29 @@ public sealed class MultiWorkspaceOrchestrator
         if (!string.IsNullOrWhiteSpace(canaryWorkspace) && canaries.Count == 0)
             throw new InvalidOperationException($"Canary target '{canaryWorkspace}' was not found among configured targets ({string.Join(", ", targets.Select(t => string.IsNullOrWhiteSpace(t.Name) ? t.WorkspaceName : t.Name))}).");
 
+        // A rollout that is stopped still says what became of every workspace
+        const string notStarted = "Not started: the rollout was stopped.";
+        static WorkspaceRolloutOutcome NotReached(WorkspaceTargetConfig t, string why) => new() { TargetName = Label(t), SubscriptionId = t.SubscriptionId, ResourceGroupName = t.ResourceGroupName, WorkspaceName = t.WorkspaceName, Succeeded = false, ErrorMessage = why };
         foreach (var cfg in canaries)
         {
-            ct.ThrowIfCancellationRequested();
             var outcome = await ExecuteSingleWorkspaceAsync(manifest, baseDir, cfg, clientFactory, planOnly, deployOptions, true, checkRbac, dupWsNames.Contains(cfg.WorkspaceName), previewPlans, ct);
             outcomes.Add(outcome);
             if (!outcome.Succeeded)
             {
-                foreach (var sk in canaries.Skip(outcomes.Count).Concat(remaining).ToList()) outcomes.Add(new() { TargetName = string.IsNullOrWhiteSpace(sk.Name) ? sk.WorkspaceName : sk.Name, SubscriptionId = sk.SubscriptionId, ResourceGroupName = sk.ResourceGroupName, WorkspaceName = sk.WorkspaceName, Succeeded = false, ErrorMessage = $"Aborted: canary workspace '{outcome.WorkspaceName}' failed ({outcome.ErrorMessage})." });
+                outcomes.AddRange(canaries.Skip(outcomes.Count).Concat(remaining).Select(t => NotReached(t, ct.IsCancellationRequested ? notStarted : $"Aborted: canary workspace '{outcome.WorkspaceName}' failed ({outcome.ErrorMessage}).")).ToList());
                 return outcomes;
             }
         }
         if (remaining.Count > 0)
         {
-            var results = new WorkspaceRolloutOutcome[remaining.Count];
+            var results = new WorkspaceRolloutOutcome?[remaining.Count];
             var pOpts = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(deployOptions.MaxConcurrency, remaining.Count)), CancellationToken = ct };
-            await Parallel.ForEachAsync(Enumerable.Range(0, remaining.Count), pOpts, async (idx, token) => results[idx] = await ExecuteSingleWorkspaceAsync(manifest, baseDir, remaining[idx], clientFactory, planOnly, deployOptions, false, checkRbac, dupWsNames.Contains(remaining[idx].WorkspaceName), previewPlans, token));
-            outcomes.AddRange(results);
+            try
+            {
+                await Parallel.ForEachAsync(Enumerable.Range(0, remaining.Count), pOpts, async (idx, token) => results[idx] = await ExecuteSingleWorkspaceAsync(manifest, baseDir, remaining[idx], clientFactory, planOnly, deployOptions, false, checkRbac, dupWsNames.Contains(remaining[idx].WorkspaceName), previewPlans, token));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            outcomes.AddRange(results.Select((r, i) => r ?? NotReached(remaining[i], notStarted)));
         }
         return outcomes;
     }
@@ -141,7 +147,7 @@ public sealed class MultiWorkspaceOrchestrator
                 var rbac = outcome.RbacPreflight = await client.CheckRbacPermissionsAsync(ct);
                 if (!rbac.AllAllowed) { outcome.Succeeded = false; outcome.ErrorMessage = $"RBAC preflight failed: missing permissions: {string.Join(", ", rbac.Checks.Where(c => !c.Allowed).Select(c => c.RequiredAction))}"; return outcome; }
             }
-            var wsStatePath = string.IsNullOrWhiteSpace(baseOpts.StatePath) ? null : DeriveWorkspaceStatePath(baseOpts.StatePath, cfg, disambiguateState);
+            var wsStatePath = string.IsNullOrWhiteSpace(baseOpts.StatePath) ? null : WorkspaceStatePath(baseOpts.StatePath, cfg, disambiguateState, wsTarget);
             if (planOnly)
             {
                 var plan = outcome.Plan = await _orchestrator.BuildPlanAsync(bundle, client, wsStatePath is not null ? ReconciliationEngine.LoadState(wsStatePath) : null, baseOpts.Prune, baseOpts.SkipExistingEnabledAnalyticRules, ct);
@@ -183,12 +189,38 @@ public sealed class MultiWorkspaceOrchestrator
                 if (!summary.AllSucceeded) outcome.ErrorMessage = $"{summary.FailedCount} resource(s) failed: {string.Join("; ", summary.Results.Where(r => !r.Succeeded).Take(3).Select(r => $"{r.DisplayName}: {r.Message}"))}";
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { outcome.Succeeded = false; outcome.ErrorMessage = ex.Message; }
+        catch (DeploymentStoppedException ex)
+        {
+            (outcome.Succeeded, outcome.Summary, outcome.ErrorMessage) = (false, ex.Summary, ex.Message);
+            outcome.SkippedCount = ex.Summary.Results.Count(r => r.Action.Equals("Skipped", StringComparison.OrdinalIgnoreCase)); outcome.ChangeCount = ex.Summary.Results.Count - outcome.SkippedCount;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { outcome.Succeeded = false; outcome.ErrorMessage = "Stopped before anything was changed."; }
+        // A request that times out is cancelled too, and must not end the rollout for the other workspaces
+        catch (Exception ex) { outcome.Succeeded = false; outcome.ErrorMessage = ex is OperationCanceledException ? $"A request timed out: {ex.Message}" : ex.Message; }
         finally { if (client is IDisposable d) d.Dispose(); outcome.Duration = sw.Elapsed; }
         return outcome;
     }
 
     private static bool IsCanaryTarget(WorkspaceTargetConfig cfg, string? canary) => !string.IsNullOrWhiteSpace(canary) ? cfg.WorkspaceName.Equals(canary, StringComparison.OrdinalIgnoreCase) || cfg.Name.Equals(canary, StringComparison.OrdinalIgnoreCase) : cfg.Canary;
+    /// <summary>
+    /// The state file of a workspace. Its name has a suffix only while another target has the same workspace name, so it changes when such a
+    /// target is added or removed. The file that belongs to the workspace is used then: without it Drover would no longer know what it
+    /// deployed. A file from before Drover recorded the workspace counts as belonging to the name it has now.
+    /// </summary>
+    internal static string WorkspaceStatePath(string basePath, WorkspaceTargetConfig cfg, bool disambiguate, SentinelWorkspaceTarget target)
+    {
+        var path = DeriveWorkspaceStatePath(basePath, cfg, disambiguate);
+        var other = DeriveWorkspaceStatePath(basePath, cfg, !disambiguate);
+        var workspace = ReconciliationEngine.BuildWorkspaceKey(target);
+        string? Owner(string file) => File.Exists(file) ? ReconciliationEngine.LoadState(file).WorkspaceKey : null;
+        bool Mine(string? owner) => workspace.Equals(owner, StringComparison.OrdinalIgnoreCase);
+        var owner = Owner(path);
+        if (Mine(owner)) return path;
+        if (Mine(Owner(other))) return other;
+        // The name is taken by another workspace, which is not listed now
+        return !string.IsNullOrWhiteSpace(owner) && !File.Exists(other) ? other : path;
+    }
+
     internal static string DeriveWorkspaceStatePath(string basePath, WorkspaceTargetConfig cfg, bool disambiguate)
     {
         var safeWs = new string((cfg.WorkspaceName ?? "").Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');

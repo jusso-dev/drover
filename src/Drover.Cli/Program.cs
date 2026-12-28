@@ -865,6 +865,11 @@ public static partial class Program
                     foreach (var line in ReconciliationEngine.FormatFieldDiffLines(item.Changes!, redactKql: htmlOpts.RedactKql)) Console.WriteLine(line);
                 }
             }
+        if (ct.IsCancellationRequested)
+        {
+            Console.Error.WriteLine($"The rollout was stopped before it finished: {outcomes.Count(o => o.Succeeded)} of {outcomes.Count} workspace(s) done. Run it again to do the rest.");
+            return 130;
+        }
         var exitCode = needsConfirm ? ExitConfirmationRequired : outcomes.All(o => o.Succeeded) ? 0 : (planOnly ? 2 : 1);
         return await PostPullRequestCommentAsync(adoEnv, () => AzureDevOpsReporter.RenderFleetMarkdown(manifest.Name, outcomes, planOnly, htmlOpts.RedactKql, sensitiveTi), opts, exitCode, planOnly, ct);
     }
