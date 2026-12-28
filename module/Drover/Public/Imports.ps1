@@ -127,10 +127,12 @@ function Import-DroverAnalyticRule {
                     $fileErrors.Add([PSCustomObject]@{ ErrorId = $errId; DisplayName = $disp; Message = $msg; SourcePath = $src })
                 }
 
-            if ($fileErrors.Count -gt 0 -or @($loaded).Count -eq 0) {
-                foreach ($unused in (Get-DroverFileRuleIds $full)) { [void]$ownIds.Add($unused) }
+            # What another kind of file is called says nothing about rules
+            if (@($fileErrors | Where-Object { $_.ErrorId -notin 'YamlNotAnalyticRule', 'JsonNotAnalyticRule' }).Count -gt 0) {
+                $unused = @(Get-DroverFileRuleIds $full)
                 # Nobody knows which rule an emptied file held, and its copy in a package would switch the live one off
-                if (@($fileErrors | Where-Object { $_.ErrorId -in 'EmptyAnalyticRuleYaml', 'InvalidAnalyticRuleYamlStructure' }).Count -gt 0) { [void]$ownIds.Add('*') }
+                if ($unused.Count -eq 0) { $unused = @('*') }
+                foreach ($id in $unused) { [void]$ownIds.Add($id) }
             }
             foreach ($fe in $fileErrors) {
                 $fullMsg = "Cannot import analytic rule from '$($fe.SourcePath)': $($fe.Message)"
@@ -180,7 +182,8 @@ function Import-DroverAnalyticRule {
             $own = Resolve-DroverRuleId $rule
             $srcPath = [string](Get-DroverDictValue $rule @('SourcePath') '')
             # A solution has its rules as files and, switched off, in its package
-            $note = if ($rule.PSObject.Properties['FromPackage'] -and ($ownIds.Contains($own) -or $ownIds.Contains('*'))) { 'The rule has its own file here, so its copy in the package was left out.' }
+            $note = if ($rule.PSObject.Properties['FromPackage'] -and $ownIds.Contains($own)) { 'The rule has its own file here, so its copy in the package was left out.' }
+                    elseif ($rule.PSObject.Properties['FromPackage'] -and $ownIds.Contains('*')) { 'A file here is empty or damaged and could be this rule''s own, so its copy in the package was left out.' }
                     elseif ($read.ContainsKey($own)) { 'Another rule with the same ID was read first, so this one was left out.' }
             if ($note) {
                 Write-DroverWarning "$($rule.DisplayName): $note"
@@ -243,11 +246,13 @@ function Import-DroverHuntingQuery {
             $loaded = [System.Collections.Generic.List[object]]::new()
             foreach ($f in (Resolve-DroverInputFiles -Cmdlet $PSCmdlet -Path $Path -Extensions @('.kql', '.yaml', '.yml', '.json') -What 'hunting query' -ResourceType 'HuntingQuery' -Failures $missing)) {
                 try {
-                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w } -OnUnused { param($name) [void]$unusedNames.Add($name) })) { $loaded.Add($h) }
+                    foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) Write-DroverWarning $w } -OnNothing { param($file) if ($file -match '\.ya?ml$' -and @(Get-DroverFileNames $file).Count -eq 0) { [void]$unusedNames.Add('*') }; Write-DroverWarning "No hunting queries were found in '$file'." } -OnUnused { param($name) [void]$unusedNames.Add($(if ([System.IO.File]::ReadAllText($f).Trim()) { $name } else { '*' })) })) { $loaded.Add($h) }
                 }
                 catch {
                     $fullMsg = "Cannot import hunting query from '$f': $($_.Exception.Message)"
-                    foreach ($n in (Get-DroverFileNames $f)) { [void]$unusedNames.Add($n.Value) }
+                    $found = @(Get-DroverFileNames $f)
+                    if ($found.Count -eq 0) { [void]$unusedNames.Add('*') }
+                    foreach ($n in $found) { [void]$unusedNames.Add($n.Value) }
                     $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($fullMsg, $_.Exception), 'HuntingQueryLoadFailed', [System.Management.Automation.ErrorCategory]::InvalidData, $f))))
                     $missing.Add((New-DroverItemDeploymentResult 'HuntingQuery' '' ([System.IO.Path]::GetFileName($f)) $false 'Failed' $fullMsg ([timespan]::Zero) $f))
                 }
@@ -281,7 +286,7 @@ function Import-DroverHuntingQuery {
     }
     end {
         foreach ($h in $hunts) {
-            if ($h.PSObject.Properties['FromPackage'] -and ($names.Contains([string]$h.DisplayName) -or $unusedNames.Contains([string]$h.DisplayName))) {
+            if ($h.PSObject.Properties['FromPackage'] -and ($names.Contains([string]$h.DisplayName) -or $unusedNames.Contains([string]$h.DisplayName) -or $unusedNames.Contains('*'))) {
                 Write-Output (New-DroverItemDeploymentResult 'HuntingQuery' (Resolve-DroverSearchId $h 'hunt') $h.DisplayName $true 'Skipped' 'The hunting query has its own file here, so its copy in the package was left out.')
                 continue
             }

@@ -2725,10 +2725,21 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
                 $n++; $at = "$Dir/$n"; New-Item -ItemType Directory -Path "$at/Rules", "$at/Package" | Out-Null
                 [System.IO.File]::WriteAllText("$at/Rules/$($c['file'])", $c['text'].Replace('ID', $id))
                 $copy = if ($c.Contains('copy')) { $c['copy'] } else { $id }
-                [System.IO.File]::WriteAllText("$at/Package/mainTemplate.json", '{"resources":[{"type":"x/contentTemplates","properties":{"mainTemplate":{"resources":[{"type":"y/AlertRuleTemplates","name":"ID","kind":"Scheduled","properties":{"displayName":"R","enabled":false,"query":"T"}}]}}}]}'.Replace('ID', $copy))
-                if (-not $c.Contains('damaged')) {
+                [System.IO.File]::WriteAllText("$at/Package/mainTemplate.json", '{"resources":[{"type":"x/contentTemplates","properties":{"mainTemplate":{"resources":[{"type":"y/AlertRuleTemplates","name":"ID","kind":"Scheduled","properties":{"displayName":TITLE,"enabled":false,"query":"T"}}]}}}]}'.Replace('ID', $copy).Replace('TITLE', (ConvertTo-Json $(if ($c.Contains('title')) { $c['title'] } else { 'R' }))))
+                if ($c.Contains('stops')) {
+                    # As with a misspelt query: going on could delete the live rule
+                    @((Invoke-DroverValidateBundle -Bundle (Load-DroverBundle -Manifest @{ analyticRules = @('.') } -BaseDir $at)).Issues | Where-Object Code -eq 'DR-AR-004').Count | Should -Be 1
+                }
+                if ($c.Contains('blank')) { @((Load-DroverBundle -Manifest @{ analyticRules = @('.') } -BaseDir $at).UnresolvedContent) -join ',' | Should -Be 'AnalyticRule' }
+                if (-not $c.Contains('damaged') -or $c.Contains('blank')) {
                     $bundle = Load-DroverBundle -Manifest @{ analyticRules = @('.') } -BaseDir $at
                     @($bundle.AnalyticRules | Where-Object { -not $_.Enabled }).Count | Should -Be 0 -Because $c['name']
+                }
+                if ($c['name'] -eq 'named only') {
+                    # What another kind of file is called says nothing about rules
+                    [System.IO.File]::WriteAllText("$at/Rules/a.yaml", "name: R`ncategory: Hunting Queries`nquery: T`n")
+                    @((Load-DroverBundle -Manifest @{ analyticRules = @('.') } -BaseDir $at).AnalyticRules).Count | Should -Be 1
+                    [System.IO.File]::WriteAllText("$at/Rules/a.yaml", $c['text'])
                 }
                 $mock = New-DroverMockClient -WorkspaceName 'ws-u'; Set-DroverTestClient $mock
                 [void](Import-DroverAnalyticRule -Path $at -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
@@ -2739,8 +2750,14 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
             [System.IO.File]::WriteAllText("$Dir/1/Rules/h.yaml", "name: 'Hunt'`nquery: [T`n")
             [System.IO.File]::WriteAllText("$Dir/1/Package/mainTemplate.json", '{"resources":[{"type":"x/contentTemplates","properties":{"mainTemplate":{"resources":[{"type":"y/savedSearches","name":"other","properties":{"displayName":"Hunt","category":"Hunting Queries","query":"T"}}]}}}]}')
             $mock = New-DroverMockClient -WorkspaceName 'ws-u'; Set-DroverTestClient $mock
-            [void](Import-DroverHuntingQuery -Path "$Dir/1/Rules/h.yaml", "$Dir/1/Package/mainTemplate.json" -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
-            $mock.HuntingQueries.Count | Should -Be 0
+            foreach ($text in "name: 'Hunt'`nquery: [T`n", "# nothing`n", '') {
+                foreach ($name in 'h.yaml', 'h.kql') {
+                    if ($name -eq 'h.kql' -and $text) { continue }
+                    [System.IO.File]::WriteAllText("$Dir/1/Rules/$name", $text)
+                    [void](Import-DroverHuntingQuery -Path "$Dir/1/Rules/$name", "$Dir/1/Package/mainTemplate.json" -WarningAction SilentlyContinue -ErrorAction SilentlyContinue)
+                    $mock.HuntingQueries.Count | Should -Be 0 -Because "$name $text"
+                }
+            }
         }
     }
 

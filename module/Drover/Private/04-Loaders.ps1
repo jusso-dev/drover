@@ -201,16 +201,17 @@ function Get-DroverFileNames {
     <# What stands after id, name and displayName in a file, whatever its format and also when it is damaged #>
     param([string]$Path)
     try { $text = [System.IO.File]::ReadAllText($Path) } catch { return }
-    foreach ($m in [regex]::Matches($text, '(?mi)(?:^[ \t\-/]*|[{,]\s*)["'']?(?<key>id|name|displayName)["'']?\s*:[ \t]*(?:"(?<value>[^"\r\n]*)"|''(?<value>[^''\r\n]*)''|(?<value>[^"''\r\n#,}]+))')) {
-        $value = $m.Groups['value'].Value.Trim()
+    foreach ($m in [regex]::Matches($text, '(?mi)(?:^[ \t\-/]*|[{,]\s*)["'']?(?<key>id|name|displayName)["'']?\s*:[ \t]*(?:"(?<double>(?:[^"\\\r\n]|\\.)*)"|''(?<single>(?:[^''\r\n]|'''')*)''|(?<plain>[^"''\s\r\n][^\r\n]*?)(?=[ \t]+\#|[ \t]*\r?$))')) {
+        $value = if ($m.Groups['double'].Success) { $m.Groups['double'].Value.Replace('\"', '"').Replace('\\', '\') } elseif ($m.Groups['single'].Success) { $m.Groups['single'].Value.Replace("''", "'") } else { $m.Groups['plain'].Value }
+        $value = $value.Trim()
         if ($value) { [PSCustomObject]@{ Key = $m.Groups['key'].Value; Value = $value } }
     }
 }
 
 function Get-DroverFileRuleIds {
     <#
-    The IDs of the rules a file seems to hold, also when it cannot be read as YAML or JSON. It rather gives too many: they are only used to
-    leave out the switched-off copies in a solution package.
+    The IDs of the rules a file seems to hold that cannot be read as YAML or JSON. It rather gives too many: they are only used to leave
+    out the switched-off copies in a solution package.
     #>
     param([string]$Path)
     foreach ($n in (Get-DroverFileNames $Path)) {
@@ -575,7 +576,6 @@ function Load-DroverAnalyticRulesFromFile {
         throw
     }
 
-    $retired = $false
     if ($ext -eq '.json') {
         $doc = $null
         try {
@@ -635,17 +635,6 @@ function Load-DroverAnalyticRulesFromFile {
             }
         }
 
-        if (-not $OnError) {
-            # Without a query it is a retired or placeholder rule
-            foreach ($r in $out.ToArray()) {
-                if ($r.Kind -notin 'Scheduled', 'NRT' -or -not [string]::IsNullOrWhiteSpace($r.Query)) { continue }
-                [void]$out.Remove($r)
-                if ($OnWarning) { & $OnWarning "Skipped retired/placeholder analytic rule '$($r.DisplayName)' in '$full' (no KQL query)." }
-                if ($OnUnused -and -not $r.PSObject.Properties['FromPackage']) { & $OnUnused (Resolve-DroverRuleId $r) }
-                $retired = $true
-            }
-            if ($out.Count -eq 0 -and $retired) { return , $out.ToArray() }
-        }
         if ($out.Count -eq 0 -and $OnError) {
             $topKeys = @($doc.Keys | ForEach-Object { [string]$_ }) -join ', '
             & $OnError 'JsonNotAnalyticRule' $fileName "[DR-JSON-004] No Microsoft.SecurityInsights/alertRules resources found in JSON file (top-level keys: $topKeys)." $full
@@ -692,7 +681,11 @@ function Load-DroverAnalyticRulesFromFile {
             }
             $r = ConvertFrom-DroverYamlAnalyticRuleDoc -Doc $doc -FilePath $full -OnWarning $OnWarning -OnError $OnError
             if ($null -ne $r) { $out.Add($r) }
-            elseif ($OnUnused) { & $OnUnused (Resolve-DroverRuleId ([PSCustomObject]@{ Id = [string](Get-DroverDictValue $doc @('id') ''); DisplayName = [string](Get-DroverDictValue $doc @('displayName', 'name') '') })) }
+            elseif ($OnUnused -and -not (Get-DroverNonAnalyticYamlDiagnostic -Doc $doc -FilePath $full)) {
+                # The copy's own ID can be a formula, and then comes from its name
+                $title = [string](Get-DroverDictValue $doc @('displayName', 'name') '')
+                foreach ($own in @([string](Get-DroverDictValue $doc @('id') ''), '')) { & $OnUnused (Resolve-DroverRuleId ([PSCustomObject]@{ Id = $own; DisplayName = $title })) }
+            }
         }
         # Next to rules in the same file, a hunting query would go unnoticed
         if ($out.Count -gt 0 -and $OnWarning) { foreach ($name in $left) { & $OnWarning "Skipped '$name' in '$full': it is a hunting query, by its category, its kind or its folder. To make it a rule, give it a rule's kind, such as Scheduled." } }

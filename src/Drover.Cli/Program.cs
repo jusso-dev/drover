@@ -658,7 +658,7 @@ public static partial class Program
                 }
                 else
                 {
-                    var hunts = ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, null, name => bundle.UnusedHuntNames.Add(name));
+                    var hunts = ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, null, name => bundle.UnusedHuntNames.Add(string.IsNullOrWhiteSpace(File.ReadAllText(f)) ? "*" : name));
                     bundle.HuntingQueries.AddRange(hunts);
                     if (!json) Console.WriteLine($"  {rel}: {hunts.Count} hunting query(s){(hunts.Count == 1 ? $" - {hunts[0].DisplayName}" : "")}");
                 }

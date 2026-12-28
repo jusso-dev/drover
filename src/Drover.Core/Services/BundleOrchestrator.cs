@@ -179,7 +179,7 @@ public sealed class BundleOrchestrator
                 {
                     // More likely damaged than retired, and what it held before may still be deployed
                     if (seenHuntingFiles.Add(Path.GetFullPath(f))) bundle.LoadWarnings.Add($"'{Path.GetRelativePath(baseDir, f)}' is empty. Deployed content of this type is not pruned until the file is corrected or removed.");
-                    bundle.UnresolvedContent.Add("HuntingQuery");
+                    bundle.UnresolvedContent.Add("HuntingQuery"); bundle.UnusedHuntNames.Add("*");
                     continue;
                 }
                 if (seenHuntingFiles.Add(Path.GetFullPath(f)))
@@ -289,7 +289,7 @@ public sealed class BundleOrchestrator
         if (!bundle.AnalyticRules.Any(r => r.FromPackage) && !bundle.HuntingQueries.Any(h => h.FromPackage)) return;
         var rules = bundle.AnalyticRules.Where(r => !r.FromPackage).Select(r => r.ResolveRuleId()).Concat(bundle.UnusedRuleIds).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var hunts = bundle.HuntingQueries.Where(h => !h.FromPackage).Select(h => h.DisplayName).Concat(bundle.UnusedHuntNames).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var n = bundle.AnalyticRules.RemoveAll(r => r.FromPackage && rules.Contains(r.ResolveRuleId())) + bundle.HuntingQueries.RemoveAll(h => h.FromPackage && hunts.Contains(h.DisplayName));
+        var n = bundle.AnalyticRules.RemoveAll(r => r.FromPackage && rules.Contains(r.ResolveRuleId())) + bundle.HuntingQueries.RemoveAll(h => h.FromPackage && (hunts.Contains(h.DisplayName) || hunts.Contains("*")));
         if (n > 0) bundle.LoadWarnings.Add($"{n} item(s) in solution packages were left out, because their own files are here as well.");
     }
 

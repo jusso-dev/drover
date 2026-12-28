@@ -765,14 +765,14 @@ function Remove-DroverPackageCopies {
 
 function Test-DroverEmptiedFile {
     <#
-    Whether a YAML file is empty, holds only comments or is a list, or a .kql file is empty. It is more likely damaged than meant that way,
+    Whether a YAML file is empty, holds only comments or is a list, or a .kql or .json file is empty. It is more likely damaged than meant that way,
     also in a folder, and what it held before may still be deployed. So this reports it, and nothing of its type is pruned.
     #>
     param([string]$BaseDir, [string]$Path, [string]$Type, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
-    if ($Path -notmatch '\.(ya?ml|kql)$') { return $false }
+    if ($Path -notmatch '\.(ya?ml|kql|json)$') { return $false }
     $text = [System.IO.File]::ReadAllText($Path)
-    if ($Path -like '*.kql' -and $text.Trim()) { return $false }
-    $docs = if ($Path -like '*.kql') { , @() } else { ConvertFrom-DroverYamlDocuments -Yaml $text }
+    if ($Path -match '\.(kql|json)$' -and $text.Trim()) { return $false }
+    $docs = if ($Path -match '\.(kql|json)$') { , @() } else { ConvertFrom-DroverYamlDocuments -Yaml $text }
     if (@($docs | Where-Object { $_ -is [System.Collections.IDictionary] -and $_.Count -gt 0 }).Count -gt 0) { return $false }
     $Warnings.Add("'$(Get-DroverRelativePath $BaseDir $Path)' is empty or a list. Deployed content of this type is not pruned until the file is corrected or removed.")
     [void]$Unresolved.Add($Type)
@@ -921,9 +921,7 @@ function Load-DroverBundle {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'analyticRules' -Spec $p -Types 'AnalyticRule' -Extensions '.yaml', '.yml', '.json')) {
             if ($nothingIn.Contains("rules:$f")) { $without.Add($f) }
             if ($seenRuleFiles.Add($f)) {
-                $before = $rules.Count
                 foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'AnalyticRule')) { $without.Add($file); [void]$nothingIn.Add("rules:$file") } else { $emptied.Add('AnalyticRule') } } -OnUnused { param($id) $unusedIds.Add($id) })) { $rules.Add($r) }
-                if ($rules.Count -eq $before) { foreach ($id in (Get-DroverFileRuleIds $f)) { $unusedIds.Add($id) } }
             }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'analytic rules' -Type 'AnalyticRule'

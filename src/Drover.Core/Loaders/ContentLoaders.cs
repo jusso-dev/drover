@@ -69,8 +69,8 @@ public static partial class ContentLoaders
     }
 
     /// <summary>
-    /// The IDs of the rules a file seems to hold, also when it cannot be read as YAML or JSON. It rather gives too many: they are only used to
-    /// leave out the switched-off copies in a solution package.
+    /// The IDs of the rules a file seems to hold that cannot be read as YAML or JSON. It rather gives too many: they are only used to leave
+    /// out the switched-off copies in a solution package.
     /// </summary>
     internal static HashSet<string> ReadRuleIds(string filePath)
     {
@@ -86,11 +86,12 @@ public static partial class ContentLoaders
     /// <summary>What stands after id, name and displayName in a file, whatever its format.</summary>
     internal static List<(string Key, string Value)> ReadNames(string filePath)
     {
-        try { return [.. NameLine().Matches(File.ReadAllText(filePath)).Select(m => (m.Groups["key"].Value, m.Groups["value"].Value.Trim())).Where(n => n.Item2.Length > 0)]; }
+        try { return [.. NameLine().Matches(File.ReadAllText(filePath)).Select(m => (m.Groups["key"].Value,
+            (m.Groups["double"].Success ? m.Groups["double"].Value.Replace("\\\"", "\"").Replace("\\\\", "\\") : m.Groups["single"].Success ? m.Groups["single"].Value.Replace("''", "'") : m.Groups["plain"].Value).Trim())).Where(n => n.Item2.Length > 0)]; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
     }
 
-    [System.Text.RegularExpressions.GeneratedRegex(@"(?mi)(?:^[ \t\-/]*|[{,]\s*)[""']?(?<key>id|name|displayName)[""']?\s*:[ \t]*(?:""(?<value>[^""\r\n]*)""|'(?<value>[^'\r\n]*)'|(?<value>[^""'\r\n#,}]+))")] private static partial System.Text.RegularExpressions.Regex NameLine();
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?mi)(?:^[ \t\-/]*|[{,]\s*)[""']?(?<key>id|name|displayName)[""']?\s*:[ \t]*(?:""(?<double>(?:[^""\\\r\n]|\\.)*)""|'(?<single>(?:[^'\r\n]|'')*)'|(?<plain>[^""'\s\r\n][^\r\n]*?)(?=[ \t]+\#|[ \t]*\r?$))")] private static partial System.Text.RegularExpressions.Regex NameLine();
     [System.Text.RegularExpressions.GeneratedRegex(@"^(analytic[ _-]?)?(rules?|detections?)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)] private static partial System.Text.RegularExpressions.Regex RuleFolder();
     [System.Text.RegularExpressions.GeneratedRegex(@"^hunting[ _-]?quer(y|ies)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)] private static partial System.Text.RegularExpressions.Regex HuntingFolder();
 
@@ -108,14 +109,15 @@ public static partial class ContentLoaders
         if (rules.Count == 0)
         {
             if (onNothing is null) onSkip($"No analytic rules were found in '{filePath}'."); else onNothing(filePath);
-            if (onUnused is not null) foreach (var id in ReadRuleIds(filePath)) onUnused(id);
         }
         rules.RemoveAll(r =>
         {
             if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
             if (Validation.ContentKeys.Check("AnalyticRule", filePath).Count > 0) return false; // More likely a misspelt 'query', which validation reports
             onSkip($"Skipped analytic rule '{r.DisplayName}' ({filePath}): no KQL query - retired or placeholder rule.");
-            if (!r.FromPackage) onUnused?.Invoke(r.ResolveRuleId());
+            if (r.FromPackage) return true;
+            onUnused?.Invoke(r.ResolveRuleId());
+            onUnused?.Invoke(new AnalyticRuleDefinition { DisplayName = r.DisplayName }.ResolveRuleId()); // The copy's own ID can be a formula, and then comes from its name
             return true;
         });
         return rules;

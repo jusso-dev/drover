@@ -20,7 +20,8 @@
   {
     "name": "JSON without its query",
     "file": "a.json",
-    "text": "{\"id\":\"ID\",\"displayName\":\"R\",\"severity\":\"Low\"}"
+    "text": "{\"id\":\"ID\",\"displayName\":\"R\",\"severity\":\"Low\"}",
+    "stops": true
   },
   {
     "name": "damaged JSON",
@@ -33,5 +34,34 @@
     "file": "a.yaml",
     "text": "id: 'ID'\nname: [R\n",
     "damaged": true
+  },
+  {
+    "name": "id and the copy a formula",
+    "file": "a.yaml",
+    "text": "id: ID\nname: R\nseverity: Low\n",
+    "copy": "[variables('x').y]"
+  },
+  {
+    "name": "title with punctuation",
+    "file": "a.yaml",
+    "text": "name: R, it's \"R\" # note\nquery: [T\n",
+    "copy": "[variables('x').y]",
+    "title": "R, it's \"R\"",
+    "damaged": true
+  },
+  {
+    "name": "title in single quotes",
+    "file": "a.yaml",
+    "text": "name: 'R, it''s'\nquery: [T\n",
+    "copy": "[variables('x').y]",
+    "title": "R, it's",
+    "damaged": true
+  },
+  {
+    "name": "blank JSON",
+    "file": "a.json",
+    "text": "\n",
+    "damaged": true,
+    "blank": true
   }
 ]

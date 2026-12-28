@@ -148,9 +148,10 @@ public sealed class SavedSearchTests : IDisposable
         foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "unusable-rule-files.json"))))!.AsArray())
         {
             var file = Path.Combine(_dir, (string)c!["file"]!); File.WriteAllText(file, ((string)c["text"]!).Replace("ID", id));
-            File.WriteAllText(Path.Combine(_dir, "mainTemplate.json"), """{"resources":[{"type":"x/contentTemplates","name":"c","properties":{"mainTemplate":{"resources":[{"type":"Microsoft.SecurityInsights/AlertRuleTemplates","name":"ID","kind":"Scheduled","properties":{"displayName":"R","enabled":false,"query":"T"}}]}}}]}""".Replace("ID", (string?)c["copy"] ?? id));
+            File.WriteAllText(Path.Combine(_dir, "mainTemplate.json"), """{"resources":[{"type":"x/contentTemplates","name":"c","properties":{"mainTemplate":{"resources":[{"type":"Microsoft.SecurityInsights/AlertRuleTemplates","name":"ID","kind":"Scheduled","properties":{"displayName":TITLE,"enabled":false,"query":"T"}}]}}}]}""".Replace("ID", (string?)c["copy"] ?? id).Replace("TITLE", JsonSerializer.Serialize((string?)c["title"] ?? "R")));
             var copy = Assert.Single(ContentLoaders.LoadAnalyticRules(Path.Combine(_dir, "mainTemplate.json")));
             // Damaged files stop a bundle, and the import cmdlets ask for the IDs; YAML with several rules is only read by the module
+            if (c["blank"] is not null) { Assert.Empty(ContentLoaders.ReadRuleIds(file)); continue; }
             if (c["damaged"] is not null) { Assert.Contains(copy.ResolveRuleId(), ContentLoaders.ReadRuleIds(file)); continue; }
             if (c["module"] is not null) continue;
             var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, $"analyticRules: [./{c["file"]}, ./mainTemplate.json]\n");
@@ -192,6 +193,20 @@ public sealed class SavedSearchTests : IDisposable
         var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "huntingQueries: [./r]\n");
         var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
         Assert.Equal("B", Assert.Single(bundle.HuntingQueries).DisplayName); Assert.Equal(["HuntingQuery"], bundle.UnresolvedContent);
+
+        // The query it held has another ID in a package, so it would be deployed twice
+        File.WriteAllText(Path.Combine(_dir, "r", "mainTemplate.json"), """{"resources":[{"type":"x/contentTemplates","name":"c","properties":{"mainTemplate":{"resources":[{"type":"y/savedSearches","name":"other","properties":{"displayName":"H","category":"Hunting Queries","query":"T"}}]}}}]}""");
+        Assert.Equal("B", Assert.Single(new BundleOrchestrator().LoadBundleFromManifest(manifest).HuntingQueries).DisplayName);
+    }
+
+    /// <summary>What another kind of file is called says nothing about rules.</summary>
+    [Fact]
+    public void ARuleThatIsOnlyInAPackage_IsKept_WhenAHuntingQueryHasItsName()
+    {
+        File.WriteAllText(Path.Combine(_dir, "h.yaml"), "name: R\ncategory: Hunting Queries\nquery: T\n");
+        File.WriteAllText(Path.Combine(_dir, "mainTemplate.json"), """{"resources":[{"type":"x/contentTemplates","name":"c","properties":{"mainTemplate":{"resources":[{"type":"y/AlertRuleTemplates","name":"[variables('x').y]","kind":"Scheduled","properties":{"displayName":"R","query":"T"}}]}}}]}""");
+        var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "analyticRules: ['.']\n");
+        Assert.Single(new BundleOrchestrator().LoadBundleFromManifest(manifest).AnalyticRules);
     }
 
     /// <summary>The PowerShell module gives the same answers. JSON is YAML too, so the content is written the same way for both.</summary>
