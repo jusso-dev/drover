@@ -2750,6 +2750,75 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Finds the same playbook and Content Hub problems as the CLI' {
+        $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/doctor.json') -Raw -Encoding UTF8
+        InModuleScope Drover -Parameters @{ Text = $text } {
+            param($Text)
+            $shared = ConvertFrom-DroverJson $Text
+            $lines = { param($Found) $l = [string[]]@($Found | ForEach-Object { "$($_.Severity) $($_.Code) $($_.Area)/$($_.Subject): $($_.Message)" }); [Array]::Sort($l, [StringComparer]::Ordinal); $l -join "`n" }
+            $mock = New-DroverMockClient -WorkspaceName 'ws-doctor'
+            $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id 'not-a-guid' -DisplayName 'Direct' -Enabled $true -Query 'T'))
+            $mock.RawResources["arm:$($mock.Target.SecurityInsightsBasePath)/alertRules/not-a-guid/actions"] = @(@{ properties = @{ logicAppResourceId = '/x/workflows/legacy' } })
+            foreach ($a in $shared['automationRules']) {
+                $mock.AutomationRules.Add([PSCustomObject]@{ Id = $a['name']; DisplayName = $a['name']; TriggersOn = $a['triggersOn']; Conditions = @(); Actions = @([PSCustomObject]@{ ActionType = 'RunPlaybook'; LogicAppResourceId = $a['playbook'] }) })
+            }
+            foreach ($id in $shared['apps'].Keys) { $mock.RawResources[$id] = $shared['apps'][$id] }
+            foreach ($g in $shared['roleGroups']) { $mock.RawResources["arm:$g/providers/Microsoft.Authorization/roleAssignments"] = @(@{ properties = @{ roleDefinitionId = '/x/f4c81013-99ee-4d62-a7ee-b3f1f648599a' } }) }
+            Set-DroverTestClient -Client $mock
+            & $lines (Test-DroverWorkspaceDoctor -Unified) | Should -BeExactly ($shared['unified'] -join "`n")
+
+            $mock.InstalledPackages.Add([PSCustomObject]@{ ContentId = 'duo'; DisplayName = 'Duo'; Version = '3.0.0' })
+            $mock.Parsers.Add([PSCustomObject]@{ Id = 'p1'; FunctionAlias = 'ciscoduo'; Query = 'T' })
+            foreach ($s in $shared['install']) {
+                if ($s['package']) { $mock.RawResources["contentProductPackages:$($s['id'])"] = $s['package'] }
+                & $lines (Test-DroverWorkspaceDoctor -InstallContentId $s['id']) | Should -BeExactly ($s['expected'] -join "`n") -Because $s['id']
+            }
+            $mock.RawResources['deniedActions'] = @([PSCustomObject]@{ RequiredAction = 'Microsoft.SecurityInsights/watchlists/write'; Allowed = $false; Description = 'Watchlists' })
+            @(Test-DroverWorkspaceDoctor -InstallContentId 'ready').Code | Should -Be 'DR-INS-003'
+
+            $app = @{ definition = @{ actions = @{ Send = @{ inputs = @{ host = @{ connection = @{ name = "@parameters('`$connections')['logs']['connectionId']" } }; headers = @{ 'Log-Type' = 'Acme' } } } } }
+                parameters = @{ '$connections' = @{ value = @{ logs = @{ id = '/subscriptions/s/providers/Microsoft.Web/locations/x/managedApis/azureloganalyticsdatacollector' } } } } }
+            @(Get-DroverDataCollectorLogTypes $app.definition (Get-DroverLogicAppConnections $app) | ForEach-Object { $_ }) | Should -Be 'Acme'
+        }
+    }
+
+    It 'Says what doctor could not read instead of passing it' {
+        InModuleScope Drover {
+            $mock = New-DroverMockClient -WorkspaceName 'ws-doctor'
+            $mock.AnalyticRules.Add((New-DroverAnalyticRuleObject -Id 'r' -DisplayName 'R' -Enabled $true -Query 'T'))
+            $playbook = '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Logic/workflows/'
+            foreach ($n in 'secret', 'open') { $mock.AutomationRules.Add([PSCustomObject]@{ Id = $n; DisplayName = $n; TriggersOn = 'Incidents'; Conditions = @(); Actions = @(@{ actionType = 'RunPlaybook'; logicAppResourceId = "$playbook$n" }) }) }
+            Mock Invoke-DroverClient {
+                switch ($Action) {
+                    'ListAnalyticRules' { $Client.AnalyticRules.ToArray() }
+                    'ListAutomationRules' { $Client.AutomationRules.ToArray() }
+                    'GetArmResource' { if ($Payload.Id -like '*secret') { throw "403 Forbidden`nMore" }; @{ properties = @{ state = 'Enabled'; definition = @{ triggers = @{ Microsoft_Sentinel_incident = @{ inputs = @{ host = @{ connection = @{ name = 'azuresentinel' } } } } } } } } }
+                    default { throw "403 Forbidden`nMore" }
+                }
+            }
+            $found = @(Invoke-DroverDoctorUnified -Client $mock)
+            ($found | ForEach-Object { $_.Code }) -join ',' | Should -Be 'DR-DOC-099,DR-DOC-010,DR-DOC-015'
+            $found[1].Message | Should -BeExactly 'Playbook referenced by automation rule(s) secret could not be read: 403 Forbidden'
+        }
+    }
+
+    It 'Finds a Content Hub solution by the content ID the catalogue lists' {
+        InModuleScope Drover {
+            $client = @{ Kind = 'Rest'; Target = (New-DroverMockClient -WorkspaceName 'ws-hub' -Location 'australiaeast').Target }
+            $script:Sent = [System.Collections.Generic.List[string]]::new()
+            Mock Invoke-DroverHttp {
+                $script:Sent.Add("$Method $(($Url -split '/providers/')[-1].Split('?')[0])")
+                if ($Method -eq 'PUT') { return @{} }
+                if ($Url -like '*contentProductPackages`?*') { return @{ value = @(@{ name = 'other'; properties = @{ contentId = 'x' } }, @{ name = 'duo-sl-abc'; properties = @{ contentId = 'duo' } }) } }
+                if ($Url -like '*contentProductPackages/duo-sl-abc`?*') { return @{ name = 'duo-sl-abc'; properties = @{ contentId = 'duo'; packagedContent = @{ parameters = @{ workspace = @{} } } } } }
+                return $null
+            }
+            Invoke-DroverClient -Client $client -Action 'InstallContentHubSolution' -Payload @{ ContentId = 'duo'; Version = $null }
+            $script:Sent[-1] | Should -BeLike 'PUT Microsoft.Resources/deployments/drover-hub-*'
+            { Invoke-DroverClient -Client $client -Action 'InstallContentHubSolution' -Payload @{ ContentId = 'nope'; Version = $null } } | Should -Throw "*'nope' was not found in the catalogue*"
+        }
+    }
+
     It 'Reads threat feeds as the CLI does, and takes only an emptied one as empty' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/threat-feeds.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared; Root = (Join-Path $TestDrive 'feeds') } {

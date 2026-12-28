@@ -1478,6 +1478,22 @@ function Invoke-DroverClient {
                 }
             }))
         }
+        'GetContentProductPackage' {
+            # A catalogue package with its template, or $null. The catalogue names packages differently from the content ID it lists.
+            $cid = [string]$Payload.ContentId
+            if ($isMock) { $id = "contentProductPackages:$cid"; return $(if ($Client.RawResources.ContainsKey($id)) { $Client.RawResources[$id] }) }
+            $base = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentProductPackages"
+            $read = { param([string]$Name) Invoke-DroverHttp -Client $Client -Method 'GET' -Url "$base/$([Uri]::EscapeDataString($Name))?api-version=$($t.SecurityInsightsApiVersion)&`$expand=properties/packagedContent" -AllowNotFound }
+            $found = & $read $cid
+            if ($null -ne $found) { return $found }
+            foreach ($entry in (Invoke-DroverArmPagedList -Client $Client -Url "${base}?api-version=$($t.SecurityInsightsApiVersion)")) {
+                $name = [string](Get-DroverDictValue $entry @('name') ''); $p = Get-DroverDictValue $entry @('properties')
+                if ($cid -notin $name, [string](Get-DroverDictValue $p @('contentId') ''), [string](Get-DroverDictValue $p @('contentProductId') '')) { continue }
+                $found = if ($name) { & $read $name } else { $null }
+                return $(if ($null -ne $found) { $found } else { $entry })
+            }
+            return $null
+        }
         'InstallContentHubSolution' {
             $cid = $Payload.ContentId
             if ($isMock) {
@@ -1487,9 +1503,9 @@ function Invoke-DroverClient {
                 }
                 return
             }
-            $pkgUrl = "$($t.ManagementEndpoint)$($t.SecurityInsightsBasePath)/contentProductPackages/$([Uri]::EscapeDataString($cid))?api-version=$($t.SecurityInsightsApiVersion)&`$expand=properties/packagedContent"
-            $pkg = Invoke-DroverHttp -Client $Client -Method 'GET' -Url $pkgUrl
-            $packaged = $pkg['properties']['packagedContent']
+            $pkg = Invoke-DroverClient -Client $Client -Action 'GetContentProductPackage' -Payload @{ ContentId = $cid }
+            if ($null -eq $pkg) { throw "Content Hub package '$cid' was not found in the catalogue." }
+            $packaged = Get-DroverDictValue (Get-DroverDictValue $pkg @('properties')) @('packagedContent')
             if (-not $packaged) { throw "Content Hub package '$cid' does not contain packagedContent." }
             $depName = "drover-hub-$(Get-DroverSha256Hex $cid | ForEach-Object { $_.Substring(0, 12) })"
             $depUrl = "$($t.ManagementEndpoint)/subscriptions/$($t.SubscriptionId)/resourceGroups/$($t.ResourceGroupName)/providers/Microsoft.Resources/deployments/${depName}?api-version=2022-09-01"
@@ -1639,6 +1655,13 @@ function Invoke-DroverClient {
             if ($isMock) { return $(if ($Client.RawResources.ContainsKey($id)) { $Client.RawResources[$id] }) }
             return (Invoke-DroverHttp -Client $Client -Method 'GET' -Url "$($t.ManagementEndpoint)${id}?api-version=$($Payload.ApiVersion)" -AllowNotFound)
         }
+        'ListArmCollection' {
+            # Any other Azure collection, by path. One that does not exist is empty.
+            if ($isMock) { $id = "arm:$($Payload.Path)"; return $(if ($Client.RawResources.ContainsKey($id)) { @($Client.RawResources[$id]) }) }
+            $url = "$($t.ManagementEndpoint)$($Payload.Path)?api-version=$($Payload.ApiVersion)$($Payload['Query'])"
+            if ($null -eq (Invoke-DroverHttp -Client $Client -Method 'GET' -Url $url -AllowNotFound)) { return }
+            return (Invoke-DroverArmPagedList -Client $Client -Url $url)
+        }
         'PutRawResource' {
             $kind = $Payload.Kind; $name = $Payload.Name; $body = $Payload.Body
             if ($isMock) {
@@ -1669,15 +1692,20 @@ function Invoke-DroverClient {
             return
         }
         'CheckRbac' {
-            if ($isMock) { return [PSCustomObject]@{ WorkspaceName = $t.WorkspaceName; AllAllowed = $true; Checks = @() } }
+            if ($isMock) {
+                $denied = @($Client.RawResources['deniedActions'] | Where-Object { $_ })
+                return [PSCustomObject]@{ WorkspaceName = $t.WorkspaceName; AllAllowed = $denied.Count -eq 0; Checks = $denied }
+            }
             $url = "$($t.ManagementEndpoint)$($t.WorkspaceResourcePath)/providers/Microsoft.Authorization/permissions?api-version=2022-04-01"
             $grants = Invoke-DroverArmPagedList -Client $Client -Url $url
-            $required = @(
-                'Microsoft.SecurityInsights/alertRules/read',
-                'Microsoft.SecurityInsights/alertRules/write',
-                'Microsoft.OperationalInsights/workspaces/savedSearches/write'
-            )
-            $checks = foreach ($reqAct in $required) {
+            $required = [ordered]@{
+                'Microsoft.SecurityInsights/alertRules/write'                  = 'Microsoft Sentinel Contributor (Analytic Rules)'
+                'Microsoft.SecurityInsights/watchlists/write'                  = 'Microsoft Sentinel Contributor (Watchlists)'
+                'Microsoft.SecurityInsights/automationRules/write'             = 'Microsoft Sentinel Automation Contributor'
+                'Microsoft.OperationalInsights/workspaces/savedSearches/write' = 'Log Analytics Contributor (Hunts & Parsers)'
+                'Microsoft.Insights/workbooks/write'                           = 'Workbook Contributor'
+            }
+            $checks = foreach ($reqAct in $required.Keys) {
                 $allowed = $false
                 foreach ($g in $grants) {
                     $acts = @($g['actions'])
@@ -1689,7 +1717,7 @@ function Invoke-DroverClient {
                     foreach ($na in $nots) { if ($reqAct -like $na) { $matchNot = $true; break } }
                     if (-not $matchNot) { $allowed = $true; break }
                 }
-                [PSCustomObject]@{ RequiredAction = $reqAct; Allowed = $allowed }
+                [PSCustomObject]@{ RequiredAction = $reqAct; Allowed = $allowed; Description = $required[$reqAct] }
             }
             return [PSCustomObject]@{
                 WorkspaceName = $t.WorkspaceName

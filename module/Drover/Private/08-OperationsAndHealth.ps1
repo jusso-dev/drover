@@ -1657,7 +1657,7 @@ function Invoke-DroverTableMigrationScan {
         try { $apps = @(Invoke-DroverClient -Client $Client -Action 'ListLogicApps' -Payload @{ Scope = $scope }) }
         catch { Write-Warning "Could not read Logic Apps in '$rg': $($_.Exception.Message)"; continue }
         foreach ($app in $apps) {
-            $types = Get-DroverDataCollectorLogTypes (Get-DroverDictValue (Get-DroverDictValue $app @('properties')) @('definition'))
+            $types = Get-DroverDataCollectorLogTypes (Get-DroverDictValue (Get-DroverDictValue $app @('properties')) @('definition')) (Get-DroverLogicAppConnections (Get-DroverDictValue $app @('properties')))
             if ($types.Count -eq 0) { continue }
             $name = [string](Get-DroverDictValue $app @('name') '')
             & $add @{ Type = 'Playbook'; Id = [string](Get-DroverDictValue $app @('id') "$scope/providers/Microsoft.Logic/workflows/$name"); Name = $name } $null '' 'data-collector-api' "Sends to the HTTP Data Collector API (Log-Type: $($types -join ', ')). Move to the Logs Ingestion API with a DCR; the target table becomes <name>_CL created as DCR-based." $null
@@ -1668,7 +1668,7 @@ function Invoke-DroverTableMigrationScan {
 
 function Get-DroverDataCollectorLogTypes {
     <# The Log-Type of every Logic App action that uses the azureloganalyticsdatacollector connection. #>
-    param([object]$Definition)
+    param([object]$Definition, [object]$Connections)
     $types = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $stack = [System.Collections.Generic.Stack[object]]::new()
     if ($null -ne $Definition) { $stack.Push($Definition) }
@@ -1676,8 +1676,7 @@ function Get-DroverDataCollectorLogTypes {
         $node = $stack.Pop()
         if ($node -is [System.Collections.IDictionary]) {
             $inputs = Get-DroverDictValue $node @('inputs')
-            $hostInfo = Get-DroverDictValue $inputs @('host')
-            if ($null -ne $hostInfo -and (ConvertTo-Json -InputObject $hostInfo -Depth 10 -Compress) -like '*azureloganalyticsdatacollector*') {
+            if (Test-DroverUsesConnector $inputs $Connections 'azureloganalyticsdatacollector') {
                 $type = Get-DroverDictValue (Get-DroverDictValue $inputs @('headers')) @('Log-Type')
                 [void]$types.Add($(if ($type -is [string] -and $type.Trim()) { $type } else { '(unknown)' }))
             }
@@ -1809,4 +1808,171 @@ function Invoke-DroverBacktest {
         & $result $r $windows $alertCount $rowCount $perDay $true $(if ($perDay -gt $MaxAlertsPerDay) { 'noisy' } else { 'ok' }) $(if ($stride -gt 1) { "Sampled $windows of $total windows (every $stride)." })
     }
     return , $out.ToArray()
+}
+
+function New-DroverDoctorFinding {
+    param([string]$Severity, [string]$Code, [string]$Area, [string]$Subject, [string]$Message, [string]$Fix)
+    return [PSCustomObject]@{ PSTypeName = 'Drover.DoctorFinding'; Severity = $Severity; Code = $Code; Area = $Area; Subject = $Subject; Message = $Message; Fix = $(if ($Fix) { $Fix } else { $null }) }
+}
+
+function Get-DroverLogicAppConnections {
+    <# A Logic App's connections by the name its actions use for them #>
+    param([object]$Properties)
+    return Get-DroverDictValue (Get-DroverDictValue (Get-DroverDictValue $Properties @('parameters')) @('$connections')) @('value')
+}
+
+function Test-DroverUsesConnector {
+    <#
+    Whether a Logic App trigger or action uses a managed connector. The connection usually has the connector's name, but its author
+    can call it anything, so look the name up in the Logic App's connections too.
+    #>
+    param([object]$Inputs, [object]$Connections, [string]$Connector)
+    $hostInfo = Get-DroverDictValue $Inputs @('host')
+    if ($hostInfo -isnot [System.Collections.IDictionary]) { return $false }
+    if ((ConvertTo-Json -InputObject $hostInfo -Depth 10 -Compress).IndexOf($Connector, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    $m = [Regex]::Match([string](Get-DroverDictValue (Get-DroverDictValue $hostInfo @('connection')) @('name') ''), "\['([^']+)'\]\['connectionId'\]")
+    if (-not $m.Success -or $Connections -isnot [System.Collections.IDictionary]) { return $false }
+    return ([string](Get-DroverDictValue (Get-DroverDictValue $Connections @($m.Groups[1].Value)) @('id') '')).EndsWith("/managedApis/$Connector", [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Invoke-DroverDoctorUnified {
+    <#
+    Checks what a file cannot show: whether the playbooks that automation rules run exist, are enabled, start with the right Sentinel
+    trigger and may be run by Sentinel, and which analytic rules still run a playbook directly. Same codes as the CLI.
+    #>
+    param([object]$Client)
+    $rules = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
+    $autos = @(Invoke-DroverClient -Client $Client -Action 'ListAutomationRules')
+    foreach ($i in (Invoke-DroverDefenderReadinessCheck -Rules $rules -AutomationRules $autos).Issues) { New-DroverDoctorFinding $i.Severity $i.Code $i.ResourceType $i.ResourceName $i.Message }
+    $first = { param($ErrorRecord) ($ErrorRecord.Exception.Message -split "`r?`n")[0] }
+    $leaf = { param([string]$Id) if ([string]::IsNullOrWhiteSpace($Id)) { '(unknown)' } else { $Id.TrimEnd('/').Split('/')[-1] } }
+
+    foreach ($r in $rules) {
+        if ($r.Kind -notin 'Scheduled', 'NRT') { continue }
+        $name = if ([string]::IsNullOrWhiteSpace($r.Id)) { Resolve-DroverRuleId $r } else { $r.Id.Trim() }
+        try { $actions = @(Invoke-DroverClient -Client $Client -Action 'ListArmCollection' -Payload @{ Path = "$($Client.Target.SecurityInsightsBasePath)/alertRules/$([Uri]::EscapeDataString($name))/actions"; ApiVersion = '2025-09-01' } | ForEach-Object { $_ }) }
+        catch { New-DroverDoctorFinding 'Warning' 'DR-DOC-099' 'AnalyticRule' $r.DisplayName "Could not read rule actions: $(& $first $_)"; break }
+        foreach ($a in $actions) {
+            New-DroverDoctorFinding 'Warning' 'DR-DOC-001' 'AnalyticRule' $r.DisplayName "Invokes playbook '$(& $leaf (Get-DroverDictValue (Get-DroverDictValue $a @('properties')) @('logicAppResourceId')))' directly from the analytics rule. Direct invocation is deprecated." `
+                'Create an automation rule (trigger: When alert is created, condition: this analytics rule, action: run the playbook), then remove the rule action.'
+        }
+    }
+
+    # The names Microsoft's designer gives each trigger in English, now and before the product was renamed
+    $ownNames = @{ incident = 'Microsoft_Sentinel_incident', 'When_Azure_Sentinel_incident_creation_rule_was_triggered'; alert = 'Microsoft_Sentinel_alert', 'When_a_response_to_an_Azure_Sentinel_alert_is_triggered' }
+    $playbooks = [ordered]@{}
+    foreach ($auto in $autos) {
+        foreach ($action in (Get-DroverDictList $auto @('Actions'))) {
+            $id = [string](Get-DroverDictValue $action @('logicAppResourceId') '')
+            if ([string](Get-DroverDictValue $action @('actionType') '') -ine 'RunPlaybook' -or -not $id.Trim()) { continue }
+            $key = $id.ToLowerInvariant()
+            if (-not $playbooks.Contains($key)) { $playbooks[$key] = @{ Id = $id; Users = [System.Collections.Generic.List[object]]::new() } }
+            $playbooks[$key].Users.Add([PSCustomObject]@{ Name = [string](Get-DroverDictValue $auto @('DisplayName') ''); Kind = $(if ([string](Get-DroverDictValue $auto @('TriggersOn') '') -ieq 'Alerts') { 'alert' } else { 'incident' }) })
+        }
+    }
+    $groups = @{}
+    foreach ($playbook in $playbooks.Values) {
+        $name = & $leaf $playbook.Id
+        $users = @($playbook.Users | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', '
+        $app = $null; $readError = $null
+        try { $app = Invoke-DroverClient -Client $Client -Action 'GetArmResource' -Payload @{ Id = $playbook.Id; ApiVersion = '2019-05-01' } } catch { $readError = & $first $_ }
+        if ($null -eq $app) {
+            if ($readError) { New-DroverDoctorFinding 'Error' 'DR-DOC-010' 'Playbook' $name "Playbook referenced by automation rule(s) $users could not be read: $readError" 'Grant this identity Reader (or Logic App Operator) on the playbook, or run doctor with an identity that can read it.' }
+            else { New-DroverDoctorFinding 'Error' 'DR-DOC-010' 'Playbook' $name "Playbook referenced by automation rule(s) $users was not found." "Deploy the Logic App or fix the automation rule's playbook reference." }
+            continue
+        }
+        $props = Get-DroverDictValue $app @('properties')
+        $connections = Get-DroverLogicAppConnections $props
+        $defined = Get-DroverDictValue (Get-DroverDictValue $props @('definition')) @('triggers')
+        $triggers = @(if ($defined -is [System.Collections.IDictionary]) {
+            foreach ($k in $defined.Keys) {
+                $inputs = Get-DroverDictValue $defined[$k] @('inputs')
+                if (-not (Test-DroverUsesConnector $inputs $connections 'azuresentinel')) { continue }
+                # The path a trigger subscribes to says what starts it
+                $kind = switch -Wildcard ([string](Get-DroverDictValue $inputs @('path') '')) { '/incident-creation*' { 'incident' } '/subscribe*' { 'alert' } '/entity*' { 'entity' } default { '' } }
+                [PSCustomObject]@{ Name = [string]$k; Kind = $kind }
+            }
+        })
+        $needs = @('incident', 'alert' | Where-Object { @($playbook.Users | ForEach-Object { $_.Kind }) -contains $_ })
+        if ($triggers.Count -eq 0) {
+            New-DroverDoctorFinding 'Error' 'DR-DOC-011' 'Playbook' $name "Has no Microsoft Sentinel trigger, so automation rule(s) $users cannot run it." "Add the Microsoft Sentinel $(if ($needs -contains 'alert') { 'alert' } else { 'incident' }) trigger."
+        }
+        else {
+            foreach ($need in $needs) {
+                $usable = @($triggers | Where-Object { $_.Kind -in $need, '' })
+                if ($usable.Count -eq 0) {
+                    $waiting = @($playbook.Users | Where-Object { $_.Kind -eq $need } | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', '
+                    New-DroverDoctorFinding 'Error' 'DR-DOC-011' 'Playbook' $name "Its Microsoft Sentinel trigger is for $(@($triggers | ForEach-Object { $_.Kind } | Select-Object -Unique) -join ' and ') runs, so automation rule(s) $waiting, which start on an $need, cannot run it." "Use a playbook that starts with the Microsoft Sentinel $need trigger."
+                }
+                elseif (@($usable | Where-Object { $t = $_.Name; @($ownNames[$need] | Where-Object { $t.StartsWith($_, [StringComparison]::Ordinal) }).Count -gt 0 }).Count -eq 0) {
+                    New-DroverDoctorFinding 'Warning' 'DR-DOC-012' 'Playbook' $name "Sentinel trigger is named '$($usable[0].Name)', not '$($ownNames[$need][0])'. Playbooks whose trigger was localised (for example 'Incident_dans_Microsoft_Sentinel') do not appear in the automation-rule picker." "Rename the trigger key to '$($ownNames[$need][0])' in the Logic App code view (no other change needed)."
+                }
+            }
+        }
+        $state = [string](Get-DroverDictValue $props @('state') '')
+        if ($state -and $state -ine 'Enabled') { New-DroverDoctorFinding 'Error' 'DR-DOC-013' 'Playbook' $name "Logic App state is '$state'; automation rule(s) $users will fail to run it." 'Enable the Logic App.' }
+
+        if ($playbook.Id -notmatch '^/?subscriptions/([^/]+)/resourceGroups/([^/]+)') { continue }
+        $scope = "/subscriptions/$($Matches[1])/resourceGroups/$($Matches[2])"; $groupName = $Matches[2]
+        if ($groups.ContainsKey($scope)) { continue }
+        $groups[$scope] = $true
+        # An assignment names its holder only by an ID that needs Microsoft Graph to look up, so any holder of the role counts
+        try {
+            $roles = @(Invoke-DroverClient -Client $Client -Action 'ListArmCollection' -Payload @{ Path = "$scope/providers/Microsoft.Authorization/roleAssignments"; ApiVersion = '2022-04-01'; Query = '&$filter=atScope()' } | ForEach-Object { $_ })
+            if (@($roles | Where-Object { ([string](Get-DroverDictValue (Get-DroverDictValue $_ @('properties')) @('roleDefinitionId') '')).EndsWith('f4c81013-99ee-4d62-a7ee-b3f1f648599a', [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) {
+                New-DroverDoctorFinding 'Error' 'DR-DOC-014' 'Playbook' $groupName "No 'Microsoft Sentinel Automation Contributor' assignment found on the playbook resource group, so Sentinel cannot run playbooks in it." 'Sentinel settings > Playbook permissions > select this resource group (needs Owner or User Access Administrator).'
+            }
+        }
+        catch { New-DroverDoctorFinding 'Info' 'DR-DOC-015' 'Playbook' $groupName "Could not read role assignments on the playbook resource group to confirm Sentinel's permission." 'Grant this identity Reader on the resource group, or check Sentinel settings > Playbook permissions.' }
+    }
+}
+
+function Invoke-DroverDoctorInstall {
+    <# Checks whether a Content Hub solution can be installed: that it exists, is not there already, and needs nothing Drover cannot supply. #>
+    param([object]$Client, [string]$ContentId)
+    $pkg = Invoke-DroverClient -Client $Client -Action 'GetContentProductPackage' -Payload @{ ContentId = $ContentId }
+    if ($null -eq $pkg) { New-DroverDoctorFinding 'Error' 'DR-INS-001' 'ContentHub' $ContentId 'Not found in the Content Hub catalogue for this workspace.' 'Check the content ID with Get-DroverContentHubSolution.'; return }
+    $p = Get-DroverDictValue $pkg @('properties')
+    $display = [string](Get-DroverDictValue $p @('displayName') $ContentId)
+    $blocked = $false
+
+    $listedId = [string](Get-DroverDictValue $p @('contentId') $ContentId)
+    $installed = @(Invoke-DroverClient -Client $Client -Action 'ListInstalledPackages' | Where-Object { $_.ContentId -ieq $listedId })
+    if ($installed.Count -gt 0) {
+        New-DroverDoctorFinding 'Info' 'DR-INS-002' 'ContentHub' $display "Already installed at v$($installed[0].Version) (catalogue v$(Get-DroverDictValue $p @('version') '')). Reinstalling creates duplicate content items by design." 'Upgrade its rules from their templates instead of reinstalling.'
+    }
+    foreach ($c in @((Invoke-DroverClient -Client $Client -Action 'CheckRbac').Checks | Where-Object { $_ -and -not $_.Allowed -and $_.RequiredAction -like 'Microsoft.SecurityInsights*' })) {
+        $blocked = $true
+        New-DroverDoctorFinding 'Error' 'DR-INS-003' 'RBAC' $c.RequiredAction "Missing $($c.RequiredAction) ($($c.Description))." 'Assign Microsoft Sentinel Contributor on the workspace resource group (solution installs deploy at resource-group scope).'
+    }
+
+    $template = Get-DroverDictValue $p @('packagedContent')
+    if ($template -is [System.Collections.IDictionary]) {
+        $parameters = Get-DroverDictValue $template @('parameters')
+        foreach ($name in @(if ($parameters -is [System.Collections.IDictionary]) { $parameters.Keys })) {
+            if ($name -in 'workspace', 'workspaceName', 'workspace-location', 'location' -or $parameters[$name] -isnot [System.Collections.IDictionary] -or $null -ne $parameters[$name]['defaultValue']) { continue }
+            $blocked = $true
+            New-DroverDoctorFinding 'Error' 'DR-INS-004' 'ContentHub' $display "Template parameter '$name' has no default and Drover cannot supply it; the install would fail with a validation error." 'Install from the portal, or deploy the solution template with that parameter.'
+        }
+        $existing = @(Invoke-DroverClient -Client $Client -Action 'ListParsers' | ForEach-Object { $_.FunctionAlias })
+        $aliases = [System.Collections.Generic.List[string]]::new()
+        $pending = [System.Collections.Generic.Stack[object]]::new(); $pending.Push($template)
+        while ($pending.Count -gt 0) {
+            $node = $pending.Pop()
+            if ($node -is [System.Collections.IDictionary]) {
+                $alias = Get-DroverDictValue $node @('functionAlias')
+                if ($alias -is [string] -and $alias.Trim() -and $aliases -notcontains $alias) { $aliases.Add($alias) }
+                foreach ($v in $node.Values) { if ($null -ne $v) { $pending.Push($v) } }
+            }
+            elseif ($node -is [System.Collections.IList]) { foreach ($v in $node) { if ($null -ne $v) { $pending.Push($v) } } }
+        }
+        foreach ($alias in @($aliases | Where-Object { $existing -contains $_ })) {
+            New-DroverDoctorFinding 'Warning' 'DR-INS-006' 'ContentHub' $display "Function '$alias' already exists in the workspace. If it was created outside this solution the install can fail or create a second copy." 'Remove or rename the existing function, or confirm it came from this solution.'
+        }
+    }
+    else {
+        $blocked = $true
+        New-DroverDoctorFinding 'Error' 'DR-INS-007' 'ContentHub' $display 'Its catalogue entry has no template, so the PowerShell module cannot install it.' "Install it with the CLI ('drover hub install') or from the portal."
+    }
+    if (-not $blocked) { New-DroverDoctorFinding 'Info' 'DR-INS-000' 'ContentHub' $display 'No blocking problems found.' }
 }

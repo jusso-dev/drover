@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Drover.Core.Client;
 using Drover.Core.Models;
 using Drover.Core.Validation;
@@ -33,7 +34,7 @@ public static class DoctorService
         foreach (var r in rules.Where(r => r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase)))
         {
             List<JsonObject> actions;
-            try { actions = await client.ListArmCollectionAsync($"{client.Target.SecurityInsightsBasePath}/alertRules/{Uri.EscapeDataString(r.ResolveRuleId())}/actions", SiActionsApiVersion, null, ct); }
+            try { actions = await client.ListArmCollectionAsync($"{client.Target.SecurityInsightsBasePath}/alertRules/{Uri.EscapeDataString(DeployedNames.LiveName(r))}/actions", SiActionsApiVersion, null, ct); }
             catch (Exception ex) when (ex is not OperationCanceledException) { findings.Add(new("Warning", "DR-DOC-099", "AnalyticRule", r.DisplayName, $"Could not read rule actions: {First(ex.Message)}")); break; }
             foreach (var a in actions)
                 findings.Add(new("Warning", "DR-DOC-001", "AnalyticRule", r.DisplayName,
@@ -58,18 +59,25 @@ public static class DoctorService
                 continue;
             }
             var triggers = (wf["properties"]?["definition"]?["triggers"] as JsonObject)?.Select(t => (t.Key, Node: t.Value as JsonObject)).ToList() ?? [];
-            var sentinelTriggers = triggers.Where(t => t.Node?["inputs"]?["host"]?.ToJsonString().Contains("azuresentinel", StringComparison.OrdinalIgnoreCase) == true).ToList();
-            var expectedTriggers = g.Select(x => x.Rule.TriggersOn.Equals("Alerts", StringComparison.OrdinalIgnoreCase) ? AlertTriggerName : IncidentTriggerName)
-                .Distinct(StringComparer.Ordinal).ToList();
+            var connections = Connections(wf["properties"]);
+            var sentinelTriggers = triggers.Where(t => UsesConnector(t.Node?["inputs"], connections, "azuresentinel")).Select(t => (t.Key, Kind: TriggerKind(t.Node!["inputs"]))).ToList();
             if (sentinelTriggers.Count == 0)
-                findings.Add(new("Error", "DR-DOC-011", "Playbook", name, $"Has no Microsoft Sentinel trigger, so automation rule(s) {users} cannot run it.", $"Add the Microsoft Sentinel {(expectedTriggers.Contains(AlertTriggerName) ? "alert" : "incident")} trigger."));
+                findings.Add(new("Error", "DR-DOC-011", "Playbook", name, $"Has no Microsoft Sentinel trigger, so automation rule(s) {users} cannot run it.", $"Add the Microsoft Sentinel {(g.Any(x => NeedsAlert(x.Rule)) ? "alert" : "incident")} trigger."));
             else
             {
-                foreach (var expected in expectedTriggers)
-                    if (!sentinelTriggers.Any(t => t.Key.Equals(expected, StringComparison.Ordinal)))
+                foreach (var need in g.GroupBy(x => NeedsAlert(x.Rule)).OrderBy(x => x.Key))
+                {
+                    var (kind, expected) = need.Key ? ("alert", AlertTriggerName) : ("incident", IncidentTriggerName);
+                    var usable = sentinelTriggers.Where(t => t.Kind == kind || t.Kind == "").ToList();
+                    if (usable.Count == 0)
+                        findings.Add(new("Error", "DR-DOC-011", "Playbook", name,
+                            $"Its Microsoft Sentinel trigger is for {string.Join(" and ", sentinelTriggers.Select(t => t.Kind).Distinct())} runs, so automation rule(s) {string.Join(", ", need.Select(x => x.Rule.DisplayName).Distinct())}, which start on {(need.Key ? "an alert" : "an incident")}, cannot run it.",
+                            $"Use a playbook that starts with the Microsoft Sentinel {kind} trigger."));
+                    else if (!usable.Any(t => OwnTriggerNames[kind].Any(n => t.Key.StartsWith(n, StringComparison.Ordinal))))
                         findings.Add(new("Warning", "DR-DOC-012", "Playbook", name,
-                            $"Sentinel trigger is named '{sentinelTriggers[0].Key}', not '{expected}'. Playbooks whose trigger was localised (for example 'Incident_dans_Microsoft_Sentinel') do not appear in the automation-rule picker.",
+                            $"Sentinel trigger is named '{usable[0].Key}', not '{expected}'. Playbooks whose trigger was localised (for example 'Incident_dans_Microsoft_Sentinel') do not appear in the automation-rule picker.",
                             $"Rename the trigger key to '{expected}' in the Logic App code view (no other change needed)."));
+                }
             }
             if (TryStr(wf["properties"]?["state"]) is { } state && !state.Equals("Enabled", StringComparison.OrdinalIgnoreCase))
                 findings.Add(new("Error", "DR-DOC-013", "Playbook", name, $"Logic App state is '{state}'; automation rule(s) {users} will fail to run it.", "Enable the Logic App."));
@@ -89,6 +97,39 @@ public static class DoctorService
             }
         }
         return findings;
+    }
+
+    private static bool NeedsAlert(AutomationRuleDefinition rule) => rule.TriggersOn.Equals("Alerts", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The names Microsoft's designer gives each trigger in English, now and before the product was renamed.</summary>
+    private static readonly Dictionary<string, string[]> OwnTriggerNames = new()
+    {
+        ["incident"] = [IncidentTriggerName, "When_Azure_Sentinel_incident_creation_rule_was_triggered"],
+        ["alert"] = [AlertTriggerName, "When_a_response_to_an_Azure_Sentinel_alert_is_triggered"]
+    };
+
+    /// <summary>What starts a Sentinel trigger, from the path it subscribes to; empty when the path does not say.</summary>
+    private static string TriggerKind(JsonNode? inputs) => TryStr((inputs as JsonObject)?["path"]) switch
+    {
+        { } p when p.StartsWith("/incident-creation", StringComparison.OrdinalIgnoreCase) => "incident",
+        { } p when p.StartsWith("/subscribe", StringComparison.OrdinalIgnoreCase) => "alert",
+        { } p when p.StartsWith("/entity", StringComparison.OrdinalIgnoreCase) => "entity",
+        _ => ""
+    };
+
+    /// <summary>A Logic App's connections by the name its actions use for them.</summary>
+    internal static JsonObject? Connections(JsonNode? properties) => (((properties as JsonObject)?["parameters"] as JsonObject)?["$connections"] as JsonObject)?["value"] as JsonObject;
+
+    /// <summary>
+    /// Whether a trigger or action uses a managed connector. The connection usually has the connector's name, but its author can call
+    /// it anything, so look the name up in the Logic App's connections too.
+    /// </summary>
+    internal static bool UsesConnector(JsonNode? inputs, JsonObject? connections, string connector)
+    {
+        if ((inputs as JsonObject)?["host"] is not JsonObject host) return false;
+        if (host.ToJsonString().Contains(connector, StringComparison.OrdinalIgnoreCase)) return true;
+        var key = Regex.Match(TryStr((host["connection"] as JsonObject)?["name"]) ?? "", @"\['([^']+)'\]\['connectionId'\]").Groups[1].Value;
+        return key.Length > 0 && (TryStr((connections?[key] as JsonObject)?["id"]) ?? "").EndsWith($"/managedApis/{connector}", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -137,9 +178,6 @@ public static class DoctorService
                     if (!known && def is JsonObject d && d["defaultValue"] is null)
                         findings.Add(new("Error", "DR-INS-004", "ContentHub", display, $"Template parameter '{name}' has no default and Drover cannot supply it; the install would fail with a validation error.", "Install from the portal, or deploy the solution template with that parameter."));
                 }
-            if (string.IsNullOrWhiteSpace(client.Target.Location))
-                findings.Add(new("Warning", "DR-INS-005", "ContentHub", display, "Workspace location is unknown; an empty 'location' parameter is a known cause of Content Hub install errors.", "Pass --location <region> (the workspace's region)."));
-
             // Parsers / functions already present under a different saved-search id collide with the solution's.
             var aliases = (await client.ListParsersAsync(ct)).Select(x => x.FunctionAlias).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var fn in Descend(tpl).Select(o => TryStr(o["functionAlias"])).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).Distinct(StringComparer.OrdinalIgnoreCase))

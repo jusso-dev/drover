@@ -390,18 +390,7 @@ function Test-DroverWorkspaceDoctor {
         [Parameter(ParameterSetName = 'Install', Mandatory)][string]$InstallContentId
     )
     $client = Get-DroverRequiredClient
-    if ($Unified) {
-        $rep = Invoke-DroverDefenderReadinessCheck -Rules (Invoke-DroverClient -Client $client -Action 'ListAnalyticRules') -AutomationRules (Invoke-DroverClient -Client $client -Action 'ListAutomationRules')
-        foreach ($iss in $rep.Issues) {
-            Write-Output ([PSCustomObject]@{ PSTypeName = 'Drover.DoctorFinding'; Severity = $iss.Severity; Code = $iss.Code; Area = 'DefenderPortal'; Subject = $iss.ResourceName; Message = $iss.Message; Fix = 'Review rule/automation compatibility for unified Defender portal.' })
-        }
-    }
-    else {
-        $rbac = Invoke-DroverClient -Client $client -Action 'CheckRbac'
-        if (-not $rbac.AllAllowed) {
-            Write-Output ([PSCustomObject]@{ PSTypeName = 'Drover.DoctorFinding'; Severity = 'Error'; Code = 'DR-DOC-001'; Area = 'Install'; Subject = $InstallContentId; Message = 'Missing Sentinel Contributor permissions for Content Hub install.'; Fix = 'Assign Microsoft Sentinel Contributor on the resource group.' })
-        }
-    }
+    if ($Unified) { Invoke-DroverDoctorUnified -Client $client } else { Invoke-DroverDoctorInstall -Client $client -ContentId $InstallContentId }
 }
 
 function Get-DroverFalsePositiveFix {

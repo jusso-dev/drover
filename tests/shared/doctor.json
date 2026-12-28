@@ -1,0 +1,35 @@
+{"automationRules": [
+  {"name": "Good", "triggersOn": "Incidents", "playbook": "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/good"},
+  {"name": "Old", "triggersOn": "Incidents", "playbook": "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/old-name"},
+  {"name": "French", "triggersOn": "Incidents", "playbook": "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/french"},
+  {"name": "On alert", "triggersOn": "Alerts", "playbook": "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/alerts"},
+  {"name": "On incident", "triggersOn": "Incidents", "playbook": "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/alerts"},
+  {"name": "Teams", "triggersOn": "Incidents", "playbook": "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/teams"},
+  {"name": "Gone", "triggersOn": "Incidents", "playbook": "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/gone"},
+  {"name": "Off", "triggersOn": "Incidents", "playbook": "/subscriptions/s/resourceGroups/rg-b/providers/Microsoft.Logic/workflows/off"},
+  {"name": "Off too", "triggersOn": "Incidents", "playbook": "/subscriptions/s/resourceGroups/rg-b/providers/Microsoft.Logic/workflows/off"}
+ ],
+ "apps": {
+  "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/good": {"properties": {"state": "Enabled", "parameters": {"$connections": {"value": {"microsoftsentinel": {"id": "/subscriptions/s/providers/Microsoft.Web/locations/x/managedApis/azuresentinel"}}}}, "definition": {"triggers": {"Microsoft_Sentinel_incident": {"type": "ApiConnectionWebhook", "inputs": {"host": {"connection": {"name": "@parameters('$connections')['microsoftsentinel']['connectionId']"}}, "path": "/incident-creation"}}}}}},
+  "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/old-name": {"properties": {"state": "Enabled", "parameters": {"$connections": {"value": {"azuresentinel": {"id": "/subscriptions/s/providers/Microsoft.Web/locations/x/managedApis/azuresentinel"}}}}, "definition": {"triggers": {"When_Azure_Sentinel_incident_creation_rule_was_triggered": {"type": "ApiConnectionWebhook", "inputs": {"host": {"connection": {"name": "@parameters('$connections')['azuresentinel']['connectionId']"}}, "path": "/incident-creation"}}}}}},
+  "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/french": {"properties": {"state": "Enabled", "parameters": {"$connections": {"value": {"azuresentinel": {"id": "/subscriptions/s/providers/Microsoft.Web/locations/x/managedApis/azuresentinel"}}}}, "definition": {"triggers": {"Incident_dans_Microsoft_Sentinel": {"type": "ApiConnectionWebhook", "inputs": {"host": {"connection": {"name": "@parameters('$connections')['azuresentinel']['connectionId']"}}, "path": "/incident-creation"}}}}}},
+  "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/alerts": {"properties": {"state": "Enabled", "parameters": {"$connections": {"value": {"azuresentinel": {"id": "/subscriptions/s/providers/Microsoft.Web/locations/x/managedApis/azuresentinel"}}}}, "definition": {"triggers": {"Microsoft_Sentinel_alert": {"type": "ApiConnectionWebhook", "inputs": {"host": {"connection": {"name": "@parameters('$connections')['azuresentinel']['connectionId']"}}, "path": "/subscribe"}}}}}},
+  "/subscriptions/s/resourceGroups/rg-a/providers/Microsoft.Logic/workflows/teams": {"properties": {"state": "Enabled", "parameters": {"$connections": {"value": {"teams": {"id": "/subscriptions/s/providers/Microsoft.Web/locations/x/managedApis/teams"}}}}, "definition": {"triggers": {"When_a_message_arrives": {"type": "ApiConnectionWebhook", "inputs": {"host": {"connection": {"name": "@parameters('$connections')['teams']['connectionId']"}}, "path": "/x"}}}}}},
+  "/subscriptions/s/resourceGroups/rg-b/providers/Microsoft.Logic/workflows/off": {"properties": {"state": "Disabled", "parameters": {"$connections": {"value": {"azuresentinel": {"id": "/subscriptions/s/providers/Microsoft.Web/locations/x/managedApis/azuresentinel"}}}}, "definition": {"triggers": {"Microsoft_Sentinel_incident": {"type": "ApiConnectionWebhook", "inputs": {"host": {"connection": {"name": "@parameters('$connections')['azuresentinel']['connectionId']"}}}}}}}}
+ },
+ "roleGroups": ["/subscriptions/s/resourceGroups/rg-a"],
+ "unified": [
+  "Error DR-DOC-010 Playbook/gone: Playbook referenced by automation rule(s) Gone was not found.",
+  "Error DR-DOC-011 Playbook/alerts: Its Microsoft Sentinel trigger is for alert runs, so automation rule(s) On incident, which start on an incident, cannot run it.",
+  "Error DR-DOC-011 Playbook/teams: Has no Microsoft Sentinel trigger, so automation rule(s) Teams cannot run it.",
+  "Error DR-DOC-013 Playbook/off: Logic App state is 'Disabled'; automation rule(s) Off, Off too will fail to run it.",
+  "Error DR-DOC-014 Playbook/rg-b: No 'Microsoft Sentinel Automation Contributor' assignment found on the playbook resource group, so Sentinel cannot run playbooks in it.",
+  "Info DR-DEF-014 AutomationRule/On alert: Alert-trigger automation only acts on Sentinel alerts in the Defender portal; use the Enhanced Alert Trigger for Defender XDR alerts.",
+  "Warning DR-DOC-001 AnalyticRule/Direct: Invokes playbook 'legacy' directly from the analytics rule. Direct invocation is deprecated.",
+  "Warning DR-DOC-012 Playbook/french: Sentinel trigger is named 'Incident_dans_Microsoft_Sentinel', not 'Microsoft_Sentinel_incident'. Playbooks whose trigger was localised (for example 'Incident_dans_Microsoft_Sentinel') do not appear in the automation-rule picker."
+ ],
+ "install": [
+  {"id": "ready", "package": {"name": "ready", "properties": {"contentId": "ready", "displayName": "Ready", "version": "3.0.1", "packagedContent": {"parameters": {"workspace": {"type": "string"}, "Workspace-Location": {"type": "string"}, "mode": {"defaultValue": "x"}}, "resources": []}}}, "expected": ["Info DR-INS-000 ContentHub/Ready: No blocking problems found."]},
+  {"id": "duo", "package": {"name": "duo", "properties": {"contentId": "duo", "displayName": "Duo", "version": "3.0.1", "packagedContent": {"parameters": {"apiHost": {"type": "string"}}, "resources": [{"properties": {"mainTemplate": {"resources": [{"properties": {"functionAlias": "CiscoDuo"}}, {"properties": {"functionAlias": "New"}}]}}}]}}}, "expected": ["Error DR-INS-004 ContentHub/Duo: Template parameter 'apiHost' has no default and Drover cannot supply it; the install would fail with a validation error.", "Info DR-INS-002 ContentHub/Duo: Already installed at v3.0.0 (catalogue v3.0.1). Reinstalling creates duplicate content items by design.", "Warning DR-INS-006 ContentHub/Duo: Function 'CiscoDuo' already exists in the workspace. If it was created outside this solution the install can fail or create a second copy."]},
+  {"id": "nope", "package": null, "expected": ["Error DR-INS-001 ContentHub/nope: Not found in the Content Hub catalogue for this workspace."]}
+ ]}

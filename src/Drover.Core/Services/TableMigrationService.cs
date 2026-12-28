@@ -197,7 +197,7 @@ public static class TableMigrationService
             catch (Exception ex) when (warnings is not null && ex is not OperationCanceledException) { warnings.Add($"Could not read Logic Apps in '{rg.Split('/')[^1]}': {ex.Message.Split('\n')[0]}"); continue; }
             foreach (var wf in workflows)
             {
-                var logTypes = DataCollectorLogTypes(wf["properties"]?["definition"]);
+                var logTypes = DataCollectorLogTypes(wf["properties"]?["definition"], DoctorService.Connections(wf["properties"]));
                 if (logTypes.Count == 0) continue;
                 var wfId = wf["id"] is JsonValue idv && idv.TryGetValue<string>(out var idStr) ? idStr : null;
                 var wfName = wf["name"] is JsonValue nv && nv.TryGetValue<string>(out var nameStr) ? nameStr : null;
@@ -210,7 +210,7 @@ public static class TableMigrationService
     }
 
     /// <summary>Log-Type header values of every action that uses the azureloganalyticsdatacollector connection.</summary>
-    public static List<string> DataCollectorLogTypes(JsonNode? definition)
+    public static List<string> DataCollectorLogTypes(JsonNode? definition, JsonObject? connections = null)
     {
         var result = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var stack = new Stack<JsonNode?>(); stack.Push(definition);
@@ -219,7 +219,7 @@ public static class TableMigrationService
             var n = stack.Pop();
             if (n is JsonObject o)
             {
-                if (o["inputs"]?["host"]?.ToJsonString().Contains("azureloganalyticsdatacollector", StringComparison.OrdinalIgnoreCase) == true)
+                if (DoctorService.UsesConnector(o["inputs"], connections, "azureloganalyticsdatacollector"))
                 {
                     string? logType = null;
                     if (o["inputs"]?["headers"] is JsonObject hdrs)
