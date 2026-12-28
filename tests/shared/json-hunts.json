@@ -1,0 +1,114 @@
+[
+ {
+  "alone": "hunt",
+  "inList": "hunt",
+  "entry": {
+   "name": "H",
+   "category": "Hunting Queries",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "hunt",
+  "inList": "hunt",
+  "entry": {
+   "displayName": "H",
+   "category": "Hunting Queries",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "hunt",
+  "inList": "other",
+  "entry": {
+   "name": "H",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "lost",
+  "entry": {
+   "name": "H",
+   "category": "Hunting Queries",
+   "qurey": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "lost",
+  "entry": {
+   "name": "H",
+   "category": "Hunting Queries",
+   "kql": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "other",
+  "entry": {
+   "id": "x",
+   "name": "H",
+   "qurey": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "lost",
+  "entry": {
+   "displayName": "H",
+   "category": "Hunting Queries",
+   "query": ""
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "lost",
+  "entry": {
+   "name": "x",
+   "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+   "properties": {
+    "displayName": "H",
+    "category": "Hunting Queries",
+    "qurey": "T"
+   }
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "displayName": "R",
+   "kind": "Fusion",
+   "alertRuleTemplateName": "x"
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "displayName": "R",
+   "productFilter": "x"
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "name": "x",
+   "owner": "me"
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "name": "x",
+   "properties": {
+    "displayName": "P",
+    "category": "My searches",
+    "query": "T"
+   }
+  }
+ }
+]

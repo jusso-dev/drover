@@ -2740,6 +2740,23 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
         }
     }
 
+    It 'Tells hunting queries from other JSON as the CLI does' {
+        $cases = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/json-hunts.json') -Raw
+        InModuleScope Drover -Parameters @{ Cases = $cases; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'huntentries')).FullName } {
+            param($Cases, $Dir)
+            foreach ($c in (ConvertFrom-DroverJson $Cases)) {
+                $entry = ConvertTo-Json $c['entry'] -Depth 6 -Compress
+                foreach ($way in 'alone', 'inList') {
+                    $json = if ($way -eq 'alone') { $entry } else { "[$entry]" }
+                    [System.IO.File]::WriteAllText("$Dir/a.json", $json)
+                    $bundle = Load-DroverBundle -Manifest @{ huntingQueries = @('./*.json') } -BaseDir $Dir
+                    $names = @($bundle.HuntingQueries | ForEach-Object { $_.DisplayName }) -join ','
+                    $(if ($names -eq 'H') { 'hunt' } elseif (@($bundle.UnresolvedContent) -contains 'HuntingQuery') { 'lost' } elseif (-not $names) { 'other' } else { $names }) | Should -Be $c[$way] -Because $json
+                }
+            }
+        }
+    }
+
     It 'Imports the other hunting queries of a JSON file when one has no query' {
         InModuleScope Drover -Parameters @{ File = (Join-Path $TestDrive 'hunts.json') } {
             param($File)

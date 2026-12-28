@@ -199,6 +199,18 @@ function Test-DroverRuleContent {
     return $true
 }
 
+$script:DroverRuleOnlySettings = @(
+    'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold', 'suppressionDuration', 'suppressionEnabled', 'eventGroupingSettings',
+    'eventGroupingAggregationKind', 'incidentConfiguration', 'alertDetailsOverride', 'productFilter', 'alertRuleTemplateName'
+)
+
+function Test-DroverMisspeltQuery {
+    <# Whether one of the names is nearly 'query'. Data files can have many rows, so names of another length are not compared. #>
+    param([string[]]$Keys)
+    $near = @($Keys | Where-Object { $_.Length -ge 4 -and $_.Length -le 6 })
+    return $near.Count -gt 0 -and @(Get-DroverMisspeltKeys -Type 'HuntingQuery' -Keys $near | Where-Object { $_.Meant -eq 'query' }).Count -gt 0
+}
+
 function Get-DroverJsonEntryKind {
     <#
     'Rule', 'Unclear' or 'Other' for an object in a JSON file that says so only by its settings. A rule whose query is missing or misspelt is
@@ -214,9 +226,8 @@ function Get-DroverJsonEntryKind {
     $keys = @($props.Keys | ForEach-Object { [string]$_ })
     if ($type.TrimEnd() -like '*/actions') { return 'Other' } # The playbook a rule starts
     if ($kind -in $script:DroverRuleKindNames -or $type -like '*alertRule*') { return 'Rule' }
-    foreach ($k in 'query', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold', 'suppressionDuration', 'suppressionEnabled', 'eventGroupingSettings',
-        'eventGroupingAggregationKind', 'incidentConfiguration', 'alertDetailsOverride', 'productFilter', 'alertRuleTemplateName') { if ($keys -contains $k) { return 'Rule' } }
-    if (@(Get-DroverMisspeltKeys -Type 'AnalyticRule' -Keys $keys | Where-Object { $_.Meant -eq 'query' }).Count -gt 0) { return 'Rule' }
+    foreach ($k in @('query') + $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return 'Rule' } }
+    if (Test-DroverMisspeltQuery $keys) { return 'Rule' }
     if ($keys -notcontains 'severity') { return 'Other' }
     if ($keys -contains 'displayName') { return 'Rule' }
     if (@(@($Entry.Keys) + $keys | Where-Object { $_ -in 'id', 'name' }).Count -gt 0) { return 'Unclear' }
@@ -814,6 +825,20 @@ function Get-DroverKqlHunts {
     }
 }
 
+function Test-DroverJsonHunt {
+    <#
+    Whether an object in Drover's own layout is a hunting query, also when its query is missing or misspelt: it is left out then, and
+    deployed ones stay. Without a query, one with the settings of a rule is no hunting query. The CLI has the same function.
+    #>
+    param([System.Collections.IDictionary]$Entry)
+    $keys = @($Entry.Keys | ForEach-Object { [string]$_ })
+    if ($keys -contains 'query') { return $true }
+    if (([string](Get-DroverDictValue $Entry @('kind') '')).Trim() -in $script:DroverRuleKindNames) { return $false }
+    foreach ($k in $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return $false } }
+    if ($keys -contains 'displayName' -or [string](Get-DroverDictValue $Entry @('category') '') -ieq 'Hunting Queries') { return $true }
+    return (Test-DroverMisspeltQuery $keys)
+}
+
 function New-DroverHuntFromDocument {
     <# A hunting query from a file in Drover's own layout, as YAML or JSON #>
     param([System.Collections.IDictionary]$Doc, [string]$Path)
@@ -859,7 +884,7 @@ function Load-DroverHuntingQueriesFromFile {
             if (-not ($p -is [System.Collections.IDictionary])) {
                 # Drover's own layout as JSON. A list can hold rules as well, so only what says it is a hunting query is taken from one
                 if ($isList -and [string](Get-DroverDictValue $res @('category') '') -ine 'Hunting Queries') { continue }
-                if ($f['Flat'] -and @($res.Keys | Where-Object { $_ -in 'query', 'displayName' }).Count -gt 0) { $out.Add((New-DroverHuntFromDocument $res $full)) }
+                if ($f['Flat'] -and (Test-DroverJsonHunt $res)) { $out.Add((New-DroverHuntFromDocument $res $full)) }
                 continue
             }
             # Templates can hold other saved searches as well, with another category or none

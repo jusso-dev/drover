@@ -213,6 +213,24 @@ public sealed class SavedSearchTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// A hunting query in JSON may say what it is called by "name" too. Without its query it is left out, and deployed ones stay. The
+    /// PowerShell module gives the same answers.
+    /// </summary>
+    [Fact]
+    public void AJsonEntry_IsAHuntingQuery_ALostOne_OrSomethingElse()
+    {
+        foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "json-hunts.json"))))!.AsArray())
+            foreach (var list in new[] { false, true })
+            {
+                var json = list ? $"[{c!["entry"]!.ToJsonString()}]" : c!["entry"]!.ToJsonString();
+                File.WriteAllText(Path.Combine(_dir, "a.json"), json);
+                var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "huntingQueries: ['./*.json']\n");
+                var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+                Assert.Equal((json, (string)c[list ? "inList" : "alone"]!), (json, bundle.HuntingQueries is [{ DisplayName: "H" }] ? "hunt" : bundle.UnresolvedContent.Contains("HuntingQuery") ? "lost" : bundle.HuntingQueries.Count == 0 ? "other" : "unnamed"));
+            }
+    }
+
     /// <summary>Data next to rules can have a severity too.</summary>
     [Fact]
     public void RowsOfData_DoNotStopADeployment()
