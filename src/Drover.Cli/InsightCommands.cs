@@ -444,18 +444,22 @@ public static partial class Program
     internal static async Task<int> AdoptCoreAsync(ISentinelClient client, DroverBundle bundle, DroverManifest manifest, string manifestPath, Dictionary<string, string> opts, CancellationToken ct)
     {
         var baseDir = Path.GetDirectoryName(manifestPath)!;
-        var into = opts.GetValueOrDefault("into") ?? manifest.AnalyticRules.FirstOrDefault(p => !p.Contains('*')) ?? "./analytic-rules";
+        // The first folder the manifest deploys; an entry can also be a pattern or a single file
+        var into = opts.GetValueOrDefault("into") ?? manifest.AnalyticRules.FirstOrDefault(p => p.IndexOfAny(['*', '?']) < 0 && !IsRuleFile(p)) ?? "./analytic-rules";
         var intoFull = Path.GetFullPath(Path.IsPathRooted(into) ? into : Path.Combine(baseDir, into));
-        var managed = bundle.AnalyticRules.Select(r => r.ResolveRuleId()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var srcOpt = opts.GetValueOrDefault("where-source");
         if (srcOpt is not null && !srcOpt.Equals("contenthub", StringComparison.OrdinalIgnoreCase) && !srcOpt.Equals("custom", StringComparison.OrdinalIgnoreCase))
             return Err("--where-source must be 'contenthub' or 'custom'.");
         var filter = srcOpt is not null ? new RuleFilter { Source = srcOpt } : null;
-        var adopt = (await client.ListAnalyticRulesAsync(ct)).Where(r => !managed.Contains(r.ResolveRuleId()) && (filter?.Matches(r) ?? true)).OrderBy(r => r.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
-        var results = new List<ItemDeploymentResult>();
+        var adopt = new BundleOrchestrator().FindUnmanagedRules(manifest, baseDir, await client.ListAnalyticRulesAsync(ct), client.Target).Where(r => filter?.Matches(r) ?? true).OrderBy(r => r.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+        var results = new List<ItemDeploymentResult>(); var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in adopt)
         {
             var file = Path.Combine(intoFull, $"{BundleOrchestrator.SafeFileName(r.DisplayName)}-{ShortId(r.ResolveRuleId())}.yaml");
+            // Another rule with the same title and the same start of the ID has that name
+            if (planned.Contains(file) || (File.Exists(file) && !HoldsRule(file, r)))
+                file = Path.Combine(intoFull, $"{BundleOrchestrator.SafeFileName(r.DisplayName)}-{DeterministicGuid.FromString(r.ResolveRuleId()).ToString("N")[..8]}.yaml");
+            planned.Add(file);
             if (File.Exists(file)) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, true, "Skipped", $"{file} exists")); continue; }
             if (DriftService.WithoutOverlay(r, bundle.Overlays, null, out var kept) is not { } vendor) { results.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, false, "Skipped", kept)); continue; }
             if (!opts.ContainsKey("dry-run")) WriteFile(file, DriftService.SerializeRuleForRepo(vendor));
@@ -468,7 +472,20 @@ public static partial class Program
             var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             return normCandidate.Equals(normRoot, cmp) || normCandidate.StartsWith(normRoot + Path.DirectorySeparatorChar, cmp);
         }
-        var covered = manifest.AnalyticRules.Any(p => { if (p.Contains('*')) return true; var full = Path.GetFullPath(Path.IsPathRooted(p) ? p : Path.Combine(baseDir, p)); return IsSameOrSubPath(intoFull, full); });
+        static bool IsRuleFile(string path) => Path.GetExtension(path).ToLowerInvariant() is ".yaml" or ".yml" or ".json";
+        static bool HoldsRule(string file, AnalyticRuleDefinition rule)
+        {
+            try { return Core.Loaders.ContentLoaders.LoadAnalyticRules(file).Any(x => x.ResolveRuleId().Equals(rule.ResolveRuleId(), StringComparison.OrdinalIgnoreCase)); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { return false; }
+        }
+        // A pattern covers the folder it starts in, and the folders below when it has '**'
+        bool PatternCovers(string pattern)
+        {
+            var cut = pattern.Replace('\\', '/').LastIndexOf('/', pattern.IndexOfAny(['*', '?']));
+            var start = cut < 0 ? "." : pattern[..(cut + 1)]; var full = Path.GetFullPath(Path.IsPathRooted(start) ? start : Path.Combine(baseDir, start));
+            return pattern.Contains("**", StringComparison.Ordinal) ? IsSameOrSubPath(intoFull, full) : IsSameOrSubPath(intoFull, full) && IsSameOrSubPath(full, intoFull);
+        }
+        var covered = manifest.AnalyticRules.Any(p => { if (p.IndexOfAny(['*', '?']) >= 0) return PatternCovers(p); var full = Path.GetFullPath(Path.IsPathRooted(p) ? p : Path.Combine(baseDir, p)); return IsSameOrSubPath(intoFull, full); });
         if (!covered && adopt.Count > 0) Console.Error.WriteLine($"  note: add '{Path.GetRelativePath(baseDir, intoFull)}' to analyticRules in {Path.GetFileName(manifestPath)} so plan/apply manage the adopted rules.");
         PrintResults(results, opts.ContainsKey("json"), opts.ContainsKey("dry-run"));
         return results.All(r => r.Succeeded) ? 0 : 1;

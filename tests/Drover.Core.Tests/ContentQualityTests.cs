@@ -809,6 +809,38 @@ public sealed class ContentQualityTests
 
     // ---------- 9. adopt / promote ----------
     [Fact]
+    public async Task Adopt_LeavesAloneWhatTheRepoAlreadyHolds_AndKeepsRulesThatShareATitle()
+    {
+        var dir = Directory.CreateTempSubdirectory("drover-adopt").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "rules"));
+            string File_(string n) => Path.Combine(dir, n);
+            string Yaml(string id, string name) => $"{(id == "" ? "" : $"id: {id}\n")}name: {name}\nkind: Scheduled\nseverity: Low\nquery: T | take 1\nqueryFrequency: 1h\nqueryPeriod: 1h\ntriggerOperator: gt\ntriggerThreshold: 0\n";
+            File.WriteAllText(File_("rules/excluded.yaml"), Yaml("00000001-0000-4000-8000-000000000000", "Left out here"));
+            File.WriteAllText(File_("rules/skipped.yaml"), Yaml("00000002-0000-4000-8000-000000000000", "On the skip list"));
+            File.WriteAllText(File_("rules/named.yaml"), Yaml("", "Deployed long ago"));
+            File.WriteAllText(File_("skip.txt"), "00000002-0000-4000-8000-000000000000\n");
+            File.WriteAllText(File_("drover.yaml"), "name: t\nanalyticRules: ['./rules/*.yaml', ./rules/named.yaml]\nskipLists: [skip.txt]\ntargets:\n  - {name: here, subscriptionId: sub-test, resourceGroupName: rg-test, workspaceName: ws-test, overlays: {excludeRules: [Left out]}}\n");
+            var orch = new BundleOrchestrator(); var mp = File_("drover.yaml"); var manifest = orch.LoadManifest(mp);
+            var c = new InMemorySentinelClient();
+            c.AnalyticRules.Add(Rule("Left out here", "T | take 1", "00000001-0000-4000-8000-000000000000"));
+            c.AnalyticRules.Add(Rule("On the skip list", "T | take 1", "00000002-0000-4000-8000-000000000000"));
+            c.AnalyticRules.Add(Rule("Deployed long ago", "T | take 1", new AnalyticRuleDefinition { DisplayName = "Deployed long ago" }.KnownIds().Last()));
+            foreach (var id in new[] { "contoso-rule-1", "contoso-rule-2" }) c.AnalyticRules.Add(Rule("Portal", $"T | where Id == '{id}'", id));
+
+            Task<int> Adopt() => Drover.Cli.Program.AdoptCoreAsync(c, orch.LoadBundleFor(manifest, dir, c.Target, out _), manifest, mp, new() { ["json"] = "true", ["into"] = "rules" }, default);
+            await Adopt();
+            Assert.Equal(5, Directory.GetFiles(File_("rules")).Length); // the two portal rules, and nothing the repo had
+            var bundle = orch.LoadBundleFromManifest(mp);
+            Assert.Equal(["contoso-rule-1", "contoso-rule-2"], bundle.AnalyticRules.Where(r => r.DisplayName == "Portal").Select(r => r.Id).Order(StringComparer.Ordinal));
+            await Adopt();
+            Assert.Equal(5, Directory.GetFiles(File_("rules")).Length);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public async Task Adopt_WritesUnmanagedRulesOnce_Promote_BlocksRulesThatDoNotCompileInTarget()
     {
         var dir = Directory.CreateTempSubdirectory("drover-adopt").FullName;

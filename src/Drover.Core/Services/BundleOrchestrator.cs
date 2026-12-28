@@ -74,6 +74,21 @@ public sealed class BundleOrchestrator
         return LoadBundle(LoadManifest(full), Path.GetDirectoryName(full) ?? Directory.GetCurrentDirectory());
     }
 
+    /// <summary>
+    /// The live rules a repo does not hold. Counts every rule the manifest leads to, also those a skip list or one workspace's own settings
+    /// leave out, and every ID an earlier release may have deployed one under: each of those is in the repo already.
+    /// </summary>
+    public List<AnalyticRuleDefinition> FindUnmanagedRules(DroverManifest manifest, string baseDir, List<AnalyticRuleDefinition> live, SentinelWorkspaceTarget target)
+    {
+        var skipLists = manifest.SkipLists;
+        DroverBundle all;
+        try { manifest.SkipLists = []; all = LoadBundle(manifest, baseDir); }
+        finally { manifest.SkipLists = skipLists; }
+        DeployedNames.Adopt(all.AnalyticRules, DeployedNames.MarkLive(live, target), target, "AnalyticRule", r => r.DisplayName, r => r.SourcePath);
+        var held = all.AnalyticRules.SelectMany(r => r.KnownIds()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return live.Where(r => !held.Contains(DeployedNames.LiveName(r))).ToList();
+    }
+
     /// <summary>Loads the bundle as one workspace gets it: with that workspace's own settings when the manifest's 'targets' list has any.</summary>
     public DroverBundle LoadBundleFor(DroverManifest manifest, string baseDir, SentinelWorkspaceTarget? workspace, out string? note)
     {
