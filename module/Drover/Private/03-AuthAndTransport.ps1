@@ -1631,6 +1631,12 @@ function Invoke-DroverClient {
             }
             return (Invoke-DroverArmPagedList -Client $Client -Url $url)
         }
+        'GetArmResource' {
+            $id = ([string]$Payload.Id).TrimEnd('/')
+            if (-not $id.StartsWith('/')) { return $null }
+            if ($isMock) { return $(if ($Client.RawResources.ContainsKey($id)) { $Client.RawResources[$id] }) }
+            return (Invoke-DroverHttp -Client $Client -Method 'GET' -Url "$($t.ManagementEndpoint)${id}?api-version=$($Payload.ApiVersion)" -AllowNotFound)
+        }
         'PutRawResource' {
             $kind = $Payload.Kind; $name = $Payload.Name; $body = $Payload.Body
             if ($isMock) {

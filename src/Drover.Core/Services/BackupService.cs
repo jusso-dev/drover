@@ -258,8 +258,13 @@ public static class BackupService
             if ((manifest.Warnings ?? []).FirstOrDefault(w => w is not null && IsGapFor(kind, w)) is { } gap)
                 results.Add(new(kind, "*", kind, false, "Failed", $"The backup could not read this content when it was taken, so there is nothing to restore. {gap}"));
             if (items.Count == 0) continue;
-            HashSet<string> existing;
-            try { existing = (await client.ListRawResourcesAsync(kind, ct)).Select(o => TryStr(o["name"]) ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase); }
+            HashSet<string> existing; var locations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var live = await client.ListRawResourcesAsync(kind, ct);
+                existing = live.Select(o => TryStr(o["name"]) ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var o in live) if (TryStr(o["name"]) is { } n && TryStr(o["location"]) is { Length: > 0 } at) locations[n] = at;
+            }
             catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new(kind, "*", kind, false, "Failed", $"Cannot read target collection: {FirstLine(ex.Message)}")); continue; }
 
             if (kind == RawResourceKinds.ContentPackages)
@@ -299,7 +304,9 @@ public static class BackupService
                 {
                     // Workbook names are unique per resource group, so a cross-workspace copy into the same RG needs its own id.
                     if (crossWorkspace) name = DeterministicGuid.FromString($"workbook-migrate:{client.Target.WorkspaceResourcePath}:{origName}").ToString();
-                    if (!string.IsNullOrWhiteSpace(client.Target.Location)) body["location"] = client.Target.Location;
+                    // Azure refuses to move one that is there already
+                    if (locations.TryGetValue(name, out var at)) body["location"] = at;
+                    else if (!string.IsNullOrWhiteSpace(client.Target.Location)) body["location"] = client.Target.Location;
                 }
                 if (kind == RawResourceKinds.AlertRules && options.DisableRules && body["properties"] is JsonObject rp)
                 {
@@ -424,7 +431,7 @@ public static class BackupService
         {
             foreach (var (path, data) in files.Where(f => f.Key.StartsWith("raw/alertRules/", StringComparison.Ordinal) || f.Key.StartsWith("raw/savedSearches/", StringComparison.Ordinal)))
             {
-                var q = TryStr(TryParseNode(data)?["properties"]?["query"]);
+                var q = TryStr(TryParseNode(data)?["properties"]?["query"]) is { } text ? ApplyRewrites(text, rewrites) : null;
                 if (q is not null && (q.Contains($"workspace(\"{manifest.WorkspaceName}\")", StringComparison.OrdinalIgnoreCase) || q.Contains($"workspace('{manifest.WorkspaceName}')", StringComparison.OrdinalIgnoreCase)))
                     results.Add(new("Query", path, path, true, "Warning", $"KQL still references source workspace('{manifest.WorkspaceName}'); review cross-workspace queries."));
             }

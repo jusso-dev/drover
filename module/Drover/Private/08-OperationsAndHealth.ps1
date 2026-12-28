@@ -585,9 +585,9 @@ function Invoke-DroverBackupRestore {
         $gap = Get-DroverBackupGaps -Warnings $backupWarnings -Kind $kind | Select-Object -First 1 -Wait
         if ($gap) { $results.Add((New-DroverItemDeploymentResult $kind '*' $kind $false 'Failed' "The backup could not read this content when it was taken, so there is nothing to restore. $gap")) }
         if ($paths.Count -eq 0) { continue }
-        $existingNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $existingNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); $locations = @{}
         try {
-            foreach ($ex in (Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = $kind })) { if ($ex['name']) { [void]$existingNames.Add([string]$ex['name']) } }
+            foreach ($ex in (Invoke-DroverClient -Client $Client -Action 'ListRawResources' -Payload @{ Kind = $kind })) { if ($ex['name']) { [void]$existingNames.Add([string]$ex['name']); $locations[[string]$ex['name']] = [string](Get-DroverDictValue $ex @('location') '') } }
         }
         catch {
             # Without this list there is no way to tell what would be overwritten, so leave the whole kind alone
@@ -645,7 +645,8 @@ function Invoke-DroverBackupRestore {
                     $obj = Update-DroverRestoreText $obj $effective
                     # Log Analytics only replaces an existing saved search when the etag is "*"
                     if ($kind -eq 'savedSearches') { $obj['etag'] = '*' }
-                    if ($kind -eq 'workbooks' -and $Client.Target.Location) { $obj['location'] = $Client.Target.Location }
+                    # Azure refuses to move a workbook that is there already
+                    if ($kind -eq 'workbooks') { foreach ($at in $locations[$name], $Client.Target.Location) { if ($at) { $obj['location'] = $at; break } } }
                     Invoke-DroverClient -Client $Client -Action 'PutRawResource' -Payload @{ Kind = $kind; Name = $name; Body = $obj }
                 }
                 $results.Add((New-DroverItemDeploymentResult $kind $name $name $true 'Restored' $(if ($kind -eq 'watchlists') { "$($watchlist.Items.Count) row(s)" })))
@@ -658,7 +659,38 @@ function Invoke-DroverBackupRestore {
             }
         }
     }
+    if ($crossWorkspace) {
+        foreach ($warning in (Get-DroverRestoreWarnings -Client $Client -SourceName ([string](Get-DroverDictValue $manifest @('workspaceName') '')) -Rewrites $effective `
+            -Rules @(foreach ($fp in (& $entriesFor 'automationRules')) { & $readEntry $fp }) -Queries @(foreach ($dir in 'alertRules', 'savedSearches') { foreach ($fp in (& $entriesFor $dir)) { @{ Path = $fp; Body = & $readEntry $fp } } }))) { $results.Add($warning) }
+    }
     return ,$results.ToArray()
+}
+
+function Get-DroverRestoreWarnings {
+    <# What a restore into another workspace cannot carry over: playbooks the target cannot reach, and queries that name the old workspace #>
+    param([object]$Client, [string]$SourceName, [hashtable]$Rewrites, [object[]]$Rules = @(), [object[]]$Queries = @())
+    $playbooks = @(foreach ($rule in $Rules) {
+        foreach ($action in (Get-DroverDictList (Get-DroverDictValue $rule @('properties')) @('actions'))) {
+            $id = [string](Get-DroverDictValue (Get-DroverDictValue $action @('actionConfiguration')) @('logicAppResourceId') '')
+            if ($id) { Update-DroverRestoreText $id $Rewrites }
+        }
+    }) | Sort-Object -Unique
+    foreach ($id in $playbooks) {
+        $name = $id.Split('/')[-1]
+        try {
+            if ($null -eq (Invoke-DroverClient -Client $Client -Action 'GetArmResource' -Payload @{ Id = $id; ApiVersion = '2019-05-01' })) {
+                New-DroverItemDeploymentResult 'Playbook' $id $name $true 'Warning' 'Used by an automation rule, but not reachable from the target. Deploy the Logic App and give Sentinel permission to run it, or pass -Rewrite @{ old = new }.'
+            }
+        }
+        catch { New-DroverItemDeploymentResult 'Playbook' $id $name $true 'Warning' "Could not check whether the target can reach this playbook ($($_.Exception.Message)). Check it, or pass -Rewrite @{ old = new }." }
+    }
+    if (-not $SourceName.Trim()) { return }
+    foreach ($q in $Queries) {
+        $text = Update-DroverRestoreText ([string](Get-DroverDictValue (Get-DroverDictValue $q.Body @('properties')) @('query') '')) $Rewrites
+        if ($text -match "workspace\((['`"])$([Regex]::Escape($SourceName))\1\)") {
+            New-DroverItemDeploymentResult 'Query' $q.Path $q.Path $true 'Warning' "The query still names the old workspace, workspace('$SourceName'). Check it, or pass -Rewrite @{ old = new }."
+        }
+    }
 }
 
 function Get-DroverBackupFolder {

@@ -2650,6 +2650,33 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Leaves a workbook in its region on restore, and says what another workspace cannot use' {
+        InModuleScope Drover {
+            $put = { param($Client, [string]$Kind, [string]$Name, [hashtable]$Body) Invoke-DroverClient -Client $Client -Action 'PutRawResource' -Payload @{ Kind = $Kind; Name = $Name; Body = $Body } }
+            $book = { param([string]$Location) @{ location = $Location; properties = @{ displayName = 'W'; serializedData = '{}' } } }
+            $source = New-DroverMockClient -WorkspaceName 'ws-old'
+            & $put $source 'workbooks' 'b1' (& $book 'westus')
+            $playbook = '/subscriptions/s/resourceGroups/r/providers/Microsoft.Logic/workflows/p1'
+            & $put $source 'automationRules' 'a1' @{ properties = @{ displayName = 'A'; actions = @(@{ actionConfiguration = @{ logicAppResourceId = $playbook } }) } }
+            & $put $source 'savedSearches' 'h1' @{ properties = @{ category = 'Hunting Queries'; displayName = 'H'; query = "union T, workspace('ws-old').T" } }
+            $zip = (Invoke-DroverBackupCreate -Client $source).ZipBytes
+
+            foreach ($case in @{ Live = 'northeurope'; Sent = 'northeurope' }, @{ Live = ''; Sent = 'eastasia' }) {
+                $target = New-DroverMockClient -WorkspaceName 'ws-old' -Location 'eastasia'
+                if ($case.Live) { & $put $target 'workbooks' 'b1' (& $book $case.Live) }
+                $results = Invoke-DroverBackupRestore -ZipBytes $zip -Client $target -Overwrite $true
+                @($target.RawResources['workbooks'])[-1].location | Should -Be $case.Sent
+                @($results | Where-Object Action -eq 'Warning').Count | Should -Be 0 -Because 'it is the same workspace'
+            }
+
+            $warnings = { param($Client, [hashtable]$Rewrites = @{}) $r = Invoke-DroverBackupRestore -ZipBytes $zip -Client $Client -Rewrites $Rewrites; (@($r | Where-Object Action -eq 'Warning' | ForEach-Object { $_.ResourceType }) | Sort-Object) -join ',' }
+            & $warnings (New-DroverMockClient -WorkspaceName 'ws-new') | Should -Be 'Playbook,Query'
+            $ready = New-DroverMockClient -WorkspaceName 'ws-new'
+            $ready.RawResources[$playbook.Replace('p1', 'p2')] = @{ name = 'p2' }
+            & $warnings $ready @{ 'workflows/p1' = 'workflows/p2'; "workspace('ws-old')" = "workspace('ws-new')" } | Should -BeNullOrEmpty
+        }
+    }
+
     It 'Plans no change for a parser whose file gives no category' {
         $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'parser-plan')).FullName
         [System.IO.File]::WriteAllText((Join-Path $dir 'p.yaml'), "id: p1`nfunctionAlias: imX`nquery: T`n")
