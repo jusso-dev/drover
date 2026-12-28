@@ -109,15 +109,6 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
         }
     }
 
-    internal static string UniqueFilePath(string outDir, string stem, string extension, HashSet<string> usedNames)
-    {
-        var baseStem = string.IsNullOrWhiteSpace(stem) ? "item" : stem;
-        var candidate = $"{baseStem}.{extension}";
-        var n = 2;
-        while (!usedNames.Add(candidate)) candidate = $"{baseStem}-{n++}.{extension}";
-        return Path.Combine(outDir, candidate);
-    }
-
     protected void ExecuteUpsert(string resourceType, string id, string displayName, string targetDesc, string actionDesc, string errorId, object? errorTarget, Func<Task<string>> work)
     {
         CancellationToken.ThrowIfCancellationRequested();

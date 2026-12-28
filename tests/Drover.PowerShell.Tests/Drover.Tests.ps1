@@ -5390,4 +5390,34 @@ rule YaraCommentSafety {
         [void](Get-DroverFalsePositiveFix -ExportPath $path -Force)
         [System.IO.File]::ReadAllText($path) | Should -BeExactly $exported
     }
+
+    It 'Replaces only its own output when it converts Sigma rules to <Format>' -TestCases @(@{ Format = 'Yaml'; Extension = 'yaml' }, @{ Format = 'ArmJson'; Extension = 'json' }) {
+        param($Format, $Extension)
+        $dir = Join-Path $TestDrive "convert-$Format"
+        [void][System.IO.Directory]::CreateDirectory($dir)
+        $sigma = "title: Encoded PowerShell`nid: 11111111-1111-4111-8111-111111111111`nlevel: high`nlogsource:`n  category: process_creation`n  product: windows`ndetection:`n  sel:`n    CommandLine|contains: ' -enc '`n  condition: sel`n"
+        $own = if ($Extension -eq 'yaml') { "id: 22222222-1111-4111-8111-111111111111`nname: Encoded PowerShell`nkind: Scheduled`nquery: T | take 1`n" } else { '{}' }
+        $source = Join-Path $dir 'encoded-powershell.yaml'
+        [System.IO.File]::WriteAllText($source, $sigma)
+        [System.IO.File]::WriteAllText((Join-Path $dir 'encoded-powershell.json'), '[]')
+        [System.IO.File]::WriteAllText((Join-Path $dir "encoded-powershell-2.$Extension"), $own)
+        $said = $null
+        [void](ConvertFrom-SigmaRule -Path $source -OutputDirectory $dir -OutputFormat $Format -WarningVariable said -WarningAction SilentlyContinue)
+        "$said" | Should -Not -Match 'were replaced'
+        [System.IO.File]::ReadAllText($source) | Should -BeExactly $sigma
+        [System.IO.File]::ReadAllText((Join-Path $dir 'encoded-powershell.json')) | Should -BeExactly '[]'
+        [System.IO.File]::ReadAllText((Join-Path $dir "encoded-powershell-2.$Extension")) | Should -BeExactly $own
+        $converted = Join-Path $dir "encoded-powershell-3.$Extension"
+        $text = [System.IO.File]::ReadAllText($converted)
+        $text | Should -Match 'Encoded PowerShell'
+
+        # Converting again replaces its own file, and says so when that held something else
+        [void](ConvertFrom-SigmaRule -Path $source -OutputDirectory $dir -OutputFormat $Format -WarningVariable said -WarningAction SilentlyContinue)
+        "$said" | Should -Not -Match 'were replaced'
+        [System.IO.File]::WriteAllText($converted, $text.Replace('High', 'Low'))
+        [void](ConvertFrom-SigmaRule -Path $source -OutputDirectory $dir -OutputFormat $Format -WarningVariable said -WarningAction SilentlyContinue)
+        "$said" | Should -Match '1 converted file\(s\)'
+        [System.IO.File]::ReadAllText($converted) | Should -BeExactly $text
+        @([System.IO.Directory]::GetFiles($dir)).Count | Should -Be 4
+    }
 }

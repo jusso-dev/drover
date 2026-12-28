@@ -743,19 +743,43 @@ function Write-DroverAtomicBytes {
     }
 }
 
-function Get-DroverUniqueFilePath {
-    param(
-        [string]$OutDir,
-        [string]$Stem,
-        [string]$Extension,
-        [System.Collections.Generic.HashSet[string]]$UsedNames
-    )
-    $baseStem = if ([string]::IsNullOrWhiteSpace($Stem)) { 'item' } else { $Stem }
-    $candidate = "${baseStem}.${Extension}"
-    $n = 2
-    while (-not $UsedNames.Add($candidate)) {
-        $candidate = "${baseStem}-${n}.${Extension}"
-        $n++
+function Test-DroverConvertedFile {
+    <# Whether a file may be replaced by a converted rule: it does not exist, or it is an earlier conversion of the same rule. #>
+    param([string]$Path, [string]$Id, [string]$Title)
+    if (-not [System.IO.File]::Exists($Path)) { return $true }
+    $text = [System.IO.File]::ReadAllText($Path)
+    if ([string]::IsNullOrWhiteSpace($text)) { return $true }
+    try {
+        if ($Path -like '*.json') { return [string](Get-DroverDictValue (Get-DroverDictValue (ConvertFrom-DroverJson $text) @('properties')) @('displayName') '') -ceq $Title }
+        $rule = ConvertFrom-DroverYaml $text
     }
-    return (Join-Path $OutDir $candidate)
+    catch { return $false }
+    if ($rule -isnot [System.Collections.IDictionary] -or @($rule.Keys) -notcontains 'query' -or @($rule.Keys) -contains 'detection') { return $false }
+    $old = [string](Get-DroverDictValue $rule @('id') '')
+    if ($old -and $Id) { return $old -ieq $Id }
+    return [string](Get-DroverDictValue $rule @('displayName', 'name') '') -ceq $Title
+}
+
+function Write-DroverConvertedFile {
+    <#
+    Writes a converted rule to a folder. Files are named after the rule's title, so the name may already belong to the Sigma or YARA
+    source, or to somebody's own rule: then another name is used. -Changed collects earlier conversions that held something else.
+    #>
+    param([string]$OutDir, [string]$Id, [string]$Title, [string]$Extension, [string]$Content, [System.Collections.Generic.HashSet[string]]$UsedNames, [System.Collections.Generic.List[string]]$Changed)
+    $stem = ($Title.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
+    if (-not $stem) { $stem = if ($Id) { $Id } else { 'item' } }
+    $name = "$stem.$Extension"
+    for ($n = 2; $UsedNames.Contains($name) -or -not (Test-DroverConvertedFile (Join-Path $OutDir $name) $Id $Title); $n++) { $name = "$stem-$n.$Extension" }
+    [void]$UsedNames.Add($name)
+    $path = Join-Path $OutDir $name
+    if ([System.IO.File]::Exists($path)) {
+        $old = [System.IO.File]::ReadAllText($path)
+        if (-not [string]::IsNullOrWhiteSpace($old) -and $old.Replace("`r`n", "`n") -cne $Content.Replace("`r`n", "`n")) { $Changed.Add($name) }
+    }
+    Write-DroverFileEnsuringDir -Path $path -Content $Content | Out-Null
+}
+
+function Write-DroverConvertedWarning {
+    param([string]$OutDir, [System.Collections.Generic.List[string]]$Changed)
+    if ($Changed.Count -gt 0) { Write-DroverWarning "$($Changed.Count) converted file(s) in '$OutDir' had other content and were replaced, for example '$($Changed[0])'. To keep your own changes to a converted rule, put them in an overlay." }
 }

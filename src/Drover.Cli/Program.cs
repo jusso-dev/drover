@@ -249,8 +249,9 @@ public static partial class Program
             if (opts.TryGetValue("out", out var outDir))
             {
                 Directory.CreateDirectory(outDir);
-                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var r in rules) WriteFile(UniqueFilePath(outDir, SafeName(r.DisplayName), fileFormatIsJson ? "json" : "yaml", usedNames), fileFormatIsJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
+                var files = new Core.Converters.ConvertedFiles(outDir);
+                foreach (var r in rules) files.Write(r.Id ?? "", r.DisplayName, fileFormatIsJson ? "json" : "yaml", fileFormatIsJson ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r).ToJsonString(IndentedJson) : YamlSer.Serialize(r));
+                if (files.Warning is { } replaced) Console.Error.WriteLine($"  warning: {replaced}");
                 if (json)
                     PrintJson(new { count = rules.Count, warningCount = warnCount, outputDirectory = Path.GetFullPath(outDir), rules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings, sourcePath = r.SourcePath }) });
                 else
@@ -288,9 +289,10 @@ public static partial class Program
             if (opts.TryGetValue("out", out var outDir))
             {
                 Directory.CreateDirectory(outDir);
-                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var r in rules) WriteFile(UniqueFilePath(outDir, SafeName(r.DisplayName), "yaml", usedNames), YamlSer.Serialize(r));
-                foreach (var h in hunts) WriteFile(UniqueFilePath(outDir, SafeName(h.DisplayName), "yaml", usedNames), YamlSer.Serialize(h));
+                var files = new Core.Converters.ConvertedFiles(outDir);
+                foreach (var r in rules) files.Write(r.Id ?? "", r.DisplayName, "yaml", YamlSer.Serialize(r));
+                foreach (var h in hunts) files.Write(h.Id ?? "", h.DisplayName, "yaml", YamlSer.Serialize(h));
+                if (files.Warning is { } replaced) Console.Error.WriteLine($"  warning: {replaced}");
                 if (tis.Count > 0) WriteFile(Path.Combine(outDir, "yara-extracted-ti.json"), SentinelPayloadBuilder.BuildThreatIntelUploadPayload(tis, "Drover-YARA").ToJsonString(IndentedJson));
                 if (json)
                     PrintJson(new { outputDirectory = Path.GetFullPath(outDir), analyticRules = rules.Select(r => new { id = r.ResolveRuleId(), displayName = r.DisplayName, severity = r.Severity, query = r.Query, warnings = r.Warnings }), huntingQueries = hunts.Select(h => new { id = h.ResolveSearchId(), displayName = h.DisplayName, query = h.Query, warnings = h.Warnings }), extractedIndicators = tis.Count, warningCount = warnCount });
@@ -1231,13 +1233,6 @@ public static partial class Program
     }
 
     private static string SafeName(string s) { var c = new string(s.Select(ch => char.IsLetterOrDigit(ch) ? char.ToLowerInvariant(ch) : '-').ToArray()).Trim('-'); return string.IsNullOrWhiteSpace(c) ? "rule" : c; }
-    private static string UniqueFilePath(string dir, string baseName, string ext, HashSet<string> used)
-    {
-        var name = $"{baseName}.{ext}";
-        var n = 2;
-        while (!used.Add(name)) name = $"{baseName}-{n++}.{ext}";
-        return Path.Combine(dir, name);
-    }
 
     private static void PrintUsage() => Console.WriteLine("""
         Drover - Bulk Microsoft Sentinel Content Manager (C# + PowerShell)

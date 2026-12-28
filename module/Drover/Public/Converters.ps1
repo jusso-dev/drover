@@ -36,6 +36,7 @@ function ConvertFrom-SigmaRule {
         }
         $cmYaml = if (-not [string]::IsNullOrWhiteSpace($MappingFile)) { [System.IO.File]::ReadAllText((Resolve-DroverPath $MappingFile)) } else { $null }
         $usedNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $changed = [System.Collections.Generic.List[string]]::new()
     }
 
     process {
@@ -61,17 +62,9 @@ function ConvertFrom-SigmaRule {
         if (-not [string]::IsNullOrWhiteSpace($OutputDirectory)) {
             $outDir = Resolve-DroverPath $OutputDirectory
             foreach ($r in $rules) {
-                $safe = ($r.DisplayName.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
-                if ([string]::IsNullOrWhiteSpace($safe)) { $safe = Resolve-DroverRuleId $r }
-                if ($OutputFormat -ieq 'ArmJson') {
-                    $content = (Build-DroverAnalyticRulePayload $r) | ConvertTo-Json -Depth 30
-                    $outPath = Get-DroverUniqueFilePath -OutDir $outDir -Stem $safe -Extension 'json' -UsedNames $usedNames
-                    Write-DroverFileEnsuringDir -Path $outPath -Content $content | Out-Null
-                }
-                else {
-                    $outPath = Get-DroverUniqueFilePath -OutDir $outDir -Stem $safe -Extension 'yaml' -UsedNames $usedNames
-                    Write-DroverFileEnsuringDir -Path $outPath -Content (ConvertTo-DroverYaml $r) | Out-Null
-                }
+                $asJson = $OutputFormat -ieq 'ArmJson'
+                $content = if ($asJson) { (Build-DroverAnalyticRulePayload $r) | ConvertTo-Json -Depth 30 } else { ConvertTo-DroverYaml $r }
+                Write-DroverConvertedFile -OutDir $outDir -Id $r.Id -Title $r.DisplayName -Extension $(if ($asJson) { 'json' } else { 'yaml' }) -Content $content -UsedNames $usedNames -Changed $changed
             }
         }
 
@@ -82,6 +75,8 @@ function ConvertFrom-SigmaRule {
             Write-Output $r
         }
     }
+
+    end { Write-DroverConvertedWarning -OutDir $OutputDirectory -Changed $changed }
 }
 
 function ConvertFrom-YaraRule {
@@ -119,6 +114,7 @@ function ConvertFrom-YaraRule {
             $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("Invalid -QueryPeriod '$QueryPeriod'. Expected an ISO-8601 duration (e.g. PT1H, P1D) or shorthand (e.g. 15m, 1h, 1d)."), 'InvalidDuration', [System.Management.Automation.ErrorCategory]::InvalidArgument, $QueryPeriod))
         }
         $usedNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $changed = [System.Collections.Generic.List[string]]::new()
     }
 
     process {
@@ -142,16 +138,10 @@ function ConvertFrom-YaraRule {
             $allExtractedTi = [System.Collections.Generic.List[object]]::new()
             foreach ($res in $results) {
                 foreach ($r in $res.AnalyticRules) {
-                    $safe = ($r.DisplayName.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
-                    if ([string]::IsNullOrWhiteSpace($safe)) { $safe = Resolve-DroverRuleId $r }
-                    $outPath = Get-DroverUniqueFilePath -OutDir $outDir -Stem $safe -Extension 'yaml' -UsedNames $usedNames
-                    Write-DroverFileEnsuringDir -Path $outPath -Content (ConvertTo-DroverYaml $r) | Out-Null
+                    Write-DroverConvertedFile -OutDir $outDir -Id $r.Id -Title $r.DisplayName -Extension 'yaml' -Content (ConvertTo-DroverYaml $r) -UsedNames $usedNames -Changed $changed
                 }
                 foreach ($h in $res.HuntingQueries) {
-                    $safe = ($h.DisplayName.ToLowerInvariant() -replace '[^a-z0-9]', '-').Trim('-')
-                    if ([string]::IsNullOrWhiteSpace($safe)) { $safe = Resolve-DroverSearchId $h 'hunt' }
-                    $outPath = Get-DroverUniqueFilePath -OutDir $outDir -Stem $safe -Extension 'yaml' -UsedNames $usedNames
-                    Write-DroverFileEnsuringDir -Path $outPath -Content (ConvertTo-DroverYaml $h) | Out-Null
+                    Write-DroverConvertedFile -OutDir $outDir -Id $h.Id -Title $h.DisplayName -Extension 'yaml' -Content (ConvertTo-DroverYaml $h) -UsedNames $usedNames -Changed $changed
                 }
                 if ($res.ExtractedIndicators -and $res.ExtractedIndicators.Count -gt 0) {
                     foreach ($ind in $res.ExtractedIndicators) { $allExtractedTi.Add($ind) }
@@ -179,6 +169,8 @@ function ConvertFrom-YaraRule {
             else { foreach ($a in $res.AnalyticRules) { Write-Output $a } }
         }
     }
+
+    end { Write-DroverConvertedWarning -OutDir $OutputDirectory -Changed $changed }
 }
 
 function ConvertTo-DroverThreatIntel {
