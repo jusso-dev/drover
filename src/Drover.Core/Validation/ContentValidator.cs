@@ -389,7 +389,7 @@ public sealed partial class ContentValidator
 
         if (!entry.Remove && protectedDomains is { Count: > 0 })
         {
-            var domainPart = entry.Value.Contains('@') ? entry.Value[(entry.Value.IndexOf('@') + 1)..] : entry.Value;
+            var domainPart = lt == "Url" ? UrlHost(entry.Value) : entry.Value.Contains('@') ? entry.Value[(entry.Value.IndexOf('@') + 1)..] : entry.Value;
             if (protectedDomains.Contains(entry.Value) || protectedDomains.Contains(domainPart))
                 Add(r, ValidationSeverity.Error, "DR-EX-004", "ExchangeBlockDomain", name, $"Refusing to block protected domain/sender '{entry.Value}'.", entry.SourcePath);
         }
@@ -513,6 +513,17 @@ public sealed partial class ContentValidator
         if (string.IsNullOrWhiteSpace(p.Query)) Add(r, ValidationSeverity.Error, "DR-KP-002", "KqlParser", name, "KQL parser query is required.", p.SourcePath);
         else KustoSchemaValidator.ValidateKqlWithSchema(p.Query, "KqlParser", name, p.SourcePath, r, schema);
         return r;
+    }
+
+    /// <summary>The host in a URL block entry, which needs neither a scheme nor a path and can start with a wildcard.</summary>
+    private static string UrlHost(string value)
+    {
+        var s = value.Trim(); var scheme = s.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0) s = s[(scheme + 3)..];
+        var end = s.IndexOfAny(['/', '?', '#']); if (end >= 0) s = s[..end];
+        s = s[(s.LastIndexOf('@') + 1)..];
+        var colon = s.LastIndexOf(':'); if (colon > 0) s = s[..colon];
+        return s.TrimStart('*').Trim('.');
     }
 
     private static bool IsValidExchangeUrlEntry(string value)

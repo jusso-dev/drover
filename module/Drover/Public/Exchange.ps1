@@ -252,12 +252,12 @@ function Test-DroverExchangeEntry {
     )
     if ([string]::IsNullOrWhiteSpace($Value)) { return 'Entry value is empty.' }
     if ($ListType -ieq 'Url') {
-        $uri = $null
-        if (-not ([Uri]::TryCreate($Value, [UriKind]::Absolute, [ref]$uri) -and ($uri.Scheme -ieq 'http' -or $uri.Scheme -ieq 'https'))) {
-            return "Invalid URL '$Value' (must be an absolute http/https URL)."
+        if (-not (Test-DroverExchangeUrlEntry $Value)) {
+            return "Invalid URL '$Value' (expected a host or a URL, such as evil.example/login or https://evil.example/login)."
         }
-        if ($ProtectedSet -and $ProtectedSet.Contains($uri.Host)) {
-            return "URL host '$($uri.Host)' is in -ProtectedDomains and must not be blocked."
+        $urlHost = ($Value.Trim() -replace '^[^/?#]*://', '' -replace '[/?#].*$', '' -replace ':\d+$', '').TrimStart('*').Trim('.')
+        if ($ProtectedSet -and $ProtectedSet.Contains($urlHost)) {
+            return "URL host '$urlHost' is in -ProtectedDomains and must not be blocked."
         }
         return $null
     }
@@ -375,6 +375,10 @@ function Import-DroverExchangeBlockedDomain {
         [switch]$SkipValidation
     )
     $files = Resolve-DroverFiles -BaseDir (Get-Location).ProviderPath -Patterns $Path -Extensions @('.txt', '.list', '.domains', '.csv')
+    if ($files.Count -eq 0) {
+        Write-Warning "No block list files (.txt, .list, .domains, .csv) matched: $($Path -join ', '). Lists in YAML or JSON need the Drover CLI."
+        return
+    }
     $defaultExpiry = if ($ExpiresDays -gt 0) { [DateTimeOffset]::UtcNow.AddDays($ExpiresDays) } else { $null }
     $entries = [ordered]@{}
     foreach ($f in $files) {

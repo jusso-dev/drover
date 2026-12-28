@@ -152,7 +152,12 @@ public sealed class BundleOrchestrator
             var exOpts = new ExchangeDomainParseOptions { ListType = ex.ListType, DefaultNotes = ex.Notes, DefaultExpirationDays = ex.NoExpiration ? null : ex.ExpirationDays, NoExpiration = ex.NoExpiration };
             var files = ResolveFiles(baseDir, ex.Path, ".txt", ".list", ".domains", ".csv", ".yaml", ".yml", ".json", ".stix");
             if (files.Count == 0) { bundle.LoadWarnings.Add($"No Exchange block-domain files matched '{ex.Path}'."); bundle.UnresolvedContent.Add("ExchangeBlockDomain"); continue; }
-            foreach (var f in files) bundle.ExchangeBlockedDomains.AddRange(ExchangeDomainLoader.LoadFile(f, exOpts));
+            foreach (var f in files)
+            {
+                var found = ExchangeDomainLoader.LoadFile(f, exOpts);
+                if (found.Count == 0 && !ExchangeDomainLoader.IsEmptyList(File.ReadAllText(f), Path.GetExtension(f))) { bundle.LoadWarnings.Add($"No block list entries were recognised in '{f}', so nothing blocked before is unblocked."); bundle.UnresolvedContent.Add("ExchangeBlockDomain"); }
+                bundle.ExchangeBlockedDomains.AddRange(found);
+            }
         }
         if (bundle.ExchangeBlockedDomains.Count > 1)
             bundle.ExchangeBlockedDomains = ExchangeDomainLoader.Deduplicate(bundle.ExchangeBlockedDomains);

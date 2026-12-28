@@ -69,20 +69,30 @@ public sealed class ImportDroverExchangeBlockedDomainCmdlet : DroverCmdletBase
             DefaultExpirationDays = ExpiresDays,
             NoExpiration = !ExpiresDays.HasValue
         };
-        var entries = new List<ExchangeBlockEntry>();
+        var entries = new List<ExchangeBlockEntry>(); var read = 0; var complete = true;
         if (ParameterSetName == "Domain")
             entries.AddRange(ExchangeDomainLoader.ParseContent(string.Join('\n', Domain), "txt", "ps", parseOpts));
         else
             foreach (var f in ResolveInputFiles(Path, ".txt", ".list", ".domains", ".csv", ".yaml", ".yml", ".json", ".stix"))
             {
-                try { entries.AddRange(ExchangeDomainLoader.LoadFile(f, parseOpts)); }
+                try
+                {
+                    var found = ExchangeDomainLoader.LoadFile(f, parseOpts); entries.AddRange(found); read++;
+                    if (found.Count == 0 && !ExchangeDomainLoader.IsEmptyList(System.IO.File.ReadAllText(f), System.IO.Path.GetExtension(f))) { complete = false; WriteWarning($"No block list entries were recognised in '{f}'."); }
+                }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    complete = false;
                     WriteError(new ErrorRecord(ex, "ExchangeDomainLoadFailed", ErrorCategory.ReadError, f));
                     WriteObject(new ItemDeploymentResult("ExchangeBlockDomain", f, System.IO.Path.GetFileName(f), false, "Failed", ex.Message));
                 }
             }
 
+        if (Prune.IsPresent && ParameterSetName != "Domain" && (!complete || read == 0))
+        {
+            ThrowTerminatingError(new ErrorRecord(new InvalidOperationException("Nothing was changed, because the list is incomplete and -Prune would unblock what is missing from it."), "ExchangeListIncomplete", ErrorCategory.InvalidData, Path));
+            return;
+        }
         entries = ExchangeDomainLoader.Deduplicate(entries);
         var isWhatIf = !ShouldProcess($"{entries.Count} Exchange {ListType} block entry/entries", "Sync Exchange Online Tenant Allow/Block List");
         var syncOpts = new ExchangeSyncOptions
@@ -93,7 +103,7 @@ public sealed class ImportDroverExchangeBlockedDomainCmdlet : DroverCmdletBase
             StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath),
             ListType = ListType,
             SkipValidation = SkipValidation.IsPresent,
-            ProtectedDomains = new HashSet<string>(ProtectedDomain.Select(d => ExchangeDomainLoader.NormalizeEntry(d, ListType).NormalizedValue), StringComparer.OrdinalIgnoreCase)
+            ProtectedDomains = new HashSet<string>(ProtectedDomain.Select(d => ExchangeDomainLoader.NormalizeEntry(d).NormalizedValue), StringComparer.OrdinalIgnoreCase)
         };
         var client = isWhatIf ? DroverSession.ExchangeClient : DroverSession.RequireExchangeClient();
         var summary = ExchangeBlockService.ApplyAsync(entries, client, syncOpts, CancellationToken).GetAwaiter().GetResult();

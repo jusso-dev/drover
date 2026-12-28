@@ -28,6 +28,31 @@ public static partial class ExchangeDomainLoader
         return ParseContent(content, ext, filePath, options);
     }
 
+    private static readonly string[] ListKeys = ["domains", "entries", "senders", "blockedDomains", "urls", "items"];
+
+    /// <summary>
+    /// Whether a file without entries is a list that has been emptied, rather than something Drover could not read. Only the first
+    /// may lead to entries being unblocked.
+    /// </summary>
+    public static bool IsEmptyList(string content, string formatOrExt)
+    {
+        var format = DetectFormat(content, formatOrExt);
+        if (format is "txt" or "csv")
+            return content.Split('\n').Select(l => l.Trim().Trim('\uFEFF')).Count(l => l.Length > 0 && l[0] is not ('#' or ';') && !l.StartsWith("//")) <= (format == "csv" ? 1 : 0);
+        try
+        {
+            // JSON is YAML as well
+            return DroverInternal.NormalizeYamlObject(DroverInternal.YamlRaw.Deserialize<object>(content)) switch
+            {
+                null => true,
+                List<object?> list => list.Count == 0,
+                Dictionary<string, object?> map => map.Count == 0 || map.ContainsKey("objects") || ListKeys.Any(k => map.TryGetValue(k, out var v) && v is null or List<object?> { Count: 0 }),
+                _ => false
+            };
+        }
+        catch (YamlDotNet.Core.YamlException) { return false; }
+    }
+
     public static List<ExchangeBlockEntry> ParseContent(string content, string formatOrExt, string? sourcePath = null, ExchangeDomainParseOptions? options = null)
     {
         options ??= new ExchangeDomainParseOptions();
@@ -227,8 +252,9 @@ public static partial class ExchangeDomainLoader
             return -1;
         }
 
-        var valCol = Col("domain", "sender", "entry", "value", "indicator", "host", "email", "url", "ioc");
-        if (valCol < 0)
+        // A row can leave the first of these empty and use another
+        int[] valCols = [.. new[] { "domain", "sender", "entry", "value", "indicator", "host", "email", "url", "ioc" }.Select(n => Col(n)).Where(c => c >= 0)];
+        if (valCols.Length == 0)
         {
             // Headerless single-column (or domain,notes) CSV: re-parse from beginning
             pos = 0;
@@ -248,7 +274,7 @@ public static partial class ExchangeDomainLoader
         var notesCol = Col("notes", "reason", "description", "comment");
         var expCol = Col("expiration", "expirationDate", "expires", "valid_until", "validUntil");
         var daysCol = Col("expirationDays", "validDays", "days");
-        var actionCol = Col("action", "status", "operation", "revoked");
+        var actionCol = Col("action", "status", "operation"); var revokedCol = Col("revoked");
         var listCol = Col("listType", "list_type");
         var typeCol = Col("type", "indicator_type", "kind");
 
@@ -258,7 +284,7 @@ public static partial class ExchangeDomainLoader
         {
             var row = ThreatIntelParser.ReadCsvRow(content, ref pos);
             if (row is null) break;
-            var rawVal = Cell(row, valCol);
+            var rawVal = valCols.Select(c => Cell(row, c)).FirstOrDefault(v => v.Length > 0) ?? "";
             if (string.IsNullOrWhiteSpace(rawVal) || rawVal.StartsWith('#')) continue;
 
             // If this is a shared threat-intel CSV with a `type` column, skip non-domain/email rows when blocking Sender domains
@@ -279,10 +305,7 @@ public static partial class ExchangeDomainLoader
             else if (int.TryParse(Cell(row, daysCol), NumberStyles.Integer, CultureInfo.InvariantCulture, out var d) && d > 0) exp = DateTimeOffset.UtcNow.AddDays(d);
 
             var action = Cell(row, actionCol);
-            var isRevokedCol = actionCol >= 0 && header[actionCol].Trim().Trim('\uFEFF').Equals("revoked", StringComparison.OrdinalIgnoreCase);
-            var remove = !string.IsNullOrWhiteSpace(action) && (isRevokedCol
-                ? action.Equals("true", StringComparison.OrdinalIgnoreCase) || action == "1"
-                : RemoveActions.Contains(action));
+            var remove = RemoveActions.Contains(action) || IsYes(Cell(row, revokedCol));
 
             var entry = BuildEntry(rawVal, effList, notes, exp, remove, sourcePath, options);
             if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);
@@ -311,7 +334,7 @@ public static partial class ExchangeDomainLoader
                 DefaultExpirationDays = GetInt(map, "expirationDays") ?? GetInt(map, "days") ?? options.DefaultExpirationDays,
                 NoExpiration = options.NoExpiration
             };
-            foreach (var key in new[] { "domains", "entries", "senders", "blockedDomains", "urls", "items" })
+            foreach (var key in ListKeys)
                 if (map.TryGetValue(key, out var raw) && raw is List<object?> items)
                     return ParseObjectList(items, sourcePath, fileOpts);
         }
@@ -338,7 +361,7 @@ public static partial class ExchangeDomainLoader
                 else if ((GetInt(d, "expirationDays") ?? GetInt(d, "days")) is { } days and > 0) exp = DateTimeOffset.UtcNow.AddDays(days);
                 var action = GetStr(d, "action") ?? GetStr(d, "status");
                 var remove = (action is not null && RemoveActions.Contains(action)) ||
-                             (GetStr(d, "remove") is { } rm && bool.TryParse(rm, out var rb) && rb);
+                             IsYes(GetStr(d, "remove")) || IsYes(GetStr(d, "revoked"));
                 var entry = BuildEntry(rawVal, GetStr(d, "listType"), notes, exp, remove, sourcePath, options);
                 if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);
             }
@@ -402,7 +425,7 @@ public static partial class ExchangeDomainLoader
                 DefaultExpirationDays = TryJsonInt(root, "expirationDays") ?? TryJsonInt(root, "days") ?? options.DefaultExpirationDays,
                 NoExpiration = options.NoExpiration
             };
-            foreach (var key in new[] { "domains", "entries", "senders", "blockedDomains", "urls", "items" })
+            foreach (var key in ListKeys)
                 if (root.TryGetProperty(key, out var arr) && arr.ValueKind == JsonValueKind.Array)
                     return ParseJsonArray(arr, sourcePath, fileOpts);
         }
@@ -429,7 +452,7 @@ public static partial class ExchangeDomainLoader
                 else if ((TryJsonInt(el, "expirationDays") ?? TryJsonInt(el, "days")) is { } days and > 0) exp = DateTimeOffset.UtcNow.AddDays(days);
                 var action = TryJsonStr(el, "action") ?? TryJsonStr(el, "status");
                 var remove = (action is not null && RemoveActions.Contains(action)) ||
-                             (el.TryGetProperty("remove", out var rm) && rm.ValueKind == JsonValueKind.True);
+                             el.EnumerateObject().Any(p => (p.Name.Equals("remove", StringComparison.OrdinalIgnoreCase) || p.Name.Equals("revoked", StringComparison.OrdinalIgnoreCase)) && (p.Value.ValueKind == JsonValueKind.True || p.Value.ValueKind == JsonValueKind.String && IsYes(p.Value.GetString())));
                 var entry = BuildEntry(rawVal, TryJsonStr(el, "listType"), notes, exp, remove, sourcePath, options);
                 if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);
             }
@@ -437,6 +460,7 @@ public static partial class ExchangeDomainLoader
         return results;
     }
 
+    private static bool IsYes(string? value) => value?.Trim().ToLowerInvariant() is "true" or "yes" or "1";
     private static string? GetStr(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) ? v?.ToString() : null;
     private static int? GetInt(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) && v is not null && int.TryParse(v.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) ? i : null;
     private static string? TryJsonStr(JsonElement e, string name)

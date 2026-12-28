@@ -2698,6 +2698,16 @@ rule YaraCommentSafety {
         }
     }
 
+    It 'Takes URL block entries without a scheme, protects hosts in them, and says when no list was found' {
+        $list = Join-Path $TestDrive 'urls.txt'
+        [System.IO.File]::WriteAllText($list, "evil.example/login`nhttps://bad.example/a`n*.wild.example/*`ncontoso.com/login`nhttps://CONTOSO.com:443/x`nnot a url`n")
+        $results = @(Import-DroverExchangeBlockedDomain -Path $list -ListType Url -ProtectedDomains 'contoso.com' -WhatIf -ErrorAction SilentlyContinue)
+        (@($results | Where-Object Succeeded | ForEach-Object { $_.DisplayName }) | Sort-Object) -join ',' | Should -Be '*.wild.example/*,evil.example/login,https://bad.example/a'
+        @($results | Where-Object { $_.Message -like '*ProtectedDomains*' }).Count | Should -Be 2
+        @(Import-DroverExchangeBlockedDomain -Path (Join-Path $TestDrive 'gone.txt') -WhatIf -WarningVariable notices 3>$null).Count | Should -Be 0
+        "$notices" | Should -Match 'No block list files'
+    }
+
     It 'Plans no change for a parser whose file gives no category' {
         $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'parser-plan')).FullName
         [System.IO.File]::WriteAllText((Join-Path $dir 'p.yaml'), "id: p1`nfunctionAlias: imX`nquery: T`n")

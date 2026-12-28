@@ -316,16 +316,17 @@ public static partial class Program
         };
 
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var loaded = new List<ExchangeBlockEntry>();
+        var loaded = new List<ExchangeBlockEntry>(); var unread = new List<string>();
         foreach (var spec in specs)
         {
             var files = BundleOrchestrator.ResolveFiles(baseDir, spec, ExchangeFileExts);
             if (!opts.ContainsKey("json")) Console.WriteLine($"Path '{spec}' matched {files.Count} file(s).");
-            if (files.Count == 0) Console.Error.WriteLine($"  warning: no domain block files matched '{spec}' (relative to '{baseDir}').");
+            if (files.Count == 0) { unread.Add(spec); Console.Error.WriteLine($"  warning: no domain block files matched '{spec}' (relative to '{baseDir}')."); }
             foreach (var f in files)
             {
                 if (!seenFiles.Add(Path.GetFullPath(f))) continue;
                 var parsed = ExchangeDomainLoader.LoadFile(f, parseOpts);
+                if (parsed.Count == 0 && !ExchangeDomainLoader.IsEmptyList(File.ReadAllText(f), Path.GetExtension(f))) { unread.Add(f); Console.Error.WriteLine($"  warning: no block list entries were recognised in '{f}'."); }
                 loaded.AddRange(parsed);
                 if (!opts.ContainsKey("json")) Console.WriteLine($"  {Path.GetRelativePath(baseDir, f)}: {parsed.Count} entry/entries");
             }
@@ -337,6 +338,11 @@ public static partial class Program
         }
 
         entries = ExchangeDomainLoader.Deduplicate(loaded);
+        if (unread.Count > 0 && (opts.ContainsKey("prune") || opts.ContainsKey("prune-unmanaged")))
+        {
+            error = $"Nothing was changed, because the list is incomplete and pruning would unblock what is missing from it. Could not read: {string.Join(", ", unread)}";
+            return false;
+        }
         if (entries.Count == 0 && !opts.ContainsKey("prune"))
         {
             error = specs.Count == 0 ? $"Provide at least one domain block file/glob or --domain.\n{ExchangeUsage}" : $"No Exchange block entries found in: {string.Join(", ", specs)}";
@@ -346,7 +352,7 @@ public static partial class Program
         var protectedDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (opts.TryGetValue("protect", out var prot))
             foreach (var p in prot.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                protectedDomains.Add(ExchangeDomainLoader.NormalizeEntry(p, listType).NormalizedValue);
+                protectedDomains.Add(ExchangeDomainLoader.NormalizeEntry(p).NormalizedValue);
 
         syncOpts = new ExchangeSyncOptions
         {
