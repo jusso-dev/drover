@@ -166,6 +166,7 @@ drover apply drover.yaml --targets-file targets.yaml [--canary <name>] [--max-ch
 - `--plan-out` and `--plan-in` are refused: a reviewed plan belongs to one workspace.
 - `--max-changes` applies to each workspace separately. Exchange blocked domains are not deployed in this mode.
 - An empty targets file, an unknown key, a missing ID or a repeated workspace is an error, and nothing is deployed.
+- `drift`, `adopt` and the PowerShell commands work on one workspace. When `drover.yaml` has a `targets` list, they use that workspace's own `overlays` from it, and `Import-DroverBundle` refuses a workspace that is not listed (`-ForceTarget` overrides).
 
 ### Content Hub and conversion
 

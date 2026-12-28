@@ -2843,6 +2843,52 @@ rule YaraCommentSafety {
         "$said" | Should -Be 'No analytic rules matched, so nothing was changed.'
     }
 
+    It 'Gives each workspace in the targets list its own settings, and deploys to no other' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/workspace-targets.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $dir = Join-Path $TestDrive 'targets'; $path = Join-Path $dir 'drover.yaml'
+        foreach ($f in $shared.files.PSObject.Properties) {
+            [void](New-Item -ItemType Directory -Path (Split-Path (Join-Path $dir $f.Name)) -Force)
+            [System.IO.File]::WriteAllText((Join-Path $dir $f.Name), $f.Value)
+        }
+        InModuleScope Drover -Parameters @{ Shared = $shared; Dir = $dir; Path = $path } {
+            param($Shared, $Dir, $Path)
+            foreach ($c in $Shared.cases) {
+                [System.IO.File]::WriteAllText($Path, $c.manifest)
+                $workspace = if ($c.workspace) { [PSCustomObject]@{ SubscriptionId = 'S1'; ResourceGroupName = 'rg'; WorkspaceName = $c.workspace } } else { $null }
+                if ($c.PSObject.Properties['error']) {
+                    $message = try { [void](Load-DroverBundleFromManifest $Path $workspace); 'accepted' } catch { $_.Exception.Message }
+                    $message | Should -BeExactly $c.error -Because $c.name
+                    continue
+                }
+                $out = @(Load-DroverBundleFromManifest $Path $workspace 3>&1)
+                $said = @($out | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+                $bundle = @($out | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })[0]
+                "$said" | Should -BeExactly ([string]$c.note) -Because $c.name
+                [bool](Find-DroverManifestTarget -Manifest (Load-DroverManifest $Path) -Workspace $workspace).Target | Should -Be $c.found -Because $c.name
+                if ($c.rules) { @($bundle.AnalyticRules | Sort-Object DisplayName | ForEach-Object { "$($_.DisplayName) $($_.Severity) $($_.Enabled) $($_.Query.Trim())" }) -join "`n" | Should -BeExactly ($c.rules -join "`n") -Because $c.name }
+                else { $bundle.AnalyticRules[0].Query.Contains($c.contains) | Should -BeTrue -Because "$($c.name): $($bundle.AnalyticRules[0].Query)" }
+                @($bundle.Watchlists | ForEach-Object { $_.Items } | ForEach-Object { $_['K'] }) -join ',' | Should -BeExactly ($c.rows -join ',') -Because $c.name
+            }
+        }
+
+        [System.IO.File]::WriteAllText($path, @($shared.cases)[0].manifest)
+        $other = New-DroverMockClient -SubscriptionId 's1' -ResourceGroupName 'rg' -WorkspaceName 'ws-other'
+        Set-DroverTestClient -Client $other
+        { Import-DroverBundle -ManifestPath $path } | Should -Throw "*Target mismatch*s1/rg/ws-other*not in the 'targets' list*"
+        $other.WriteCalls.Count | Should -Be 0
+        [void](Import-DroverBundle -ManifestPath $path -ForceTarget -WarningAction SilentlyContinue)
+        @($other.AnalyticRules).Count | Should -Be 4
+
+        $prod = New-DroverMockClient -SubscriptionId 's1' -ResourceGroupName 'rg' -WorkspaceName 'ws-prod'
+        Set-DroverTestClient -Client $prod
+        $said = $null
+        [void](Import-DroverBundle -ManifestPath $path -WarningVariable said -WarningAction SilentlyContinue)
+        "$said" | Should -BeLike "*lists 2 workspaces. This covers only 'prod'. To deploy to every workspace*"
+        @($prod.AnalyticRules | Sort-Object DisplayName | ForEach-Object { "$($_.DisplayName) $($_.Severity)" }) -join ',' | Should -Be 'Alpha High,Beta Medium,Delta Medium'
+        (Get-DroverPlan -ManifestPath $path -WarningAction SilentlyContinue).TotalChangeCount | Should -BeLessOrEqual 1 -Because 'only the watchlist is always synced'
+        @((Get-DroverDrift -ManifestPath $path -WarningAction SilentlyContinue).Items).Count | Should -Be 0 -Because 'its own settings are not drift'
+    }
+
     It 'Reads threat feeds as the CLI does, and takes only an emptied one as empty' {
         $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/threat-feeds.json') -Raw | ConvertFrom-Json
         InModuleScope Drover -Parameters @{ Shared = $shared; Root = (Join-Path $TestDrive 'feeds') } {

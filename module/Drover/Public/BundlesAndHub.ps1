@@ -135,8 +135,8 @@ function Get-DroverPlan {
         [switch]$SkipExistingEnabled,
         [string]$PlanOut
     )
-    $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
     $client = if ($Offline) { $null } else { $script:DroverSession.Client }
+    $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath) $(if ($client) { $client.Target })
     $state  = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Load-DroverState (Resolve-DroverPath $StatePath) } else { $null }
     if ($Prune -and -not $state) { Write-Warning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
     $plan   = Build-DroverDeploymentPlan -Bundle $bundle -Client $client -State $state -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
@@ -169,11 +169,16 @@ function Import-DroverBundle {
     $resolved = Resolve-DroverPath $ManifestPath
     $manifest = Load-DroverManifest $resolved
     $baseDir  = [System.IO.Path]::GetDirectoryName($resolved)
-    $bundle   = Load-DroverBundle -Manifest $manifest -BaseDir $baseDir
+    $st = $script:DroverSession.Target
+    $found = Find-DroverManifestTarget -Manifest $manifest -Workspace $st
+    if ($found.Count -gt 0 -and $st -and -not $found.Target -and -not $ForceTarget) {
+        $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Target mismatch: the active session is connected to '$($st.SubscriptionId)/$($st.ResourceGroupName)/$($st.WorkspaceName)', which is not in the 'targets' list of manifest '$ManifestPath'. Pass -ForceTarget to deploy there anyway."), 'WorkspaceTargetMismatch', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null))
+    }
+    if ($found.Note) { Write-Warning $(if ($found.Count -gt 1) { "$($found.Note) To deploy to every workspace in the list, use the CLI ('drover apply')." } else { $found.Note }) }
+    $bundle   = Load-DroverBundle -Manifest $manifest -BaseDir $baseDir -Settings (Get-DroverDictValue $found.Target @('overlays'))
 
     $mw = Get-DroverDictValue $manifest @('workspace')
-    $st = $script:DroverSession.Target
-    if (-not $ForceTarget -and $st -and $mw) {
+    if (-not $ForceTarget -and $st -and $mw -and $found.Count -eq 0) {
         $mwWs  = [string](Get-DroverDictValue $mw @('workspaceName') '')
         $mwSub = [string](Get-DroverDictValue $mw @('subscriptionId') '')
         $mwRg  = [string](Get-DroverDictValue $mw @('resourceGroupName') '')

@@ -14,7 +14,9 @@ public sealed class GetDroverDriftCmdlet : DroverCmdletBase
     [Parameter] public SwitchParameter IncludeUnmanaged { get; set; } [Parameter] public SwitchParameter Absorb { get; set; } [Parameter] public SwitchParameter Attribute { get; set; }
     protected override void EndProcessing()
     {
-        var bundle = new BundleOrchestrator().LoadBundleFromManifest(ResolvePsPath(ManifestPath));
+        var orch = new BundleOrchestrator(); var path = ResolvePsPath(ManifestPath);
+        var bundle = orch.LoadBundleFor(orch.LoadManifest(path), Path.GetDirectoryName(path) ?? Directory.GetCurrentDirectory(), DroverSession.RequireClient().Target, out var note);
+        if (note is not null) WriteWarning(note);
         WriteObject(DriftService.DetectAsync(bundle, DroverSession.RequireClient(), new() { IncludeUnmanaged = IncludeUnmanaged.IsPresent, Absorb = Absorb.IsPresent, Attribute = Attribute.IsPresent }, CancellationToken).GetAwaiter().GetResult());
     }
 }

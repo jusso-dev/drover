@@ -69,6 +69,13 @@ public sealed class BundleOrchestrator
         return LoadBundle(LoadManifest(full), Path.GetDirectoryName(full) ?? Directory.GetCurrentDirectory());
     }
 
+    /// <summary>Loads the bundle as one workspace gets it: with that workspace's own settings when the manifest's 'targets' list has any.</summary>
+    public DroverBundle LoadBundleFor(DroverManifest manifest, string baseDir, SentinelWorkspaceTarget? workspace, out string? note)
+    {
+        (var target, note) = MultiWorkspaceOrchestrator.FindTarget(manifest, workspace);
+        return LoadBundle(manifest, baseDir, target?.Overlays);
+    }
+
     public DroverBundle LoadBundle(DroverManifest manifest, string baseDir, WorkspaceOverlayConfig? overlay = null)
     {
         var bundle = new DroverBundle { Name = manifest.Name, ContentHubSolutions = [.. manifest.ContentHub] };

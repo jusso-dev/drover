@@ -8,8 +8,9 @@ function Get-DroverDrift {
         [switch]$Absorb,
         [switch]$Attribute
     )
-    $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath)
-    Write-Output (Invoke-DroverDriftDetect -Bundle $bundle -Client (Get-DroverRequiredClient) -IncludeUnmanaged:$IncludeUnmanaged -Absorb:$Absorb -Attribute:$Attribute)
+    $client = Get-DroverRequiredClient
+    $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath) $client.Target
+    Write-Output (Invoke-DroverDriftDetect -Bundle $bundle -Client $client -IncludeUnmanaged:$IncludeUnmanaged -Absorb:$Absorb -Attribute:$Attribute)
 }
 
 function Backup-DroverWorkspace {

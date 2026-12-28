@@ -93,8 +93,10 @@ public sealed class GetDroverPlanCmdlet : DroverCmdletBase
     [Parameter] public SwitchParameter Prune { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; } [Parameter] public string? PlanOut { get; set; }
     protected override void EndProcessing()
     {
-        var orch = new BundleOrchestrator(); var bundle = orch.LoadBundleFromManifest(ResolvePsPath(ManifestPath));
+        var orch = new BundleOrchestrator(); var path = ResolvePsPath(ManifestPath);
         var client = Offline.IsPresent ? null : DroverSession.Client;
+        var bundle = orch.LoadBundleFor(orch.LoadManifest(path), Path.GetDirectoryName(path) ?? Directory.GetCurrentDirectory(), client?.Target, out var note);
+        if (note is not null) WriteWarning(note);
         var plan = orch.BuildPlanAsync(bundle, client, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, SkipExistingEnabled.IsPresent, CancellationToken).GetAwaiter().GetResult();
         if (!string.IsNullOrWhiteSpace(PlanOut)) ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, client is not null ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null, ResolvePsPath(PlanOut), content: bundle);
         WriteObject(plan);
@@ -118,8 +120,15 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
             return;
         }
         var orch = new BundleOrchestrator(); var resolved = ResolvePsPath(ManifestPath);
-        var manifest = orch.LoadManifest(resolved); var bundle = orch.LoadBundle(manifest, Path.GetDirectoryName(resolved) ?? Directory.GetCurrentDirectory());
-        if (!ForceTarget.IsPresent && DroverSession.Target is { } st && manifest.Workspace is { } mw &&
+        var manifest = orch.LoadManifest(resolved); var bundle = orch.LoadBundleFor(manifest, Path.GetDirectoryName(resolved) ?? Directory.GetCurrentDirectory(), DroverSession.Target, out var note);
+        var listed = manifest.Targets.Count > 0;
+        if (listed && !ForceTarget.IsPresent && DroverSession.Target is { } here && MultiWorkspaceOrchestrator.FindTarget(manifest, here).Target is null)
+        {
+            ThrowTerminatingError(new ErrorRecord(new InvalidOperationException($"Target mismatch: the active session is connected to '{here.SubscriptionId}/{here.ResourceGroupName}/{here.WorkspaceName}', which is not in the 'targets' list of manifest '{ManifestPath}'. Pass -ForceTarget to deploy there anyway."), "WorkspaceTargetMismatch", ErrorCategory.InvalidOperation, null));
+            return;
+        }
+        if (note is not null) WriteWarning(manifest.Targets.Count > 1 ? $"{note} To deploy to every workspace in the list, use 'drover apply'." : note);
+        if (!listed && !ForceTarget.IsPresent && DroverSession.Target is { } st && manifest.Workspace is { } mw &&
             ((!string.IsNullOrWhiteSpace(mw.WorkspaceName) && !mw.WorkspaceName.Equals(st.WorkspaceName, StringComparison.OrdinalIgnoreCase)) ||
              (!string.IsNullOrWhiteSpace(mw.SubscriptionId) && !mw.SubscriptionId.Equals(st.SubscriptionId, StringComparison.OrdinalIgnoreCase)) ||
              (!string.IsNullOrWhiteSpace(mw.ResourceGroupName) && !mw.ResourceGroupName.Equals(st.ResourceGroupName, StringComparison.OrdinalIgnoreCase))))

@@ -218,8 +218,9 @@ public static partial class Program
         if (args.Length == 0 || args[0].StartsWith("--")) return Err("Usage: drover drift <drover.yaml> [--diff] [--redact-kql] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--json] [--junit <file>] [--summary <file.md>] [--ado]\n  Exit 0 = no drift, 5 = drift found, 1 = error.");
         var opts = ParseOptions(args[1..], ["json", "diff", "redact-kql", "unmanaged", "absorb", "attribute", "fail-on-unmanaged", "ado"], [.. WsOpts, "junit", "summary"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(args[0]);
-        var bundle = orch.LoadBundle(manifest, Path.GetDirectoryName(Path.GetFullPath(args[0])) ?? Directory.GetCurrentDirectory());
         var target = BuildTarget(manifest.Workspace, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or workspace in drover.yaml).");
+        var bundle = orch.LoadBundleFor(manifest, Path.GetDirectoryName(Path.GetFullPath(args[0])) ?? Directory.GetCurrentDirectory(), target, out var note);
+        if (note is not null) Console.Error.WriteLine($"  note: {note}");
         using var client = CreateClient(target, opts);
         return await DriftCoreAsync(client, bundle, opts, ct);
     }

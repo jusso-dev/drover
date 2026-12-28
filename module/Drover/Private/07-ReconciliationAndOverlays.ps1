@@ -738,15 +738,76 @@ function Find-DroverManifestFiles {
 }
 
 function Load-DroverBundleFromManifest {
-    param([string]$ManifestPath)
+    <# Loads a manifest's content. With -Workspace, as that workspace gets it: with its own settings from the manifest's 'targets' list. #>
+    param([string]$ManifestPath, [object]$Workspace)
     $full = [System.IO.Path]::GetFullPath($ManifestPath)
     $manifest = Load-DroverManifest $full
     $baseDir = [System.IO.Path]::GetDirectoryName($full)
-    return Load-DroverBundle -Manifest $manifest -BaseDir $baseDir
+    $found = Find-DroverManifestTarget -Manifest $manifest -Workspace $Workspace
+    if ($found.Note) { Write-Warning $found.Note }
+    return Load-DroverBundle -Manifest $manifest -BaseDir $baseDir -Settings (Get-DroverDictValue $found.Target @('overlays'))
+}
+
+function Find-DroverManifestTarget {
+    <#
+    The entry of a manifest's 'targets' list for one workspace. Count is how many workspaces the list has, and Note says what the list
+    means for a command that works on one of them. Throws when the list cannot be used.
+    #>
+    param([System.Collections.IDictionary]$Manifest, [object]$Workspace)
+    $targets = Get-DroverDictList $Manifest @('targets')
+    $result = [PSCustomObject]@{ Target = $null; Count = $targets.Count; Note = $null }
+    if ($targets.Count -eq 0) { return $result }
+    $fields = 'subscriptionId', 'resourceGroupName', 'workspaceName'
+    $labelOf = { param($Target) $label = [string](Get-DroverDictValue $Target @('name') ''); if ($label.Trim()) { $label } else { [string](Get-DroverDictValue $Target @('workspaceName') '') } }
+    $keyOf = { param($Target) (@($fields | ForEach-Object { [string](Get-DroverDictValue $Target @($_) '') }) -join '/').ToLowerInvariant() }
+    $problems = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt $targets.Count; $i++) {
+        $missing = @($fields | Where-Object { [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $targets[$i] @($_) '')) })
+        $label = & $labelOf $targets[$i]
+        if ($missing.Count -gt 0) { $problems.Add("target $($i + 1)$(if ($label) { " ($label)" }) has no $($missing -join ', ')") }
+    }
+    $named = @($targets | Where-Object { -not [string]::IsNullOrWhiteSpace([string](Get-DroverDictValue $_ @('workspaceName') '')) })
+    foreach ($group in @($named | Group-Object { & $keyOf $_ } | Where-Object { $_.Count -gt 1 })) {
+        $problems.Add("workspace '$(Get-DroverDictValue $group.Group[0] @('workspaceName'))' is listed $($group.Count) times ($(@($group.Group | ForEach-Object { & $labelOf $_ }) -join ', '))")
+    }
+    if ($problems.Count -gt 0) { throw "The manifest's 'targets' list cannot be used: $($problems -join '; ')." }
+    if ($null -eq $Workspace) { return $result }
+
+    $here = "$($Workspace.SubscriptionId)/$($Workspace.ResourceGroupName)/$($Workspace.WorkspaceName)".ToLowerInvariant()
+    foreach ($t in $targets) { if ((& $keyOf $t) -eq $here) { $result.Target = $t; break } }
+    if ($null -eq $result.Target) { $result.Note = "Workspace '$($Workspace.WorkspaceName)' is not in the manifest's 'targets' list, so no workspace's own settings are used." }
+    elseif ($targets.Count -gt 1) { $result.Note = "The manifest lists $($targets.Count) workspaces. This covers only '$(& $labelOf $result.Target)'." }
+    return $result
+}
+
+function Set-DroverWorkspaceSettings {
+    <# Applies one workspace's own settings to the rules: leaves some out, and changes the severity of others or switches them on or off. Returns the rules that are left. #>
+    param([object[]]$Rules, [System.Collections.IDictionary]$Settings)
+    $exclude = @(ConvertTo-DroverStringList (Get-DroverDictValue $Settings @('excludeRules')) | ForEach-Object { $_ })
+    $allSeverity = [string](Get-DroverDictValue $Settings @('severityOverride') '')
+    $allEnabled = Get-DroverDictValue $Settings @('enableRules')
+    $severities = Get-DroverDictValue $Settings @('ruleSeverityOverrides'); $switches = Get-DroverDictValue $Settings @('ruleEnableOverrides')
+    # A rule is named by its title or its ID, whatever the case
+    $lookup = { param($Map, $Rule) if ($Map -is [System.Collections.IDictionary]) { foreach ($name in $Rule.DisplayName, (Resolve-DroverRuleId $Rule)) { foreach ($k in $Map.Keys) { if ([string]$k -ieq $name) { return $Map[$k] } } } } }
+    foreach ($r in $Rules) {
+        if ($null -eq $r) { continue }
+        if ($exclude.Count -gt 0) {
+            $keys = Get-DroverRuleKeys $r
+            if (@($exclude | Where-Object { $keys -contains $_ -or $r.DisplayName.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0) { continue }
+        }
+        if ($null -ne $allEnabled) { $r.Enabled = Read-DroverFlag $allEnabled 'targets.overlays.enableRules' $r.Enabled }
+        if ($allSeverity.Trim()) { $r.Severity = Normalize-DroverSeverity $allSeverity }
+        $severity = & $lookup $severities $r
+        if ($null -ne $severity) { $r.Severity = Normalize-DroverSeverity ([string]$severity) }
+        $switch = & $lookup $switches $r
+        if ($null -ne $switch) { $r.Enabled = Read-DroverFlag $switch 'targets.overlays.ruleEnableOverrides' $r.Enabled }
+        $r
+    }
 }
 
 function Load-DroverBundle {
-    param([System.Collections.IDictionary]$Manifest, [string]$BaseDir)
+    param([System.Collections.IDictionary]$Manifest, [string]$BaseDir, [object]$Settings)
+    if ($Settings -isnot [System.Collections.IDictionary]) { $Settings = @{} }
 
     $defaults = Get-DroverDictValue $Manifest @('defaults') @{}
     $defSigmaProf = [string](Get-DroverDictValue $defaults @('sigmaProfile') 'SentinelNative')
@@ -800,6 +861,7 @@ function Load-DroverBundle {
         if (-not ($src -is [System.Collections.IDictionary])) { continue }
         $sp = [string](Get-DroverDictValue $src @('path') '')
         $prof = [string](Get-DroverDictValue $src @('profile') $defSigmaProf)
+        $ownProfile = [string](Get-DroverDictValue $Settings @('sigmaProfile') ''); if ($ownProfile) { $prof = $ownProfile }
         $mf = [string](Get-DroverDictValue $src @('mappingFile') '')
         $cmYaml = if ($mf) { [System.IO.File]::ReadAllText((Resolve-DroverPath $mf $BaseDir)) } else { $null }
         $enRaw = Get-DroverDictValue $src @('enabled')
@@ -871,6 +933,9 @@ function Load-DroverBundle {
 
     foreach ($wl in (Get-DroverDictList $Manifest @('watchlists'))) {
         if (-not ($wl -is [System.Collections.IDictionary])) { continue }
+        $paths = Get-DroverDictValue $Settings @('watchlistPathOverrides'); $alias = [string](Get-DroverDictValue $wl @('alias') '')
+        $path = if ($alias -and $paths -is [System.Collections.IDictionary]) { [string](Get-DroverDictValue $paths @($alias) '') } else { '' }
+        if ($path.Trim()) { $own = [ordered]@{}; foreach ($k in $wl.Keys) { if ($k -ine 'path') { $own[$k] = $wl[$k] } }; $own['path'] = $path; $wl = $own }
         foreach ($one in @(Load-DroverWatchlists -Entry $wl -BaseDir $BaseDir -Warnings $warnings -Unresolved $unresolved)) { $wls.Add($one) }
     }
 
@@ -892,7 +957,7 @@ function Load-DroverBundle {
         }
     }
 
-    $overlayList = ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('overlays'))
+    $overlayList = @(foreach ($from in $Manifest, $Settings) { foreach ($ovPath in (ConvertTo-DroverStringList (Get-DroverDictValue $from @('overlays')))) { $ovPath } })
     $overlayFiles = @(foreach ($ovPath in $overlayList) { if (-not [string]::IsNullOrWhiteSpace($ovPath)) { Resolve-DroverPath $ovPath $BaseDir } })
     $overlays = $null
     $overlayResults = @()
@@ -919,6 +984,11 @@ function Load-DroverBundle {
                 $rules.RemoveAt($i)
             }
         }
+    }
+
+    if ($Settings.Count -gt 0) {
+        $kept = @(Set-DroverWorkspaceSettings -Rules $rules.ToArray() -Settings $Settings)
+        $rules.Clear(); foreach ($r in $kept) { $rules.Add($r) }
     }
 
     [PSCustomObject]@{

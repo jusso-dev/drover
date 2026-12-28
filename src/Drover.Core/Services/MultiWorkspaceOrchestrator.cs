@@ -77,6 +77,22 @@ public sealed class MultiWorkspaceOrchestrator
         if (problems.Count > 0) throw new InvalidDataException($"{source} cannot be used: {string.Join("; ", problems)}.");
     }
 
+    /// <summary>
+    /// The entry of the manifest's 'targets' list for one workspace, for commands that work on a single workspace. The note says what the
+    /// list means for that command, or is null when there is nothing to say. Throws when the list cannot be used.
+    /// </summary>
+    public static (WorkspaceTargetConfig? Target, string? Note) FindTarget(DroverManifest manifest, SentinelWorkspaceTarget? workspace)
+    {
+        var targets = manifest.Targets;
+        if (targets.Count == 0) return (null, null);
+        EnsureUsable(targets, "The manifest's 'targets' list");
+        if (workspace is null) return (null, null);
+        var match = targets.FirstOrDefault(t => t.WorkspaceName.Equals(workspace.WorkspaceName, StringComparison.OrdinalIgnoreCase)
+            && t.ResourceGroupName.Equals(workspace.ResourceGroupName, StringComparison.OrdinalIgnoreCase) && t.SubscriptionId.Equals(workspace.SubscriptionId, StringComparison.OrdinalIgnoreCase));
+        if (match is null) return (null, $"Workspace '{workspace.WorkspaceName}' is not in the manifest's 'targets' list, so no workspace's own settings are used.");
+        return (match, targets.Count == 1 ? null : $"The manifest lists {targets.Count} workspaces. This covers only '{Label(match)}'.");
+    }
+
     private static string Label(WorkspaceTargetConfig t) => string.IsNullOrWhiteSpace(t.Name) ? t.WorkspaceName ?? "" : t.Name;
 
     public async Task<List<WorkspaceRolloutOutcome>> ExecuteFleetAsync(DroverManifest manifest, string baseDir, List<WorkspaceTargetConfig> targets, Func<SentinelWorkspaceTarget, ISentinelClient> clientFactory, bool planOnly, DeployOptions deployOptions, string? canaryWorkspace = null, bool checkRbac = false, CancellationToken ct = default, bool previewPlans = false)

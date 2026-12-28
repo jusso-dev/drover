@@ -433,8 +433,10 @@ public static partial class Program
         if (args.Length == 0 || args[0].StartsWith("--")) return Err(usage);
         var opts = ParseOptions(args[1..], ["json", "dry-run"], [.. WsOpts, "into", "where-source"]);
         var orch = new BundleOrchestrator(); var manifestPath = Path.GetFullPath(args[0]); var manifest = orch.LoadManifest(manifestPath);
-        var baseDir = Path.GetDirectoryName(manifestPath)!; var bundle = orch.LoadBundle(manifest, baseDir);
+        var baseDir = Path.GetDirectoryName(manifestPath)!;
         var target = BuildTarget(manifest.Workspace, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or workspace in drover.yaml).");
+        var bundle = orch.LoadBundleFor(manifest, baseDir, target, out var note);
+        if (note is not null) Console.Error.WriteLine($"  note: {note}");
         using var client = CreateClient(target, opts);
         return await AdoptCoreAsync(client, bundle, manifest, manifestPath, opts, ct);
     }
