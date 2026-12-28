@@ -720,7 +720,7 @@ function Find-DroverManifestFiles {
     #>
     param([string]$BaseDir, [string]$Section, [string]$Spec, [string[]]$Types, [string[]]$Extensions, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
     $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($Spec) -Extensions $Extensions
-    if (@($files).Count -eq 0 -and ([string]::IsNullOrWhiteSpace($Spec) -or -not (Test-Path -LiteralPath (Resolve-DroverPath $Spec $BaseDir) -PathType Container))) {
+    if (@($files).Count -eq 0 -and ([string]::IsNullOrWhiteSpace($Spec) -or $Spec -match '[*?]' -or -not (Test-Path -LiteralPath (Resolve-DroverPath $Spec $BaseDir) -PathType Container))) {
         $Warnings.Add("No files matched '$Spec' in '$Section'. Deployed content of this type is not pruned until the path is corrected or the entry is removed.")
         foreach ($t in $Types) { [void]$Unresolved.Add($t) }
     }

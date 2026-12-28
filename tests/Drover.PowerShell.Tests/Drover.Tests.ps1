@@ -2743,6 +2743,7 @@ rule YaraCommentSafety {
                 $cases = @(
                     @{ Yaml = 'analyticRule: [./rules]'; Left = 2; Warning = "Unknown manifest setting 'analyticRule'" }
                     @{ Yaml = 'analyticRules: [./rulez]'; Left = 2; Warning = "No files matched './rulez' in 'analyticRules'" }
+                    @{ Yaml = 'analyticRules: [./rulez/*.yaml]'; Left = 2; Warning = "No files matched './rulez/*.yaml' in 'analyticRules'" }
                     @{ Yaml = 'analyticRules: [./rules/r1.yaml, ./rules/gone.yaml]'; Left = 2; Warning = "No files matched './rules/gone.yaml'" }
                     @{ Yaml = "analyticRules: [./rules/r1.yaml]`nhuntingQueries: [./gone]"; Left = 1; Warning = "in 'huntingQueries'" }
                     @{ Yaml = "analyticRules: [./empty]`nx-note: [a]"; Left = 0; Warning = $null }

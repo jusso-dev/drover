@@ -871,8 +871,10 @@ function Load-DroverWatchlists {
     #>
     param([System.Collections.IDictionary]$Entry, [string]$BaseDir, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
     $spec = [string](Get-DroverDictValue $Entry @('path') '')
-    $full = Resolve-DroverPath $spec $BaseDir
-    $many = $spec -match '[*?]' -or (Test-Path -LiteralPath $full -PathType Container)
+    # Windows PowerShell cannot make a full path out of a wildcard
+    $isPattern = $spec -match '[*?]'
+    $full = if ($isPattern) { $spec } else { Resolve-DroverPath $spec $BaseDir }
+    $many = $isPattern -or (Test-Path -LiteralPath $full -PathType Container)
     if ($many) {
         $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($spec) -Extensions '.csv', '.json', '.yaml', '.yml'
         if ($files.Count -eq 0) { $Warnings.Add("No watchlist files matched '$spec'."); [void]$Unresolved.Add('Watchlist'); return }
