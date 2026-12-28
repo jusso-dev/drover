@@ -212,6 +212,7 @@ function Get-DroverJsonEntryKind {
     $type = [string](Get-DroverDictValue $Entry @('type') '')
     if (-not (Test-DroverRuleContent -Settings $props -Kind $kind -Type $type -Path $Path)) { return 'Other' }
     $keys = @($props.Keys | ForEach-Object { [string]$_ })
+    if ($type.TrimEnd() -like '*/actions') { return 'Other' } # The playbook a rule starts
     if ($kind -in $script:DroverRuleKindNames -or $type -like '*alertRule*') { return 'Rule' }
     foreach ($k in 'query', 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold', 'suppressionDuration', 'suppressionEnabled', 'eventGroupingSettings',
         'eventGroupingAggregationKind', 'incidentConfiguration', 'alertDetailsOverride', 'productFilter', 'alertRuleTemplateName') { if ($keys -contains $k) { return 'Rule' } }

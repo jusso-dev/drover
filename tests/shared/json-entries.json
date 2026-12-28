@@ -155,5 +155,28 @@
    "functionAlias": "P",
    "query": "T"
   }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "id": "/subscriptions/x/providers/Microsoft.SecurityInsights/alertRules/r/actions/a",
+   "type": "Microsoft.SecurityInsights/alertRules/actions",
+   "name": "a",
+   "properties": {
+    "logicAppResourceId": "/subscriptions/x/resourceGroups/g/providers/Microsoft.Logic/workflows/p",
+    "workflowId": "w"
+   }
+  }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules/Actions",
+   "name": "ws/Microsoft.SecurityInsights/r/a",
+   "properties": {
+    "logicAppResourceId": "x",
+    "triggerUri": "y"
+   }
+  }
  }
 ]

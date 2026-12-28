@@ -383,6 +383,7 @@ public static partial class ContentLoaders
         string? S(JsonNode? n) => GetJsonStr(n, null, null);
         var kind = S(o["kind"]) ?? S(props["kind"]); var type = S(o["type"]);
         if (!IsRuleContent(props.ContainsKey, k => S(props[k]), kind, type, filePath)) return JsonEntry.Other;
+        if (type?.TrimEnd().EndsWith("/actions", StringComparison.OrdinalIgnoreCase) == true) return JsonEntry.Other; // The playbook a rule starts
         if (kind is not null && RuleKinds.Contains(kind.Trim()) || type?.Contains("alertRule", StringComparison.OrdinalIgnoreCase) == true || RuleOnlySettings.Any(props.ContainsKey)) return JsonEntry.Rule;
         if (props.ContainsKey("query") || Validation.ContentKeys.Misspelt("AnalyticRule", props.Select(p => p.Key)).Any(m => m.Meant == "query")) return JsonEntry.Rule;
         if (!props.ContainsKey("severity")) return JsonEntry.Other;
