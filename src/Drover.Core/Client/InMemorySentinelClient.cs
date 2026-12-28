@@ -18,6 +18,8 @@ public sealed class InMemorySentinelClient : ISentinelClient
     public List<AutomationRuleDefinition> AutomationRules { get; } = [];
     public List<WorkbookDefinition> Workbooks { get; } = [];
     public List<ContentHubPackageInfo> InstalledPackages { get; } = [];
+    /// <summary>What Content Hub offers. While this is empty, only the installed packages are.</summary>
+    public List<ContentHubPackageInfo> ContentHubCatalog { get; } = [];
 
     public InMemorySentinelClient(string subscriptionId = "sub-test", string resourceGroupName = "rg-test", string workspaceName = "ws-test") =>
         Target = new() { SubscriptionId = subscriptionId, ResourceGroupName = resourceGroupName, WorkspaceName = workspaceName, Location = "australiaeast" };
@@ -88,7 +90,7 @@ public sealed class InMemorySentinelClient : ISentinelClient
     public Task<List<WorkbookDefinition>> ListWorkbooksAsync(CancellationToken ct = default) => SnapLive(Workbooks);
     public Task UpsertWorkbookAsync(WorkbookDefinition wb, CancellationToken ct = default) =>
         WriteLive($"Workbook:{wb.DisplayName}", Workbooks, wb);
-    public Task<List<ContentHubPackageInfo>> ListContentHubCatalogAsync(string? filter = null, CancellationToken ct = default) => Snap(InstalledPackages);
+    public Task<List<ContentHubPackageInfo>> ListContentHubCatalogAsync(string? filter = null, CancellationToken ct = default) => Snap(ContentHubCatalog.Count > 0 ? ContentHubCatalog : InstalledPackages);
     public Task<List<ContentHubPackageInfo>> ListInstalledContentHubPackagesAsync(CancellationToken ct = default) => Snap(InstalledPackages);
     public Task<List<ContentTemplateInfo>> ListContentTemplatesAsync(string? packageId = null, CancellationToken ct = default) { lock (_gate) return Task.FromResult(Templates.Where(t => packageId is null || t.PackageId.Equals(packageId, StringComparison.OrdinalIgnoreCase)).ToList()); }
     public Task InstallContentHubSolutionAsync(string contentId, string? version = null, CancellationToken ct = default) =>

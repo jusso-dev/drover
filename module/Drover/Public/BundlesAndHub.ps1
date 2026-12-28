@@ -26,13 +26,24 @@ function Install-DroverContentHubSolution {
     )
     process {
         foreach ($id in $ContentId) {
+            # A preview works without a connection, and then cannot check the catalogue
+            $offered = if ($script:DroverSession.Client) { Get-DroverOfferedSolutionVersion -Client $script:DroverSession.Client -ContentId $id } else { $null }
+            $problem = if ($null -eq $offered) { '' }
+                       elseif ($offered -eq '') { "'$id' was not found in the Content Hub catalogue. Check the ID with Get-DroverContentHubSolution." }
+                       elseif (-not [string]::IsNullOrWhiteSpace($Version) -and (ConvertTo-DroverNormalizedVersion $Version) -ne (ConvertTo-DroverNormalizedVersion $offered)) { "Content Hub offers version $offered of '$id', not $Version. Leave the version out to install it." }
+                       else { '' }
+            if ($problem) {
+                $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new($problem), 'SolutionNotOffered', [System.Management.Automation.ErrorCategory]::ObjectNotFound, $id))))
+                Write-Output (New-DroverItemDeploymentResult 'ContentHubSolution' $id $id $false 'Failed' $problem)
+                continue
+            }
             if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText $id), 'Install Sentinel Content Hub Solution')) {
                 Write-Output (New-DroverItemDeploymentResult 'ContentHubSolution' $id $id $true 'WhatIf' 'Skipped by -WhatIf')
                 continue
             }
             $client = Get-DroverRequiredClient
             Invoke-DroverClient -Client $client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $id; Version = $Version }
-            Write-Output (New-DroverItemDeploymentResult 'ContentHubSolution' $id $id $true 'Installed')
+            Write-Output (New-DroverItemDeploymentResult 'ContentHubSolution' $id $id $true 'Installed' $(if ($offered) { "v$offered" } else { $null }))
             if ($DeployAnalyticRules) {
                 Invoke-DroverTemplateRuleDeployment -Client $client -Solution @{ ContentId = $id; EnableDeployedRules = [bool]$EnableRules; IncludeTemplates = $IncludeTemplate; ExcludeTemplates = $ExcludeTemplate; SeverityOverride = $SeverityOverride }
             }
@@ -205,7 +216,10 @@ function Import-DroverBundle {
     if (-not $sp -and $SyncRevocations) { Write-DroverWarning '-SyncRevocations has no effect without -StatePath: the state file lists the indicators each feed had before.' }
     if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText $bundle.Name), 'Deploy Drover Bundle to Microsoft Sentinel')) {
         $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $script:DroverSession.Client -State $(if ($sp) { Load-DroverState $sp } else { $null }) -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
-        $res = @($plan.Items | ForEach-Object { New-DroverItemDeploymentResult $_.ResourceType $_.ResourceId $_.DisplayName $true "Would$($_.Operation)" $_.Reason })
+        $res = @($plan.Items | ForEach-Object {
+            $possible = $_.ResourceType -ne 'ContentHubSolution' -or $_.Reason -ne $script:DroverSolutionNotOffered
+            New-DroverItemDeploymentResult $_.ResourceType $_.ResourceId $_.DisplayName $possible $(if ($possible) { "Would$($_.Operation)" } else { 'Failed' }) $_.Reason
+        })
         Write-Output (New-DroverDeploymentSummary -DryRun $true -Results $res)
         return
     }

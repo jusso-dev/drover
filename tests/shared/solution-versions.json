@@ -1,0 +1,109 @@
+{
+  "comment": "What a plan says about a Content Hub solution. 'installed' is null when it is not installed. 'offered' is empty when it is not in the catalogue, and null when the catalogue was not read.",
+  "cases": [
+    {
+      "name": "new, catalogue not read",
+      "wanted": "3.0.0",
+      "installed": null,
+      "offered": null,
+      "operation": "Create",
+      "reason": "Install Content Hub solution"
+    },
+    {
+      "name": "new",
+      "wanted": "",
+      "installed": null,
+      "offered": "3.1.0",
+      "operation": "Create",
+      "reason": "Install Content Hub solution (3.1.0)"
+    },
+    {
+      "name": "new, version offered",
+      "wanted": "3.1.0",
+      "installed": null,
+      "offered": "3.1.0",
+      "operation": "Create",
+      "reason": "Install Content Hub solution (3.1.0)"
+    },
+    {
+      "name": "new, older version asked for",
+      "wanted": "3.0.0",
+      "installed": null,
+      "offered": "3.1.0",
+      "operation": "Create",
+      "reason": "Install Content Hub solution (3.1.0). Content Hub does not offer 3.0.0, the version asked for"
+    },
+    {
+      "name": "not in the catalogue",
+      "wanted": "",
+      "installed": null,
+      "offered": "",
+      "operation": "Create",
+      "reason": "Not found in the Content Hub catalogue, so it cannot be installed"
+    },
+    {
+      "name": "installed",
+      "wanted": "",
+      "installed": "3.0.0",
+      "offered": null,
+      "operation": "Unchanged",
+      "reason": "Installed (3.0.0)"
+    },
+    {
+      "name": "installed as asked",
+      "wanted": "3.0",
+      "installed": "3.0.0",
+      "offered": null,
+      "operation": "Unchanged",
+      "reason": "Installed (3.0.0)"
+    },
+    {
+      "name": "installed newer than asked",
+      "wanted": "3.0.0",
+      "installed": "3.1.0",
+      "offered": "3.1.0",
+      "operation": "Unchanged",
+      "reason": "Installed (3.1.0), newer than 3.0.0, the version asked for"
+    },
+    {
+      "name": "upgrade",
+      "wanted": "3.10.0",
+      "installed": "3.9.0",
+      "offered": "3.10.0",
+      "operation": "Update",
+      "reason": "Upgrade 3.9.0 -> 3.10.0"
+    },
+    {
+      "name": "upgrade, catalogue not read",
+      "wanted": "3.1.0",
+      "installed": "3.0.0",
+      "offered": null,
+      "operation": "Update",
+      "reason": "Upgrade 3.0.0 -> 3.1.0"
+    },
+    {
+      "name": "upgrade to a newer one than asked",
+      "wanted": "3.1.0",
+      "installed": "3.0.0",
+      "offered": "3.2.0",
+      "operation": "Update",
+      "reason": "Upgrade 3.0.0 -> 3.2.0. Content Hub does not offer 3.1.0, the version asked for"
+    },
+    {
+      "name": "version that does not exist yet",
+      "wanted": "4.0.0",
+      "installed": "3.0.0",
+      "offered": "3.0.0",
+      "operation": "Unchanged",
+      "reason": "Installed (3.0.0). Content Hub does not offer 4.0.0, the version asked for"
+    },
+    {
+      "name": "withdrawn from the catalogue",
+      "wanted": "3.1.0",
+      "installed": "3.0.0",
+      "offered": "",
+      "operation": "Unchanged",
+      "reason": "Installed (3.0.0). It is no longer in the Content Hub catalogue, so it cannot be upgraded to 3.1.0"
+    }
+  ]
+}

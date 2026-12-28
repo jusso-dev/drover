@@ -1130,9 +1130,12 @@ public static partial class Program
         var deployRules = opts.ContainsKey("deploy-rules");
         var enableRules = opts.ContainsKey("enable-rules");
         var results = new List<ItemDeploymentResult>();
+        var offered = await SolutionVersions.OfferedAsync(client, contentId!, ct);
+        if (SolutionVersions.Problem(contentId!, version, offered) is { } problem) return Err(offered is { Length: 0 } ? $"{problem} Check the ID with 'drover hub list --filter <name>'." : problem);
+        var which = offered is null ? version is null ? "latest" : $"v{version}" : $"v{offered}";
         if (dryRun)
         {
-            results.Add(new("ContentHubSolution", contentId!, contentId!, true, "WouldInstall", version is null ? "latest" : $"v{version}"));
+            results.Add(new("ContentHubSolution", contentId!, contentId!, true, "WouldInstall", which));
             if (deployRules)
             {
                 results.AddRange(await new ContentHubService(client).DeployTemplateRulesAsync(new() { ContentId = contentId!, Version = version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = enableRules }, "AnalyticRule", ct, dryRun: true));
@@ -1141,8 +1144,8 @@ public static partial class Program
             return results.All(r => r.Succeeded) ? 0 : 1;
         }
         await client.InstallContentHubSolutionAsync(contentId!, version, ct);
-        results.Add(new("ContentHubSolution", contentId!, contentId!, true, "Installed", version is null ? null : $"v{version}"));
-        if (!json) Console.WriteLine($"Installed Content Hub solution '{contentId}'.");
+        results.Add(new("ContentHubSolution", contentId!, contentId!, true, "Installed", which));
+        if (!json) Console.WriteLine($"Installed Content Hub solution '{contentId}' ({which}).");
         if (deployRules)
         {
             foreach (var r in await new ContentHubService(client).DeployTemplateRulesAsync(new() { ContentId = contentId!, Version = version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = enableRules }, "AnalyticRule", ct))

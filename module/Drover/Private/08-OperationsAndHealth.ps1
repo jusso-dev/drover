@@ -16,6 +16,51 @@ function ConvertTo-DroverNormalizedVersion {
     return [version]::new(0, 0, 0, 0)
 }
 
+$script:DroverSolutionNotOffered = 'Not found in the Content Hub catalogue, so it cannot be installed'
+
+function Get-DroverSolutionStep {
+    <#
+    What installing a Content Hub solution would do. Content Hub only offers the current version of a solution, so a version asked for is a
+    wish: an older one cannot be installed, and must not be taken for a change that every deployment makes again. -Installed is $null when
+    the solution is not installed. -Offered is '' when it is not in the catalogue, and $null when the catalogue was not read.
+    The CLI has the same rules, and both are tested with tests/shared/solution-versions.json.
+    #>
+    param([AllowNull()][object]$Wanted, [AllowNull()][object]$Installed, [AllowNull()][object]$Offered = $null)
+    $step = { param([string]$Operation, [string]$Reason) [PSCustomObject]@{ Operation = $Operation; Reason = $Reason } }
+    $order = { param($A, $B) (ConvertTo-DroverNormalizedVersion ([string]$A)).CompareTo((ConvertTo-DroverNormalizedVersion ([string]$B))) }
+    $asked = -not [string]::IsNullOrWhiteSpace([string]$Wanted)
+    if ($null -eq $Installed) {
+        if ($null -eq $Offered) { return & $step 'Create' 'Install Content Hub solution' }
+        if ($Offered -eq '') { return & $step 'Create' $script:DroverSolutionNotOffered }
+        if (-not $asked -or (& $order $Wanted $Offered) -eq 0) { return & $step 'Create' "Install Content Hub solution ($Offered)" }
+        return & $step 'Create' "Install Content Hub solution ($Offered). Content Hub does not offer $Wanted, the version asked for"
+    }
+    if (-not $asked -or (& $order $Wanted $Installed) -eq 0) { return & $step 'Unchanged' "Installed ($Installed)" }
+    if ((& $order $Wanted $Installed) -lt 0) { return & $step 'Unchanged' "Installed ($Installed), newer than $Wanted, the version asked for" }
+    if ($null -eq $Offered -or ($Offered -ne '' -and (& $order $Wanted $Offered) -eq 0)) { return & $step 'Update' "Upgrade $Installed -> $Wanted" }
+    if ($Offered -eq '') { return & $step 'Unchanged' "Installed ($Installed). It is no longer in the Content Hub catalogue, so it cannot be upgraded to $Wanted" }
+    if ((& $order $Installed $Offered) -lt 0) { return & $step 'Update' "Upgrade $Installed -> $Offered. Content Hub does not offer $Wanted, the version asked for" }
+    return & $step 'Unchanged' "Installed ($Installed). Content Hub does not offer $Wanted, the version asked for"
+}
+
+function Get-DroverOfferedSolutionVersion {
+    <# The version Content Hub offers, '' when the solution is not in the catalogue, or $null when that cannot be told. #>
+    param([object]$Client, [string]$ContentId, [AllowNull()][object[]]$Catalogue = $null)
+    try {
+        if ($null -eq $Catalogue) { $Catalogue = @(Invoke-DroverClient -Client $Client -Action 'ListContentHubCatalog' -Payload @{ Filter = '' }) }
+        # The catalogue of a workspace is never empty
+        if (@($Catalogue).Count -eq 0) { return $null }
+        $listed = @($Catalogue | Where-Object { $_.ContentId -ieq $ContentId }) | Select-Object -First 1 -Wait
+        if ($listed) { return $(if ([string]::IsNullOrWhiteSpace([string]$listed.Version)) { $null } else { [string]$listed.Version }) }
+        # It may be named by its product ID, which the list does not show
+        $package = Invoke-DroverClient -Client $Client -Action 'GetContentProductPackage' -Payload @{ ContentId = $ContentId }
+        if ($null -eq $package) { return '' }
+        $version = [string](Get-DroverDictValue (Get-DroverDictValue $package @('properties')) @('version') '')
+        return $(if ($version) { $version } else { $null })
+    }
+    catch { return $null }
+}
+
 function Get-DroverAbsorbBlocker {
     <# Says why a source file must not be overwritten with a live rule, or returns $null when it holds one native YAML rule. #>
     param([string]$Path, [object[]]$BundleRules = @())

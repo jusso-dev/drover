@@ -432,6 +432,7 @@ public sealed class CliHelpAndErrorTests
             Assert.Empty(Drover.Cli.Program.LoadExchangeUnblockEntries(dir, ["evil.example"], new(StringComparer.OrdinalIgnoreCase) { ["file"] = "missing.txt" }, out var unblockError));
             Assert.Contains("No files matched --file 'missing.txt'", unblockError);
 
+            client.ContentHubCatalog.Add(new() { ContentId = "azuresentinel.new-solution", DisplayName = "New", Version = "1.0.0" });
             Assert.Equal(0, await Drover.Cli.Program.HubCoreAsync(client, "install", "azuresentinel.new-solution", new(StringComparer.OrdinalIgnoreCase) { ["dry-run"] = "true", ["json"] = "true" }, default));
             Assert.Empty(client.WriteCalls);
         }

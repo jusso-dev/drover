@@ -307,14 +307,17 @@ public sealed class BundleOrchestrator
         }
         else DeployedNames.Clear(bundle);
 
+        List<ContentHubPackageInfo>? catalogue = null;
         foreach (var sol in bundle.ContentHubSolutions)
         {
-            if (installed.TryGetValue(sol.ContentId, out var inst))
+            var inst = installed.GetValueOrDefault(sol.ContentId);
+            var (operation, reason) = SolutionVersions.Decide(sol.Version, inst?.Version, null);
+            if (client is not null && operation != PlanOperation.Unchanged)
             {
-                var upd = !string.IsNullOrWhiteSpace(sol.Version) && !string.Equals(sol.Version, inst.Version, StringComparison.OrdinalIgnoreCase);
-                plan.Items.Add(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? inst.DisplayName, upd ? PlanOperation.Update : PlanOperation.Unchanged, upd ? $"Upgrade {inst.Version} -> {sol.Version}" : $"Installed ({inst.Version})"));
+                try { catalogue ??= await client.ListContentHubCatalogAsync(null, ct); } catch (Exception ex) when (ex is not OperationCanceledException) { catalogue = []; }
+                (operation, reason) = SolutionVersions.Decide(sol.Version, inst?.Version, await SolutionVersions.OfferedAsync(client, sol.ContentId, ct, catalogue));
             }
-            else plan.Items.Add(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, PlanOperation.Create, "Install Content Hub solution"));
+            plan.Items.Add(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? inst?.DisplayName ?? sol.ContentId, operation, reason));
         }
         plan.Items.AddRange(templateDrift);
 
@@ -469,7 +472,10 @@ public sealed class BundleOrchestrator
                                 // The solution counts as installed from now on, so another deployment does not come back to its rules
                                 AddResult(r.Succeeded ? r : r with { Message = $"{r.Message} To try again, install the solution '{sol.ContentId}' with its rules; deploying this bundle again does not." });
                     }
-                    AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, true, options.DryRun ? "WouldInstall" : "Installed", null, sw.Elapsed));
+                    // Says which version, because it may not be the one asked for
+                    var reason = plan?.Items.FirstOrDefault(i => i.ResourceType == "ContentHubSolution" && i.ResourceId.Equals(sol.ContentId, StringComparison.OrdinalIgnoreCase))?.Reason;
+                    var missing = options.DryRun && reason == SolutionVersions.NotOffered;
+                    AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, !missing, missing ? "Failed" : options.DryRun ? "WouldInstall" : "Installed", reason, sw.Elapsed));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, false, "Failed", ex.Message, sw.Elapsed)); }
             }

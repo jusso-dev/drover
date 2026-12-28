@@ -30,7 +30,9 @@ public sealed class InstallDroverContentHubSolutionCmdlet : DroverCmdletBase
         foreach (var id in ContentId)
             ExecuteUpsert("ContentHubSolution", id, id, id, "Install Sentinel Content Hub Solution", "InstallContentHubFailed", id, async () =>
             {
-                var c = DroverSession.RequireClient(); await c.InstallContentHubSolutionAsync(id, Version, CancellationToken);
+                var c = DroverSession.RequireClient();
+                if (SolutionVersions.Problem(id, Version, await SolutionVersions.OfferedAsync(c, id, CancellationToken)) is { } problem) throw new InvalidOperationException(problem);
+                await c.InstallContentHubSolutionAsync(id, Version, CancellationToken);
                 if (DeployAnalyticRules.IsPresent)
                     foreach (var r in await new ContentHubService(c).DeployTemplateRulesAsync(new() { ContentId = id, Version = Version, DeployAnalyticRuleTemplates = true, EnableDeployedRules = EnableRules.IsPresent, IncludeTemplates = [.. IncludeTemplate], ExcludeTemplates = [.. ExcludeTemplate], SeverityOverride = SeverityOverride }, ct: CancellationToken))
                     {

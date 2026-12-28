@@ -591,7 +591,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
     {
         var doc = await ResolveContentProductPackageAsync(contentId, ct) ?? throw new InvalidOperationException($"Content Hub product package '{contentId}' was not found in catalog.");
         var p = doc["properties"] as JsonObject ?? throw new InvalidOperationException($"Content Hub product package '{contentId}' returned empty properties.");
-        var pkgName = Str(doc, "name") ?? contentId; var resolvedCid = Str(p, "contentId") ?? contentId; var resolvedVer = !string.IsNullOrWhiteSpace(version) ? version : Str(p, "version") ?? "1.0.0";
+        var pkgName = Str(doc, "name") ?? contentId; var resolvedCid = Str(p, "contentId") ?? contentId; var resolvedVer = Str(p, "version") ?? version ?? "1.0.0"; // the catalogue only has this one, whatever was asked for
         if (p["packagedContent"] is JsonObject packaged) { await DeployContentHubArmPackageAsync(resolvedCid, resolvedVer, packaged, ct); return; }
 
         await SendJsonAsync(HttpMethod.Put, SiUrl($"contentPackages/{Uri.EscapeDataString(pkgName)}"), new JsonObject { ["properties"] = new JsonObject { ["contentId"] = resolvedCid, ["contentProductId"] = Str(p, "contentProductId") ?? pkgName, ["contentKind"] = Str(p, "contentKind") ?? "Solution", ["version"] = resolvedVer, ["displayName"] = Str(p, "displayName") ?? resolvedCid, ["description"] = Str(p, "description") ?? "", ["isFeatured"] = Str(p, "isFeatured") ?? "NotSet", ["source"] = p["source"]?.DeepClone(), ["author"] = p["author"]?.DeepClone(), ["support"] = p["support"]?.DeepClone(), ["dependencies"] = p["dependencies"]?.DeepClone() } }, ct);

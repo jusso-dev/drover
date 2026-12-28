@@ -5457,9 +5457,10 @@ rule YaraCommentSafety {
         $problems = [System.Collections.Generic.List[string]]::new()
         $cmdlets = @($rows | Where-Object Surface -eq 'ps' | ForEach-Object { $flags = $_.Flags; $_.Name -split '\s*/\s*' | ForEach-Object { [PSCustomObject]@{ Name = $_.Trim(); Flags = $flags } } })
         $testHelpers = 'New-DroverMockClient', 'Set-DroverTestClient', 'New-DroverAnalyticRule'
-        foreach ($c in (Get-Command -Module Drover -CommandType Function)) { if ($c.Name -notin $testHelpers -and $c.Name -notin $cmdlets.Name) { $problems.Add("$($c.Name) is not in the reference") } }
+        $exported = (Get-Module Drover).ExportedFunctions
+        foreach ($c in $exported.Values) { if ($c.Name -notin $testHelpers -and $c.Name -notin $cmdlets.Name) { $problems.Add("$($c.Name) is not in the reference") } }
         foreach ($c in $cmdlets) {
-            $found = Get-Command $c.Name -Module Drover -ErrorAction SilentlyContinue
+            $found = if ($exported.ContainsKey($c.Name)) { $exported[$c.Name] } else { $null }
             if (-not $found) { $problems.Add("$($c.Name) does not exist"); continue }
             $known = @($found.Parameters.Keys) + @($found.Parameters.Values | ForEach-Object { $_.Aliases })
             foreach ($m in [regex]::Matches($c.Flags, '(?<![\w-])-([A-Z]\w+)')) { if ($known -notcontains $m.Groups[1].Value) { $problems.Add("$($c.Name) has no $($m.Value)") } }
@@ -5476,9 +5477,9 @@ rule YaraCommentSafety {
         }
 
         # The guides name internal functions too, but nothing that does not exist
-        $known = InModuleScope Drover { @(Get-Command -CommandType Function | ForEach-Object { $_.Name }) }
+        $known = [System.Collections.Generic.HashSet[string]]::new([string[]]@(InModuleScope Drover { (Get-ChildItem function:).Name }), [StringComparer]::OrdinalIgnoreCase)
         foreach ($file in @(Get-ChildItem -Path (Join-Path $script:RepoRoot 'docs') -File | Where-Object Extension -in '.md', '.html') + @(Get-Item (Join-Path $script:RepoRoot 'README.md'))) {
-            foreach ($m in [regex]::Matches([System.IO.File]::ReadAllText($file.FullName), '\b[A-Z][a-z]+(?:From|To)?-(?:Drover|Sigma|Yara)[A-Za-z]+')) { if ($known -notcontains $m.Value) { $problems.Add("$($file.Name) names $($m.Value), which does not exist") } }
+            foreach ($m in [regex]::Matches([System.IO.File]::ReadAllText($file.FullName), '\b[A-Z][a-z]+(?:From|To)?-(?:Drover|Sigma|Yara)[A-Za-z]+')) { if (-not $known.Contains($m.Value)) { $problems.Add("$($file.Name) names $($m.Value), which does not exist") } }
         }
         $problems -join '; ' | Should -BeExactly ''
     }
@@ -5545,5 +5546,39 @@ a"
         $out.Count | Should -Be 1
         $out[0].Action | Should -Be 'Failed'
         @($errs | Where-Object { $_.FullyQualifiedErrorId -like 'HuntingQuery*' } | ForEach-Object { $_.FullyQualifiedErrorId.Split(',')[0] }) -join ',' | Should -Be 'HuntingQueryLoadFailed'
+    }
+
+    It 'Does not take a Content Hub version that is not offered for a change' {
+        $shared = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../shared/solution-versions.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        InModuleScope Drover -Parameters @{ Cases = $shared.cases } {
+            param($Cases)
+            foreach ($c in $Cases) {
+                $step = Get-DroverSolutionStep -Wanted $c.wanted -Installed $c.installed -Offered $c.offered
+                "$($step.Operation) $($step.Reason)" | Should -BeExactly "$($c.operation) $($c.reason)" -Because $c.name
+            }
+        }
+        $mock = New-DroverMockClient -WorkspaceName 'ws-hub-versions'
+        $mock.InstalledPackages.Add([PSCustomObject]@{ ContentId = 'contoso.old'; DisplayName = 'Old'; Version = '3.1.0'; ContentKind = 'Solution' })
+        foreach ($p in @('contoso.old', '3.1.0'), @('contoso.new', '2.0.0')) { $mock.ContentHubCatalog.Add([PSCustomObject]@{ ContentId = $p[0]; DisplayName = $p[0]; Version = $p[1]; ContentKind = 'Solution' }) }
+        Set-DroverTestClient -Client $mock
+        $manifest = Join-Path $TestDrive 'hub-versions.yaml'
+        $yaml = "name: b`ncontentHub:`n  - contentId: contoso.old`n    version: 3.0.0`n  - contentId: contoso.new`n    version: 1.0.0`n"
+        [System.IO.File]::WriteAllText($manifest, "$yaml  - contentId: contoso.typo`n")
+        $preview = Import-DroverBundle -ManifestPath $manifest -WhatIf
+        @($preview.Results | ForEach-Object { $_.Action }) -join ',' | Should -Be 'WouldUnchanged,WouldCreate,Failed'
+        $preview.AllSucceeded | Should -BeFalse
+        $preview.Results[1].Message | Should -BeExactly 'Install Content Hub solution (2.0.0). Content Hub does not offer 1.0.0, the version asked for'
+        [System.IO.File]::WriteAllText($manifest, $yaml)
+        $mock.WriteCalls.Clear()
+        [void](Import-DroverBundle -ManifestPath $manifest)
+        @($mock.WriteCalls) -join ',' | Should -Be 'ContentHub:contoso.new'
+
+        # A direct install stops when it cannot be done as asked, in a preview too
+        $mock.InstalledPackages.RemoveAt(1); $mock.WriteCalls.Clear()
+        foreach ($try in @{ ContentId = 'contoso.typo' }, @{ ContentId = 'contoso.new'; Version = '1.0.0' }) {
+            foreach ($whatIf in $true, $false) { (Install-DroverContentHubSolution @try -WhatIf:$whatIf -ErrorAction SilentlyContinue).Succeeded | Should -BeFalse }
+        }
+        @($mock.WriteCalls).Count | Should -Be 0
+        (Install-DroverContentHubSolution -ContentId 'contoso.new' -Version '2.0').Message | Should -Be 'v2.0.0'
     }
 }

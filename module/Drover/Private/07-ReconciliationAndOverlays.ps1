@@ -1093,15 +1093,17 @@ function Build-DroverDeploymentPlan {
         })
     }
 
+    $catalogue = $null
     foreach ($sol in @($Bundle.ContentHubSolutions)) {
         $k = $sol.ContentId.ToLowerInvariant()
         $disp = if ($sol.DisplayName) { $sol.DisplayName } else { $sol.ContentId }
-        if ($exPkgs.ContainsKey($k)) {
-            $inst = $exPkgs[$k]
-            if ($sol.Version -and $inst.Version -and $sol.Version -ine $inst.Version) { Add-PlanItem 'ContentHubSolution' $sol.ContentId $disp 'Update' "Version $($inst.Version) -> $($sol.Version)" }
-            else { Add-PlanItem 'ContentHubSolution' $sol.ContentId $disp 'Unchanged' 'Installed' }
+        $inst = if ($exPkgs.ContainsKey($k)) { [string]$exPkgs[$k].Version } else { $null }
+        $step = Get-DroverSolutionStep -Wanted $sol.Version -Installed $inst
+        if ($Client -and $step.Operation -ne 'Unchanged') {
+            if ($null -eq $catalogue) { try { $catalogue = @(Invoke-DroverClient -Client $Client -Action 'ListContentHubCatalog' -Payload @{ Filter = '' }) } catch { $catalogue = @() } }
+            $step = Get-DroverSolutionStep -Wanted $sol.Version -Installed $inst -Offered (Get-DroverOfferedSolutionVersion -Client $Client -ContentId $sol.ContentId -Catalogue $catalogue)
         }
-        else { Add-PlanItem 'ContentHubSolution' $sol.ContentId $disp 'Create' 'Install Content Hub solution' }
+        Add-PlanItem 'ContentHubSolution' $sol.ContentId $disp $step.Operation $step.Reason
     }
 
     foreach ($p in @($Bundle.Parsers)) {
@@ -1414,6 +1416,11 @@ function Invoke-DroverLockedDeployment {
                 param($op) Invoke-DroverClient -Client $Client -Action 'InstallContentHubSolution' -Payload @{ ContentId = $sol.ContentId; Version = $sol.Version }
             }
             $installed = $results[$results.Count - 1]
+            if ($installed.Succeeded -and $installed.Action -ne 'Skipped') {
+                # Says which version, because it may not be the one asked for
+                $installed.Message = [string](@($plan.Items | Where-Object { $_.ResourceType -eq 'ContentHubSolution' -and $_.ResourceId -ieq $sol.ContentId }) | Select-Object -First 1 -Wait).Reason
+                if ($DryRun -and $installed.Message -eq $script:DroverSolutionNotOffered) { $installed.Succeeded = $false; $installed.Action = 'Failed' }
+            }
             if (-not $DryRun -and $installed.Succeeded -and $installed.Action -ne 'Skipped' -and (ConvertTo-DroverBool (Get-DroverDictValue $sol @('DeployAnalyticRuleTemplates')) $false)) {
                 try {
                     foreach ($r in @(Invoke-DroverTemplateRuleDeployment -Client $Client -Solution $sol)) {
