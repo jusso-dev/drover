@@ -157,6 +157,12 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
             foreach (var w in report.Issues.Where(x => x.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {w.ResourceType}/{w.ResourceName}: {w.Message}");
             if (!report.IsValid) { foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) WriteError(new ErrorRecord(new InvalidOperationException($"[{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"), i.Code, ErrorCategory.InvalidData, i)); return; }
         }
+        if (bundle.DefenderDetections.Count > 0)
+        {
+            WriteWarning("Defender XDR custom detections ('defenderDetections') are supported in the 'drover' CLI, not the PowerShell cmdlets. They were skipped here, and deployed Defender detections are not pruned.");
+            bundle.DefenderDetections.Clear();
+        }
+        bundle.UnresolvedContent.Add("DefenderDetection");
         if (KeepEnabled.IsPresent && DroverSession.Client is { } known) BundleOrchestrator.KeepEnabledAsync(bundle, known, CancellationToken).GetAwaiter().GetResult();
         const string choices = "Use -KeepEnabled to update them and leave them switched on, -SkipExistingEnabled to leave them as they are, or -DisableLiveRules to switch them off.";
         if (!ShouldProcess(bundle.Name, "Deploy Drover Bundle to Microsoft Sentinel"))

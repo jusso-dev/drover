@@ -39,4 +39,7 @@ public sealed class ThreatIntelUploadCheckpoint { public string FeedKey { get; s
 public sealed class SignedPlanArtifact { public string Version { get; set; } = "drover-plan/v1"; public string BundleName { get; set; } = "";
     /// <summary>Fingerprint of the content the plan was made for (<see cref="Services.BundleDigest"/>).</summary>
     public string? ContentSha256 { get; set; }
-    public string? WorkspaceKey { get; set; } public string PayloadSha256 { get; set; } = ""; public string? HmacSignature { get; set; } public DeploymentPlan Plan { get; set; } = new(); }
+    public string? WorkspaceKey { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DefenderTenantKey { get; set; }
+    public string PayloadSha256 { get; set; } = ""; public string? HmacSignature { get; set; } public DeploymentPlan Plan { get; set; } = new(); }

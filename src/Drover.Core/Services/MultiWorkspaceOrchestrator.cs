@@ -141,6 +141,10 @@ public sealed class MultiWorkspaceOrchestrator
         {
             var wsTarget = new SentinelWorkspaceTarget { SubscriptionId = cfg.SubscriptionId, ResourceGroupName = cfg.ResourceGroupName, WorkspaceName = cfg.WorkspaceName, Location = cfg.Location, TenantId = string.IsNullOrWhiteSpace(cfg.TenantId) ? null : cfg.TenantId.Trim(), ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(cfg.Cloud) };
             var bundle = outcome.Bundle = _orchestrator.LoadBundle(manifest, baseDir, cfg.Overlays);
+            // Defender XDR custom detections belong to a tenant, not per-workspace targets: skip them and never prune tracked ones here.
+            bundle.DefenderDetections.Clear();
+            bundle.UnresolvedContent.Add("DefenderDetection");
+            if (baseOpts.DisableRules) BundleOrchestrator.DisableRules(bundle);
             client = clientFactory(wsTarget);
             if (checkRbac)
             {

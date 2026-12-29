@@ -528,21 +528,21 @@ public static class ReconciliationEngine
     public static string ComputeSha256Hex(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
     private static string ComputeHmacHex(string secret, string payload) { using var h = new HMACSHA256(Encoding.UTF8.GetBytes(secret)); return Convert.ToHexString(h.ComputeHash(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant(); }
 
-    public static SignedPlanArtifact CreateSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string? hmacSecret = null, DroverBundle? content = null)
+    public static SignedPlanArtifact CreateSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string? hmacSecret = null, DroverBundle? content = null, string? defenderTenantKey = null)
     {
         var digest = content is null ? null : BundleDigest.Compute(content);
-        var sha = PlanSha(bundleName, workspaceKey, plan, digest);
+        var sha = PlanSha(bundleName, workspaceKey, plan, digest, defenderTenantKey);
         var secret = hmacSecret ?? Environment.GetEnvironmentVariable("DROVER_PLAN_SIGNING_KEY");
-        return new() { ContentSha256 = digest, BundleName = bundleName, WorkspaceKey = workspaceKey, PayloadSha256 = sha, HmacSignature = string.IsNullOrWhiteSpace(secret) ? null : ComputeHmacHex(secret, $"{workspaceKey}|{sha}"), Plan = plan };
+        return new() { ContentSha256 = digest, BundleName = bundleName, WorkspaceKey = workspaceKey, DefenderTenantKey = defenderTenantKey, PayloadSha256 = sha, HmacSignature = string.IsNullOrWhiteSpace(secret) ? null : ComputeHmacHex(secret, $"{workspaceKey}|{sha}"), Plan = plan };
     }
 
-    public static void SaveSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string outputPath, string? hmacSecret = null, DroverBundle? content = null) =>
-        DroverInternal.AtomicWriteAllText(outputPath, JsonSerializer.Serialize(CreateSignedPlan(plan, bundleName, workspaceKey, hmacSecret, content), PrettyJson));
+    public static void SaveSignedPlan(DeploymentPlan plan, string bundleName, string? workspaceKey, string outputPath, string? hmacSecret = null, DroverBundle? content = null, string? defenderTenantKey = null) =>
+        DroverInternal.AtomicWriteAllText(outputPath, JsonSerializer.Serialize(CreateSignedPlan(plan, bundleName, workspaceKey, hmacSecret, content, defenderTenantKey), PrettyJson));
 
-    private static string PlanSha(string? bundleName, string? workspaceKey, DeploymentPlan plan, string? contentDigest) =>
-        ComputeSha256Hex($"{bundleName}|{workspaceKey}|{JsonSerializer.Serialize(plan, CompactJson)}{(contentDigest is null ? "" : $"|{contentDigest}")}");
+    private static string PlanSha(string? bundleName, string? workspaceKey, DeploymentPlan plan, string? contentDigest, string? defenderTenantKey = null) =>
+        ComputeSha256Hex($"{bundleName}|{workspaceKey}|{JsonSerializer.Serialize(plan, CompactJson)}{(contentDigest is null ? "" : $"|{contentDigest}")}{(string.IsNullOrWhiteSpace(defenderTenantKey) ? "" : $"|{defenderTenantKey}")}");
 
-    public static SignedPlanArtifact LoadAndVerifySignedPlan(string inputPath, string? expectedWorkspaceKey = null, string? hmacSecret = null)
+    public static SignedPlanArtifact LoadAndVerifySignedPlan(string inputPath, string? expectedWorkspaceKey = null, string? hmacSecret = null, string? expectedDefenderTenantKey = null)
     {
         SignedPlanArtifact artifact;
         try
@@ -556,7 +556,7 @@ public static class ReconciliationEngine
         }
         if (artifact.Plan is null)
             throw new InvalidOperationException($"Drover plan artifact '{inputPath}' is missing its 'Plan' payload.");
-        var actualSha = PlanSha(artifact.BundleName, artifact.WorkspaceKey, artifact.Plan, artifact.ContentSha256);
+        var actualSha = PlanSha(artifact.BundleName, artifact.WorkspaceKey, artifact.Plan, artifact.ContentSha256, artifact.DefenderTenantKey);
         var recordedSha = (artifact.PayloadSha256 ?? "").Trim().ToLowerInvariant();
         if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(actualSha), Encoding.UTF8.GetBytes(recordedSha)))
             throw new InvalidOperationException($"Plan artifact integrity check failed for '{inputPath}': SHA-256 digest mismatch (file may have been modified after review).");
@@ -571,6 +571,10 @@ public static class ReconciliationEngine
         }
         if (!string.IsNullOrWhiteSpace(expectedWorkspaceKey) && (string.IsNullOrWhiteSpace(artifact.WorkspaceKey) || !expectedWorkspaceKey.Equals(artifact.WorkspaceKey, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException($"Plan artifact target workspace '{artifact.WorkspaceKey ?? "(offline/none)"}' does not match current target '{expectedWorkspaceKey}'.");
+        var hasDefenderItems = artifact.Plan.Items.Any(i => i.ResourceType.Equals("DefenderDetection", StringComparison.OrdinalIgnoreCase));
+        if ((hasDefenderItems || !string.IsNullOrWhiteSpace(artifact.DefenderTenantKey)) && !string.IsNullOrWhiteSpace(expectedDefenderTenantKey) &&
+            (string.IsNullOrWhiteSpace(artifact.DefenderTenantKey) || !expectedDefenderTenantKey.Equals(artifact.DefenderTenantKey, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Plan artifact target Defender tenant '{artifact.DefenderTenantKey ?? "(offline/none)"}' does not match current target '{expectedDefenderTenantKey}'.");
         return artifact;
     }
 
@@ -596,12 +600,12 @@ public static class ReconciliationEngine
             throw new InvalidOperationException($"The state file tracks workspace '{state.WorkspaceKey}', but the target is '{current}'. Use a separate state file for each workspace: deploying with this one could delete the wrong content.");
     }
 
-    public static void EnsureStateMatchesDefender(DroverStateManifest? state, DefenderTenantTarget? target)
+    public static void EnsureStateMatchesDefender(DroverStateManifest? state, DefenderTenantTarget? target, string? resolvedTenantKey = null)
     {
-        if (state is null || target is null || !target.IsConfigured) return;
+        if (state is null || (target is null && string.IsNullOrWhiteSpace(resolvedTenantKey)) || (target is not null && !target.IsConfigured && string.IsNullOrWhiteSpace(resolvedTenantKey))) return;
         if (string.IsNullOrWhiteSpace(state.DefenderTenantKey)) return;
         if (!state.Resources.Any(r => r.ResourceType.Equals("DefenderDetection", StringComparison.OrdinalIgnoreCase))) return;
-        var current = target.ResolveTenantKey();
+        var current = !string.IsNullOrWhiteSpace(resolvedTenantKey) ? resolvedTenantKey : target!.ResolveTenantKey();
         if (!state.DefenderTenantKey.Equals(current, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"The state file tracks Defender tenant '{state.DefenderTenantKey}', but the target is '{current}'. Use a separate state file for each tenant: deploying with this one could delete the wrong detections.");
     }

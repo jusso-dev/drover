@@ -13,6 +13,7 @@ namespace Drover.Core.Client;
 public interface IDefenderClient
 {
     DefenderTenantTarget Target { get; }
+    Task<string> ResolveTenantKeyAsync(CancellationToken ct = default) => Task.FromResult(Target.ResolveTenantKey());
     Task<List<DefenderDetectionDefinition>> ListDetectionRulesAsync(CancellationToken ct = default);
     Task<DefenderDetectionDefinition?> GetDetectionRuleAsync(string id, CancellationToken ct = default);
     Task<DefenderDetectionDefinition> CreateDetectionRuleAsync(DefenderDetectionDefinition rule, CancellationToken ct = default);
@@ -98,17 +99,17 @@ public sealed class DefenderRestClient : IDefenderClient, IDisposable
         _http = httpClient ?? new HttpClient { Timeout = _options.HttpTimeout };
         _graphUri = new Uri(Target.GraphEndpoint);
 
-        // GET and DELETE are idempotent: retry 429, 408, and 5xx.
-        _safeRetryPipeline = BuildRetryPipeline(retryServerErrors: true);
-        // POST and PATCH are not idempotent on 502/503/504 (the server may have committed them): retry 429 only.
-        _writeRetryPipeline = BuildRetryPipeline(retryServerErrors: false);
+        // GET and DELETE are idempotent: retry 429, 408, 5xx, and transport errors.
+        _safeRetryPipeline = BuildRetryPipeline(retryServerErrors: true, retryTransportErrors: true);
+        // POST and PATCH retry 429 and pre-send connection errors only (avoid duplicating/failing after mid-response timeout).
+        _writeRetryPipeline = BuildRetryPipeline(retryServerErrors: false, retryTransportErrors: false);
     }
 
-    private ResiliencePipeline<HttpResponseMessage> BuildRetryPipeline(bool retryServerErrors)
+    private ResiliencePipeline<HttpResponseMessage> BuildRetryPipeline(bool retryServerErrors, bool retryTransportErrors)
     {
         if (_options.MaxRetries <= 0) return ResiliencePipeline<HttpResponseMessage>.Empty;
         var predicate = new PredicateBuilder<HttpResponseMessage>()
-            .Handle<HttpRequestException>()
+            .Handle<HttpRequestException>(ex => retryTransportErrors || ex.HttpRequestError == HttpRequestError.ConnectionError)
             .HandleResult(r => r.StatusCode == HttpStatusCode.TooManyRequests ||
                                (retryServerErrors && (r.StatusCode == HttpStatusCode.RequestTimeout || (int)r.StatusCode >= 500)));
         if (retryServerErrors)
@@ -184,19 +185,50 @@ public sealed class DefenderRestClient : IDefenderClient, IDisposable
         }
     }
 
+    private string? _verifiedTokenTenantId;
+
+    public async Task<string> ResolveTenantKeyAsync(CancellationToken ct = default)
+    {
+        if (!string.IsNullOrWhiteSpace(_verifiedTokenTenantId))
+            return Target.ResolveTenantKey(_verifiedTokenTenantId);
+        var token = await _tokenProvider.GetAccessTokenAsync(Target.TokenScope, ct).ConfigureAwait(false);
+        var tid = ValidateAndExtractTokenTenant(token);
+        if (!string.IsNullOrWhiteSpace(tid)) _verifiedTokenTenantId = tid;
+        return Target.ResolveTenantKey(tid);
+    }
+
     public async Task<DefenderDetectionDefinition> CreateDetectionRuleAsync(DefenderDetectionDefinition rule, CancellationToken ct = default)
     {
         var payload = rule.BuildGraphPayload(includeId: true);
-        var doc = await SendJsonAsync(HttpMethod.Post, RulesUrl, payload, isWrite: true, ct).ConfigureAwait(false);
-        return doc.Count > 0 ? DefenderDetectionLoader.FromLiveGraphObject(doc) : rule;
+        try
+        {
+            var doc = await SendJsonAsync(HttpMethod.Post, RulesUrl, payload, isWrite: true, ct).ConfigureAwait(false);
+            return doc.Count > 0 ? DefenderDetectionLoader.FromLiveGraphObject(doc) : rule;
+        }
+        catch (DefenderApiException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+        {
+            // If a retried POST hit 409 because the earlier attempt already succeeded, verify the live rule matches.
+            var existing = await GetDetectionRuleAsync(rule.ResolveRuleId(), ct).ConfigureAwait(false);
+            if (existing is not null && Services.ReconciliationEngine.DiffDefenderDetection(existing, rule).Operation == PlanOperation.Unchanged)
+                return existing;
+            throw;
+        }
     }
 
     public async Task<DefenderDetectionDefinition> UpdateDetectionRuleAsync(string id, DefenderDetectionDefinition rule, DefenderDetectionDefinition? live = null, CancellationToken ct = default)
     {
         var hadDesc = !string.IsNullOrWhiteSpace(live?.Description);
-        var payload = rule.BuildGraphPayload(includeId: false, liveHadDescription: hadDesc);
+        var payload = rule.BuildGraphPayload(includeId: false, liveHadDescription: hadDesc, liveDetectionAction: live?.Body["detectionAction"] as JsonObject);
         var doc = await SendJsonAsync(HttpMethod.Patch, RuleUrl(id), payload, isWrite: true, ct).ConfigureAwait(false);
-        return doc.Count > 0 ? DefenderDetectionLoader.FromLiveGraphObject(doc) : rule;
+        var updated = doc.Count > 0 ? DefenderDetectionLoader.FromLiveGraphObject(doc) : rule;
+        if (doc.ContainsKey("id"))
+        {
+            var desiredActions = rule.AutomatedActions.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var keptActions = updated.AutomatedActions.Where(a => !desiredActions.Contains(a)).ToList();
+            if (keptActions.Count > 0)
+                throw new InvalidOperationException($"Defender saved the update to '{rule.DisplayName}', but the live detection still has automated response actions that are not in the file: {string.Join(", ", keptActions)}. Remove them in the Microsoft Defender portal.");
+        }
+        return updated;
     }
 
     public async Task DeleteDetectionRuleAsync(string id, CancellationToken ct = default)
@@ -229,6 +261,8 @@ public sealed class DefenderRestClient : IDefenderClient, IDisposable
         for (var authAttempt = 0; ; authAttempt++)
         {
             var token = await _tokenProvider.GetAccessTokenAsync(Target.TokenScope, ct).ConfigureAwait(false);
+            var tokenTid = ValidateAndExtractTokenTenant(token);
+            if (!string.IsNullOrWhiteSpace(tokenTid)) _verifiedTokenTenantId = tokenTid;
             using var resp = await pipeline.ExecuteAsync(async tokenCt =>
             {
                 using var req = new HttpRequestMessage(method, url);
@@ -301,7 +335,21 @@ public sealed class DefenderRestClient : IDefenderClient, IDisposable
         return $"The Graph permission is present, but the signed-in account lacks Defender XDR permissions. Assign Defender XDR Unified RBAC 'Detection tuning (Manage)' (or Entra role 'Security Administrator'). Azure roles such as Microsoft Sentinel Contributor do not grant this.";
     }
 
-    private sealed record JwtClaimsInfo(HashSet<string> Permissions, bool IsAppOnly, bool IsAzureCli);
+    private string? ValidateAndExtractTokenTenant(string jwt)
+    {
+        var claims = TryReadJwtClaims(jwt);
+        var tid = claims?.TenantId;
+        if (!string.IsNullOrWhiteSpace(tid) && !string.IsNullOrWhiteSpace(Target.TenantId) &&
+            Guid.TryParse(Target.TenantId.Trim(), out var configuredGuid) &&
+            Guid.TryParse(tid, out var tokenGuid) &&
+            configuredGuid != tokenGuid)
+        {
+            throw new InvalidOperationException($"Refusing to call Microsoft Graph: the access token belongs to tenant '{tid}', which does not match the configured Defender tenant '{Target.TenantId.Trim()}'. Sign in to the right tenant or pass a matching GRAPH_ACCESS_TOKEN.");
+        }
+        return tid;
+    }
+
+    private sealed record JwtClaimsInfo(HashSet<string> Permissions, bool IsAppOnly, bool IsAzureCli, string? TenantId);
 
     private static JwtClaimsInfo? TryReadJwtClaims(string token)
     {
@@ -331,7 +379,8 @@ public sealed class DefenderRestClient : IDefenderClient, IDisposable
             }
             var appId = DefenderDetectionDefinition.GetString(obj, "appid") ?? DefenderDetectionDefinition.GetString(obj, "azp");
             var isAzCli = string.Equals(appId, AzureCliAppId, StringComparison.OrdinalIgnoreCase);
-            return new JwtClaimsInfo(perms, isAppOnly, isAzCli);
+            var tid = DefenderDetectionDefinition.GetString(obj, "tid");
+            return new JwtClaimsInfo(perms, isAppOnly, isAzCli, tid);
         }
         catch
         {

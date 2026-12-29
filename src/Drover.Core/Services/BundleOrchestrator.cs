@@ -37,6 +37,8 @@ public sealed class DeployOptions
     public bool RequireConfirmationForDestructive { get; set; }
     /// <summary>Updates rules that are switched on in the workspace without switching them off.</summary>
     public bool KeepEnabled { get; set; }
+    /// <summary>Forces all Sentinel analytic rules and Defender detections in the bundle to arrive switched off (applied before <see cref="KeepEnabled"/>).</summary>
+    public bool DisableRules { get; set; }
     /// <summary>Optional Microsoft Graph client for deploying and pruning Defender XDR custom detections.</summary>
     public IDefenderClient? DefenderClient { get; set; }
 }
@@ -216,7 +218,7 @@ public sealed class BundleOrchestrator
             foreach (var f in Find("defenderDetections", p, ["DefenderDetection"], ".json", ".yaml", ".yml"))
             {
                 if (seenDefenderFiles.Add(Path.GetFullPath(f)))
-                    bundle.DefenderDetections.AddRange(DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"DefenderDetection:{Path.GetFullPath(x)}")));
+                    bundle.DefenderDetections.AddRange(DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"DefenderDetection:{Path.GetFullPath(x)}"), () => bundle.UnresolvedContent.Add("DefenderDetection")));
                 if (nothingIn.Contains($"DefenderDetection:{Path.GetFullPath(f)}")) without.Add(f);
             }
             Nothing(p, without, "Defender XDR custom detections", "DefenderDetection");
@@ -394,7 +396,8 @@ public sealed class BundleOrchestrator
     {
         var liveSentinel = client is { Target.IsConfigured: true } ? client : null;
         if (liveSentinel is not null) ReconciliationEngine.EnsureStateMatches(state, liveSentinel.Target);
-        if (defenderClient is not null) ReconciliationEngine.EnsureStateMatchesDefender(state, defenderClient.Target);
+        var defenderKey = defenderClient is not null ? await defenderClient.ResolveTenantKeyAsync(ct) : null;
+        if (defenderClient is not null) ReconciliationEngine.EnsureStateMatchesDefender(state, defenderClient.Target, defenderKey);
         var plan = new DeploymentPlan { OfflineMode = liveSentinel is null && defenderClient is null, WorkspaceName = liveSentinel?.Target.WorkspaceName ?? defenderClient?.Target.DisplayTarget, Validation = _validator.ValidateBundle(bundle) };
         Dictionary<string, AnalyticRuleDefinition> exRules = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, DefenderDetectionDefinition> exDefender = new(StringComparer.OrdinalIgnoreCase);
@@ -605,7 +608,8 @@ public sealed class BundleOrchestrator
         var liveSentinel = client is { Target.IsConfigured: true } ? client : null;
         var defenderClient = options.DefenderClient;
         if (liveSentinel is not null) ReconciliationEngine.EnsureStateMatches(state, liveSentinel.Target);
-        if (defenderClient is not null) ReconciliationEngine.EnsureStateMatchesDefender(state, defenderClient.Target);
+        var defenderKey = defenderClient is not null ? await defenderClient.ResolveTenantKeyAsync(ct) : null;
+        if (defenderClient is not null) ReconciliationEngine.EnsureStateMatchesDefender(state, defenderClient.Target, defenderKey);
         DeploymentPlan? plan = options.ReviewedPlan; List<AnalyticRuleDefinition>? liveRules = null; List<DefenderDetectionDefinition>? liveDefender = null;
         if (plan is null && (!options.Force || options.Prune || options.MaxChanges.HasValue || options.SkipExistingEnabledAnalyticRules))
             (plan, liveRules, liveDefender) = await BuildPlanInternalAsync(bundle, liveSentinel, state, options.Prune, options.SkipExistingEnabledAnalyticRules, ct, defenderClient);
@@ -751,12 +755,12 @@ public sealed class BundleOrchestrator
         catch (OperationCanceledException) when (!options.DryRun)
         {
             // Record what was done, so that nothing already deployed is left untracked
-            if (!string.IsNullOrWhiteSpace(options.StatePath)) ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, defenderClient?.Target, state, summary, tiSucceeded && tiFinished, options.Prune, attempted));
+            if (!string.IsNullOrWhiteSpace(options.StatePath)) ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, defenderKey, state, summary, tiSucceeded && tiFinished, options.Prune, attempted));
             throw new DeploymentStoppedException(summary, ct);
         }
 
         if (!options.DryRun && !string.IsNullOrWhiteSpace(options.StatePath))
-            ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, defenderClient?.Target, state, summary, tiSucceeded, options.Prune));
+            ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, defenderKey, state, summary, tiSucceeded, options.Prune));
         if (plan?.SwitchedOff.Select(i => $"{i.ResourceType}:{i.ResourceId}").ToHashSet(StringComparer.OrdinalIgnoreCase) is { Count: > 0 } off)
             for (var i = 0; i < summary.Results.Count; i++)
                 if (summary.Results[i] is { ResourceType: "AnalyticRule" or "DefenderDetection", Succeeded: true, Message: null } r && off.Contains($"{r.ResourceType}:{r.ResourceId}"))
@@ -803,12 +807,12 @@ public sealed class BundleOrchestrator
         foreach (var wb in b.Workbooks) yield return new() { ResourceType = "Workbook", ResourceId = wb.ResolveWorkbookId(), DisplayName = wb.DisplayName, SourcePath = wb.SourcePath };
     }
 
-    private static DroverStateManifest BuildUpdatedState(DroverBundle bundle, SentinelWorkspaceTarget target, DefenderTenantTarget? defenderTarget, DroverStateManifest? previous, DeploymentSummary summary, bool tiSucceeded, bool pruned = false, IReadOnlySet<string>? attempted = null)
+    private static DroverStateManifest BuildUpdatedState(DroverBundle bundle, SentinelWorkspaceTarget target, string? defenderTenantKey, DroverStateManifest? previous, DeploymentSummary summary, bool tiSucceeded, bool pruned = false, IReadOnlySet<string>? attempted = null)
     {
         var state = previous ?? new DroverStateManifest();
         if (target.IsConfigured) state.WorkspaceKey = ReconciliationEngine.BuildWorkspaceKey(target);
-        else if (string.IsNullOrWhiteSpace(state.WorkspaceKey) && defenderTarget is { IsConfigured: true }) state.WorkspaceKey = defenderTarget.ResolveTenantKey();
-        if (defenderTarget is { IsConfigured: true }) state.DefenderTenantKey = defenderTarget.ResolveTenantKey();
+        else if (string.IsNullOrWhiteSpace(state.WorkspaceKey) && !string.IsNullOrWhiteSpace(defenderTenantKey)) state.WorkspaceKey = defenderTenantKey;
+        if (!string.IsNullOrWhiteSpace(defenderTenantKey)) state.DefenderTenantKey = defenderTenantKey;
         state.UpdatedAt = DateTimeOffset.UtcNow;
         var failedUpserts = summary.Results.Where(r => !r.Succeeded && r.Action == "Failed").Select(r => $"{r.ResourceType}:{r.ResourceId}").ToHashSet(StringComparer.OrdinalIgnoreCase);
         var failedDeletes = summary.Results.Where(r => !r.Succeeded && r.Action == "DeleteFailed").Select(r => $"{r.ResourceType}:{r.ResourceId}").ToHashSet(StringComparer.OrdinalIgnoreCase);

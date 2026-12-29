@@ -548,7 +548,7 @@ public static partial class Program
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         var fleet = ResolveFleetTargets(manifest, opts);
         if (fleet.Count > 0)
-            return await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, true, new() { DryRun = true, Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled") }, ct);
+            return await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, true, new() { DryRun = true, Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled"), DisableRules = opts.ContainsKey("disable-rules") }, ct);
 
         var bundle = orch.LoadBundle(manifest, baseDir);
         if (opts.ContainsKey("disable-rules")) BundleOrchestrator.DisableRules(bundle);
@@ -556,7 +556,9 @@ public static partial class Program
         var target = opts.ContainsKey("offline") ? null : BuildTarget(manifest.Workspace, opts);
         using var client = target is { IsConfigured: true } ? CreateClient(target, opts) : null;
         var needsDefender = bundle.DefenderDetections.Count > 0 || (state?.Resources.Any(r => r.ResourceType.Equals("DefenderDetection", StringComparison.OrdinalIgnoreCase)) == true);
-        var defenderTarget = opts.ContainsKey("offline") ? null : BuildDefenderTarget(manifest.Defender, opts);
+        var defenderTarget = opts.ContainsKey("offline") ? null : BuildDefenderTarget(manifest.Defender, opts, allowAzureTenantFallback: needsDefender || manifest.Defender is not null);
+        if (!opts.ContainsKey("offline") && needsDefender && defenderTarget is not { IsConfigured: true })
+            return Err("Bundle or state includes Defender XDR custom detections, but no Defender tenant is configured. Provide --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID (or --graph-token / GRAPH_ACCESS_TOKEN), or pass --offline to plan without reading live state.");
         using var defenderClient = needsDefender && defenderTarget is { IsConfigured: true } ? CreateDefenderClient(defenderTarget, opts) : null;
         if (client is not null && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
         if ((client is not null || defenderClient is not null) && opts.ContainsKey("keep-enabled")) await BundleOrchestrator.KeepEnabledAsync(bundle, client, ct, defenderClient);
@@ -571,8 +573,9 @@ public static partial class Program
 
         var htmlOpts = HtmlOpts(opts, adoMode);
         var sensitiveTi = htmlOpts.RedactThreatIntel ? AzureDevOpsReporter.CollectSensitiveThreatIntelNames(bundle) : null;
-        var planTargetKey = target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : defenderTarget is { IsConfigured: true } ? defenderTarget.ResolveTenantKey() : null;
-        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(new() { GeneratedAt = plan.GeneratedAt, WorkspaceName = plan.WorkspaceName, OfflineMode = plan.OfflineMode, Items = plan.Items, Validation = AzureDevOpsReporter.Redact(plan.Validation, sensitiveTi) }, bundle.Name, planTargetKey, po, content: bundle); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
+        var resolvedDefKey = defenderClient is not null ? await defenderClient.ResolveTenantKeyAsync(ct) : null;
+        var planTargetKey = target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : resolvedDefKey;
+        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(new() { GeneratedAt = plan.GeneratedAt, WorkspaceName = plan.WorkspaceName, OfflineMode = plan.OfflineMode, Items = plan.Items, Validation = AzureDevOpsReporter.Redact(plan.Validation, sensitiveTi) }, bundle.Name, planTargetKey, po, content: bundle, defenderTenantKey: resolvedDefKey); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, htmlOpts), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
@@ -623,7 +626,7 @@ public static partial class Program
         WarnWithoutState(opts);
         int? maxChanges = null;
         if (opts.TryGetValue("max-changes", out var rawMax)) { if (!int.TryParse(rawMax, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mc) || mc < 0) return Err($"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."); maxChanges = mc; }
-        var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) };
+        var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled"), DisableRules = opts.ContainsKey("disable-rules"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) };
         var fleet = ResolveFleetTargets(manifest, opts);
         if (fleet.Count > 0) return await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, false, deployOpts, ct);
         var bundle = orch.LoadBundle(manifest, baseDir);
@@ -700,20 +703,26 @@ public static partial class Program
         var cwd = Directory.GetCurrentDirectory();
         if (MissingPaths(cwd, specs) is { } missing) return Err(missing);
         var bundle = new DroverBundle { Name = "import-defender-detections" };
+        // Scope --prune on this command strictly to DefenderDetection so shared state files never prune Sentinel resources.
+        bundle.UnresolvedContent.UnionWith(["AnalyticRule", "HuntingQuery", "KqlParser", "Watchlist", "AutomationRule", "Workbook"]);
         string[] exts = [".json", ".yaml", ".yml"];
         var fileCount = 0;
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var spec in specs)
         {
-            var files = BundleOrchestrator.ResolveFiles(cwd, spec, exts);
+            var files = BundleOrchestrator.ResolveFiles(cwd, spec, exts, _ => bundle.UnresolvedContent.Add("DefenderDetection"));
             if (!json) Console.WriteLine($"Path '{spec}' matched {files.Count} file(s).");
-            if (files.Count == 0) Console.Error.WriteLine($"  warning: no {string.Join("/", exts)} files matched '{spec}' (relative to '{cwd}').");
+            if (files.Count == 0)
+            {
+                Console.Error.WriteLine($"  warning: no {string.Join("/", exts)} files matched '{spec}' (relative to '{cwd}'). Deployed Defender detections are not pruned.");
+                bundle.UnresolvedContent.Add("DefenderDetection");
+            }
             foreach (var f in files)
             {
                 if (!seenFiles.Add(Path.GetFullPath(f))) continue;
                 fileCount++;
                 var rel = Path.GetRelativePath(cwd, f);
-                var detections = DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add);
+                var detections = DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add, _ => bundle.UnresolvedContent.Add("DefenderDetection"), () => bundle.UnresolvedContent.Add("DefenderDetection"));
                 foreach (var d in detections)
                 {
                     if (opts.ContainsKey("enable")) d.Status = DefenderDetectionDefinition.StatusEnabled;
@@ -753,9 +762,13 @@ public static partial class Program
         if (!deployOpts.DryRun && (hasSentinel || (!hasDefender && !hasExchange)) && !target.IsConfigured)
             return Err("Workspace target is not configured. Provide --subscription, --rg, and --workspace (or configure workspace in drover.yaml).");
 
-        var defenderTarget = BuildDefenderTarget(defCfg, opts);
-        if (!deployOpts.DryRun && hasDefender && !defenderTarget.IsConfigured)
-            return Err("Defender XDR tenant is not configured. Provide --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID (or --graph-token / GRAPH_ACCESS_TOKEN) or configure defender in drover.yaml.");
+        var defenderTarget = BuildDefenderTarget(defCfg, opts, allowAzureTenantFallback: hasDefender || defCfg is not null);
+        if (hasDefender && !defenderTarget.IsConfigured)
+        {
+            if (!deployOpts.DryRun || target.IsConfigured)
+                return Err("Defender XDR tenant is not configured. Provide --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID (or --graph-token / GRAPH_ACCESS_TOKEN) or configure defender in drover.yaml.");
+            Warn("Defender XDR tenant is not configured; dry-run did not read live Defender detections.", opts);
+        }
 
         using var client = CreateClient(target, opts);
         using var ownedDefenderClient = (hasDefender || defCfg is not null) && defenderTarget.IsConfigured ? CreateDefenderClient(defenderTarget, opts) : null;
@@ -853,8 +866,9 @@ public static partial class Program
         if (opts.ContainsKey("keep-enabled") && hasLiveTarget) await BundleOrchestrator.KeepEnabledAsync(bundle, client.Target.IsConfigured ? client : null, ct, activeDefender); // A plan made with it has this content
         if (opts.TryGetValue("plan-in", out var pi))
         {
-            var expectedKey = client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : activeDefender?.Target.ResolveTenantKey();
-            var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, expectedKey);
+            var resolvedDefKey = activeDefender is not null ? await activeDefender.ResolveTenantKeyAsync(ct) : null;
+            var expectedKey = client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : resolvedDefKey;
+            var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, expectedKey, expectedDefenderTenantKey: resolvedDefKey);
             BundleDigest.EnsureCovered(art, bundle);
             if (hasLiveTarget) await BundleDigest.EnsureWorkspaceUnchangedAsync(art.Plan, bundle, client.Target.IsConfigured ? client : null, deployOpts.SkipExistingEnabledAnalyticRules, string.IsNullOrWhiteSpace(deployOpts.StatePath) ? null : ReconciliationEngine.LoadState(deployOpts.StatePath), deployOpts.Prune, ct, activeDefender);
             deployOpts.ReviewedPlan = art.Plan;
@@ -1468,12 +1482,12 @@ public static partial class Program
     };
     private static SentinelRestClient CreateClient(SentinelWorkspaceTarget target, Dictionary<string, string> opts) => new(target, CreateTokenProvider(opts, target));
 
-    internal static DefenderTenantTarget BuildDefenderTarget(ManifestDefenderConfig? cfg, Dictionary<string, string> opts)
+    internal static DefenderTenantTarget BuildDefenderTarget(ManifestDefenderConfig? cfg, Dictionary<string, string> opts, bool allowAzureTenantFallback = true)
     {
         var explicitToken = FirstNonEmpty(opts.GetValueOrDefault("graph-token"), Environment.GetEnvironmentVariable("GRAPH_ACCESS_TOKEN"));
         return new DefenderTenantTarget
         {
-            TenantId = FirstNonEmpty(opts.GetValueOrDefault("tenant"), Environment.GetEnvironmentVariable("DEFENDER_TENANT_ID"), Environment.GetEnvironmentVariable("AZURE_TENANT_ID"), cfg?.TenantId) ?? "",
+            TenantId = FirstNonEmpty(opts.GetValueOrDefault("tenant"), Environment.GetEnvironmentVariable("DEFENDER_TENANT_ID"), allowAzureTenantFallback ? Environment.GetEnvironmentVariable("AZURE_TENANT_ID") : null, cfg?.TenantId) ?? "",
             Cloud = FirstNonEmpty(opts.GetValueOrDefault("cloud"), Environment.GetEnvironmentVariable("DEFENDER_CLOUD"), Environment.GetEnvironmentVariable("SENTINEL_CLOUD"), cfg?.Cloud),
             GraphEndpointOverride = FirstNonEmpty(opts.GetValueOrDefault("graph-endpoint"), Environment.GetEnvironmentVariable("DROVER_GRAPH_ENDPOINT")),
             HasExplicitToken = !string.IsNullOrWhiteSpace(explicitToken)

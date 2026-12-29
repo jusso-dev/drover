@@ -32,10 +32,10 @@ public sealed class SentinelWorkspaceTarget
         if (string.IsNullOrWhiteSpace(cloud)) return "https://management.azure.com";
         return cloud.Trim().TrimEnd('/').ToLowerInvariant() switch
         {
-            "azurepublic" or "azurecloud" or "commercial" or "public" or "https://management.azure.com" => "https://management.azure.com",
-            "azureusgovernment" or "usgov" or "gcc" or "gcchigh" or "dod" or "https://management.usgovcloudapi.net" => "https://management.usgovcloudapi.net",
-            "azurechina" or "azurechinacloud" or "china" or "https://management.chinacloudapi.cn" => "https://management.chinacloudapi.cn",
-            _ => throw new ArgumentException($"Unknown Azure cloud '{cloud}'. Expected: AzurePublic (Commercial), AzureUSGovernment (USGov), or AzureChina (China).")
+            "azurepublic" or "azurecloud" or "commercial" or "public" or "https://management.azure.com" or "https://graph.microsoft.com" => "https://management.azure.com",
+            "azureusgovernment" or "azureusgovernmentdod" or "usgov" or "usgovl4" or "usgovl5" or "usgovdod" or "gcc" or "gcchigh" or "dod" or "https://management.usgovcloudapi.net" or "https://graph.microsoft.us" or "https://dod-graph.microsoft.us" => "https://management.usgovcloudapi.net",
+            "azurechina" or "azurechinacloud" or "china" or "https://management.chinacloudapi.cn" or "https://microsoftgraph.chinacloudapi.cn" => "https://management.chinacloudapi.cn",
+            _ => throw new ArgumentException($"Unknown Azure cloud '{cloud}'. Expected: AzurePublic (Commercial), AzureUSGovernment (USGov), AzureUSGovernmentDoD (DoD), or AzureChina (China).")
         };
     }
 

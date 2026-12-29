@@ -589,13 +589,11 @@ public sealed partial class ContentValidator
         ["responseActions"] = "automatedActions"
     };
 
-    private static readonly HashSet<string> DefenderNativeTables = new(StringComparer.OrdinalIgnoreCase)
+    private static bool QueryUsesDefenderTable(string query)
     {
-        "AlertEvidence", "AlertInfo", "CloudAppEvents", "DeviceEvents", "DeviceFileCertificateInfo", "DeviceFileEvents",
-        "DeviceImageLoadEvents", "DeviceInfo", "DeviceLogonEvents", "DeviceNetworkEvents", "DeviceNetworkInfo",
-        "DeviceProcessEvents", "DeviceRegistryEvents", "EmailAttachmentInfo", "EmailEvents", "EmailPostDeliveryEvents",
-        "EmailUrlInfo", "IdentityDirectoryEvents", "IdentityLogonEvents", "IdentityQueryEvents", "UrlClickEvents"
-    };
+        var deps = KqlDependencyExtractor.Extract(query);
+        return deps.Tables.Any(UpstreamContentChecker.DefenderXdrTables.Contains);
+    }
 
     public ValidationReport ValidateDefenderDetection(DefenderDetectionDefinition rule, ValidationReport? existing = null)
     {
@@ -722,13 +720,6 @@ public sealed partial class ContentValidator
         return r;
     }
 
-    private static bool QueryUsesDefenderTable(string query)
-    {
-        foreach (Match m in KqlWordRegex().Matches(query))
-            if (DefenderNativeTables.Contains(m.Value)) return true;
-        return false;
-    }
-
     private static int CountAlertPlaceholders(string text) =>
         AlertPlaceholderRegex().Matches(text).Select(m => m.Groups[1].Value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count();
 
@@ -778,6 +769,5 @@ public sealed partial class ContentValidator
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]{0,127}\z")] private static partial Regex KqlIdentifierRegex();
     [GeneratedRegex(@"^T\d{4}(\.\d{3})?\z")] private static partial Regex TechniqueRegex();
     [GeneratedRegex(@"^T\d{4}\.\d{3}\z")] private static partial Regex SubTechniqueRegex();
-    [GeneratedRegex(@"\b[A-Za-z_][A-Za-z0-9_]*\b")] private static partial Regex KqlWordRegex();
     [GeneratedRegex(@"\{\{([^{}]+)\}\}")] private static partial Regex AlertPlaceholderRegex();
 }

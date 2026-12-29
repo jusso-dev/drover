@@ -315,7 +315,12 @@ public static class BackupService
             return list;
         }
 
-        if (client is not null && (sentinelConfigured || !hasDefenderEntries))
+        var sentinelEntriesRequested = RawResourceKinds.All.Any(k => kinds.Contains(k) && files.Keys.Any(f => f.StartsWith($"raw/{k}/", StringComparison.Ordinal)));
+        if (sentinelEntriesRequested && (client is null || !sentinelConfigured))
+        {
+            results.Add(new("SentinelWorkspace", "*", "Sentinel content", false, "Failed", "Backup contains Sentinel workspace content, but no Sentinel workspace is configured. Provide --subscription, --rg, and --workspace (or limit to --kinds defenderDetections)."));
+        }
+        else if (client is not null && (sentinelConfigured || !hasDefenderEntries))
         foreach (var kind in RawResourceKinds.All)
         {
             if (!kinds.Contains(kind)) continue;
@@ -560,9 +565,11 @@ public static class BackupService
         }
     }
 
-    /// <summary>Blob layout: <c>[prefix/]&lt;subscription&gt;/&lt;rg&gt;/&lt;workspace&gt;/&lt;yyyyMMddTHHmmssZ&gt;.zip</c>.</summary>
+    /// <summary>Blob layout: <c>[prefix/]&lt;subscription&gt;/&lt;rg&gt;/&lt;workspace&gt;/&lt;yyyyMMddTHHmmssZ&gt;.zip</c>, or <c>[prefix/]defender/&lt;tenant&gt;/&lt;yyyyMMddTHHmmssZ&gt;.zip</c> for Defender-only backups.</summary>
     public static string BlobPrefix(SentinelWorkspaceTarget t, string? prefix) => $"{(string.IsNullOrWhiteSpace(prefix) ? "" : prefix.Trim('/') + "/")}{t.SubscriptionId}/{t.ResourceGroupName}/{t.WorkspaceName}/".ToLowerInvariant();
+    public static string BlobPrefixForDefender(string tenantIdentifier, string? prefix) => $"{(string.IsNullOrWhiteSpace(prefix) ? "" : prefix.Trim('/') + "/")}defender/{SafeSegment(tenantIdentifier)}/".ToLowerInvariant();
     public static string BlobName(SentinelWorkspaceTarget t, string? prefix, DateTimeOffset at) => $"{BlobPrefix(t, prefix)}{at.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)}.zip";
+    public static string BlobNameForPrefix(string blobPrefix, DateTimeOffset at) => $"{blobPrefix}{at.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)}.zip";
 
     /// <summary>Only names <see cref="BlobName"/> gives its files, so another zip in the folder is neither deleted nor counted as a backup.</summary>
     private static bool IsBackupName(ReadOnlySpan<char> name) =>
@@ -572,6 +579,8 @@ public static class BackupService
     public static async Task<List<string>> PruneAsync(IBlobStore store, string workspacePrefix, int keep, bool dryRun, CancellationToken ct = default)
     {
         if (keep < 1) throw new ArgumentOutOfRangeException(nameof(keep), "Keep at least one backup.");
+        if (string.IsNullOrWhiteSpace(workspacePrefix) || workspacePrefix.Trim('/').Length == 0)
+            throw new InvalidOperationException("Refusing to prune backups under an empty blob prefix.");
         var backups = (await store.ListAsync(workspacePrefix, ct)).Where(b => b.Name.StartsWith(workspacePrefix, StringComparison.Ordinal) && IsBackupName(b.Name.AsSpan(workspacePrefix.Length))).OrderByDescending(b => b.Name, StringComparer.Ordinal).ToList();
         var doomed = backups.Skip(keep).Select(b => b.Name).ToList();
         if (!dryRun) foreach (var n in doomed) await store.DeleteAsync(n, ct);

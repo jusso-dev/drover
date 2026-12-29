@@ -34,11 +34,12 @@ public sealed class DefenderTenantTarget
             var c = Cloud?.Trim().TrimEnd('/').ToLowerInvariant() ?? "";
             return c switch
             {
-                "" or "commercial" or "public" or "azurepublic" or "azurecloud" or "https://graph.microsoft.com" => "https://graph.microsoft.com",
-                "usgov" or "azureusgovernment" or "gcc" or "gcchigh" or "usgovl4" or "https://graph.microsoft.us" => "https://graph.microsoft.us",
+                // Microsoft Graph for GCC (US Gov L2) uses the global endpoint; only GCC High (L4) and DoD (L5) use .us hosts.
+                "" or "commercial" or "public" or "azurepublic" or "azurecloud" or "gcc" or "https://graph.microsoft.com" or "https://management.azure.com" => "https://graph.microsoft.com",
+                "usgov" or "azureusgovernment" or "gcchigh" or "usgovl4" or "https://graph.microsoft.us" or "https://management.usgovcloudapi.net" => "https://graph.microsoft.us",
                 "dod" or "azureusgovernmentdod" or "usgovdod" or "usgovl5" or "https://dod-graph.microsoft.us" => "https://dod-graph.microsoft.us",
-                "china" or "azurechina" or "azurechinacloud" or "https://microsoftgraph.chinacloudapi.cn" => "https://microsoftgraph.chinacloudapi.cn",
-                _ => throw new ArgumentException($"Unknown Microsoft Graph cloud '{Cloud}'. Expected: AzurePublic, AzureUSGovernment, AzureUSGovernmentDoD, or AzureChina.")
+                "china" or "azurechina" or "azurechinacloud" or "https://microsoftgraph.chinacloudapi.cn" or "https://management.chinacloudapi.cn" => "https://microsoftgraph.chinacloudapi.cn",
+                _ => throw new ArgumentException($"Unknown Microsoft Graph cloud '{Cloud}'. Expected: AzurePublic, GCC, AzureUSGovernment (GCCHigh), AzureUSGovernmentDoD (DoD), or AzureChina.")
             };
         }
     }
@@ -49,17 +50,20 @@ public sealed class DefenderTenantTarget
     public Uri ResolveAuthorityHost()
     {
         var c = Cloud?.Trim().ToLowerInvariant() ?? "";
-        if (c.Contains("usgov") || c is "gcc" or "gcchigh" or "dod" || GraphEndpoint.Contains(".microsoft.us", StringComparison.OrdinalIgnoreCase))
+        if (c == "gcc") return Azure.Identity.AzureAuthorityHosts.AzurePublicCloud;
+        if (c.Contains("usgov") || c is "gcchigh" or "dod" || GraphEndpoint.Contains(".microsoft.us", StringComparison.OrdinalIgnoreCase))
             return Azure.Identity.AzureAuthorityHosts.AzureGovernment;
         if (c.Contains("china") || GraphEndpoint.Contains(".chinacloudapi.cn", StringComparison.OrdinalIgnoreCase))
             return Azure.Identity.AzureAuthorityHosts.AzureChina;
         return Azure.Identity.AzureAuthorityHosts.AzurePublicCloud;
     }
 
-    public string ResolveTenantKey()
+    public string ResolveTenantKey(string? resolvedTenantId = null)
     {
         var ep = GraphEndpoint.TrimEnd('/').ToLowerInvariant();
-        var tenant = string.IsNullOrWhiteSpace(TenantId) ? "default" : TenantId.Trim().ToLowerInvariant();
+        var tenant = !string.IsNullOrWhiteSpace(resolvedTenantId) ? resolvedTenantId.Trim().ToLowerInvariant()
+            : !string.IsNullOrWhiteSpace(TenantId) ? TenantId.Trim().ToLowerInvariant()
+            : "default";
         return $"defender/{ep}/{tenant}";
     }
 
@@ -174,7 +178,7 @@ public sealed class DefenderDetectionDefinition
     };
 
     /// <summary>Builds the Graph v1.0 JSON payload for POST (with <paramref name="includeId"/> = true) or PATCH (false).</summary>
-    public JsonObject BuildGraphPayload(bool includeId, bool liveHadDescription = false)
+    public JsonObject BuildGraphPayload(bool includeId, bool liveHadDescription = false, JsonObject? liveDetectionAction = null)
     {
         var result = new JsonObject();
         if (includeId) result["id"] = ResolveRuleId();
@@ -191,9 +195,17 @@ public sealed class DefenderDetectionDefinition
         // Normalise alertTemplate.severity to lowercase as Graph v1.0 expects.
         if ((result["detectionAction"] as JsonObject)?["alertTemplate"] is JsonObject tpl && GetString(tpl, "severity") is { Length: > 0 } sev)
             tpl["severity"] = sev.Trim().ToLowerInvariant();
-        // PATCH preserves omitted properties; send empty description explicitly if removed from desired rule.
+        // PATCH preserves omitted properties; send empty/null explicitly when removed from the desired rule.
         if (!includeId && liveHadDescription && (!result.TryGetPropertyValue("description", out var descNode) || descNode is null))
             result["description"] = "";
+        if (!includeId && liveDetectionAction is not null && result["detectionAction"] is JsonObject desAction)
+        {
+            foreach (var nested in new[] { "automatedActions", "organizationalScope" })
+            {
+                if (liveDetectionAction.ContainsKey(nested) && liveDetectionAction[nested] is not null && !desAction.ContainsKey(nested))
+                    desAction[nested] = null;
+            }
+        }
         StripAnnotations(result);
         return result;
     }

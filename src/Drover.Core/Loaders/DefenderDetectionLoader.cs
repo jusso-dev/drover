@@ -10,7 +10,7 @@ namespace Drover.Core.Loaders;
 /// <summary>Loads Microsoft Defender XDR custom detection rules from Graph v1.0 JSON or YAML files.</summary>
 public static class DefenderDetectionLoader
 {
-    public static List<DefenderDetectionDefinition> LoadFile(string path, Action<string>? warn = null, Action<string>? onEmpty = null)
+    public static List<DefenderDetectionDefinition> LoadFile(string path, Action<string>? warn = null, Action<string>? onEmpty = null, Action? onSkipped = null)
     {
         var ext = Path.GetExtension(path);
         var text = File.ReadAllText(path);
@@ -22,16 +22,16 @@ public static class DefenderDetectionLoader
         }
 
         if (ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
-            return ParseJson(text, path, warn, onEmpty);
+            return ParseJson(text, path, warn, onEmpty, onSkipped);
         if (ext.Equals(".yaml", StringComparison.OrdinalIgnoreCase) || ext.Equals(".yml", StringComparison.OrdinalIgnoreCase))
-            return ParseYaml(text, path, warn, onEmpty);
+            return ParseYaml(text, path, warn, onEmpty, onSkipped);
 
         warn?.Invoke($"Unsupported Defender detection file extension '{ext}' in '{path}'. Expected .json, .yaml, or .yml.");
         onEmpty?.Invoke(path);
         return [];
     }
 
-    public static List<DefenderDetectionDefinition> ParseJson(string json, string? sourcePath = null, Action<string>? warn = null, Action<string>? onEmpty = null)
+    public static List<DefenderDetectionDefinition> ParseJson(string json, string? sourcePath = null, Action<string>? warn = null, Action<string>? onEmpty = null, Action? onSkipped = null)
     {
         JsonNode? root;
         try { root = JsonNode.Parse(json); }
@@ -41,12 +41,16 @@ public static class DefenderDetectionLoader
         }
 
         var results = new List<DefenderDetectionDefinition>();
+        var skipped = 0;
         if (root is JsonObject obj)
         {
             if (obj["value"] is JsonArray arr && obj["queryCondition"] is null && obj["detectionAction"] is null)
             {
-                foreach (var item in arr.OfType<JsonObject>())
-                    if (TryFromGraphJson(item, sourcePath, out var d)) results.Add(d);
+                foreach (var node in arr)
+                {
+                    if (node is JsonObject item && TryFromGraphJson(item, sourcePath, out var d)) results.Add(d);
+                    else skipped++;
+                }
             }
             else if (TryFromGraphJson(obj, sourcePath, out var single))
             {
@@ -55,10 +59,18 @@ public static class DefenderDetectionLoader
         }
         else if (root is JsonArray list)
         {
-            foreach (var item in list.OfType<JsonObject>())
-                if (TryFromGraphJson(item, sourcePath, out var d)) results.Add(d);
+            foreach (var node in list)
+            {
+                if (node is JsonObject item && TryFromGraphJson(item, sourcePath, out var d)) results.Add(d);
+                else skipped++;
+            }
         }
 
+        if (skipped > 0 && results.Count > 0)
+        {
+            warn?.Invoke($"{skipped} entry/entries in '{sourcePath ?? "(inline)"}' were not recognised as Defender XDR custom detections. Deployed Defender detections are not pruned until the file is corrected.");
+            onSkipped?.Invoke();
+        }
         if (results.Count == 0)
         {
             warn?.Invoke($"No Defender XDR custom detections were recognised in '{sourcePath ?? "(inline)"}'.");
@@ -67,7 +79,7 @@ public static class DefenderDetectionLoader
         return results;
     }
 
-    public static List<DefenderDetectionDefinition> ParseYaml(string yaml, string? sourcePath = null, Action<string>? warn = null, Action<string>? onEmpty = null)
+    public static List<DefenderDetectionDefinition> ParseYaml(string yaml, string? sourcePath = null, Action<string>? warn = null, Action<string>? onEmpty = null, Action? onSkipped = null)
     {
         var stream = new YamlStream();
         try
@@ -81,12 +93,13 @@ public static class DefenderDetectionLoader
         }
 
         var results = new List<DefenderDetectionDefinition>();
+        var skipped = 0;
         var baseDir = string.IsNullOrWhiteSpace(sourcePath) ? Directory.GetCurrentDirectory() : (Path.GetDirectoryName(Path.GetFullPath(sourcePath)) ?? Directory.GetCurrentDirectory());
         foreach (var doc in stream.Documents)
         {
             if (doc.RootNode is not YamlMappingNode map || map.Children.Count == 0) continue;
             var obj = YamlNodeToJson(map) as JsonObject;
-            if (obj is null) continue;
+            if (obj is null) { skipped++; continue; }
             // Support queryFile (relative .kql file, as used in sentinel-workbench)
             if (DefenderDetectionDefinition.GetString(obj, "queryFile") is { Length: > 0 } qf && obj["queryCondition"] is null)
             {
@@ -101,8 +114,14 @@ public static class DefenderDetectionLoader
             obj.Remove("source");
             obj.Remove("metadata");
             if (TryFromGraphJson(obj, sourcePath, out var def)) results.Add(def);
+            else skipped++;
         }
 
+        if (skipped > 0 && results.Count > 0)
+        {
+            warn?.Invoke($"{skipped} YAML document(s) in '{sourcePath ?? "(inline)"}' were not recognised as Defender XDR custom detections. Deployed Defender detections are not pruned until the file is corrected.");
+            onSkipped?.Invoke();
+        }
         if (results.Count == 0)
         {
             warn?.Invoke($"No Defender XDR custom detections were recognised in '{sourcePath ?? "(inline)"}'.");
@@ -149,7 +168,7 @@ public static class DefenderDetectionLoader
         }
 
         var body = (JsonObject)raw.DeepClone();
-        var id = DefenderDetectionDefinition.GetString(body, "id");
+        var id = ExtractIdString(body, sourcePath);
         foreach (var ro in DefenderDetectionDefinition.ReadOnlyProperties) body.Remove(ro);
         body.Remove("id");
         DefenderDetectionDefinition.StripAnnotations(body);
@@ -163,11 +182,23 @@ public static class DefenderDetectionLoader
         return true;
     }
 
-    private static JsonNode? YamlNodeToJson(YamlNode node) => node switch
+    private static string? ExtractIdString(JsonObject obj, string? sourcePath)
+    {
+        if (!obj.TryGetPropertyValue("id", out var node) || node is null) return null;
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<string>(out var s)) return s;
+            if (v.TryGetValue<long>(out var l)) return l.ToString(CultureInfo.InvariantCulture);
+            if (v.TryGetValue<double>(out var d) && !double.IsNaN(d) && !double.IsInfinity(d)) return d.ToString("R", CultureInfo.InvariantCulture);
+        }
+        throw new InvalidDataException($"Defender detection in '{sourcePath ?? "(inline)"}' has an invalid 'id' value (expected a string or number).");
+    }
+
+    private static JsonNode? YamlNodeToJson(YamlNode node, string? parentKey = null) => node switch
     {
         YamlMappingNode map => ConvertMap(map),
         YamlSequenceNode seq => ConvertSeq(seq),
-        YamlScalarNode scalar => ConvertScalar(scalar),
+        YamlScalarNode scalar => ConvertScalar(scalar, parentKey),
         _ => null
     };
 
@@ -177,7 +208,7 @@ public static class DefenderDetectionLoader
         foreach (var (k, v) in map.Children)
         {
             if (k is YamlScalarNode { Value: { } key })
-                obj[key] = YamlNodeToJson(v);
+                obj[key] = YamlNodeToJson(v, key);
         }
         return obj;
     }
@@ -185,13 +216,15 @@ public static class DefenderDetectionLoader
     private static JsonArray ConvertSeq(YamlSequenceNode seq)
     {
         var arr = new JsonArray();
-        foreach (var item in seq.Children) arr.Add(YamlNodeToJson(item));
+        foreach (var item in seq.Children) arr.Add(YamlNodeToJson(item, null));
         return arr;
     }
 
-    private static JsonNode? ConvertScalar(YamlScalarNode s)
+    private static JsonNode? ConvertScalar(YamlScalarNode s, string? parentKey)
     {
         if (s.Value is null) return null;
+        if (string.Equals(parentKey, "id", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(s.Value))
+            return JsonValue.Create(s.Value);
         if (s.Style is ScalarStyle.SingleQuoted or ScalarStyle.DoubleQuoted or ScalarStyle.Literal or ScalarStyle.Folded)
             return JsonValue.Create(s.Value);
         if (s.Value is "null" or "~" or "") return null;

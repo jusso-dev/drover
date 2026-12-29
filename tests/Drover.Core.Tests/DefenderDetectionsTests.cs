@@ -398,6 +398,101 @@ public sealed class DefenderDetectionsTests : IDisposable
         };
         var tenantB = new InMemoryDefenderClient("tenant-b");
         Assert.Throws<InvalidOperationException>(() => ReconciliationEngine.EnsureStateMatchesDefender(state, tenantB.Target));
+
+        // Signed plan for combined Sentinel + Defender rejects applying to a different Defender tenant even when Sentinel matches.
+        var combinedPlanPath = Path.Combine(_dir, "combined-plan.json");
+        ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, "sub/rg/ws", combinedPlanPath, content: bundle, defenderTenantKey: defender.Target.ResolveTenantKey());
+        Assert.Throws<InvalidOperationException>(() => ReconciliationEngine.LoadAndVerifySignedPlan(combinedPlanPath, "sub/rg/ws", expectedDefenderTenantKey: tenantB.Target.ResolveTenantKey()));
+    }
+
+    [Fact]
+    public async Task ReviewHardening_NumericId_PartialMultiDoc_TokenTid_CloudMapping_KqlComment_AndPatchRemoval()
+    {
+        // Numeric ID in YAML and JSON stays as its string text.
+        var yamlNum = WriteFile("num.yaml", """
+            id: 7506
+            displayName: Numeric ID Rule
+            status: disabled
+            queryCondition:
+              queryText: Syslog | take 1 // same logic as DeviceEvents
+            schedule:
+              frequency: PT15M
+            detectionAction:
+              alertTemplate:
+                title: Numeric Alert
+                severity: low
+            ---
+            id: 7507
+            displayName: Broken Second Rule
+            querycondition: misspelled
+            """);
+        var skipped = false;
+        var loaded = DefenderDetectionLoader.LoadFile(yamlNum, onSkipped: () => skipped = true);
+        var rule = Assert.Single(loaded);
+        Assert.Equal("7506", rule.ResolveRuleId());
+        Assert.True(skipped);
+
+        // KQL comment mentioning DeviceEvents on a Syslog PT15M query must NOT trigger DR-DD-004.
+        var rep = new ContentValidator().ValidateDefenderDetection(rule);
+        Assert.True(rep.IsValid, string.Join("; ", rep.Issues.Select(i => i.Message)));
+
+        // GCC maps to global Graph; ARM URLs and DoD work across both lookups.
+        Assert.Equal("https://graph.microsoft.com", new DefenderTenantTarget { Cloud = "gcc" }.GraphEndpoint);
+        Assert.Equal(Azure.Identity.AzureAuthorityHosts.AzurePublicCloud, new DefenderTenantTarget { Cloud = "gcc" }.ResolveAuthorityHost());
+        Assert.Equal("https://graph.microsoft.us", new DefenderTenantTarget { Cloud = "https://management.usgovcloudapi.net" }.GraphEndpoint);
+        Assert.Equal("https://management.usgovcloudapi.net", SentinelWorkspaceTarget.ResolveManagementEndpoint("AzureUSGovernmentDoD"));
+
+        // Token tid mismatch refuses to call Graph; token tid populates ResolveTenantKeyAsync when TenantId is blank.
+        var tidA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        var tidB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        var jwtA = FakeJwt(new JsonObject { ["tid"] = tidA, ["roles"] = new JsonArray("CustomDetection.ReadWrite.All") });
+        using var okHandler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"value":[]}""", Encoding.UTF8, "application/json") });
+        using var wrongTenantClient = new DefenderRestClient(new DefenderTenantTarget { TenantId = tidB }, new StaticAccessTokenProvider(jwtA), new HttpClient(okHandler));
+        var tidEx = await Assert.ThrowsAsync<InvalidOperationException>(() => wrongTenantClient.ListDetectionRulesAsync());
+        Assert.Contains(tidA, tidEx.Message);
+
+        using var tokenOnlyClient = new DefenderRestClient(new DefenderTenantTarget { HasExplicitToken = true }, new StaticAccessTokenProvider(jwtA), new HttpClient(okHandler));
+        Assert.Contains(tidA, await tokenOnlyClient.ResolveTenantKeyAsync());
+
+        // PATCH explicitly clears removed automatedActions and throws if Graph keeps them.
+        var liveWithAction = Assert.Single(DefenderDetectionLoader.ParseJson("""
+            {
+              "id": "act-1",
+              "displayName": "Isolate Rule",
+              "status": "disabled",
+              "queryCondition": { "queryText": "DeviceProcessEvents | take 1" },
+              "schedule": { "frequency": "PT1H" },
+              "detectionAction": {
+                "alertTemplate": { "title": "Isolate", "severity": "high" },
+                "automatedActions": { "isolateDevices": [ { "deviceIdColumn": "DeviceId", "isolationType": "full" } ] }
+              }
+            }
+            """));
+        var desiredNoAction = liveWithAction.Clone();
+        ((JsonObject)desiredNoAction.Body["detectionAction"]!).Remove("automatedActions");
+        string? sentPatch = null;
+        using var keptHandler = new StubHandler(req =>
+        {
+            sentPatch = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(liveWithAction.BuildGraphPayload(includeId: true).ToJsonString(), Encoding.UTF8, "application/json") };
+        });
+        using var patchClient = new DefenderRestClient(new DefenderTenantTarget { TenantId = tidA }, new StaticAccessTokenProvider(jwtA), new HttpClient(keptHandler));
+        var keptEx = await Assert.ThrowsAsync<InvalidOperationException>(() => patchClient.UpdateDetectionRuleAsync("act-1", desiredNoAction, liveWithAction));
+        Assert.Contains("isolateDevices", keptEx.Message);
+        Assert.NotNull(sentPatch);
+        Assert.True(((JsonObject)JsonNode.Parse(sentPatch!)!["detectionAction"]!).ContainsKey("automatedActions"));
+
+        // Defender-only blob prefix is tenant-scoped; empty prefix refuses prune.
+        var defPrefix = BackupService.BlobPrefixForDefender("defender/https://graph.microsoft.com/tenant-1", "bak");
+        Assert.StartsWith("bak/defender/", defPrefix);
+        Assert.NotEqual("///", defPrefix);
+
+        // Restoring a Sentinel backup without a Sentinel client reports a failure instead of silent 0/0.
+        var srcSentinel = new InMemorySentinelClient();
+        srcSentinel.AnalyticRules.Add(new AnalyticRuleDefinition { Id = "r1", DisplayName = "S1", Severity = "Low", Query = "SigninLogs | take 1" });
+        var (zip, _) = await BackupService.CreateAsync(srcSentinel, "test");
+        var noClientRes = await BackupService.RestoreAsync(zip, null, new RestoreOptions());
+        Assert.Contains(noClientRes, r => !r.Succeeded && r.Message!.Contains("no Sentinel workspace is configured"));
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler

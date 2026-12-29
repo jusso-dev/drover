@@ -39,7 +39,7 @@ public static partial class Program
             case "create":
             {
                 var target = BuildTarget(null, opts);
-                var defenderTarget = BuildDefenderTarget(null, opts);
+                var defenderTarget = BuildDefenderTarget(null, opts, allowAzureTenantFallback: false);
                 if (!target.IsConfigured && !defenderTarget.IsConfigured)
                     return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars), and/or --tenant / DEFENDER_TENANT_ID / GRAPH_ACCESS_TOKEN for Defender XDR.");
                 int? keepCount = null;
@@ -68,14 +68,17 @@ public static partial class Program
                 }
                 if (store is not null)
                 {
-                    var name = BackupService.BlobName(target, opts.GetValueOrDefault("prefix"), manifest.CreatedAt);
+                    var blobPrefix = target.IsConfigured
+                        ? BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix"))
+                        : BackupService.BlobPrefixForDefender(await defenderClient!.ResolveTenantKeyAsync(ct), opts.GetValueOrDefault("prefix"));
+                    var name = BackupService.BlobNameForPrefix(blobPrefix, manifest.CreatedAt);
                     if (!dryRun) await store.UploadAsync(name, zip, "application/zip", ct);
                     written.Add(store.Describe(name));
                     // An incomplete backup must not push out complete ones
                     if (keepCount is not null && BackupService.MissingContent(manifest).Count > 0)
                         manifest.Warnings.Add("Older backups were kept: this one is incomplete, so --keep was not applied.");
                     else if (keepCount is { } keep)
-                        pruned = await BackupService.PruneAsync(store, BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")), keep, dryRun, ct);
+                        pruned = await BackupService.PruneAsync(store, blobPrefix, keep, dryRun, ct);
                 }
                 if (json) PrintJson(new { dryRun, workspace = label, sizeBytes = zip.Length, sha256 = BackupService.Sha256(zip), counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
                 else
@@ -137,7 +140,7 @@ public static partial class Program
         if (args.Length == 0 || args[0].StartsWith("--")) return Err(RestoreUsage);
         var opts = ParseOptionsMulti(args[1..], ["json", "dry-run", "overwrite", "disable-rules"], [.. WsOpts, .. DefenderOpts, "kinds", "rewrite", "storage-account", "blob-endpoint"], out var rewrites);
         var target = BuildTarget(null, opts);
-        var defenderTarget = BuildDefenderTarget(null, opts);
+        var defenderTarget = BuildDefenderTarget(null, opts, allowAzureTenantFallback: false);
         if (!target.IsConfigured && !defenderTarget.IsConfigured)
             return Err("Provide the TARGET workspace with --subscription, --rg, and --workspace (or SENTINEL_* env vars), and/or --tenant / DEFENDER_TENANT_ID / GRAPH_ACCESS_TOKEN for Defender XDR.");
         var (zip, err) = await ReadBackupAsync(args[0], opts, ct);
@@ -161,6 +164,12 @@ public static partial class Program
         };
         if (!dest.IsConfigured) return Err($"Provide --to-workspace (and --to-subscription / --to-rg when they differ).\n{RestoreUsage}");
         if (string.Equals(ReconciliationEngine.BuildWorkspaceKey(source), ReconciliationEngine.BuildWorkspaceKey(dest), StringComparison.Ordinal)) return Err("Source and target workspace are the same.");
+        if (opts.TryGetValue("kinds", out var migrateKinds))
+        {
+            var parsedKinds = migrateKinds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parsedKinds.Any(k => k.Equals(RawResourceKinds.DefenderDetections, StringComparison.OrdinalIgnoreCase)))
+                return Err("'drover migrate' copies Sentinel workspaces only; use 'drover backup create' and 'drover restore' to copy Defender XDR custom detections.");
+        }
         using var src = CreateClient(source, opts);
         var (zip, _) = await BackupService.CreateAsync(src, DroverVersion, null, ct);
         if (!opts.ContainsKey("dry-run") || opts.ContainsKey("out"))
@@ -228,13 +237,17 @@ public static partial class Program
         var opts = ParseOptions(args[1..], ["json", "diff", "redact-kql", "unmanaged", "absorb", "attribute", "fail-on-unmanaged", "ado"], [.. WsOpts, .. DefenderOpts, "junit", "summary"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(args[0]);
         var target = BuildTarget(manifest.Workspace, opts);
-        var defenderTarget = BuildDefenderTarget(manifest.Defender, opts);
-        if (!target.IsConfigured && !defenderTarget.IsConfigured)
-            return Err("Provide --subscription, --rg, and --workspace (or workspace in drover.yaml), and/or --tenant / DEFENDER_TENANT_ID / GRAPH_ACCESS_TOKEN for Defender XDR.");
         var bundle = orch.LoadBundleFor(manifest, Path.GetDirectoryName(Path.GetFullPath(args[0])) ?? Directory.GetCurrentDirectory(), target.IsConfigured ? target : null, out var note);
+        var hasSentinel = bundle.AnalyticRules.Count > 0 || bundle.HuntingQueries.Count > 0 || bundle.Parsers.Count > 0 || bundle.Watchlists.Count > 0 || bundle.AutomationRules.Count > 0 || bundle.Workbooks.Count > 0 || bundle.ContentHubSolutions.Count > 0;
+        var hasDefender = bundle.DefenderDetections.Count > 0 || manifest.Defender is not null;
+        var defenderTarget = BuildDefenderTarget(manifest.Defender, opts, allowAzureTenantFallback: hasDefender);
+        if (!target.IsConfigured && (hasSentinel || !defenderTarget.IsConfigured))
+            return Err("Provide --subscription, --rg, and --workspace (or workspace in drover.yaml).");
+        if (hasDefender && !defenderTarget.IsConfigured)
+            return Err("Bundle includes Defender XDR custom detections, but no Defender tenant is configured. Provide --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID (or --graph-token / GRAPH_ACCESS_TOKEN).");
         if (note is not null) Console.Error.WriteLine($"  note: {note}");
         using var client = target.IsConfigured ? CreateClient(target, opts) : null;
-        using var defenderClient = defenderTarget.IsConfigured && (bundle.DefenderDetections.Count > 0 || !target.IsConfigured || opts.ContainsKey("unmanaged") || opts.ContainsKey("fail-on-unmanaged")) ? CreateDefenderClient(defenderTarget, opts) : null;
+        using var defenderClient = defenderTarget.IsConfigured && (hasDefender || !target.IsConfigured || opts.ContainsKey("unmanaged") || opts.ContainsKey("fail-on-unmanaged")) ? CreateDefenderClient(defenderTarget, opts) : null;
         return await DriftCoreAsync(client, bundle, opts, ct, defenderClient: defenderClient);
     }
 

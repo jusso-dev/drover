@@ -625,7 +625,7 @@ function Assert-DroverStateWorkspace {
     <# Content IDs repeat across workspaces, so another workspace's state file could prune the wrong copy #>
     param([object]$State, [object]$Target)
     $owner = [string](Get-DroverDictValue $State @('WorkspaceKey') '')
-    if (-not $owner.Trim() -or $owner -like 'exchange/*' -or $null -eq $Target) { return }
+    if (-not $owner.Trim() -or $owner -like 'exchange/*' -or $owner -like 'defender/*' -or $null -eq $Target) { return }
     $feeds = Get-DroverDictValue $State @('ThreatIntelFeeds')
     if ((Get-DroverDictList $State @('Resources')).Count -eq 0 -and @(Get-DroverStateMap $feeds).Count -eq 0) { return }
     $current = Build-DroverWorkspaceKey $Target
@@ -901,10 +901,11 @@ function Load-DroverBundle {
     $hubSols  = [System.Collections.Generic.List[object]]::new()
     $unresolved = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if (Test-DroverManifestKeys -Node $Manifest -Warnings $warnings) { [void]$unresolved.Add('*') }
+    # The PowerShell module does not deploy or prune Defender XDR custom detections; always keep them safe in shared state files.
+    [void]$unresolved.Add('DefenderDetection')
     $defenderEntries = ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('defenderDetections'))
     if ($defenderEntries.Count -gt 0) {
         $warnings.Add("Defender XDR custom detections ('defenderDetections') are supported in the 'drover' CLI, not the PowerShell module. They were skipped here, and deployed Defender detections are not pruned.")
-        [void]$unresolved.Add('DefenderDetection')
     }
     $find = @{ BaseDir = $BaseDir; Warnings = $warnings; Unresolved = $unresolved }
     foreach ($section in 'sigma', 'yara', 'threatIntel', 'watchlists') {
@@ -1479,8 +1480,9 @@ function Get-DroverNextState {
         }
     }
     foreach ($pk in $prevMap.Keys) {
-        # A run that was stopped may not have got to the deletions
-        $keep = if ($Stopped) { -not $deleted.Contains($pk) } else { -not $Prune -or $failedDeletes.Contains($pk) }
+        # A run that was stopped may not have got to the deletions; DefenderDetection is managed by the CLI only.
+        $isCliOnly = $pk.StartsWith('defenderdetection:', [StringComparison]::OrdinalIgnoreCase)
+        $keep = if ($isCliOnly) { $true } elseif ($Stopped) { -not $deleted.Contains($pk) } else { -not $Prune -or $failedDeletes.Contains($pk) }
         if ($keep -and $trackedKeys.Add($pk)) {
             $tracked.Add($prevMap[$pk])
         }
