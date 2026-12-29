@@ -69,5 +69,16 @@
     "file": "a.json",
     "text": "[{\"id\":\"ID\",\"name\":\"R\",\"severity\":\"Low\",\"kql\":\"T\"},{\"id\":\"x\",\"severity\":\"Low\"}]",
     "copy": "[variables('x').y]"
+  },
+  {
+    "name": "unclear JSON with capitals",
+    "file": "a.json",
+    "text": "{\"Name\":\"ID\",\"Properties\":{\"Severity\":\"High\",\"kql\":\"T\"}}"
+  },
+  {
+    "name": "unclear JSON with its title outside the settings",
+    "file": "a.json",
+    "text": "{\"displayName\":\"R\",\"properties\":{\"severity\":\"High\",\"kql\":\"T\"}}",
+    "copy": "[variables('x').y]"
   }
 ]

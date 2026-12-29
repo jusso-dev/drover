@@ -659,7 +659,8 @@ function Load-DroverAnalyticRulesFromFile {
                 if ($what -eq 'Unclear') {
                     $unclear++
                     # Only what it is called: the rest may be data that a rule cannot have. The copy's own ID can be a formula, and then comes from its name
-                    $title = [string](Get-DroverDictValue $props @('displayName', 'name') ''); $id = [string](Get-DroverDictValue $props @('id') (Get-DroverArmId ([string]$one['name'])).Id)
+                    $title = [string](Get-DroverCoalesce (Get-DroverDictValue $props @('displayName')) (Get-DroverDictValue $one @('displayName') (Get-DroverDictValue $props @('name') '')))
+                    $id = [string](Get-DroverDictValue $props @('id') (Get-DroverArmId ([string](Get-DroverDictValue $one @('name', 'id') ''))).Id)
                     if ($OnUnused) { foreach ($own in $id, '') { & $OnUnused (Resolve-DroverRuleId ([PSCustomObject]@{ Id = $own; DisplayName = $title })) } }
                     continue
                 }
@@ -858,7 +859,7 @@ function Test-DroverJsonHunt {
     $keys = @($Entry.Keys | ForEach-Object { [string]$_ })
     # Another kind of resource, as the API gives it
     $type = [string](Get-DroverDictValue $Entry @('type') '')
-    if ($type -match '^\w+(\.\w+)+/' -and $type -notlike '*savedSearches*') { return $false }
+    if ($type -match '^\w+(\.\w+)+/' -and $type -notlike '*savedSearches*' -and $type -notlike '*hunting*' -and [string](Get-DroverDictValue $Entry @('category') '') -ine 'Hunting Queries') { return $false }
     if ($keys -contains 'query') { return $true }
     if (([string](Get-DroverDictValue $Entry @('kind') '')).Trim() -in $script:DroverRuleKindNames) { return $false }
     foreach ($k in $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return $false } }
@@ -870,9 +871,14 @@ function Test-DroverJsonHunt {
 function New-DroverHuntFromDocument {
     <# A hunting query from a file in Drover's own layout, as YAML or JSON #>
     param([System.Collections.IDictionary]$Doc, [string]$Path)
+    # Without a query it is left out, and can be a data file, so nothing else in it may stop the bundle
+    $noQuery = [string](Get-DroverDictValue $Doc @('query') '') -eq ''
+    $isText = { param($v) $v -isnot [System.Collections.IDictionary] -and $v -isnot [System.Collections.IList] }
     foreach ($k in 'id', 'displayName', 'name', 'description', 'query', 'category', 'author') {
-        $v = Get-DroverDictValue $Doc @($k)
-        if ($v -is [System.Collections.IDictionary] -or $v -is [System.Collections.IList]) { throw (Protect-DroverLogText "Invalid hunting query '$Path': '$k' must be text.") }
+        if (-not (& $isText (Get-DroverDictValue $Doc @($k)))) {
+            if (-not $noQuery) { throw (Protect-DroverLogText "Invalid hunting query '$Path': '$k' must be text.") }
+            $kept = @{}; foreach ($key in $Doc.Keys) { if ($key -ine $k) { $kept[$key] = $Doc[$key] } }; $kept[$k] = $null; $Doc = $kept
+        }
     }
     # A blank name is a mistake that validation reports, unless the other key has one
     $title = [string](Get-DroverDictValue $Doc @('displayName') '')
@@ -921,7 +927,20 @@ function Load-DroverHuntingQueriesFromFile {
             if (-not ($p -is [System.Collections.IDictionary])) {
                 # Drover's own layout as JSON. A list can hold rules as well, so only what says it is a hunting query is taken from one
                 if ($isList -and [string](Get-DroverDictValue $res @('category') '') -ine 'Hunting Queries') { continue }
-                if ($f['Flat'] -and (Test-DroverJsonHunt $res $full)) { $out.Add((New-DroverHuntFromDocument $res $full)) }
+                if ($f['Flat'] -and (Test-DroverJsonHunt $res $full)) {
+                    $hunt = New-DroverHuntFromDocument $res $full
+                    # The Azure CLI lists saved searches without 'properties'
+                    if ($hunt.Id -like '*/savedSearches/*') { $hunt.Id = (Get-DroverArmId $hunt.Id).Id }
+                    $named = @(Get-DroverDictValue $res @('tags') | ForEach-Object { $_ } | Where-Object { $_ -is [System.Collections.IDictionary] -and (Get-DroverDictValue $_ @('name')) })
+                    if ($named.Count -gt 0 -and (Get-DroverDictValue $res @('tags')) -is [System.Collections.IList]) {
+                        $info = Get-DroverSavedSearchTags $named
+                        if ($info.Description) { $hunt.Description = $info.Description }
+                        if ($info.Author) { $hunt.Author = $info.Author }
+                        $hunt.Tactics = @(@($hunt.Tactics) + @($info.Tactics) | Where-Object { $_ }); $hunt.Techniques = @(@($hunt.Techniques) + @($info.Techniques) | Where-Object { $_ })
+                        $hunt.Tags = $info.Tags
+                    }
+                    $out.Add($hunt)
+                }
                 continue
             }
             # Templates can hold other saved searches as well, with another category or none

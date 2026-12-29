@@ -207,5 +207,35 @@
    "category": "Hunting Queries",
    "query": "T"
   }
+ },
+ {
+  "alone": "lost",
+  "inList": "other",
+  "file": "Hunting Queries/a.json",
+  "entry": {
+   "name": "pack",
+   "author": {
+    "name": "SOC"
+   }
+  }
+ },
+ {
+  "alone": "hunt",
+  "inList": "other",
+  "entry": {
+   "name": "H",
+   "type": "Microsoft.SecurityInsights/huntingQueries",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "hunt",
+  "inList": "hunt",
+  "entry": {
+   "name": "H",
+   "type": "Contoso.Notes/x",
+   "category": "Hunting Queries",
+   "query": "T"
+  }
  }
 ]

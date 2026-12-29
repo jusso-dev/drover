@@ -1,0 +1,12 @@
+[
+ {
+  "name": "the package has it alone",
+  "own": null,
+  "stops": true
+ },
+ {
+  "name": "the rule has its own file",
+  "own": "id: ID\nname: R\nseverity: High\nquery: T\n",
+  "stops": false
+ }
+]

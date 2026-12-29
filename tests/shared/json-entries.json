@@ -315,5 +315,15 @@
    ],
    "kql": "T"
   }
+ },
+ {
+  "is": "unclear",
+  "entry": {
+   "displayName": "R",
+   "properties": {
+    "severity": "High",
+    "kql": "T"
+   }
+  }
  }
 ]

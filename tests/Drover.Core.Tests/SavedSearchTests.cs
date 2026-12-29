@@ -162,6 +162,22 @@ public sealed class SavedSearchTests : IDisposable
         }
     }
 
+    /// <summary>The rule's own file is used and pruning goes on; without one, validation stops the deployment.</summary>
+    [Fact]
+    public void ARuleWithoutAQueryInAPackage_StopsTheDeployment_UnlessItHasItsOwnFile()
+    {
+        const string id = "11111111-1111-1111-1111-111111111111";
+        File.WriteAllText(Path.Combine(_dir, "mainTemplate.json"), """{"resources":[{"type":"x/contentTemplates","name":"c","properties":{"mainTemplate":{"resources":[{"type":"y/AlertRuleTemplates","name":"ID","kind":"Scheduled","properties":{"displayName":"R","severity":"High","enabled":false}}]}}}]}""".Replace("ID", id));
+        foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "package-rules-without-query.json"))))!.AsArray())
+        {
+            if ((string?)c!["own"] is { } own) File.WriteAllText(Path.Combine(_dir, "a.yaml"), own.Replace("ID", id));
+            var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, c["own"] is null ? "analyticRules: [./mainTemplate.json]\n" : "analyticRules: [./mainTemplate.json, ./a.yaml]\n");
+            var bundle = new BundleOrchestrator().LoadBundleFromManifest(manifest);
+            Assert.Equal((bool)c["stops"]!, new ContentValidator().ValidateBundle(bundle).Issues.Any(i => i.Code == "DR-AR-004" && i.Severity == ValidationSeverity.Error));
+            Assert.Single(bundle.AnalyticRules); Assert.Empty(bundle.UnresolvedContent);
+        }
+    }
+
     /// <summary>The rule is still wanted, so a misspelt query must stop the deployment and not have --prune delete the live rule.</summary>
     [Theory]
     [InlineData("""{"id":"ID","displayName":"R","severity":"High","qurey":"T"}""")]
@@ -245,6 +261,10 @@ public sealed class SavedSearchTests : IDisposable
         // A query written as a list of lines was refused and must not be deployed as something else
         File.WriteAllText(Path.Combine(_dir, "lines.json"), """{"displayName":"H","query":["T","| take 1"]}"""); File.WriteAllText(Path.Combine(_dir, "lines.yaml"), "name: H\nquery: [T, take]\n");
         foreach (var file in new[] { "lines.json", "lines.yaml" }) Assert.Contains("'query' must be text", Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, file))).Message);
+        // As the Azure CLI lists saved searches, without 'properties'
+        File.WriteAllText(Path.Combine(_dir, "flat.json"), """{"id":"/subscriptions/s/resourceGroups/g/providers/Microsoft.OperationalInsights/workspaces/w/savedSearches/abc","name":"abc","type":"Microsoft.OperationalInsights/workspaces/savedSearches","displayName":"H","category":"Hunting Queries","query":"T","tags":[{"name":"description","value":"D"},{"name":"tactics","value":"Persistence"},{"name":"area","value":"a"}]}""");
+        var flat = Assert.Single(ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, "flat.json")));
+        Assert.Equal(("abc", "D", "Persistence", "a"), (flat.Id, flat.Description, Assert.Single(flat.Tactics), flat.Tags["area"]));
         // A blank name is a mistake, not a query called after its file
         File.WriteAllText(Path.Combine(_dir, "blank.json"), """{"displayName":null,"query":"T"}""");
         Assert.Equal("", ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, "blank.json"))[0].DisplayName);
