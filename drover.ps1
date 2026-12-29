@@ -17,7 +17,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-Import-Module (Join-Path $PSScriptRoot 'module/Drover/Drover.psd1') -Force
+# Another copy, such as an installed one, may be loaded as well, so keep hold of this one
+$droverModule = Import-Module (Join-Path $PSScriptRoot 'module/Drover/Drover.psd1') -Force -PassThru
 
 $script:DroverBoolFlags = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
     'help', 'json', 'dry-run', 'offline', 'prune', 'yes', 'auto-approve', 'diff', 'add', 'discover',
@@ -33,7 +34,7 @@ $script:DroverValueFlags = [System.Collections.Generic.HashSet[string]]::new([st
 ), [StringComparer]::OrdinalIgnoreCase)
 
 # Private to the module: see Protect-DroverLogText
-$script:ProtectText, $script:InPipeline = & (Get-Module Drover) { ${function:Protect-DroverLogText}, (Test-DroverInPipeline) }
+$script:ProtectText, $script:InPipeline = & $droverModule { ${function:Protect-DroverLogText}, (Test-DroverInPipeline) }
 function Write-DroverJson { process { & $script:ProtectText ([string]$_) -Json } }
 function Write-DroverText { end { if ($script:InPipeline) { $input | Out-String -Stream | ForEach-Object { & $script:ProtectText $_ } } else { $input } } }
 function Write-DroverStdErr { param([string]$Text) [Console]::Error.WriteLine((& $script:ProtectText $Text)) }

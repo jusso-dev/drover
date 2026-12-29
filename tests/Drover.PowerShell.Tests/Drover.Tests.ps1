@@ -918,6 +918,16 @@ public class DroverTestHandler : HttpMessageHandler {
         }
     }
 
+    It 'Runs drover.ps1 when another copy of the module is already loaded' {
+        $copy = Join-Path $TestDrive 'installed/Drover'
+        New-Item -ItemType Directory -Path $copy -Force | Out-Null
+        Copy-Item -Path (Join-Path $script:RepoRoot 'module/Drover/*') -Destination $copy -Recurse -Force
+        $command = "Import-Module '$copy/Drover.psd1'; & '$(Join-Path $script:RepoRoot 'drover.ps1')' plan '$(Join-Path $script:ExamplesDir 'drover.yaml')' --offline; exit `$LASTEXITCODE"
+        $out = & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -Command $command 2>&1
+        # A script that stops early still leaves the exit code at 0, so look for the plan itself
+        $out -join "`n" | Should -Match 'Summary: \+9 create'
+    }
+
     It 'Refuses options drover.ps1 does not know instead of ignoring them' {
         $cli = Join-Path $script:RepoRoot 'drover.ps1'
         $target = Join-Path $TestDrive 'typo'
