@@ -731,7 +731,11 @@ function Find-DroverManifestFiles {
     mistake, so it is reported and its resource types are added to -Unresolved, which keeps them from being pruned.
     #>
     param([string]$BaseDir, [string]$Section, [string]$Spec, [string[]]$Types, [string[]]$Extensions, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
-    $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($Spec) -Extensions $Extensions
+    $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($Spec) -Extensions $Extensions -OnUnreadable {
+        param($folder)
+        $Warnings.Add("The folder '$(Get-DroverRelativePath $BaseDir $folder)' could not be read. Deployed content of this type is not pruned until it can be.")
+        foreach ($t in $Types) { [void]$Unresolved.Add($t) }
+    }
     if (@($files).Count -eq 0 -and ([string]::IsNullOrWhiteSpace($Spec) -or $Spec -match '[*?]' -or -not (Test-Path -LiteralPath (Resolve-DroverPath $Spec $BaseDir) -PathType Container))) {
         $Warnings.Add("No files matched '$Spec' in '$Section'. Deployed content of this type is not pruned until the path is corrected or the entry is removed.")
         foreach ($t in $Types) { [void]$Unresolved.Add($t) }
@@ -1007,7 +1011,7 @@ function Load-DroverBundle {
         $url = [string](Get-DroverDictValue $src @('collectionUrl') '')
         $feed = @(@('feedName', 'source', 'collectionUrl', 'path' | ForEach-Object { [string](Get-DroverDictValue $src @($_) '') }) | Where-Object { $_.Trim() })[0]
         $tiFiles = if ([string](Get-DroverDictValue $src @('type') 'File') -ieq 'Taxii') { $warnings.Add("TAXII feeds need the Drover CLI, so '$url' was not read."); @() }
-                   else { Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($tp) -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc') }
+                   else { Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($tp) -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc') -OnUnreadable { param($folder) $warnings.Add("The folder '$(Get-DroverRelativePath $BaseDir $folder)' could not be read. Nothing its feed sent before is revoked."); if ($feed) { [void]$unavailableFeeds.Add($feed) } } }
         if (@($tiFiles).Count -eq 0) {
             if ($tp) { $warnings.Add("No threat intelligence files matched '$tp'.") }
             # Its indicators are unknown, not gone, so nothing may be revoked

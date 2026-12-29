@@ -392,18 +392,45 @@ function Resolve-DroverInputFiles {
 
 function Get-DroverFolderFiles {
     <#
-    The files in a folder, sorted. On macOS and Linux a name that starts with a dot is hidden, but an exported rule can have one, as in
-    ".NET ...". Hidden folders stay left out there, and so do the "._" files macOS adds on some drives.
+    The files in a folder, sorted, also in hidden and linked folders, but not those of git and the "._" files macOS adds on some drives. The CLI
+    has the same function: what one tool deploys and the other does not see would be pruned. -OnUnreadable gets each folder that cannot be read.
     #>
-    param([string]$Path, [bool]$Recurse, [string[]]$Extensions = @())
-    $dotHides = [System.IO.Path]::DirectorySeparatorChar -eq '/'
-    foreach ($f in (Get-ChildItem -LiteralPath $Path -File -Force:$dotHides -Recurse:$Recurse -ErrorAction SilentlyContinue | Sort-Object FullName)) {
-        if ($Extensions.Count -gt 0 -and $Extensions -notcontains $f.Extension) { continue }
-        if ($f.Name.StartsWith('._')) { continue }
-        if ($dotHides -and (Get-DroverRelativePath $Path $f.FullName) -match '(^|/)\.[^/]*/') { continue }
-        if (Test-DroverInsideIgnoredDir -RootPath $Path -FilePath $f.FullName) { continue }
-        $f
+    param([string]$Path, [bool]$Recurse, [string[]]$Extensions = @(), [scriptblock]$OnUnreadable = $null)
+    $root = [System.IO.DirectoryInfo]::new($Path)
+    $files = [System.Collections.Generic.List[object]]::new(); $open = [System.Collections.Generic.Stack[object]]::new()
+    $open.Push(@{ Folder = $root; Real = (Get-DroverRealPlace $root $root.FullName); Above = @() })
+    while ($open.Count -gt 0) {
+        $at = $open.Pop()
+        # One folder that cannot be read, common on Windows, does not stop the rest
+        try { $here = $at.Folder.GetFiles(); $folders = if ($Recurse) { $at.Folder.GetDirectories() } else { @() } }
+        catch { if ($OnUnreadable) { [void](& $OnUnreadable $at.Folder.FullName) }; continue }
+        foreach ($f in $here) { if (-not $f.Name.StartsWith('._') -and ($Extensions.Count -eq 0 -or $Extensions -contains $f.Extension)) { $files.Add($f) } }
+        $above = @($at.Above) + $at.Real
+        foreach ($next in $folders) {
+            if ($next.Name -eq '.git') { continue }
+            # A link back to a folder this one is in would go on for ever
+            $real = Get-DroverRealPlace $next ([System.IO.Path]::Combine($at.Real, $next.Name))
+            if ($above -notcontains $real) { $open.Push(@{ Folder = $next; Real = $real; Above = $above }) }
+        }
     }
+    $files | Sort-Object FullName
+}
+
+function Get-DroverRealPlace {
+    <# Where a folder is, when it is a link #>
+    param([System.IO.DirectoryInfo]$Folder, [string]$Otherwise)
+    $target = $null
+    if ($Folder.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        try {
+            # Windows PowerShell only has Target, which can be a relative path
+            $target = if ($Folder.PSObject.Methods['ResolveLinkTarget']) { $link = $Folder.ResolveLinkTarget($true); if ($link) { $link.FullName } }
+                      else { $link = [string]@((Get-Item -LiteralPath $Folder.FullName -Force).Target)[0]; if ($link) { [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($Folder.Parent.FullName, $link)) } }
+        }
+        catch { $target = $null }
+    }
+    $place = if ($target) { $target } else { $Otherwise }
+    if ($place.Length -gt 1) { $place = $place.TrimEnd('/', '\') }
+    return $place
 }
 
 function Resolve-DroverFiles {
@@ -414,7 +441,8 @@ function Resolve-DroverFiles {
         [string[]]$Extensions = @(),
         [switch]$Recurse = $true,
         [switch]$RecurseFilenameWildcards,
-        [scriptblock]$OnMissingPath = $null
+        [scriptblock]$OnMissingPath = $null,
+        [scriptblock]$OnUnreadable = $null
     )
 
     $results = [System.Collections.Generic.List[string]]::new()
@@ -477,7 +505,7 @@ function Resolve-DroverFiles {
 
             $rootFull = [System.IO.Path]::GetFullPath($searchRoot).TrimEnd([System.IO.Path]::DirectorySeparatorChar, '/')
             $rootForGci = if ($rootFull -match '^[A-Za-z]:$') { $rootFull + [System.IO.Path]::DirectorySeparatorChar } elseif ([string]::IsNullOrEmpty($rootFull)) { [System.IO.Path]::DirectorySeparatorChar.ToString() } else { $rootFull }
-            foreach ($f in (Get-DroverFolderFiles $rootForGci $shouldRecurseGlob $Extensions)) {
+            foreach ($f in (Get-DroverFolderFiles $rootForGci $shouldRecurseGlob $Extensions $OnUnreadable)) {
                 $rel = (Get-DroverRelativePath $rootForGci $f.FullName).Replace('\', '/')
                 if ($rx.IsMatch($rel) -and $seen.Add($f.FullName)) { $results.Add($f.FullName) }
             }
@@ -488,7 +516,7 @@ function Resolve-DroverFiles {
         }
         elseif (Test-Path -LiteralPath $fullPat -PathType Container) {
             $dirFull = [System.IO.Path]::GetFullPath($fullPat)
-            foreach ($f in (Get-DroverFolderFiles $dirFull $Recurse $Extensions)) { if ($seen.Add($f.FullName)) { $results.Add($f.FullName) } }
+            foreach ($f in (Get-DroverFolderFiles $dirFull $Recurse $Extensions $OnUnreadable)) { if ($seen.Add($f.FullName)) { $results.Add($f.FullName) } }
         }
         else {
             if ($OnMissingPath) { & $OnMissingPath $rawPattern ([System.IO.Path]::GetFullPath($fullPat)) }

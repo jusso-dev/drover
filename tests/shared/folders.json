@@ -1,0 +1,47 @@
+{
+ "files": {
+  "r/a.yaml": "id: 11111111-1111-1111-1111-111111111111\nname: Plain\nseverity: Low\nquery: T\n",
+  "r/.h/b.yaml": "id: 22222222-1111-1111-1111-111111111111\nname: Dot\nseverity: Low\nquery: T\n",
+  "r/.h/in/c.yaml": "id: 33333333-1111-1111-1111-111111111111\nname: DotDeep\nseverity: Low\nquery: T\n",
+  "r/.git/d.yaml": "id: 44444444-1111-1111-1111-111111111111\nname: Git\nseverity: Low\nquery: T\n",
+  "out/e.yaml": "id: 55555555-1111-1111-1111-111111111111\nname: Linked\nseverity: Low\nquery: T\n"
+ },
+ "links": {
+  "r/link": "../out",
+  "r/loop": "."
+ },
+ "locked": "r/shut",
+ "cases": [
+  {
+   "spec": "./r",
+   "result": "Dot,DotDeep,Linked,Plain;"
+  },
+  {
+   "spec": "./r/**/*.yaml",
+   "result": "Dot,DotDeep,Linked,Plain;"
+  },
+  {
+   "spec": "./r/*/b.yaml",
+   "result": "Dot;"
+  },
+  {
+   "spec": "./r/*.yaml",
+   "result": "Plain;"
+  },
+  {
+   "spec": "./r",
+   "locked": true,
+   "result": "Dot,DotDeep,Linked,Plain;AnalyticRule"
+  },
+  {
+   "spec": "./r/**/*.yaml",
+   "locked": true,
+   "result": "Dot,DotDeep,Linked,Plain;AnalyticRule"
+  },
+  {
+   "spec": "./r/*.yaml",
+   "locked": true,
+   "result": "Plain;"
+  }
+ ]
+}

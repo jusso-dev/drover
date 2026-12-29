@@ -2713,6 +2713,26 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
         }
     }
 
+    It 'Finds the same files in a folder as the CLI, and prunes nothing when one cannot be read' {
+        if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { Set-ItResult -Skipped -Because 'links and locked folders need other rights on Windows'; return }
+        $shared = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../shared/folders.json'))
+        InModuleScope Drover -Parameters @{ Shared = $shared; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'folders')).FullName } {
+            param($Shared, $Dir)
+            $shared = ConvertFrom-DroverJson $Shared
+            foreach ($path in $shared['files'].Keys) { [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName("$Dir/$path")); [System.IO.File]::WriteAllText("$Dir/$path", $shared['files'][$path]) }
+            foreach ($path in $shared['links'].Keys) { ln -s $shared['links'][$path] "$Dir/$path" }
+            $locked = "$Dir/$($shared['locked'])"
+            try {
+                foreach ($c in $shared['cases']) {
+                    if ($c['locked'] -and -not (Test-Path -LiteralPath $locked)) { [void][System.IO.Directory]::CreateDirectory($locked); chmod 000 $locked }
+                    $b = Load-DroverBundle -Manifest @{ analyticRules = @($c['spec']) } -BaseDir $Dir
+                    "$(@($b.AnalyticRules | ForEach-Object { $_.DisplayName } | Sort-Object) -join ',');$(@($b.UnresolvedContent) -join ',')" | Should -BeExactly $c['result'] -Because $c['spec']
+                }
+            }
+            finally { if (Test-Path -LiteralPath $locked) { chmod 700 $locked } }
+        }
+    }
+
     It 'Prunes nothing when a YAML file in a folder is empty' {
         InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'emptied/r')).Parent.FullName } {
             param($Dir)

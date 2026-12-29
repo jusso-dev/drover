@@ -1088,7 +1088,11 @@ function Load-DroverWatchlists {
     $full = if ($isPattern) { $spec } else { Resolve-DroverPath $spec $BaseDir }
     $many = $isPattern -or (Test-Path -LiteralPath $full -PathType Container)
     if ($many) {
-        $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($spec) -Extensions '.csv', '.json', '.yaml', '.yml'
+        $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($spec) -Extensions '.csv', '.json', '.yaml', '.yml' -OnUnreadable {
+            param($folder)
+            $Warnings.Add("The folder '$(Get-DroverRelativePath $BaseDir $folder)' could not be read. Deployed content of this type is not pruned until it can be.")
+            [void]$Unresolved.Add('Watchlist')
+        }
         if ($files.Count -eq 0) { $Warnings.Add("No watchlist files matched '$spec'."); [void]$Unresolved.Add('Watchlist'); return }
     }
     elseif (-not (Test-Path -LiteralPath $full)) { $Warnings.Add("Watchlist file not found: $full"); [void]$Unresolved.Add('Watchlist'); return }

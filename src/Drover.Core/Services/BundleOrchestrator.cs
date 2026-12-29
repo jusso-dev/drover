@@ -123,10 +123,15 @@ public sealed class BundleOrchestrator
         var bundle = new DroverBundle { Name = manifest.Name, ContentHubSolutions = [.. manifest.ContentHub] };
         bundle.LoadWarnings.AddRange(manifest.Warnings);
         if (manifest.HasUnknownSection) bundle.UnresolvedContent.Add("*");
+        void Unreadable(string folder, string then, params string[] types)
+        {
+            bundle.LoadWarnings.Add($"The folder '{Path.GetRelativePath(baseDir, folder)}' could not be read. {then}.");
+            bundle.UnresolvedContent.UnionWith(types);
+        }
         // A folder that is there but empty is a choice. A path that leads nowhere is more likely a mistake, and must not look like removed content.
         List<string> Find(string section, string spec, string[] types, params string[] extensions)
         {
-            var files = ResolveFiles(baseDir, spec, extensions);
+            var files = ResolveFiles(baseDir, spec, extensions, d => Unreadable(d, "Deployed content of this type is not pruned until it can be", types));
             if (files.Count == 0 && (string.IsNullOrWhiteSpace(spec) || !Directory.Exists(Path.GetFullPath(Path.IsPathRooted(spec) ? spec : Path.Combine(baseDir, spec)))))
             {
                 bundle.LoadWarnings.Add($"No files matched '{spec}' in '{section}'. Deployed content of this type is not pruned until the path is corrected or the entry is removed.");
@@ -206,7 +211,7 @@ public sealed class BundleOrchestrator
             }
             else
             {
-                var files = ResolveFiles(baseDir, src.Path, ".json", ".csv", ".txt", ".stix", ".ioc");
+                var files = ResolveFiles(baseDir, src.Path, [".json", ".csv", ".txt", ".stix", ".ioc"], d => { Unreadable(d, "Nothing its feed sent before is revoked"); bundle.UnavailableThreatFeeds.Add(opts.FeedName); });
                 if (files.Count == 0) { bundle.LoadWarnings.Add($"No threat intelligence files matched '{src.Path}'."); bundle.UnavailableThreatFeeds.Add(opts.FeedName); }
                 foreach (var f in files)
                 {
@@ -223,7 +228,7 @@ public sealed class BundleOrchestrator
             var resolved = hasGlob ? "" : Path.GetFullPath(Path.IsPathRooted(eff) ? eff : Path.Combine(baseDir, eff));
             if (hasGlob || Directory.Exists(resolved))
             {
-                var files = ResolveFiles(baseDir, eff, ".csv", ".json", ".yaml", ".yml");
+                var files = ResolveFiles(baseDir, eff, [".csv", ".json", ".yaml", ".yml"], d => Unreadable(d, "Deployed content of this type is not pruned until it can be", "Watchlist"));
                 if (files.Count == 0) { bundle.LoadWarnings.Add($"No watchlist files matched '{eff}'."); bundle.UnresolvedContent.Add("Watchlist"); continue; }
                 bundle.Watchlists.AddRange(ContentLoaders.LoadWatchlistsFromFiles(files, wl, bundle.LoadWarnings.Add));
             }
@@ -239,7 +244,7 @@ public sealed class BundleOrchestrator
         foreach (var ex in manifest.ExchangeBlockedDomains)
         {
             var exOpts = new ExchangeDomainParseOptions { ListType = ex.ListType, DefaultNotes = ex.Notes, DefaultExpirationDays = ex.NoExpiration ? null : ex.ExpirationDays, NoExpiration = ex.NoExpiration };
-            var files = ResolveFiles(baseDir, ex.Path, ".txt", ".list", ".domains", ".csv", ".yaml", ".yml", ".json", ".stix");
+            var files = ResolveFiles(baseDir, ex.Path, [".txt", ".list", ".domains", ".csv", ".yaml", ".yml", ".json", ".stix"], d => Unreadable(d, "Nothing blocked before is unblocked", "ExchangeBlockDomain"));
             if (files.Count == 0) { bundle.LoadWarnings.Add($"No Exchange block-domain files matched '{ex.Path}'."); bundle.UnresolvedContent.Add("ExchangeBlockDomain"); continue; }
             foreach (var f in files)
             {
@@ -806,7 +811,10 @@ public sealed class BundleOrchestrator
             warnings.Add($"{old.Count} file(s) in '{Path.GetFileName(dir)}' are not part of this export, for example '{old[0]}'. The exported manifest deploys the whole folder, so they would be deployed too. Remove them, or export to an empty folder.");
     }
 
-    public static List<string> ResolveFiles(string baseDir, string pathSpec, params string[] extensions)
+    public static List<string> ResolveFiles(string baseDir, string pathSpec, params string[] extensions) => ResolveFiles(baseDir, pathSpec, extensions, null);
+
+    /// <param name="onUnreadable">Called with each folder that cannot be read, because what it holds is missing from the result.</param>
+    internal static List<string> ResolveFiles(string baseDir, string pathSpec, string[] extensions, Action<string>? onUnreadable)
     {
         if (string.IsNullOrWhiteSpace(pathSpec)) return [];
         // Skip the '?' in Win32 device prefixes (\\?\C:\..., \\.\...) so it is not treated as a wildcard.
@@ -817,8 +825,8 @@ public sealed class BundleOrchestrator
             if (File.Exists(full)) return [full];
             if (!Directory.Exists(full)) return [];
             var extSet = new HashSet<string>(extensions, StringComparer.OrdinalIgnoreCase);
-            return Directory.EnumerateFiles(full, "*", EnumOpts(true))
-                .Where(f => !IsIgnoredFile(full, f) && (extSet.Count == 0 || extSet.Contains(Path.GetExtension(f))))
+            return FilesIn(full, true, onUnreadable)
+                .Where(f => (extSet.Count == 0 || extSet.Contains(Path.GetExtension(f))))
                 .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
         }
         var normalized = (Path.IsPathRooted(pathSpec) ? pathSpec : Path.Combine(baseDir, pathSpec)).Replace('\\', '/');
@@ -832,17 +840,44 @@ public sealed class BundleOrchestrator
         var isSingleSeg = !relGlob.Contains('/');
         var regex = GlobToRegex(relGlob);
         var results = new List<string>();
-        foreach (var file in Directory.EnumerateFiles(searchRoot, "*", EnumOpts(!(isSingleSeg && !relGlob.Contains("**", StringComparison.Ordinal)))))
-            if (!IsIgnoredFile(searchRoot, file) && regex.IsMatch(isSingleSeg ? Path.GetFileName(file) : Path.GetRelativePath(searchRoot, file).Replace('\\', '/'))) results.Add(Path.GetFullPath(file));
+        foreach (var file in FilesIn(searchRoot, !(isSingleSeg && !relGlob.Contains("**", StringComparison.Ordinal)), onUnreadable))
+            if (regex.IsMatch(isSingleSeg ? Path.GetFileName(file) : Path.GetRelativePath(searchRoot, file).Replace('\\', '/'))) results.Add(Path.GetFullPath(file));
         return results.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    // IgnoreInaccessible: one unreadable subfolder (common on Windows, e.g. legacy junctions) must not abort the whole glob.
-    // AttributesToSkip = 0 keeps hidden/system files, matching the previous SearchOption behaviour.
-    private static EnumerationOptions EnumOpts(bool recurse) => new() { RecurseSubdirectories = recurse, IgnoreInaccessible = true, AttributesToSkip = 0 };
-    /// <summary>Files of git, and the "._" files macOS adds on some drives.</summary>
-    private static bool IsIgnoredFile(string root, string file) =>
-        Path.GetFileName(file).StartsWith("._", StringComparison.Ordinal) || Path.GetRelativePath(root, file).Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)[..^1].Any(s => s.Equals(".git", StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// The files in a folder, also in hidden and linked ones, but not those of git and the "._" files macOS adds on some drives. The PowerShell
+    /// module has the same function: what one tool deploys and the other does not see would be pruned.
+    /// </summary>
+    private static List<string> FilesIn(string root, bool recurse, Action<string>? onUnreadable)
+    {
+        var found = new List<string>();
+        void Read(string folder, string real, List<string> above)
+        {
+            string[] files, folders;
+            // One folder that cannot be read, common on Windows, does not stop the rest
+            try { files = Directory.GetFiles(folder); folders = recurse ? Directory.GetDirectories(folder) : []; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { onUnreadable?.Invoke(folder); return; }
+            found.AddRange(files.Where(f => !Path.GetFileName(f).StartsWith("._", StringComparison.Ordinal)));
+            above = [.. above, real];
+            foreach (var next in folders)
+            {
+                var name = Path.GetFileName(next);
+                if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)) continue;
+                // A link back to a folder this one is in would go on for ever
+                var place = RealPlace(next, Path.Combine(real, name));
+                if (!above.Contains(place, StringComparer.OrdinalIgnoreCase)) Read(next, place, above);
+            }
+        }
+        Read(root, RealPlace(root, root), []);
+        return found;
+    }
+
+    private static string RealPlace(string folder, string otherwise)
+    {
+        try { return Path.TrimEndingDirectorySeparator(Directory.ResolveLinkTarget(folder, true)?.FullName ?? otherwise); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Path.TrimEndingDirectorySeparator(otherwise); }
+    }
 
     private static Regex GlobToRegex(string glob)
     {
