@@ -67,7 +67,8 @@ public static partial class Program
         {
             var files = BundleOrchestrator.ResolveFiles(baseDir, spec, [".json", ".csv", ".txt", ".stix", ".ioc"], unread.Add);
             if (!opts.ContainsKey("json")) Console.WriteLine($"Path '{spec}' matched {files.Count} file(s).");
-            if (files.Count == 0) Console.Error.WriteLine($"  warning: no .json/.csv/.txt/.stix/.ioc files matched '{spec}' (relative to '{baseDir}').");
+            if (files.Count == 0 && opts.ContainsKey("sync-revocations")) unread.Add(spec);
+            else if (files.Count == 0) Console.Error.WriteLine($"  warning: no .json/.csv/.txt/.stix/.ioc files matched '{spec}' (relative to '{baseDir}').");
             foreach (var f in files)
             {
                 if (!seenFiles.Add(Path.GetFullPath(f))) continue;

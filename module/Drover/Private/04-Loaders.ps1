@@ -1070,7 +1070,11 @@ function Get-DroverWatchlistSidecar {
     foreach ($suffix in '.meta.yaml', '.meta.yml', '.watchlist.yaml', '.watchlist.yml') {
         $file = Join-Path ([System.IO.Path]::GetDirectoryName($DataFile)) "$([System.IO.Path]::GetFileNameWithoutExtension($DataFile))$suffix"
         if (-not (Test-Path -LiteralPath $file)) { continue }
-        try { return ConvertFrom-DroverYaml -Yaml ([System.IO.File]::ReadAllText($file)) }
+        try {
+            $config = ConvertFrom-DroverYaml -Yaml ([System.IO.File]::ReadAllText($file))
+            if ($config -is [System.Collections.IDictionary] -and $config.Count -gt 0) { return $config }
+            & $OnWarning "The watchlist sidecar '$file' is empty."
+        }
         catch { & $OnWarning "Ignored invalid watchlist sidecar '$file': $($_.Exception.Message)" }
     }
     return $null
@@ -1124,7 +1128,8 @@ function Load-DroverWatchlists {
         if ($files.Count -gt 1 -and $beside -ne $file -and ((Test-Path -LiteralPath "$beside.csv") -or (Test-Path -LiteralPath "$beside.json"))) { continue }
         try { $doc = ConvertFrom-DroverYaml -Yaml ([System.IO.File]::ReadAllText($file)) } catch { & $warn "Failed to parse watchlist descriptor '$file': $($_.Exception.Message)"; continue }
         $own = if ($doc -is [System.Collections.IDictionary] -and $doc.Contains('watchlists')) { $doc['watchlists'] } elseif ($doc -is [System.Collections.IDictionary] -and -not (Get-DroverDictValue $doc @('path', 'itemsSearchKey', 'alias'))) { @() } else { $doc }
-        $own = @($own | Where-Object { $_ -is [System.Collections.IDictionary] -and $_.Count -gt 0 })
+        $entries = @($own); $own = @($entries | Where-Object { $_ -is [System.Collections.IDictionary] })
+        if ($own.Count -lt $entries.Count) { & $warn "Not every entry in the watchlist descriptor '$file' has settings such as 'path'." }
         if ($own.Count -eq 0 -and $files.Count -gt 1) { & $warn "No watchlist was found in '$file'." }
         foreach ($one in $own) {
             $config = Merge-DroverWatchlistConfig -Own $one -Given $Entry -SingleFile ($files.Count -eq 1)
@@ -1270,6 +1275,7 @@ function Load-DroverAutomationRuleFromFile {
     $doc = if ($full.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) { ConvertFrom-DroverJson $text } else { ConvertFrom-DroverYaml $text }
     $resources = Get-DroverDictValue $doc @('resources')
     if ($null -eq $resources) {
+        if (@($doc | Where-Object { $_ -isnot [System.Collections.IDictionary] }).Count -gt 0) { throw (Protect-DroverLogText "Invalid automation rule '$full': not every entry in the list is a rule.") }
         $found = @(foreach ($one in $doc) { if ($one -is [System.Collections.IDictionary] -and $one.Count -gt 0) { ConvertTo-DroverAutomationRule $one $full } })
         if ($found.Count -eq 0) { throw (Protect-DroverLogText "Invalid automation rule '$full'.") }
         return $found
@@ -1367,7 +1373,8 @@ function Load-DroverWorkbookFromFile {
             if ($rType -ilike '*Microsoft.Insights/workbooks') {
                 $resolved = Resolve-DroverArmValue -Value $res -Parameters $params -Variables $vars
                 $rProps = Get-DroverDictValue $resolved @('properties')
-                if ($rProps -is [System.Collections.IDictionary]) {
+                if ($rProps -isnot [System.Collections.IDictionary]) { throw (Protect-DroverLogText "A workbook in '$full' has no properties.") }
+                else {
                     # Validation reports one without its content
                     $content = Get-DroverDictValue $rProps @('serializedData') ''
                     $sd = if ($content -is [string]) { $content } else { $content | ConvertTo-Json -Depth 40 -Compress }

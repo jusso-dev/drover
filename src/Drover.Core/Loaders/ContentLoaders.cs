@@ -853,7 +853,11 @@ public static partial class ContentLoaders
         foreach (var candidate in candidates)
         {
             if (!File.Exists(candidate)) continue;
-            try { return DroverInternal.YamlCamel.Deserialize<WatchlistSourceConfig>(File.ReadAllText(candidate)); }
+            try
+            {
+                if (DroverInternal.YamlCamel.Deserialize<WatchlistSourceConfig>(File.ReadAllText(candidate)) is { } config) return config;
+                onWarning?.Invoke($"The watchlist sidecar '{candidate}' is empty.");
+            }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 onWarning?.Invoke($"Ignored invalid watchlist sidecar '{candidate}': {ex.Message}");
@@ -945,15 +949,20 @@ public static partial class ContentLoaders
 
     private static List<WatchlistSourceConfig> ParseWatchlistDescriptorYaml(string yaml, string sourcePath, Action<string>? onWarning)
     {
+        List<WatchlistSourceConfig> Entries(List<object?> entries)
+        {
+            if (entries.Any(e => e is not Dictionary<string, object?>)) onWarning?.Invoke($"Not every entry in the watchlist descriptor '{sourcePath}' has settings such as 'path'.");
+            return entries.OfType<Dictionary<string, object?>>().Select(MapToWatchlistConfig).ToList();
+        }
         try
         {
             var raw = DroverInternal.NormalizeYamlObject(DroverInternal.YamlRaw.Deserialize<object>(yaml));
             if (raw is List<object?> list)
-                return list.OfType<Dictionary<string, object?>>().Select(MapToWatchlistConfig).ToList();
+                return Entries(list);
             if (raw is Dictionary<string, object?> map)
             {
                 if (map.TryGetValue("watchlists", out var wlObj) && wlObj is List<object?> wlList)
-                    return wlList.OfType<Dictionary<string, object?>>().Select(MapToWatchlistConfig).ToList();
+                    return Entries(wlList);
                 if (map.ContainsKey("path") || map.ContainsKey("itemsSearchKey") || map.ContainsKey("alias"))
                     return [MapToWatchlistConfig(map)];
             }
@@ -1036,6 +1045,7 @@ public static partial class ContentLoaders
                         rules.Add(ParseAutomationRule((JsonObject)ResolveArmTree(res, p, v)!));
                 if (rules.Count == 0) throw new InvalidDataException($"No automation rules found in ARM template '{filePath}'.");
             }
+            else if (doc is JsonArray mixed && mixed.Any(x => x is not JsonObject)) throw new InvalidDataException($"Invalid automation rule '{filePath}': not every entry in the list is a rule.");
             else if (doc is JsonArray list) rules.AddRange(list.OfType<JsonObject>().Select(ParseAutomationRule));
             else if (doc is JsonObject single) rules.Add(ParseAutomationRule(single));
         }
@@ -1132,6 +1142,7 @@ public static partial class ContentLoaders
             {
                 var rType = GetJsonStr(res["type"], armParams, armVars) ?? "";
                 if (!rType.EndsWith("Microsoft.Insights/workbooks", StringComparison.OrdinalIgnoreCase)) continue;
+                if (res["properties"] is not JsonObject) throw new InvalidDataException($"A workbook in '{filePath}' has no properties.");
                 if (res["properties"] is JsonObject rProps)
                 {
                     var resolvedSd = ResolveArmNode(rProps["serializedData"] ?? JsonValue.Create(""), armParams, armVars); // Validation reports one without its content

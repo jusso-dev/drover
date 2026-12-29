@@ -901,6 +901,10 @@ function Load-DroverBundle {
     $unresolved = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if (Test-DroverManifestKeys -Node $Manifest -Warnings $warnings) { [void]$unresolved.Add('*') }
     $find = @{ BaseDir = $BaseDir; Warnings = $warnings; Unresolved = $unresolved }
+    foreach ($section in 'sigma', 'yara', 'threatIntel', 'watchlists') {
+        if (@(Get-DroverDictList $Manifest @($section) | ForEach-Object { $_ } | Where-Object { $_ -isnot [System.Collections.IDictionary] }).Count -gt 0) { throw (Protect-DroverLogText "Each entry in '$section' needs settings, as in '- path: ./folder'.") }
+    }
+    $seenFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     # A blank entry leads nowhere, so what it named before is unknown
     foreach ($section in @('analyticRules', 'AnalyticRule'), @('huntingQueries', 'HuntingQuery'), @('automationRules', 'AutomationRule'), @('workbooks', 'Workbook'), @('parsers', 'KqlParser')) {
         $entries = Get-DroverDictValue $Manifest @($section[0])
@@ -1047,6 +1051,7 @@ function Load-DroverBundle {
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('automationRules')))) {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'automationRules' -Spec $p -Types 'AutomationRule' -Extensions '.yaml', '.yml', '.json')) {
+            if (-not $seenFiles.Add("auto:$f")) { continue }
             foreach ($auto in (Load-DroverAutomationRuleFromFile -FilePath $f)) {
                 $autos.Add($auto)
                 if (-not $auto.PSObject.Properties['NamedByFile']) { continue }
@@ -1058,12 +1063,14 @@ function Load-DroverBundle {
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('workbooks')))) {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'workbooks' -Spec $p -Types 'Workbook' -Extensions '.json')) {
+            if (-not $seenFiles.Add("workbook:$f")) { continue }
             foreach ($wb in (Load-DroverWorkbookFromFile -FilePath $f)) { $wbs.Add($wb) }
         }
     }
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('parsers')))) {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'parsers' -Spec $p -Types 'KqlParser' -Extensions '.yaml', '.yml', '.kql')) {
+            if (-not $seenFiles.Add("parser:$f")) { continue }
             $parsers.Add((Load-DroverParserFromFile -FilePath $f))
         }
     }

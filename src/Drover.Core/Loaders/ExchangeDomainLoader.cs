@@ -334,6 +334,7 @@ public static partial class ExchangeDomainLoader
                 DefaultExpirationDays = GetInt(map, "expirationDays") ?? GetInt(map, "days") ?? options.DefaultExpirationDays,
                 NoExpiration = options.NoExpiration
             };
+            OneList(ListKeys.Where(k => map.TryGetValue(k, out var v) && v is List<object?> { Count: > 0 }), sourcePath);
             foreach (var key in ListKeys)
                 if (map.TryGetValue(key, out var raw) && raw is List<object?> items)
                     return ParseObjectList(items, sourcePath, fileOpts);
@@ -343,7 +344,7 @@ public static partial class ExchangeDomainLoader
 
     private static List<ExchangeBlockEntry> ParseObjectList(List<object?> list, string? sourcePath, ExchangeDomainParseOptions options)
     {
-        var results = new List<ExchangeBlockEntry>();
+        var results = new List<ExchangeBlockEntry>(); var skipped = 0;
         foreach (var item in list)
         {
             if (item is string s)
@@ -354,7 +355,7 @@ public static partial class ExchangeDomainLoader
             else if (item is Dictionary<string, object?> d)
             {
                 var rawVal = GetStr(d, "domain") ?? GetStr(d, "sender") ?? GetStr(d, "entry") ?? GetStr(d, "value") ?? GetStr(d, "email") ?? GetStr(d, "url");
-                if (string.IsNullOrWhiteSpace(rawVal)) continue;
+                if (string.IsNullOrWhiteSpace(rawVal)) { skipped++; continue; }
                 var notes = GetStr(d, "notes") ?? GetStr(d, "reason") ?? GetStr(d, "description");
                 DateTimeOffset? exp = null;
                 if (GetStr(d, "expirationDate") is { } es && DateTimeOffset.TryParse(es, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var ep)) exp = ep;
@@ -366,7 +367,7 @@ public static partial class ExchangeDomainLoader
                 if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);
             }
         }
-        return results;
+        return Whole(results, skipped, sourcePath);
     }
 
     private static List<ExchangeBlockEntry> ParseJson(string content, string? sourcePath, ExchangeDomainParseOptions options)
@@ -425,6 +426,7 @@ public static partial class ExchangeDomainLoader
                 DefaultExpirationDays = TryJsonInt(root, "expirationDays") ?? TryJsonInt(root, "days") ?? options.DefaultExpirationDays,
                 NoExpiration = options.NoExpiration
             };
+            OneList(ListKeys.Where(k => root.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Array && v.GetArrayLength() > 0), sourcePath);
             foreach (var key in ListKeys)
                 if (root.TryGetProperty(key, out var arr) && arr.ValueKind == JsonValueKind.Array)
                     return ParseJsonArray(arr, sourcePath, fileOpts);
@@ -434,7 +436,7 @@ public static partial class ExchangeDomainLoader
 
     private static List<ExchangeBlockEntry> ParseJsonArray(JsonElement arr, string? sourcePath, ExchangeDomainParseOptions options)
     {
-        var results = new List<ExchangeBlockEntry>();
+        var results = new List<ExchangeBlockEntry>(); var skipped = 0;
         foreach (var el in arr.EnumerateArray())
         {
             if (el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 } s)
@@ -445,7 +447,7 @@ public static partial class ExchangeDomainLoader
             else if (el.ValueKind == JsonValueKind.Object)
             {
                 var rawVal = TryJsonStr(el, "domain") ?? TryJsonStr(el, "sender") ?? TryJsonStr(el, "entry") ?? TryJsonStr(el, "value") ?? TryJsonStr(el, "email") ?? TryJsonStr(el, "url");
-                if (string.IsNullOrWhiteSpace(rawVal)) continue;
+                if (string.IsNullOrWhiteSpace(rawVal)) { skipped++; continue; }
                 var notes = TryJsonStr(el, "notes") ?? TryJsonStr(el, "reason") ?? TryJsonStr(el, "description");
                 DateTimeOffset? exp = null;
                 if (TryJsonStr(el, "expirationDate") is { } es && DateTimeOffset.TryParse(es, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var ep)) exp = ep;
@@ -457,8 +459,19 @@ public static partial class ExchangeDomainLoader
                 if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);
             }
         }
-        return results;
+        return Whole(results, skipped, sourcePath);
     }
+
+    // Only part of a list would be blocked, and --prune would unblock the rest
+    private static void OneList(IEnumerable<string> keys, string? sourcePath)
+    {
+        if (keys.ToList() is { Count: > 1 } found) throw new InvalidDataException($"The Exchange blocklist{In(sourcePath)} has several lists ({string.Join(", ", found)}). Put their entries in one, or in files of their own.");
+    }
+
+    private static List<ExchangeBlockEntry> Whole(List<ExchangeBlockEntry> read, int skipped, string? sourcePath) => skipped == 0 || read.Count == 0 ? read
+        : throw new InvalidDataException($"{skipped} of the entries in the Exchange blocklist{In(sourcePath)} have no domain, sender, entry, value, email or url.");
+
+    private static string In(string? sourcePath) => string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'";
 
     private static bool IsYes(string? value) => value?.Trim().ToLowerInvariant() is "true" or "yes" or "1";
     private static string? GetStr(Dictionary<string, object?> d, string k) => d.TryGetValue(k, out var v) ? v?.ToString() : null;

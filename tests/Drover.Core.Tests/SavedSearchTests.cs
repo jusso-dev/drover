@@ -300,11 +300,22 @@ public sealed class SavedSearchTests : IDisposable
         {
             Drover.Cli.Program.LoadThreatIntelBundle(_dir, ["."], new() { ["json"] = "true", ["sync-revocations"] = "true" }, 75, 90, out _, out var error);
             Assert.Contains("shut", error);
+            Directory.CreateDirectory(Path.Combine(_dir, "none"));
+            Drover.Cli.Program.LoadThreatIntelBundle(_dir, ["a.txt", "none/*.csv"], new() { ["json"] = "true", ["sync-revocations"] = "true" }, 75, 90, out _, out error); Assert.Contains("none/*.csv", error);
             Assert.Single(Drover.Cli.Program.LoadThreatIntelBundle(_dir, ["."], new() { ["json"] = "true" }, 75, 90, out _, out error).ThreatIntelIndicators); Assert.Null(error);
             Assert.False(Drover.Cli.Program.TryBuildExchangeEntries(_dir, ["."], new() { ["json"] = "true", ["prune"] = "true" }, out _, out _, out error)); Assert.Contains("shut", error);
         }
         finally { locked.Delete(); }
     }
+
+    /// <summary>What a block list holds but Drover does not read would be unblocked by --prune.</summary>
+    [Theory]
+    [InlineData("domains: [one.example]\nsenders: [a@two.example]\n", "yaml", "several lists")]
+    [InlineData("domains: [{domain: one.example}, {doman: two.example}]\n", "yaml", "1 of the entries")]
+    [InlineData("{\"domains\":[\"one.example\"],\"senders\":[\"a@two.example\"]}", "json", "several lists")]
+    [InlineData("[{\"domain\":\"one.example\"},{\"doman\":\"two.example\"}]", "json", "1 of the entries")]
+    public void ABlockListThatIsOnlyPartlyRead_IsAnError(string text, string format, string error) =>
+        Assert.Contains(error, Assert.Throws<InvalidDataException>(() => ExchangeDomainLoader.ParseContent(text, format)).Message);
 
     /// <summary>Both are saved searches, so deleting the one would delete the other.</summary>
     [Fact]

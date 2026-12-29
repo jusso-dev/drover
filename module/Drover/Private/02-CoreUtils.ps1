@@ -407,7 +407,7 @@ function Get-DroverFolderFiles {
         try { $here = $at.Folder.GetFiles(); $folders = if ($Recurse) { $at.Folder.GetDirectories() } else { @() } }
         catch { if ($OnUnreadable) { [void](& $OnUnreadable $at.Folder.FullName) }; continue }
         # A link to nothing, or to a folder that may not be opened, is among the files
-        if ($Recurse -and $OnUnreadable) { foreach ($f in $here) { if (($f.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and ((Get-DroverRealPlace $f) -eq $f.FullName -or -not [System.IO.File]::Exists((Get-DroverRealPlace $f)))) { [void](& $OnUnreadable $f.FullName) } } }
+        if ($Recurse -and $OnUnreadable) { foreach ($f in $here) { if (($f.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and -not [System.IO.File]::Exists((Get-DroverRealPlace $f -Strict))) { [void](& $OnUnreadable $f.FullName) } } }
         foreach ($f in $here) { if (-not $f.Name.StartsWith('._') -and ($Extensions.Count -eq 0 -or $Extensions -contains $f.Extension)) { $files.Add($f) } }
         $above = @($at.Above) + $at.Real
         foreach ($next in $folders) {
@@ -423,7 +423,7 @@ function Get-DroverFolderFiles {
 
 function Get-DroverRealPlace {
     <# Where a folder or file is, when it is a link #>
-    param([System.IO.FileSystemInfo]$Folder)
+    param([System.IO.FileSystemInfo]$Folder, [switch]$Strict)
     $target = $null
     if ($Folder.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
         try {
@@ -436,10 +436,12 @@ function Get-DroverRealPlace {
                               if (-not $link) { break }
                               $at = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($at), $link))
                           }
-                          if ($n -lt 40) { $at }
+                          if ($n -ge 40) { throw 'The links lead to each other.' }
+                          $at
                       }
         }
-        catch { $target = $null }
+        # -Strict is for a link that leads nowhere, or to itself
+        catch { if ($Strict) { return '' }; $target = $null }
     }
     $place = if ($target) { $target } else { $Folder.FullName }
     if ($place.Length -gt 1) { $place = $place.TrimEnd('/', '\') }

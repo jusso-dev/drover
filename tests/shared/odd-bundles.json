@@ -305,5 +305,91 @@
    "a/a.yaml": "id: 11111111-1111-1111-1111-111111111111\ndisplayName:\norder: 1\nactions:\n  - order: 1\n    actionType: ModifyProperties\n    severity: High\nname: X\n"
   },
   "result": "stops"
+ },
+ {
+  "name": "one of two workbooks in a template has no properties",
+  "manifest": "workbooks: [./w]\n",
+  "files": {
+   "w/a.json": "{\"resources\": [{\"name\": \"11111111-1111-1111-1111-111111111111\", \"type\": \"Microsoft.Insights/workbooks\", \"properties\": {\"displayName\": \"W\", \"category\": \"sentinel\", \"serializedData\": \"{\\\"version\\\":\\\"Notebook/1.0\\\",\\\"items\\\":[]}\"}}, {\"name\": \"x\", \"type\": \"Microsoft.Insights/workbooks\"}]}"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "the settings next to a watchlist are empty",
+  "manifest": "watchlists: [{path: ./w}]\n",
+  "files": {
+   "w/b.csv": "K\n1\n",
+   "w/b.meta.yaml": ""
+  },
+  "result": "b;Watchlist"
+ },
+ {
+  "name": "an entry in a list of automation rules is only text",
+  "manifest": "automationRules: [./a]\n",
+  "files": {
+   "a/a.json": "[{\"id\": \"11111111-1111-1111-1111-111111111111\", \"displayName\": \"A\", \"order\": 1, \"actions\": [{\"order\": 1, \"actionType\": \"ModifyProperties\", \"severity\": \"High\"}]}, \"Rule B\"]"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "an entry in a watchlist description is only text",
+  "manifest": "watchlists: [{path: ./w}]\n",
+  "files": {
+   "w/a.yaml": "watchlists:\n  - path: ../d/one.csv\n    alias: One\n  - ../d/two.csv\n",
+   "w/x.yaml": "path: ../d/one.csv\nalias: X\n",
+   "d/one.csv": "K\n1\n",
+   "d/two.csv": "K\n1\n"
+  },
+  "result": "One,X;Watchlist"
+ },
+ {
+  "name": "an entry in a watchlist description is empty",
+  "manifest": "watchlists: [{path: ./w}]\n",
+  "files": {
+   "w/a.yaml": "watchlists:\n  - path: ../d/one.csv\n    alias: One\n  - {}\n",
+   "w/x.yaml": "path: ../d/one.csv\nalias: X\n",
+   "d/one.csv": "K\n1\n"
+  },
+  "result": "One,X;Watchlist"
+ },
+ {
+  "name": "two entries lead to the same automation rule",
+  "manifest": "automationRules: [./a, ./a/a.yaml]\n",
+  "files": {
+   "a/a.yaml": "id: 11111111-1111-1111-1111-111111111111\ndisplayName: A\norder: 1\nactions:\n  - order: 1\n    actionType: ModifyProperties\n    severity: High\n"
+  },
+  "result": "A;"
+ },
+ {
+  "name": "two entries lead to the same workbook",
+  "manifest": "workbooks: [./w, ./w/a.json]\n",
+  "files": {
+   "w/a.json": "{\"name\": \"11111111-1111-1111-1111-111111111111\", \"type\": \"Microsoft.Insights/workbooks\", \"properties\": {\"displayName\": \"W\", \"category\": \"sentinel\", \"serializedData\": \"{\\\"version\\\":\\\"Notebook/1.0\\\",\\\"items\\\":[]}\"}}"
+  },
+  "result": "W;"
+ },
+ {
+  "name": "two entries lead to the same parser",
+  "manifest": "parsers: [./p, ./p/a.yaml]\n",
+  "files": {
+   "p/a.yaml": "id: p\nname: P\nfunctionAlias: P\nquery: T\n"
+  },
+  "result": "P;"
+ },
+ {
+  "name": "a watchlist in the manifest is only a path",
+  "manifest": "watchlists: [./w/b.csv]\n",
+  "files": {
+   "w/b.csv": "K\n1\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "a Sigma entry in the manifest is only a path",
+  "manifest": "sigma: [./s]\n",
+  "files": {
+   "s/a.yml": "title: A\n"
+  },
+  "result": "stops"
  }
 ]
