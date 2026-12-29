@@ -123,10 +123,10 @@ public static partial class ContentLoaders
             if (!string.IsNullOrWhiteSpace(r.Query) || !(r.Kind.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) || r.Kind.Equals("NRT", StringComparison.OrdinalIgnoreCase))) return false;
             // More likely a misspelt 'query', which validation reports. Retired rules are published as YAML, so JSON without a query is a mistake too, and
             // skipping the rule would have --prune delete the live one.
-            // In a package it gives way to its own file later on.
-            if (json) return false;
+            if (json && !r.FromPackage) return false;
             if (Validation.ContentKeys.Check("AnalyticRule", filePath).Count > 0) return false;
             onSkip($"Skipped analytic rule '{r.DisplayName}' ({filePath}): no KQL query - retired or placeholder rule.");
+            if (r.FromPackage) { if (json) onLost?.Invoke(); return true; }
             onUnused?.Invoke(r.ResolveRuleId());
             onUnused?.Invoke(new AnalyticRuleDefinition { DisplayName = r.DisplayName }.ResolveRuleId()); // The copy's own ID can be a formula, and then comes from its name
             return true;
@@ -551,13 +551,16 @@ public static partial class ContentLoaders
     private static HuntingQueryDefinition HuntFrom(Dictionary<string, object?> dict, string? filePath)
     {
         // Without a query it is left out, and can be a data file, so nothing else in it may stop the bundle
-        var noQuery = dict.GetValueOrDefault("query") is null or "";
+        var noQuery = dict.GetValueOrDefault("query") is null or "" or List<object?> { Count: 0 };
         foreach (var k in new[] { "id", "displayName", "name", "description", "query", "category", "author" })
             if (dict.GetValueOrDefault(k) is List<object?> or Dictionary<string, object?>)
             {
                 if (!noQuery) throw new InvalidDataException($"Invalid hunting query '{filePath}': '{k}' must be text.");
                 dict[k] = null;
             }
+        foreach (var k in new[] { "tactics", "techniques", "relevantTechniques" })
+            if (!noQuery && (dict.GetValueOrDefault(k) is Dictionary<string, object?> || dict.GetValueOrDefault(k) is List<object?> names && names.Any(x => x is List<object?> or Dictionary<string, object?>)))
+                throw new InvalidDataException($"Invalid hunting query '{filePath}': '{k}' must be text.");
         // A blank name is a mistake that validation reports, unless the other key has one
         var name = new[] { GetStr(dict, "displayName"), GetStr(dict, "name") }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
         if (name is null && (dict.ContainsKey("displayName") || dict.ContainsKey("name"))) name = "";
@@ -625,6 +628,9 @@ public static partial class ContentLoaders
         // Another kind of resource, as the API gives it
         if (GetJsonStr(o["type"], null, null) is { } type && ResourceType().IsMatch(type) && !type.Contains("savedSearches", StringComparison.OrdinalIgnoreCase)
             && !type.Contains("hunting", StringComparison.OrdinalIgnoreCase) && !HuntingCategory(o)) return false;
+        // A live saved search of another category or a function would be replaced by a hunting query
+        if ((GetJsonStr(o["id"], null, null) ?? "").Contains("/savedSearches/", StringComparison.OrdinalIgnoreCase)
+            && (!HuntingCategory(o) || !string.IsNullOrWhiteSpace(GetJsonStr(o["functionAlias"], null, null)))) return false;
         if (o.ContainsKey("query")) return true;
         if (GetJsonStr(o["kind"], null, null) is { } kind && RuleKinds.Contains(kind.Trim()) || RuleOnlySettings.Any(o.ContainsKey)) return false;
         return o.ContainsKey("displayName") || HuntingCategory(o) || HasMisspeltQuery(o.Select(p => p.Key))

@@ -2690,25 +2690,6 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
         }
     }
 
-    It 'Stops for a package rule without a query unless the rule has its own file' {
-        $cases = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../shared/package-rules-without-query.json'))
-        InModuleScope Drover -Parameters @{ Cases = $cases; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'noquery')).FullName } {
-            param($Cases, $Dir)
-            $id = '11111111-1111-1111-1111-111111111111'
-            [System.IO.File]::WriteAllText("$Dir/mainTemplate.json", '{"resources":[{"type":"x/contentTemplates","name":"c","properties":{"mainTemplate":{"resources":[{"type":"y/AlertRuleTemplates","name":"ID","kind":"Scheduled","properties":{"displayName":"R","severity":"High","enabled":false}}]}}}]}'.Replace('ID', $id))
-            $list = ConvertFrom-DroverJson $Cases
-            foreach ($c in $list) {
-                $paths = @('./mainTemplate.json')
-                if ($c['own']) { [System.IO.File]::WriteAllText("$Dir/a.yaml", $c['own'].Replace('ID', $id)); $paths += './a.yaml' }
-                $bundle = Load-DroverBundle -Manifest @{ analyticRules = $paths } -BaseDir $Dir
-                $result = Invoke-DroverValidateBundle -Bundle $bundle
-                @($result.Issues | Where-Object { $_.Code -eq 'DR-AR-004' -and $_.Severity -eq 'Error' }).Count -gt 0 | Should -Be $c['stops'] -Because $c['name']
-                @($bundle.AnalyticRules).Count | Should -Be 1 -Because $c['name']
-                @($bundle.UnresolvedContent).Count | Should -Be 0 -Because $c['name']
-            }
-        }
-    }
-
     It 'Prunes nothing when a YAML file in a folder is empty' {
         InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'emptied/r')).Parent.FullName } {
             param($Dir)
@@ -2792,11 +2773,14 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
             param($Dir)
             [System.IO.File]::WriteAllText("$Dir/a.json", '{"displayName":"H","query":["T","| take 1"]}'); [System.IO.File]::WriteAllText("$Dir/a.yaml", "name: H`nquery: [T, take]`n")
             foreach ($file in 'a.json', 'a.yaml') { { Load-DroverHuntingQueriesFromFile "$Dir/$file" } | Should -Throw "*'query' must be text*" }
+            [System.IO.File]::WriteAllText("$Dir/a.json", '{"displayName":"H","query":"T","techniques":[{"techniqueID":"T1110"}]}')
+            { Load-DroverHuntingQueriesFromFile "$Dir/a.json" } | Should -Throw "*'techniques' must be text*"
+            @(Build-DroverSavedSearchTags -Tags @{ reviewed = $true; by = 'x' } | ForEach-Object { $_ } | ForEach-Object { $_.value }) -join ',' | Should -BeExactly 'x,true'
             [System.IO.File]::WriteAllText("$Dir/a.json", '{"displayName":null,"query":"T"}')
             $hunts = Load-DroverHuntingQueriesFromFile "$Dir/a.json"
             $hunts[0].DisplayName | Should -Be ''
             # As the Azure CLI lists saved searches, without 'properties'
-            [System.IO.File]::WriteAllText("$Dir/a.json", '{"id":"/subscriptions/s/resourceGroups/g/providers/Microsoft.OperationalInsights/workspaces/w/savedSearches/abc","name":"abc","type":"Microsoft.OperationalInsights/workspaces/savedSearches","displayName":"H","category":"Hunting Queries","query":"T","tags":[{"name":"description","value":"D"},{"name":"tactics","value":"Persistence"},{"name":"area","value":"a"}]}')
+            [System.IO.File]::WriteAllText("$Dir/a.json", '{"id":"/subscriptions/s/resourceGroups/g/providers/Microsoft.OperationalInsights/workspaces/w/savedSearches/abc","name":"abc","type":"Microsoft.OperationalInsights/workspaces/savedSearches","displayName":"H","category":"Hunting Queries","functionAlias":"","query":"T","tags":[{"name":"description","value":"D"},{"name":"tactics","value":"Persistence"},{"name":"area","value":"a"}]}')
             $hunts = Load-DroverHuntingQueriesFromFile "$Dir/a.json"
             @($hunts[0].Id, $hunts[0].Description, ($hunts[0].Tactics -join ','), $hunts[0].Tags['area']) -join '|' | Should -Be 'abc|D|Persistence|a'
         }

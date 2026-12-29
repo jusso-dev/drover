@@ -860,6 +860,9 @@ function Test-DroverJsonHunt {
     # Another kind of resource, as the API gives it
     $type = [string](Get-DroverDictValue $Entry @('type') '')
     if ($type -match '^\w+(\.\w+)+/' -and $type -notlike '*savedSearches*' -and $type -notlike '*hunting*' -and [string](Get-DroverDictValue $Entry @('category') '') -ine 'Hunting Queries') { return $false }
+    # A live saved search of another category or a function would be replaced by a hunting query
+    if ([string](Get-DroverDictValue $Entry @('id') '') -like '*/savedSearches/*' -and
+        ([string](Get-DroverDictValue $Entry @('category') '') -ine 'Hunting Queries' -or ([string](Get-DroverDictValue $Entry @('functionAlias') '')).Trim())) { return $false }
     if ($keys -contains 'query') { return $true }
     if (([string](Get-DroverDictValue $Entry @('kind') '')).Trim() -in $script:DroverRuleKindNames) { return $false }
     foreach ($k in $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return $false } }
@@ -879,6 +882,10 @@ function New-DroverHuntFromDocument {
             if (-not $noQuery) { throw (Protect-DroverLogText "Invalid hunting query '$Path': '$k' must be text.") }
             $kept = @{}; foreach ($key in $Doc.Keys) { if ($key -ine $k) { $kept[$key] = $Doc[$key] } }; $kept[$k] = $null; $Doc = $kept
         }
+    }
+    foreach ($k in 'tactics', 'techniques', 'relevantTechniques') {
+        $names = Get-DroverDictValue $Doc @($k)
+        if (-not $noQuery -and ($names -is [System.Collections.IDictionary] -or @($names | Where-Object { -not (& $isText $_) }).Count -gt 0)) { throw (Protect-DroverLogText "Invalid hunting query '$Path': '$k' must be text.") }
     }
     # A blank name is a mistake that validation reports, unless the other key has one
     $title = [string](Get-DroverDictValue $Doc @('displayName') '')

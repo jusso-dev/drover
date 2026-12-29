@@ -693,7 +693,7 @@ function Build-DroverSavedSearchTags {
         techniques  = @($Techniques | Where-Object { $_ } | ForEach-Object { $_.Trim().ToUpperInvariant().Split('.')[0] } | Select-Object -Unique) -join ','
         createdBy   = $Author
     }
-    if ($Tags -is [System.Collections.IDictionary]) { foreach ($k in ($Tags.Keys | Sort-Object)) { $values[[string]$k] = [string]$Tags[$k] } }
+    if ($Tags -is [System.Collections.IDictionary]) { foreach ($k in ($Tags.Keys | Sort-Object)) { $values[[string]$k] = if ($Tags[$k] -is [bool]) { ([string]$Tags[$k]).ToLowerInvariant() } else { [string]$Tags[$k] } } }
     return , @(foreach ($name in $values.Keys) {
         $v = [string]$values[$name]
         if ($v) { [ordered]@{ name = $name; value = (Limit-DroverTagValue $v) } }

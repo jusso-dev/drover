@@ -237,5 +237,47 @@
    "category": "Hunting Queries",
    "query": "T"
   }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "id": "/subscriptions/s/x/savedSearches/abc",
+   "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+   "category": "Functions",
+   "functionAlias": "MyParser",
+   "displayName": "H",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "id": "/subscriptions/s/x/savedSearches/abc",
+   "displayName": "H",
+   "category": "My searches",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "id": "/subscriptions/s/x/savedSearches/abc",
+   "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+   "category": "Hunting Queries",
+   "functionAlias": "MyParser",
+   "displayName": "H",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "other",
+  "entry": {
+   "displayName": "H",
+   "query": []
+  }
  }
 ]
