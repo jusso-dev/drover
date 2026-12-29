@@ -60,6 +60,21 @@ Tested directly against the published `v0.4.0` CLI binary and PowerShell module 
 
 **By design / operational note:** `drover.yaml` supports monorepo symlinks and relative sibling paths intentionally; run untrusted PR plans in isolated CI runners with read-only Azure/Graph identities.
 
+## Test Round 2 (stopped early, no release)
+
+Started against the published `v0.4.1` binary and the published `v0.4.0` binary with a local stand-in, then ended early on the owner's instruction. No code changed, so `v0.4.1` remains the current release.
+
+| Tried | Result |
+|---|---|
+| Upgrade from `v0.4.0` to `v0.4.1` part way through a bulk import (180 Sentinel and 85 Defender rules, connection lost after 90 writes) | Held: the state file was read, and re-running finished the import |
+| Old `v0.4.0` signed plan applied with `v0.4.1` after that interrupted run | Held: accepted while the workspace still matched the pack; refused, with nothing written, once rules had been switched on since the review |
+| Import run again after rules were switched on | Held: exit `6` and a list of the rules that would be switched off |
+| New YAML size limits against legitimate files (by reading the code, not run) | Held: the largest block list Exchange allows stays under them |
+| Resource ID checks before deletion, CLI compared with the module (by reading the code) | Held: the same characters are refused by both |
+| README followed by someone who only downloaded the release | Fault fixed: the CLI examples called a source build, and did not say that `examples/` needs a clone |
+
+**Not run in this round**, so nothing is claimed about them: two people importing overlapping packs at the same time (the stand-in failed before Drover was exercised); a first-time user with a messy export who restores a backup into a different workspace; secrets in output, reports and backup archives, and permissions of written files; a server or feed that sends very large, highly compressed or endless answers; file names, branch names and pipeline variables controlled by a pull request author; spreadsheet formulas in exported CSV files; two runs racing on one state file, and state or lock files left by a crash beyond what round 1 covered.
+
 ## What Still Needs a Real Tenant
 
 The following items cannot be proven against local stand-ins and must be checked against a real client workspace/tenant before enabling detections in production:

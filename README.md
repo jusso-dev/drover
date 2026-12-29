@@ -146,6 +146,8 @@ Get-Command -Module Drover
 
 ### 4. Try It Offline First (No Azure Subscription Needed)
 
+The `examples/` folder is in the repository, not in the release downloads, so run `git clone https://github.com/jusso-dev/drover.git` and `cd drover` first.
+
 ```pwsh
 # Validate KQL, MITRE ATT&CK, Sigma & YARA rules in the sample bundle
 Test-DroverContent -ManifestPath ./examples/drover.yaml
@@ -218,22 +220,24 @@ The PowerShell module and the CLI give the same content the same resource ID, so
 
 ## Standalone C# CLI Usage (CI/CD Ready)
 
+These use the `drover` binary from step 2 above. If you built from source instead, use `dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll` wherever you see `drover`. The `examples/` paths need a clone of the repository.
+
 ```bash
 # Direct manifest-free analytic rule import (YAML globs, ARM templates, Solution mainTemplate.json)
-dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll import analytic-rules \
+drover import analytic-rules \
   "frameworks/*/sentinel/analytics/*.yaml" deploy/sentinel/artex.json \
   --enable --skip-existing-enabled --check-rbac \
   --subscription "$SUB" --rg rg-secops --workspace law-sentinel
 
 # Pull existing enabled analytic rules out of Sentinel as a GitOps baseline
-dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll export ./enabled-baseline \
+drover export ./enabled-baseline \
   --enabled-only --analytic-rules-only \
   --subscription "$SUB" --rg rg-secops --workspace law-sentinel
 
 # Validate, drift-plan (with field & KQL diffs), and apply a full drover.yaml bundle
-dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll validate examples/drover.yaml --junit validation.xml --html report.html
-dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll plan examples/drover.yaml --diff --skip-existing-enabled --html plan.html
-dotnet src/Drover.Cli/bin/Release/net10.0/drover.dll apply examples/drover.yaml --skip-existing-enabled --concurrency 4
+drover validate examples/drover.yaml --junit validation.xml --html report.html
+drover plan examples/drover.yaml --diff --skip-existing-enabled --html plan.html
+drover apply examples/drover.yaml --skip-existing-enabled --concurrency 4
 # Per-command usage and flags: drover help <command> or drover <command> --help
 ```
 
@@ -343,6 +347,7 @@ Exit codes: `0` ok, `1` failure, `2` validation/lint/health/parse check failed (
 | **Upgrading from v0.3.0** | Existing v0.3.0 `--state` files upgrade automatically in place and gain `defenderTenantKey` on the next deploy. Saved v0.3.0 signed plans (which lacked a content digest) are refused with a clear message; regenerate the plan with `drover plan --plan-out`. |
 
 **Known limits:**
+- **Two people, one workspace.** A `--state` file lists everything in its own pack, including rules another person's pack also has, and it does not record who changed a rule. Undo with one person's state file deletes the shared rules too. Before `--yes`, compare the listed rules with the other pack. Where both packs hold a rule with different settings, the last deployment wins.
 - **Defender XDR custom detections are CLI-only (`drover`).** The PowerShell module skips `defenderDetections` with a warning and preserves tracked `DefenderDetection` entries in shared state files so `-Prune` never deletes them. In `Restore-DroverWorkspace`, Defender detections are reported as a failed item pointing to `drover restore` while Sentinel collections still restore; use `drover restore` for combined Sentinel and Defender backups.
 - **Microsoft Defender XDR tenant limits:** up to **300** custom detection rules per tenant; Defender XDR table queries support only `PT0S`, `PT1H`, `PT3H`, `PT12H`, or `P1D`; up to **3** `{{Column}}` placeholders in alert title/description; up to **20** `customDetails` entries.
 - **Sovereign clouds:** Commercial (`AzurePublic`) and GCC use `https://graph.microsoft.com`; GCC High (`AzureUSGovernment` / `GCCHigh`) uses `https://graph.microsoft.us`; DoD (`AzureUSGovernmentDoD`) uses `https://dod-graph.microsoft.us`; China (`AzureChina`) uses `https://microsoftgraph.chinacloudapi.cn`.

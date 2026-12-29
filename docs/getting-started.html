@@ -253,7 +253,7 @@ pwsh ./build.ps1 -Configuration Release -SkipTests -Publish
 
       <section class="doc-block" id="try-offline">
         <h2 id="cli-try">Validate &amp; preview the example bundle (no Azure needed)</h2>
-        <p>Before connecting to any live Sentinel workspace, run Drover offline against the included <code>examples/drover.yaml</code> bundle. It compiles Sigma and YARA rules to KQL, validates every query with <code>Kusto.Language</code>, builds a Terraform-style drift plan, and generates a standalone HTML report.</p>
+        <p>Before connecting to any live Sentinel workspace, run Drover offline against the <code>examples/drover.yaml</code> bundle from your clone of the repository (release downloads do not include it). The CLI commands below are for a build from source; with a downloaded binary, use <code>drover</code> wherever you see <code>dotnet src/…/drover.dll</code>. It compiles Sigma and YARA rules to KQL, validates every query with <code>Kusto.Language</code>, builds a Terraform-style drift plan, and generates a standalone HTML report.</p>
 
         <div class="code-panel">
           <div class="code-panel__bar">
