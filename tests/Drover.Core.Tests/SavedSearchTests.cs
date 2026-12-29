@@ -260,6 +260,14 @@ public sealed class SavedSearchTests : IDisposable
         Assert.True(wrong.Count == 0, string.Join(" | ", wrong));
     }
 
+    /// <summary>Names that differ only in case mean the same around a workbook, but inside it they belong to its author.</summary>
+    [Fact]
+    public void AWorkbooksContent_KeepsNamesThatDifferOnlyInCase()
+    {
+        var file = Path.Combine(_dir, "w.json"); File.WriteAllText(file, """{"Name":"w","Properties":{"DisplayName":"W","SerializedData":{"version":"Notebook/1.0","labels":{"Count":"Total","count":"Rows"}}}}""");
+        Assert.Contains("""{"Count":"Total","count":"Rows"}""", Assert.Single(ContentLoaders.LoadWorkbooks(file)).SerializedData);
+    }
+
     /// <summary>
     /// Hidden and linked folders count, .git does not, and a folder that cannot be read keeps what is deployed. The PowerShell module gives the
     /// same answers: what one tool deployed and the other does not see would be pruned.

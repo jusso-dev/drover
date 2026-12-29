@@ -1001,6 +1001,11 @@ function Load-DroverHuntingQueriesFromFile {
             if ($OnNothing) { & $OnNothing $full }
             return , @()
         }
+        # As in JSON: a function would be replaced by a hunting query
+        if (([string](Get-DroverDictValue $doc @('id') '')).Trim() -and ([string](Get-DroverDictValue $doc @('functionAlias') '')).Trim()) {
+            if ($OnNothing) { & $OnNothing $full }
+            return , @()
+        }
         $q = [string](Get-DroverDictValue $doc @('query') '')
         # Without a query this is a retired or placeholder file, unless 'query' is misspelt, which validation reports
         if (-not [string]::IsNullOrWhiteSpace($q) -or @(Get-DroverContentKeyProblems 'HuntingQuery' $full).Count -gt 0) {
@@ -1347,8 +1352,9 @@ function Load-DroverWorkbookFromFile {
             if ($rType -ilike '*Microsoft.Insights/workbooks') {
                 $resolved = Resolve-DroverArmValue -Value $res -Parameters $params -Variables $vars
                 $rProps = Get-DroverDictValue $resolved @('properties')
-                if ($rProps -is [System.Collections.IDictionary] -and @($rProps.Keys) -contains 'serializedData') {
-                    $content = Get-DroverDictValue $rProps @('serializedData')
+                if ($rProps -is [System.Collections.IDictionary]) {
+                    # Validation reports one without its content
+                    $content = Get-DroverDictValue $rProps @('serializedData') ''
                     $sd = if ($content -is [string]) { $content } else { $content | ConvertTo-Json -Depth 40 -Compress }
                     $tags = Get-DroverDictValue $resolved @('tags')
                     $armId = Get-DroverArmId ([string](Get-DroverDictValue $resolved @('name', 'id') ''))

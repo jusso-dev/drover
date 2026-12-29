@@ -366,7 +366,7 @@ public static partial class ContentLoaders
         return Copy(doc.RootElement);
         static JsonNode? Copy(JsonElement e) => e.ValueKind switch
         {
-            JsonValueKind.Object => new JsonObject(e.EnumerateObject().GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(g => KeyValuePair.Create(g.Key, Copy(g.Last().Value))), new JsonNodeOptions { PropertyNameCaseInsensitive = true }),
+            JsonValueKind.Object => new JsonObject(e.EnumerateObject().GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(g => KeyValuePair.Create(g.Key, g.Key.Equals("serializedData", StringComparison.OrdinalIgnoreCase) ? JsonNode.Parse(g.Last().Value.GetRawText()) : Copy(g.Last().Value))), new JsonNodeOptions { PropertyNameCaseInsensitive = true }),
             JsonValueKind.Array => new JsonArray([.. e.EnumerateArray().Select(Copy)]),
             JsonValueKind.Null => null,
             _ => JsonValue.Create(e.Clone())
@@ -543,6 +543,8 @@ public static partial class ContentLoaders
             throw new InvalidDataException($"Invalid hunting query YAML '{filePath}': {ex.Message}", ex);
         }
         if (dict.Count == 0) throw new InvalidDataException($"Empty hunting query YAML '{filePath}'.");
+        // As in JSON: a function would be replaced by a hunting query
+        if (!string.IsNullOrWhiteSpace(GetStr(dict, "id")) && !string.IsNullOrWhiteSpace(GetStr(dict, "functionAlias"))) return [];
         return [HuntFrom(dict, filePath)];
     }
 
@@ -550,7 +552,7 @@ public static partial class ContentLoaders
     private static HuntingQueryDefinition HuntFrom(Dictionary<string, object?> dict, string? filePath)
     {
         // Without a query it is left out, and can be a data file, so nothing else in it may stop the bundle
-        var noQuery = dict.GetValueOrDefault("query") is null or "" || dict.GetValueOrDefault("query") is List<object?> lines && lines.All(x => x is null or "");
+        var noQuery = dict.GetValueOrDefault("query") is { } text ? (text is List<object?> lines ? lines : [text]).All(x => x is null || x is string s && string.IsNullOrWhiteSpace(s)) : true;
         foreach (var k in new[] { "id", "displayName", "name", "description", "query", "category", "author" })
             if (dict.GetValueOrDefault(k) is List<object?> or Dictionary<string, object?>)
             {
@@ -600,7 +602,7 @@ public static partial class ContentLoaders
                 if (!type.Contains("savedSearches", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject props) continue;
                 var cat = GetJsonStr(props["category"], p, v) ?? "";
                 if (!cat.Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(GetJsonStr(props["functionAlias"], p, v))) continue;
-                var hunt = new HuntingQueryDefinition { Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], p, v)) ?? "", IdFormula = IdFormula(GetJsonStr(res["name"], p, v)), DisplayName = GetJsonStr(props["displayName"], p, v) ?? Path.GetFileNameWithoutExtension(sourcePath ?? "HuntingQuery"), Category = cat, Query = GetJsonStr(props["query"], p, v) ?? "", SourcePath = sourcePath };
+                var hunt = new HuntingQueryDefinition { Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], p, v)) ?? "", IdFormula = IdFormula(GetJsonStr(res["name"], p, v)), DisplayName = GetJsonStr(props["displayName"], p, v) ?? "", Category = cat, Query = GetJsonStr(props["query"], p, v) ?? "", SourcePath = sourcePath };
                 if (props["tags"] is JsonArray tags) ApplySavedSearchTags(tags, hunt, p, v);
                 hunt.FromPackage = nested;
                 results.Add(hunt);
@@ -1050,7 +1052,7 @@ public static partial class ContentLoaders
             // In an ARM resource 'name' holds the rule's ID, and 'id' its full path
             Id = (props is null ? GetJsonStr(obj["id"], null, null) : ExtractArmResourceLeafName(GetJsonStr(obj["name"], null, null) ?? GetJsonStr(obj["id"], null, null))) ?? "",
             IdFormula = props is null ? null : IdFormula(GetJsonStr(obj["name"], null, null)),
-            DisplayName = GetJsonStr(body["displayName"], null, null) ?? "", Order = Number(body["order"], 1), Etag = props is null ? GetJsonStr(obj["etag"], null, null) : null,
+            DisplayName = GetJsonStr(body["displayName"], null, null) ?? (props is null ? GetJsonStr(obj["name"], null, null) : null) ?? "", Order = Number(body["order"], 1), Etag = props is null ? GetJsonStr(obj["etag"], null, null) : null,
             Enabled = GetJsonBool(logic?["isEnabled"] ?? body["enabled"], true, null, null),
             TriggersOn = GetJsonStr(logic?["triggersOn"] ?? body["triggersOn"], null, null) ?? "Incidents",
             TriggersWhen = GetJsonStr(logic?["triggersWhen"] ?? body["triggersWhen"], null, null) ?? "Created",
@@ -1121,9 +1123,9 @@ public static partial class ContentLoaders
             {
                 var rType = GetJsonStr(res["type"], armParams, armVars) ?? "";
                 if (!rType.EndsWith("Microsoft.Insights/workbooks", StringComparison.OrdinalIgnoreCase)) continue;
-                if (res["properties"] is JsonObject rProps && rProps["serializedData"] is { } rSdNode)
+                if (res["properties"] is JsonObject rProps)
                 {
-                    var resolvedSd = ResolveArmNode(rSdNode, armParams, armVars);
+                    var resolvedSd = ResolveArmNode(rProps["serializedData"] ?? JsonValue.Create(""), armParams, armVars); // Validation reports one without its content
                     var serializedData = resolvedSd is JsonValue sv && sv.TryGetValue<string>(out var sdStr) ? sdStr : resolvedSd?.ToJsonString() ?? "{}";
                     var wb = new WorkbookDefinition
                     {
