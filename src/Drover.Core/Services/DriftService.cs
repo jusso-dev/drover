@@ -20,12 +20,13 @@ public sealed class DriftOptions
 /// </summary>
 public static class DriftService
 {
-    public static async Task<DriftReport> DetectAsync(DroverBundle bundle, ISentinelClient client, DriftOptions options, CancellationToken ct = default)
+    public static async Task<DriftReport> DetectAsync(DroverBundle bundle, ISentinelClient? client, DriftOptions options, CancellationToken ct = default, IDefenderClient? defenderClient = null)
     {
         if (options.Attribute && options.AttributionDays is < 1 or > 365)
             throw new ArgumentOutOfRangeException(nameof(options), $"AttributionDays must be between 1 and 365 (got {options.AttributionDays}).");
-        var report = new DriftReport { WorkspaceName = client.Target.WorkspaceName };
-        var plan = await new BundleOrchestrator().BuildPlanAsync(bundle, client, null, false, false, ct);
+        var liveSentinel = client is { Target.IsConfigured: true } ? client : null;
+        var report = new DriftReport { WorkspaceName = liveSentinel?.Target.WorkspaceName ?? defenderClient?.Target.DisplayTarget ?? "" };
+        var plan = await new BundleOrchestrator().BuildPlanAsync(bundle, liveSentinel, null, false, false, ct, defenderClient);
         foreach (var w in bundle.LoadWarnings) report.Warnings.Add(w);
 
         foreach (var i in plan.Items)
@@ -38,7 +39,7 @@ public static class DriftService
                 case PlanOperation.Update when i.ResourceType == "Watchlist":
                     var wl = bundle.Watchlists.FirstOrDefault(w => w.Alias.Equals(i.ResourceId, StringComparison.OrdinalIgnoreCase));
                     var metaChanges = i.Changes?.Where(c => !c.Field.Equals("items", StringComparison.OrdinalIgnoreCase)).ToList() ?? [];
-                    var (wlDiff, wlChanges) = wl is null ? (null, null) : await DiffWatchlistItemsDetailedAsync(client, wl, ct);
+                    var (wlDiff, wlChanges) = wl is null || liveSentinel is null ? (null, null) : await DiffWatchlistItemsDetailedAsync(liveSentinel, wl, ct);
                     if (wlDiff is null && metaChanges.Count == 0) report.InSyncCount++;
                     else
                     {
@@ -58,31 +59,40 @@ public static class DriftService
         }
 
         List<AnalyticRuleDefinition>? liveRules = null; List<HuntingQueryDefinition>? liveHunts = null;
-        if (options.IncludeUnmanaged || options.Absorb)
+        if ((options.IncludeUnmanaged || options.Absorb) && liveSentinel is not null)
         {
-            liveRules = await client.ListAnalyticRulesAsync(ct);
-            liveHunts = await client.ListHuntingQueriesAsync(ct);
+            liveRules = await liveSentinel.ListAnalyticRulesAsync(ct);
+            liveHunts = await liveSentinel.ListHuntingQueriesAsync(ct);
         }
 
         if (options.IncludeUnmanaged)
         {
             var managed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var r in bundle.AnalyticRules) managed.Add($"AnalyticRule:{r.ResolveRuleId()}");
+            foreach (var d in bundle.DefenderDetections) managed.Add($"DefenderDetection:{d.ResolveRuleId()}");
             foreach (var h in bundle.HuntingQueries) managed.Add($"HuntingQuery:{h.ResolveSearchId()}");
             foreach (var a in bundle.AutomationRules) managed.Add($"AutomationRule:{a.ResolveRuleId()}");
             foreach (var w in bundle.Watchlists) managed.Add($"Watchlist:{w.Alias}");
-            foreach (var r in liveRules!.Where(r => !managed.Contains($"AnalyticRule:{r.ResolveRuleId()}")))
-                report.Items.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, DriftKind.Unmanaged, $"Live {r.Kind} rule ({(r.Enabled ? "enabled" : "disabled")}) not in the bundle"));
-            foreach (var h in liveHunts!.Where(h => !managed.Contains($"HuntingQuery:{h.ResolveSearchId()}")))
-                report.Items.Add(new("HuntingQuery", h.ResolveSearchId(), h.DisplayName, DriftKind.Unmanaged, "Live hunting query not in the bundle"));
-            foreach (var a in (await client.ListAutomationRulesAsync(ct)).Where(a => !managed.Contains($"AutomationRule:{a.ResolveRuleId()}")))
-                report.Items.Add(new("AutomationRule", a.ResolveRuleId(), a.DisplayName, DriftKind.Unmanaged, $"Live automation rule (order {a.Order}) not in the bundle"));
-            foreach (var w in (await client.ListWatchlistsAsync(ct)).Where(w => !managed.Contains($"Watchlist:{w.Alias}")))
-                report.Items.Add(new("Watchlist", w.Alias, w.DisplayName, DriftKind.Unmanaged, "Live watchlist not in the bundle"));
+            if (liveSentinel is not null)
+            {
+                foreach (var r in liveRules!.Where(r => !managed.Contains($"AnalyticRule:{r.ResolveRuleId()}")))
+                    report.Items.Add(new("AnalyticRule", r.ResolveRuleId(), r.DisplayName, DriftKind.Unmanaged, $"Live {r.Kind} rule ({(r.Enabled ? "enabled" : "disabled")}) not in the bundle"));
+                foreach (var h in liveHunts!.Where(h => !managed.Contains($"HuntingQuery:{h.ResolveSearchId()}")))
+                    report.Items.Add(new("HuntingQuery", h.ResolveSearchId(), h.DisplayName, DriftKind.Unmanaged, "Live hunting query not in the bundle"));
+                foreach (var a in (await liveSentinel.ListAutomationRulesAsync(ct)).Where(a => !managed.Contains($"AutomationRule:{a.ResolveRuleId()}")))
+                    report.Items.Add(new("AutomationRule", a.ResolveRuleId(), a.DisplayName, DriftKind.Unmanaged, $"Live automation rule (order {a.Order}) not in the bundle"));
+                foreach (var w in (await liveSentinel.ListWatchlistsAsync(ct)).Where(w => !managed.Contains($"Watchlist:{w.Alias}")))
+                    report.Items.Add(new("Watchlist", w.Alias, w.DisplayName, DriftKind.Unmanaged, "Live watchlist not in the bundle"));
+            }
+            if (defenderClient is not null)
+            {
+                foreach (var d in (await defenderClient.ListDetectionRulesAsync(ct)).Where(d => !managed.Contains($"DefenderDetection:{d.ResolveRuleId()}")))
+                    report.Items.Add(new("DefenderDetection", d.ResolveRuleId(), d.DisplayName, DriftKind.Unmanaged, $"Live Defender custom detection ({d.Status}) not in the bundle"));
+            }
         }
 
-        if (options.Absorb) Absorb(report, liveRules!, liveHunts!, bundle.Overlays, bundle.AnalyticRules);
-        if (options.Attribute) await AttributeAsync(report, client, options.AttributionDays, ct);
+        if (options.Absorb && liveRules is not null && liveHunts is not null) Absorb(report, liveRules, liveHunts, bundle.Overlays, bundle.AnalyticRules);
+        if (options.Attribute && liveSentinel is not null) await AttributeAsync(report, liveSentinel, options.AttributionDays, ct);
         return report;
     }
 

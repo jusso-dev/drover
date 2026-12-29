@@ -251,6 +251,117 @@ public static class ReconciliationEngine
     public static DiffResult DiffHuntingQuery(HuntingQueryDefinition cur, HuntingQueryDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildHuntingQueryPayload(cur), SentinelPayloadBuilder.BuildHuntingQueryPayload(des));
     public static DiffResult DiffParser(KqlParserDefinition cur, KqlParserDefinition des) => DiffPayloads(SentinelPayloadBuilder.BuildKqlParserPayload(cur), SentinelPayloadBuilder.BuildKqlParserPayload(des, cur.Category));
 
+    public static JsonObject CanonicalizeDefenderBody(DefenderDetectionDefinition rule)
+    {
+        var raw = rule.BuildGraphPayload(includeId: false);
+        return NormalizeDefenderNode(raw, null) as JsonObject ?? new JsonObject();
+    }
+
+    private static JsonNode? NormalizeDefenderNode(JsonNode? node, string? key)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                var result = new JsonObject();
+                foreach (var (name, value) in obj.OrderBy(p => p.Key, StringComparer.Ordinal))
+                {
+                    if (NormalizeDefenderNode(value, name) is { } child)
+                        result[name] = child;
+                }
+                return result.Count == 0 ? null : result;
+            case JsonArray array:
+                var items = array.Select(i => NormalizeDefenderNode(i, null))
+                    .Where(i => i is not null)
+                    .OrderBy(i => i!.ToJsonString(CompactJson), StringComparer.Ordinal)
+                    .ToArray();
+                return items.Length == 0 ? null : new JsonArray(items);
+            case JsonValue val when val.TryGetValue<string>(out var text):
+                if (key is "queryText")
+                {
+                    var normQuery = string.Join('\n', text.Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd())).Trim('\n');
+                    return normQuery.Length == 0 ? null : JsonValue.Create(normQuery);
+                }
+                if (key is "frequency" && ContentValidator.TryParseIsoDuration(text, out var ts))
+                    return JsonValue.Create(System.Xml.XmlConvert.ToString(ts));
+                if (key is "severity" or "status")
+                    return JsonValue.Create(text.Trim().ToLowerInvariant());
+                var trimmed = text.Replace("\r\n", "\n").Trim();
+                return trimmed.Length == 0 ? null : JsonValue.Create(trimmed);
+            default:
+                return node?.DeepClone();
+        }
+    }
+
+    public static DiffResult DiffDefenderDetection(DefenderDetectionDefinition cur, DefenderDetectionDefinition des)
+    {
+        List<FieldDiff>? changed = null;
+        var curCan = CanonicalizeDefenderBody(cur);
+        var desCan = CanonicalizeDefenderBody(des);
+
+        // Preserve autoDisabled as live status in diff so reviewers see when Defender turned a rule off.
+        var curStatus = cur.IsAutoDisabled ? DefenderDetectionDefinition.StatusAutoDisabled : (DefenderDetectionDefinition.GetString(curCan, "status") ?? "");
+        var desStatus = DefenderDetectionDefinition.GetString(desCan, "status") ?? "";
+        var curIsOff = curStatus is DefenderDetectionDefinition.StatusDisabled or DefenderDetectionDefinition.StatusAutoDisabled;
+        if (!curStatus.Equals(desStatus, StringComparison.OrdinalIgnoreCase) && !(curIsOff && desStatus.Equals(DefenderDetectionDefinition.StatusDisabled, StringComparison.OrdinalIgnoreCase)))
+            Mark(ref changed, "status", string.IsNullOrEmpty(curStatus) ? "(none)" : curStatus, string.IsNullOrEmpty(desStatus) ? "(none)" : desStatus);
+
+        var curName = DefenderDetectionDefinition.GetString(curCan, "displayName");
+        var desName = DefenderDetectionDefinition.GetString(desCan, "displayName");
+        if (!string.Equals(curName ?? "", desName ?? "", StringComparison.Ordinal))
+            Mark(ref changed, "displayName", Preview(curName), Preview(desName));
+
+        var curDesc = DefenderDetectionDefinition.GetString(curCan, "description");
+        var desDesc = DefenderDetectionDefinition.GetString(desCan, "description");
+        if (!string.Equals(curDesc ?? "", desDesc ?? "", StringComparison.Ordinal))
+        {
+            var useUnified = (curDesc?.Contains('\n') == true || desDesc?.Contains('\n') == true || (curDesc?.Length ?? 0) > 100 || (desDesc?.Length ?? 0) > 100);
+            Mark(ref changed, "description", Preview(curDesc), Preview(desDesc), useUnified ? BuildUnifiedDiff(curDesc, desDesc) : null);
+        }
+
+        var curQuery = DefenderDetectionDefinition.GetString(curCan["queryCondition"] as JsonObject, "queryText");
+        var desQuery = DefenderDetectionDefinition.GetString(desCan["queryCondition"] as JsonObject, "queryText");
+        if (!string.Equals(curQuery ?? "", desQuery ?? "", StringComparison.Ordinal))
+            Mark(ref changed, "query", Preview(curQuery, 80), Preview(desQuery, 80), BuildUnifiedDiff(curQuery, desQuery));
+
+        var curFreq = DefenderDetectionDefinition.GetString(curCan["schedule"] as JsonObject, "frequency");
+        var desFreq = DefenderDetectionDefinition.GetString(desCan["schedule"] as JsonObject, "frequency");
+        if (!string.Equals(curFreq ?? "", desFreq ?? "", StringComparison.Ordinal))
+            Mark(ref changed, "schedule.frequency", curFreq ?? "(none)", desFreq ?? "(none)");
+
+        var curAction = curCan["detectionAction"] as JsonObject;
+        var desAction = desCan["detectionAction"] as JsonObject;
+        if (!string.Equals(CanonicalizeNode(curAction), CanonicalizeNode(desAction), StringComparison.Ordinal))
+        {
+            var curTpl = curAction?["alertTemplate"] as JsonObject;
+            var desTpl = desAction?["alertTemplate"] as JsonObject;
+            var tplKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (curTpl is not null) foreach (var (k, _) in curTpl) tplKeys.Add(k);
+            if (desTpl is not null) foreach (var (k, _) in desTpl) tplKeys.Add(k);
+            foreach (var key in tplKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+            {
+                var lv = TryGetCI(curTpl, key); var rv = TryGetCI(desTpl, key);
+                if (IsEmpty(lv) && IsEmpty(rv)) continue;
+                if (!string.Equals(CanonicalizeNode(lv), CanonicalizeNode(rv), StringComparison.Ordinal))
+                    Mark(ref changed, $"alertTemplate.{key}", Preview(FormatNodeSummary(lv)), Preview(FormatNodeSummary(rv)));
+            }
+            var otherKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (curAction is not null) foreach (var (k, _) in curAction) if (!k.Equals("alertTemplate", StringComparison.OrdinalIgnoreCase)) otherKeys.Add(k);
+            if (desAction is not null) foreach (var (k, _) in desAction) if (!k.Equals("alertTemplate", StringComparison.OrdinalIgnoreCase)) otherKeys.Add(k);
+            foreach (var key in otherKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+            {
+                var lv = TryGetCI(curAction, key); var rv = TryGetCI(desAction, key);
+                if (IsEmpty(lv) && IsEmpty(rv)) continue;
+                if (!string.Equals(CanonicalizeNode(lv), CanonicalizeNode(rv), StringComparison.Ordinal))
+                    Mark(ref changed, $"detectionAction.{key}", Preview(FormatNodeSummary(lv)), Preview(FormatNodeSummary(rv)));
+            }
+        }
+
+        if (changed is null) return InSyncResult;
+        var names = changed.Select(c => c.Field).ToList();
+        var summary = names.Count == 1 ? names[0] : names.Count <= 6 ? string.Join(", ", names) : $"{string.Join(", ", names.GetRange(0, 6))} (+{names.Count - 6} more)";
+        return new(PlanOperation.Update, $"Changed: {summary}", changed);
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public static DiffResult DiffWorkbook(WorkbookDefinition cur, WorkbookDefinition des, SentinelWorkspaceTarget target)
     {
@@ -479,10 +590,20 @@ public static class ReconciliationEngine
     public static void EnsureStateMatches(DroverStateManifest? state, SentinelWorkspaceTarget target)
     {
         if (state is null || string.IsNullOrWhiteSpace(state.WorkspaceKey) || !target.IsConfigured) return;
-        if (state.WorkspaceKey.StartsWith("exchange/", StringComparison.OrdinalIgnoreCase) || (state.Resources.Count == 0 && state.ThreatIntelFeeds.Count == 0)) return;
+        if (state.WorkspaceKey.StartsWith("exchange/", StringComparison.OrdinalIgnoreCase) || state.WorkspaceKey.StartsWith("defender/", StringComparison.OrdinalIgnoreCase) || (state.Resources.Count == 0 && state.ThreatIntelFeeds.Count == 0)) return;
         var current = BuildWorkspaceKey(target);
         if (!state.WorkspaceKey.Equals(current, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"The state file tracks workspace '{state.WorkspaceKey}', but the target is '{current}'. Use a separate state file for each workspace: deploying with this one could delete the wrong content.");
+    }
+
+    public static void EnsureStateMatchesDefender(DroverStateManifest? state, DefenderTenantTarget? target)
+    {
+        if (state is null || target is null || !target.IsConfigured) return;
+        if (string.IsNullOrWhiteSpace(state.DefenderTenantKey)) return;
+        if (!state.Resources.Any(r => r.ResourceType.Equals("DefenderDetection", StringComparison.OrdinalIgnoreCase))) return;
+        var current = target.ResolveTenantKey();
+        if (!state.DefenderTenantKey.Equals(current, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"The state file tracks Defender tenant '{state.DefenderTenantKey}', but the target is '{current}'. Use a separate state file for each tenant: deploying with this one could delete the wrong detections.");
     }
 
     public static void SaveState(string statePath, DroverStateManifest state)

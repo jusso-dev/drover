@@ -18,6 +18,7 @@ public static class BundleDigest
 
         foreach (var s in b.ContentHubSolutions) Add("ContentHubSolution", s.ContentId, JsonSerializer.SerializeToNode(s));
         foreach (var r in b.AnalyticRules) Add("AnalyticRule", Name(r), SentinelPayloadBuilder.BuildAnalyticRulePayload(r));
+        foreach (var d in b.DefenderDetections) Add("DefenderDetection", d.ResolveRuleId(), ReconciliationEngine.CanonicalizeDefenderBody(d));
         foreach (var h in b.HuntingQueries) Add("HuntingQuery", Name(h), SentinelPayloadBuilder.BuildHuntingQueryPayload(h));
         foreach (var p in b.Parsers) Add("KqlParser", Name(p), SentinelPayloadBuilder.BuildKqlParserPayload(p));
         foreach (var a in b.AutomationRules) Add("AutomationRule", Name(a), SentinelPayloadBuilder.BuildAutomationRulePayload(a));
@@ -50,11 +51,11 @@ public static class BundleDigest
     /// wants it does not count, so a plan that was only partly applied can be used again. Deletions are compared when they would be
     /// carried out, by the settings of the resource; rows of a watchlist are not.
     /// </summary>
-    public static async Task EnsureWorkspaceUnchangedAsync(DeploymentPlan reviewed, DroverBundle bundle, ISentinelClient client, bool skipExistingEnabled, DroverStateManifest? state = null, bool prune = false, CancellationToken ct = default)
+    public static async Task EnsureWorkspaceUnchangedAsync(DeploymentPlan reviewed, DroverBundle bundle, ISentinelClient? client, bool skipExistingEnabled, DroverStateManifest? state = null, bool prune = false, CancellationToken ct = default, IDefenderClient? defenderClient = null)
     {
         static string Key(PlanItem i) => $"{i.ResourceType}:{i.ResourceId}";
         static string Live(PlanItem i) => string.Join('\n', (i.Changes ?? []).Select(c => $"{c.Field}|{c.Before}|{c.UnifiedDiff}").Order(StringComparer.Ordinal));
-        var now = (await new BundleOrchestrator().BuildPlanAsync(bundle, client, state, prune, skipExistingEnabled, ct)).Items.GroupBy(Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var now = (await new BundleOrchestrator().BuildPlanAsync(bundle, client, state, prune, skipExistingEnabled, ct, defenderClient)).Items.GroupBy(Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var changed = new List<string>();
         foreach (var item in reviewed.Items.Where(i => i.Operation is PlanOperation.Create or PlanOperation.Update or PlanOperation.Replace))
         {

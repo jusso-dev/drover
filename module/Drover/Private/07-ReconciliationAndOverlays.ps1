@@ -688,9 +688,10 @@ function Save-DroverState {
 
 # The settings each part of a manifest may have, by the path to it. tests/shared/manifest-keys.json keeps this in step with the CLI.
 $script:DroverManifestKeys = @{
-    '' = @('analyticRules', 'apiVersion', 'automationRules', 'contentHub', 'defaults', 'description', 'exchange', 'exchangeBlockedDomains', 'huntingQueries', 'name', 'overlays', 'parsers', 'sigma', 'skipLists', 'targets', 'threatIntel', 'watchlists', 'workbooks', 'workspace', 'yara')
+    '' = @('analyticRules', 'apiVersion', 'automationRules', 'contentHub', 'defaults', 'defender', 'defenderDetections', 'description', 'exchange', 'exchangeBlockedDomains', 'huntingQueries', 'name', 'overlays', 'parsers', 'sigma', 'skipLists', 'targets', 'threatIntel', 'watchlists', 'workbooks', 'workspace', 'yara')
     'contentHub' = @('contentId', 'deployAnalyticRuleTemplates', 'displayName', 'enableDeployedRules', 'excludeTemplates', 'includeTemplates', 'severityOverride', 'version')
     'defaults' = @('enableImportedRules', 'maxConcurrency', 'queryFrequency', 'queryPeriod', 'sigmaProfile', 'threatIntelConfidence', 'threatIntelSource', 'threatIntelTlp', 'threatIntelValidDays', 'yaraTargetMode')
+    'defender' = @('cloud', 'disableRules', 'tenantId')
     'exchange' = @('cloud', 'organization', 'tenantId')
     'exchangeBlockedDomains' = @('expirationDays', 'listType', 'noExpiration', 'notes', 'path')
     'sigma' = @('enabled', 'mappingFile', 'namePrefix', 'path', 'profile', 'queryFrequency', 'queryPeriod')
@@ -900,6 +901,11 @@ function Load-DroverBundle {
     $hubSols  = [System.Collections.Generic.List[object]]::new()
     $unresolved = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if (Test-DroverManifestKeys -Node $Manifest -Warnings $warnings) { [void]$unresolved.Add('*') }
+    $defenderEntries = ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('defenderDetections'))
+    if ($defenderEntries.Count -gt 0) {
+        $warnings.Add("Defender XDR custom detections ('defenderDetections') are supported in the 'drover' CLI, not the PowerShell module. They were skipped here, and deployed Defender detections are not pruned.")
+        [void]$unresolved.Add('DefenderDetection')
+    }
     $find = @{ BaseDir = $BaseDir; Warnings = $warnings; Unresolved = $unresolved }
     foreach ($section in 'sigma', 'yara', 'threatIntel', 'watchlists') {
         $entries = Get-DroverDictValue $Manifest @($section)

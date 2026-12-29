@@ -5,7 +5,7 @@ public sealed class DroverManifest
     private List<WorkspaceTargetConfig> _targets = [];
     private ManifestDefaults _defaults = new();
     private List<ContentHubSolutionSpec> _contentHub = [];
-    private List<string> _analyticRules = [], _huntingQueries = [], _automationRules = [], _workbooks = [], _parsers = [], _overlays = [], _skipLists = [];
+    private List<string> _analyticRules = [], _defenderDetections = [], _huntingQueries = [], _automationRules = [], _workbooks = [], _parsers = [], _overlays = [], _skipLists = [];
     private List<SigmaSourceConfig> _sigma = [];
     private List<YaraSourceConfig> _yara = [];
     private List<ThreatIntelSourceConfig> _threatIntel = [];
@@ -22,6 +22,10 @@ public sealed class DroverManifest
     public ManifestDefaults Defaults { get => _defaults; set => _defaults = value ?? new(); }
     public List<ContentHubSolutionSpec> ContentHub { get => _contentHub; set => _contentHub = value ?? []; }
     public List<string> AnalyticRules { get => _analyticRules; set => _analyticRules = value ?? []; }
+    /// <summary>Optional Microsoft Defender XDR tenant configuration for custom detection rules via Microsoft Graph.</summary>
+    public ManifestDefenderConfig? Defender { get; set; }
+    /// <summary>Microsoft Defender XDR custom detection rule files (Graph v1.0 JSON or YAML).</summary>
+    public List<string> DefenderDetections { get => _defenderDetections; set => _defenderDetections = value ?? []; }
     public List<SigmaSourceConfig> Sigma { get => _sigma; set => _sigma = value ?? []; }
     public List<YaraSourceConfig> Yara { get => _yara; set => _yara = value ?? []; }
     public List<string> HuntingQueries { get => _huntingQueries; set => _huntingQueries = value ?? []; }
@@ -103,7 +107,7 @@ public sealed class WatchlistSourceConfig
 public sealed class DroverBundle
 {
     public string Name { get; set; } = "drover-bundle"; public List<ContentHubSolutionSpec> ContentHubSolutions { get; set; } = [];
-    public List<AnalyticRuleDefinition> AnalyticRules { get; set; } = []; public List<HuntingQueryDefinition> HuntingQueries { get; set; } = [];
+    public List<AnalyticRuleDefinition> AnalyticRules { get; set; } = []; public List<DefenderDetectionDefinition> DefenderDetections { get; set; } = []; public List<HuntingQueryDefinition> HuntingQueries { get; set; } = [];
     public List<ThreatIntelIndicator> ThreatIntelIndicators { get; set; } = []; public List<WatchlistDefinition> Watchlists { get; set; } = [];
     public List<AutomationRuleDefinition> AutomationRules { get; set; } = []; public List<WorkbookDefinition> Workbooks { get; set; } = [];
     public List<KqlParserDefinition> Parsers { get; set; } = []; public List<ExchangeBlockEntry> ExchangeBlockedDomains { get; set; } = []; public List<string> LoadWarnings { get; set; } = [];
@@ -163,7 +167,10 @@ public sealed class DeploymentPlan
     public int TotalChangeCount => Items.Count(i => i.Operation is PlanOperation.Create or PlanOperation.Update or PlanOperation.Replace or PlanOperation.Delete or PlanOperation.Upload);
     public bool HasDestructiveChanges => DeleteCount > 0 || ReplaceCount > 0;
     /// <summary>Live rules that detect now and would stop, usually because a rule pack has its rules switched off. Nothing would be alerted on in the meantime, so it takes a yes.</summary>
-    [System.Text.Json.Serialization.JsonIgnore] public List<PlanItem> SwitchedOff => Items.Where(i => i is { ResourceType: "AnalyticRule", Operation: PlanOperation.Update } && i.Changes?.Any(c => c.Field == "enabled" && "false".Equals(c.After, StringComparison.OrdinalIgnoreCase)) == true).ToList();
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<PlanItem> SwitchedOff => Items.Where(i =>
+        (i is { ResourceType: "AnalyticRule", Operation: PlanOperation.Update } && i.Changes?.Any(c => c.Field == "enabled" && "false".Equals(c.After, StringComparison.OrdinalIgnoreCase)) == true) ||
+        (i is { ResourceType: "DefenderDetection", Operation: PlanOperation.Update } && i.Changes?.Any(c => c.Field == "status" && "enabled".Equals(c.Before, StringComparison.OrdinalIgnoreCase) && !"enabled".Equals(c.After, StringComparison.OrdinalIgnoreCase)) == true)).ToList();
     public string DescribeSwitchedOff() => SwitchedOff is var off && off.Count == 0 ? "" : $"{off.Count} live rule(s) would be switched off: {string.Join(", ", off.Take(5).Select(i => i.DisplayName))}{(off.Count > 5 ? $" and {off.Count - 5} more" : "")}.";
     public const string SwitchedOffChoices = "Add --keep-enabled to update them and leave them switched on, --skip-existing-enabled to leave them as they are, or --yes to switch them off.";
 }

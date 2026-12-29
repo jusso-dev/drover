@@ -37,6 +37,8 @@ public sealed class DeployOptions
     public bool RequireConfirmationForDestructive { get; set; }
     /// <summary>Updates rules that are switched on in the workspace without switching them off.</summary>
     public bool KeepEnabled { get; set; }
+    /// <summary>Optional Microsoft Graph client for deploying and pruning Defender XDR custom detections.</summary>
+    public IDefenderClient? DefenderClient { get; set; }
 }
 
 public sealed class ExportOptions
@@ -101,14 +103,29 @@ public sealed class BundleOrchestrator
         }).ToList();
     }
 
-    /// <summary>Leaves each rule that is switched on in the workspace switched on, while the rest of it is updated.</summary>
-    public static async Task KeepEnabledAsync(DroverBundle bundle, ISentinelClient client, CancellationToken ct = default)
+    /// <summary>Forces every Sentinel analytic rule and Defender XDR custom detection in the bundle to be switched off.</summary>
+    public static void DisableRules(DroverBundle bundle)
     {
-        if (bundle.AnalyticRules.All(r => r.Enabled)) return;
-        var live = DeployedNames.MarkLive(await client.ListAnalyticRulesAsync(ct), client.Target);
-        DeployedNames.Adopt(bundle.AnalyticRules, live, client.Target, "AnalyticRule", r => r.DisplayName, r => r.SourcePath);
-        var on = live.Where(r => r.Enabled).Select(DeployedNames.LiveName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var r in bundle.AnalyticRules) if (!r.Enabled && on.Contains(r.ResolveRuleId())) r.Enabled = true;
+        foreach (var r in bundle.AnalyticRules) r.Enabled = false;
+        foreach (var d in bundle.DefenderDetections) d.Status = DefenderDetectionDefinition.StatusDisabled;
+    }
+
+    /// <summary>Leaves each rule that is switched on in the workspace or Defender XDR tenant switched on, while the rest of it is updated.</summary>
+    public static async Task KeepEnabledAsync(DroverBundle bundle, ISentinelClient? client, CancellationToken ct = default, IDefenderClient? defenderClient = null)
+    {
+        if (client is { Target.IsConfigured: true } && bundle.AnalyticRules.Any(r => !r.Enabled))
+        {
+            var live = DeployedNames.MarkLive(await client.ListAnalyticRulesAsync(ct), client.Target);
+            DeployedNames.Adopt(bundle.AnalyticRules, live, client.Target, "AnalyticRule", r => r.DisplayName, r => r.SourcePath);
+            var on = live.Where(r => r.Enabled).Select(DeployedNames.LiveName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in bundle.AnalyticRules) if (!r.Enabled && on.Contains(r.ResolveRuleId())) r.Enabled = true;
+        }
+        if (defenderClient is not null && bundle.DefenderDetections.Any(d => !d.IsEnabled))
+        {
+            var liveDef = await defenderClient.ListDetectionRulesAsync(ct);
+            var onDef = liveDef.Where(d => d.IsEnabled).Select(d => d.ResolveRuleId()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in bundle.DefenderDetections) if (!d.IsEnabled && onDef.Contains(d.ResolveRuleId())) d.Status = DefenderDetectionDefinition.StatusEnabled;
+        }
     }
 
     /// <summary>
@@ -192,6 +209,20 @@ public sealed class BundleOrchestrator
             }
             Nothing(p, without, "analytic rules", "AnalyticRule");
         }
+        var seenDefenderFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in manifest.DefenderDetections)
+        {
+            var without = new List<string>();
+            foreach (var f in Find("defenderDetections", p, ["DefenderDetection"], ".json", ".yaml", ".yml"))
+            {
+                if (seenDefenderFiles.Add(Path.GetFullPath(f)))
+                    bundle.DefenderDetections.AddRange(DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"DefenderDetection:{Path.GetFullPath(x)}")));
+                if (nothingIn.Contains($"DefenderDetection:{Path.GetFullPath(f)}")) without.Add(f);
+            }
+            Nothing(p, without, "Defender XDR custom detections", "DefenderDetection");
+        }
+        if (manifest.Defender?.DisableRules == true)
+            foreach (var d in bundle.DefenderDetections) d.Status = DefenderDetectionDefinition.StatusDisabled;
         foreach (var src in manifest.Sigma)
         {
             var opts = new SigmaConversionOptions { Profile = overlay?.SigmaProfile ?? src.Profile ?? manifest.Defaults.SigmaProfile, CustomMappingYaml = !string.IsNullOrWhiteSpace(src.MappingFile) ? File.ReadAllText(Path.IsPathRooted(src.MappingFile) ? src.MappingFile : Path.Combine(baseDir, src.MappingFile)) : null, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
@@ -352,37 +383,43 @@ public sealed class BundleOrchestrator
         }
     }
 
-    public Task<DeploymentPlan> BuildPlanAsync(DroverBundle bundle, ISentinelClient? client = null, CancellationToken ct = default) => BuildPlanAsync(bundle, client, null, false, false, ct);
-    public Task<DeploymentPlan> BuildPlanAsync(DroverBundle bundle, ISentinelClient? client, DroverStateManifest? state, bool includeOrphans, CancellationToken ct = default) => BuildPlanAsync(bundle, client, state, includeOrphans, false, ct);
-    public async Task<DeploymentPlan> BuildPlanAsync(DroverBundle bundle, ISentinelClient? client, DroverStateManifest? state, bool includeOrphans, bool skipExistingEnabledAnalyticRules, CancellationToken ct = default) =>
-        (await BuildPlanInternalAsync(bundle, client, state, includeOrphans, skipExistingEnabledAnalyticRules, ct)).Plan;
+    public Task<DeploymentPlan> BuildPlanAsync(DroverBundle bundle, ISentinelClient? client = null, CancellationToken ct = default) => BuildPlanAsync(bundle, client, null, false, false, ct, null);
+    public Task<DeploymentPlan> BuildPlanAsync(DroverBundle bundle, ISentinelClient? client, DroverStateManifest? state, bool includeOrphans, CancellationToken ct = default) => BuildPlanAsync(bundle, client, state, includeOrphans, false, ct, null);
+    public Task<DeploymentPlan> BuildPlanAsync(DroverBundle bundle, ISentinelClient? client, DroverStateManifest? state, bool includeOrphans, bool skipExistingEnabledAnalyticRules, CancellationToken ct = default) =>
+        BuildPlanAsync(bundle, client, state, includeOrphans, skipExistingEnabledAnalyticRules, ct, null);
+    public async Task<DeploymentPlan> BuildPlanAsync(DroverBundle bundle, ISentinelClient? client, DroverStateManifest? state, bool includeOrphans, bool skipExistingEnabledAnalyticRules, CancellationToken ct, IDefenderClient? defenderClient) =>
+        (await BuildPlanInternalAsync(bundle, client, state, includeOrphans, skipExistingEnabledAnalyticRules, ct, defenderClient)).Plan;
 
-    private async Task<(DeploymentPlan Plan, List<AnalyticRuleDefinition>? LiveRules)> BuildPlanInternalAsync(DroverBundle bundle, ISentinelClient? client, DroverStateManifest? state, bool includeOrphans, bool skipExistingEnabled, CancellationToken ct)
+    private async Task<(DeploymentPlan Plan, List<AnalyticRuleDefinition>? LiveRules, List<DefenderDetectionDefinition>? LiveDefender)> BuildPlanInternalAsync(DroverBundle bundle, ISentinelClient? client, DroverStateManifest? state, bool includeOrphans, bool skipExistingEnabled, CancellationToken ct, IDefenderClient? defenderClient = null)
     {
-        if (client is not null) ReconciliationEngine.EnsureStateMatches(state, client.Target);
-        var plan = new DeploymentPlan { OfflineMode = client is null, WorkspaceName = client?.Target.WorkspaceName, Validation = _validator.ValidateBundle(bundle) };
+        var liveSentinel = client is { Target.IsConfigured: true } ? client : null;
+        if (liveSentinel is not null) ReconciliationEngine.EnsureStateMatches(state, liveSentinel.Target);
+        if (defenderClient is not null) ReconciliationEngine.EnsureStateMatchesDefender(state, defenderClient.Target);
+        var plan = new DeploymentPlan { OfflineMode = liveSentinel is null && defenderClient is null, WorkspaceName = liveSentinel?.Target.WorkspaceName ?? defenderClient?.Target.DisplayTarget, Validation = _validator.ValidateBundle(bundle) };
         Dictionary<string, AnalyticRuleDefinition> exRules = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, DefenderDetectionDefinition> exDefender = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, HuntingQueryDefinition> exHunts = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, KqlParserDefinition> exParsers = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, AutomationRuleDefinition> exAuto = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, WatchlistMetadataInfo> exWls = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, WorkbookDefinition> exWbs = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, ContentHubPackageInfo> installed = new(StringComparer.OrdinalIgnoreCase);
-        List<AnalyticRuleDefinition>? liveRules = null; List<PlanItem> templateDrift = [];
+        List<AnalyticRuleDefinition>? liveRules = null; List<DefenderDetectionDefinition>? liveDefender = null; List<PlanItem> templateDrift = [];
 
-        if (client is not null)
+        var hasSentinelContent = bundle.AnalyticRules.Count > 0 || bundle.HuntingQueries.Count > 0 || bundle.Parsers.Count > 0 || bundle.Watchlists.Count > 0 || bundle.AutomationRules.Count > 0 || bundle.Workbooks.Count > 0 || bundle.ContentHubSolutions.Count > 0 || (state?.Resources.Any(r => !r.ResourceType.Equals("DefenderDetection", StringComparison.OrdinalIgnoreCase)) == true);
+        if (liveSentinel is not null && (hasSentinelContent || defenderClient is null))
         {
-            var rulesT = client.ListAnalyticRulesAsync(ct); var autoT = client.ListAutomationRulesAsync(ct); var wlT = client.ListWatchlistsAsync(ct);
-            var wbT = client.ListWorkbooksAsync(ct); var pkgT = client.ListInstalledContentHubPackagesAsync(ct);
-            var ssT = client is SentinelRestClient rc ? rc.ListSavedSearchesSplitAsync(ct) : FetchSavedSearchesSeparateAsync(client, ct);
+            var rulesT = liveSentinel.ListAnalyticRulesAsync(ct); var autoT = liveSentinel.ListAutomationRulesAsync(ct); var wlT = liveSentinel.ListWatchlistsAsync(ct);
+            var wbT = liveSentinel.ListWorkbooksAsync(ct); var pkgT = liveSentinel.ListInstalledContentHubPackagesAsync(ct);
+            var ssT = liveSentinel is SentinelRestClient rc ? rc.ListSavedSearchesSplitAsync(ct) : FetchSavedSearchesSeparateAsync(liveSentinel, ct);
             await Task.WhenAll(rulesT, ssT, autoT, wlT, wbT, pkgT);
             liveRules = rulesT.Result;
             var duplicates = new List<DuplicateDeployment>();
-            DeployedNames.Adopt(bundle.AnalyticRules, DeployedNames.MarkLive(liveRules, client.Target), client.Target, "AnalyticRule", r => r.DisplayName, r => r.SourcePath, duplicates);
-            DeployedNames.Adopt(bundle.HuntingQueries, DeployedNames.MarkLive(ssT.Result.Hunts, client.Target), client.Target, "HuntingQuery", h => h.DisplayName, h => h.SourcePath, duplicates);
-            DeployedNames.Adopt(bundle.Parsers, DeployedNames.MarkLive(ssT.Result.Parsers, client.Target), client.Target, "KqlParser", p => p.FunctionAlias, p => p.SourcePath, duplicates);
-            DeployedNames.Adopt(bundle.AutomationRules, DeployedNames.MarkLive(autoT.Result, client.Target), client.Target, "AutomationRule", a => a.DisplayName, a => a.SourcePath, duplicates);
-            DeployedNames.Adopt(bundle.Workbooks, DeployedNames.MarkLive(wbT.Result, client.Target), client.Target, "Workbook", w => w.DisplayName, w => w.SourcePath, duplicates);
+            DeployedNames.Adopt(bundle.AnalyticRules, DeployedNames.MarkLive(liveRules, liveSentinel.Target), liveSentinel.Target, "AnalyticRule", r => r.DisplayName, r => r.SourcePath, duplicates);
+            DeployedNames.Adopt(bundle.HuntingQueries, DeployedNames.MarkLive(ssT.Result.Hunts, liveSentinel.Target), liveSentinel.Target, "HuntingQuery", h => h.DisplayName, h => h.SourcePath, duplicates);
+            DeployedNames.Adopt(bundle.Parsers, DeployedNames.MarkLive(ssT.Result.Parsers, liveSentinel.Target), liveSentinel.Target, "KqlParser", p => p.FunctionAlias, p => p.SourcePath, duplicates);
+            DeployedNames.Adopt(bundle.AutomationRules, DeployedNames.MarkLive(autoT.Result, liveSentinel.Target), liveSentinel.Target, "AutomationRule", a => a.DisplayName, a => a.SourcePath, duplicates);
+            DeployedNames.Adopt(bundle.Workbooks, DeployedNames.MarkLive(wbT.Result, liveSentinel.Target), liveSentinel.Target, "Workbook", w => w.DisplayName, w => w.SourcePath, duplicates);
             foreach (var d in duplicates)
                 plan.Validation.Issues.Add(new(ValidationSeverity.Warning, "DR-ID-001", d.ResourceType, d.DisplayName, $"Two copies are live: '{d.Current}' and '{d.Legacy}', the ID older PowerShell releases used. Drover manages the first; delete the second if you no longer need it.", d.SourcePath));
             foreach (var r in liveRules) { if (!string.IsNullOrWhiteSpace(r.Id)) exRules[r.Id] = r; exRules[r.ResolveRuleId()] = r; }
@@ -392,20 +429,32 @@ public sealed class BundleOrchestrator
             foreach (var w in wlT.Result) exWls[w.Alias] = w;
             foreach (var wb in wbT.Result) { if (!string.IsNullOrWhiteSpace(wb.Id)) exWbs[wb.Id] = wb; exWbs[wb.ResolveWorkbookId()] = wb; }
             foreach (var pkg in pkgT.Result) installed[pkg.ContentId] = pkg;
-            if (exWls.Count == 0) foreach (var al in await client.ListWatchlistAliasesAsync(ct)) exWls[al] = new() { Alias = al };
-            try { templateDrift = await new ContentHubService(client).DetectTemplateDriftAsync(liveRules, ct); } catch (Exception ex) when (ex is not OperationCanceledException) { }
+            if (exWls.Count == 0) foreach (var al in await liveSentinel.ListWatchlistAliasesAsync(ct)) exWls[al] = new() { Alias = al };
+            try { templateDrift = await new ContentHubService(liveSentinel).DetectTemplateDriftAsync(liveRules, ct); } catch (Exception ex) when (ex is not OperationCanceledException) { }
         }
         else DeployedNames.Clear(bundle);
+
+        var hasDefenderState = state?.Resources.Any(r => r.ResourceType.Equals("DefenderDetection", StringComparison.OrdinalIgnoreCase)) == true;
+        if (defenderClient is not null && (bundle.DefenderDetections.Count > 0 || hasDefenderState))
+        {
+            // Never swallow permission or transport errors: an unreadable tenant must never look empty.
+            liveDefender = await defenderClient.ListDetectionRulesAsync(ct);
+            foreach (var d in liveDefender)
+            {
+                if (!string.IsNullOrWhiteSpace(d.Id)) exDefender[d.Id] = d;
+                exDefender[d.ResolveRuleId()] = d;
+            }
+        }
 
         List<ContentHubPackageInfo>? catalogue = null;
         foreach (var sol in bundle.ContentHubSolutions)
         {
             var inst = installed.GetValueOrDefault(sol.ContentId);
             var (operation, reason) = SolutionVersions.Decide(sol.Version, inst?.Version, null);
-            if (client is not null && operation != PlanOperation.Unchanged)
+            if (liveSentinel is not null && operation != PlanOperation.Unchanged)
             {
-                try { catalogue ??= await client.ListContentHubCatalogAsync(null, ct); } catch (Exception ex) when (ex is not OperationCanceledException) { catalogue = []; }
-                (operation, reason) = SolutionVersions.Decide(sol.Version, inst?.Version, await SolutionVersions.OfferedAsync(client, sol.ContentId, ct, catalogue));
+                try { catalogue ??= await liveSentinel.ListContentHubCatalogAsync(null, ct); } catch (Exception ex) when (ex is not OperationCanceledException) { catalogue = []; }
+                (operation, reason) = SolutionVersions.Decide(sol.Version, inst?.Version, await SolutionVersions.OfferedAsync(liveSentinel, sol.ContentId, ct, catalogue));
             }
             plan.Items.Add(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? inst?.DisplayName ?? sol.ContentId, operation, reason));
         }
@@ -425,12 +474,40 @@ public sealed class BundleOrchestrator
             else plan.Items.Add(new("AnalyticRule", id, r.DisplayName, PlanOperation.Create, OverlayNote(r, $"New {r.SourceFormat ?? "Scheduled"} analytic rule"), r.SourcePath));
         }
 
+        var enabledDefenderNames = exDefender.Values.Where(d => d.IsEnabled && !string.IsNullOrWhiteSpace(d.DisplayName)).Select(d => d.DisplayName.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var liveDefenderByName = exDefender.Values.Where(d => !string.IsNullOrWhiteSpace(d.DisplayName)).GroupBy(d => d.DisplayName.Trim(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        foreach (var d in bundle.DefenderDetections)
+        {
+            var id = d.ResolveRuleId();
+            if (exDefender.TryGetValue(id, out var cur))
+            {
+                if (skipExistingEnabled && cur.IsEnabled)
+                {
+                    plan.Items.Add(new("DefenderDetection", id, d.DisplayName, PlanOperation.Skip, "Already enabled in Defender XDR (skipped via --skip-existing-enabled)", d.SourcePath));
+                    continue;
+                }
+                var diff = ReconciliationEngine.DiffDefenderDetection(cur, d);
+                plan.Items.Add(new("DefenderDetection", id, d.DisplayName, diff.Operation, diff.Reason, d.SourcePath, diff.Changes));
+            }
+            else if (skipExistingEnabled && !string.IsNullOrWhiteSpace(d.DisplayName) && enabledDefenderNames.Contains(d.DisplayName.Trim()))
+            {
+                plan.Items.Add(new("DefenderDetection", id, d.DisplayName, PlanOperation.Skip, "Matching Defender detection name already enabled in tenant (skipped via --skip-existing-enabled)", d.SourcePath));
+            }
+            else
+            {
+                var twinNote = !string.IsNullOrWhiteSpace(d.DisplayName) && liveDefenderByName.TryGetValue(d.DisplayName.Trim(), out var twin)
+                    ? $" (note: tenant already has '{twin.DisplayName}' under id '{twin.ResolveRuleId()}')"
+                    : "";
+                plan.Items.Add(new("DefenderDetection", id, d.DisplayName, PlanOperation.Create, $"New Defender XDR custom detection ({d.Status}, {d.Frequency ?? "?"}){twinNote}", d.SourcePath));
+            }
+        }
+
         PlanResources(plan, bundle.HuntingQueries, exHunts, "HuntingQuery", h => h.ResolveSearchId(), h => h.DisplayName, h => h.SourcePath, ReconciliationEngine.DiffHuntingQuery, _ => "New hunting query");
         PlanResources(plan, bundle.Parsers, exParsers, "KqlParser", p => p.ResolveSearchId(), p => p.FunctionAlias, p => p.SourcePath, ReconciliationEngine.DiffParser, _ => "New KQL parser function");
         PlanResources(plan, bundle.Watchlists, exWls, "Watchlist", w => w.Alias, w => w.DisplayName, w => w.SourcePath, ReconciliationEngine.DiffWatchlist, w => $"Create with rawContent CSV ({w.Items.Count} item(s))");
-        if (client is not null) await PlanWatchlistRowsAsync(plan, bundle.Watchlists, client, ct);
+        if (liveSentinel is not null) await PlanWatchlistRowsAsync(plan, bundle.Watchlists, liveSentinel, ct);
         PlanResources(plan, bundle.AutomationRules, exAuto, "AutomationRule", a => a.ResolveRuleId(), a => a.DisplayName, a => a.SourcePath, ReconciliationEngine.DiffAutomationRule, a => $"New automation rule (Order {a.Order})");
-        PlanResources(plan, bundle.Workbooks, exWbs, "Workbook", wb => wb.ResolveWorkbookId(), wb => wb.DisplayName, wb => wb.SourcePath, (c, d) => ReconciliationEngine.DiffWorkbook(c, d, client!.Target), _ => "New Sentinel workbook");
+        PlanResources(plan, bundle.Workbooks, exWbs, "Workbook", wb => wb.ResolveWorkbookId(), wb => wb.DisplayName, wb => wb.SourcePath, (c, d) => ReconciliationEngine.DiffWorkbook(c, d, liveSentinel!.Target), _ => "New Sentinel workbook");
 
         if (bundle.ThreatIntelIndicators.Count > 0)
             plan.Items.Add(new("ThreatIntel", $"batch-{bundle.ThreatIntelIndicators.Count}", $"{bundle.ThreatIntelIndicators.Count} STIX 2.1 indicator(s)", PlanOperation.Upload, $"Upload in {(bundle.ThreatIntelIndicators.Count + 99) / 100} batch(es) of up to 100"));
@@ -440,6 +517,7 @@ public sealed class BundleOrchestrator
             var body = type switch
             {
                 "AnalyticRule" => exRules.TryGetValue(id, out var r) ? SentinelPayloadBuilder.BuildAnalyticRulePayload(r) : null,
+                "DefenderDetection" => exDefender.TryGetValue(id, out var d) ? ReconciliationEngine.CanonicalizeDefenderBody(d) : null,
                 "HuntingQuery" => exHunts.TryGetValue(id, out var h) ? SentinelPayloadBuilder.BuildHuntingQueryPayload(h) : null,
                 "KqlParser" => exParsers.TryGetValue(id, out var p) ? SentinelPayloadBuilder.BuildKqlParserPayload(p) : null,
                 "AutomationRule" => exAuto.TryGetValue(id, out var a) ? SentinelPayloadBuilder.BuildAutomationRulePayload(a) : null,
@@ -468,7 +546,7 @@ public sealed class BundleOrchestrator
                 else plan.Items.Add(new(t.ResourceType, t.ResourceId, t.DisplayName, includeOrphans ? PlanOperation.Delete : PlanOperation.Skip, includeOrphans ? $"{reason} [will prune]" : $"{reason} [pass --prune to remove]", t.SourcePath) { LiveDigest = includeOrphans ? LiveDigest(t.ResourceType, t.ResourceId) : null });
             }
         }
-        return (plan, liveRules);
+        return (plan, liveRules, liveDefender);
     }
 
     /// <summary>
@@ -524,18 +602,38 @@ public sealed class BundleOrchestrator
         var summary = new DeploymentSummary { DryRun = options.DryRun, StartedAt = DateTimeOffset.UtcNow };
         using var stateLock = options.DryRun ? null : StateLock.Acquire(options.StatePath);
         var state = !string.IsNullOrWhiteSpace(options.StatePath) ? ReconciliationEngine.LoadState(options.StatePath) : null;
-        ReconciliationEngine.EnsureStateMatches(state, client.Target);
-        DeploymentPlan? plan = options.ReviewedPlan; List<AnalyticRuleDefinition>? liveRules = null;
+        var liveSentinel = client is { Target.IsConfigured: true } ? client : null;
+        var defenderClient = options.DefenderClient;
+        if (liveSentinel is not null) ReconciliationEngine.EnsureStateMatches(state, liveSentinel.Target);
+        if (defenderClient is not null) ReconciliationEngine.EnsureStateMatchesDefender(state, defenderClient.Target);
+        DeploymentPlan? plan = options.ReviewedPlan; List<AnalyticRuleDefinition>? liveRules = null; List<DefenderDetectionDefinition>? liveDefender = null;
         if (plan is null && (!options.Force || options.Prune || options.MaxChanges.HasValue || options.SkipExistingEnabledAnalyticRules))
-            (plan, liveRules) = await BuildPlanInternalAsync(bundle, client, state, options.Prune, options.SkipExistingEnabledAnalyticRules, ct);
-        else await DeployedNames.AdoptAsync(bundle, client, ct);
+            (plan, liveRules, liveDefender) = await BuildPlanInternalAsync(bundle, liveSentinel, state, options.Prune, options.SkipExistingEnabledAnalyticRules, ct, defenderClient);
+        else
+        {
+            if (liveSentinel is not null) await DeployedNames.AdoptAsync(bundle, liveSentinel, ct);
+            if (!options.DryRun && defenderClient is not null && bundle.DefenderDetections.Count > 0)
+                liveDefender = await defenderClient.ListDetectionRulesAsync(ct);
+        }
 
         HashSet<string>? enabledIds = null, enabledNames = null;
-        if (options.SkipExistingEnabledAnalyticRules && bundle.AnalyticRules.Count > 0 && client.Target.IsConfigured)
+        if (options.SkipExistingEnabledAnalyticRules && bundle.AnalyticRules.Count > 0 && liveSentinel is not null)
         {
-            liveRules ??= await client.ListAnalyticRulesAsync(ct);
+            liveRules ??= await liveSentinel.ListAnalyticRulesAsync(ct);
             enabledIds = liveRules.Where(r => r.Enabled).Select(r => r.ResolveRuleId()).ToHashSet(StringComparer.OrdinalIgnoreCase);
             enabledNames = liveRules.Where(r => r.Enabled && !string.IsNullOrWhiteSpace(r.DisplayName)).Select(r => r.DisplayName.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        Dictionary<string, DefenderDetectionDefinition>? liveDefenderById = null;
+        HashSet<string>? enabledDefenderIds = null, enabledDefenderNames = null;
+        if (defenderClient is not null && bundle.DefenderDetections.Count > 0 && (liveDefender is not null || !options.DryRun || options.SkipExistingEnabledAnalyticRules))
+        {
+            liveDefender ??= await defenderClient.ListDetectionRulesAsync(ct);
+            liveDefenderById = liveDefender.GroupBy(d => d.ResolveRuleId(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            if (options.SkipExistingEnabledAnalyticRules)
+            {
+                enabledDefenderIds = liveDefender.Where(d => d.IsEnabled).Select(d => d.ResolveRuleId()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                enabledDefenderNames = liveDefender.Where(d => d.IsEnabled && !string.IsNullOrWhiteSpace(d.DisplayName)).Select(d => d.DisplayName.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
         }
         if (options.MaxChanges.HasValue && plan is not null && plan.TotalChangeCount > options.MaxChanges.Value)
             throw new InvalidOperationException($"Blast-radius guardrail triggered: plan contains {plan.TotalChangeCount} change(s), exceeding --max-changes {options.MaxChanges.Value}. Review the plan or raise --max-changes.");
@@ -595,6 +693,16 @@ public sealed class BundleOrchestrator
             await DeployBatchAsync(bundle.Parsers, "KqlParser", p => p.ResolveSearchId(), p => p.FunctionAlias, (p, _, t) => client.UpsertParserAsync(p, t));
             await DeployBatchAsync(bundle.Watchlists, "Watchlist", w => w.Alias, w => w.DisplayName, (w, _, t) => client.UpsertWatchlistAsync(w, t), (w, op) => options.DryRun ? (op == PlanOperation.Replace ? "WouldReplace" : "WouldUpsert") : (op == PlanOperation.Replace ? $"Replaced ({w.Items.Count} items)" : $"Upserted ({w.Items.Count} items)"));
             await DeployBatchAsync(bundle.AnalyticRules, "AnalyticRule", r => r.ResolveRuleId(), r => r.DisplayName, (r, _, t) => client.UpsertAnalyticRuleAsync(r, t), refusal: (r, op) => op == PlanOperation.Replace ? ReconciliationEngine.KindChangeRefused(LiveKind(r), r.Kind) : null, skipReason: (r, id) => options.SkipExistingEnabledAnalyticRules && ((enabledIds?.Contains(id) == true) || (!string.IsNullOrWhiteSpace(r.DisplayName) && enabledNames?.Contains(r.DisplayName.Trim()) == true)) ? "Already enabled in workspace" : null);
+            await DeployBatchAsync(bundle.DefenderDetections, "DefenderDetection", d => d.ResolveRuleId(), d => d.DisplayName, async (d, _, t) =>
+            {
+                if (defenderClient is null)
+                    throw new InvalidOperationException("Defender XDR tenant is not configured. Provide --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID (or --graph-token / GRAPH_ACCESS_TOKEN) or configure defender in drover.yaml.");
+                var id = d.ResolveRuleId();
+                if (liveDefenderById is not null && liveDefenderById.TryGetValue(id, out var existing))
+                    await defenderClient.UpdateDetectionRuleAsync(id, d, existing, t);
+                else
+                    await defenderClient.CreateDetectionRuleAsync(d, t);
+            }, skipReason: (d, id) => options.SkipExistingEnabledAnalyticRules && ((enabledDefenderIds?.Contains(id) == true) || (!string.IsNullOrWhiteSpace(d.DisplayName) && enabledDefenderNames?.Contains(d.DisplayName.Trim()) == true)) ? "Already enabled in Defender XDR" : null);
             await DeployBatchAsync(bundle.HuntingQueries, "HuntingQuery", h => h.ResolveSearchId(), h => h.DisplayName, (h, _, t) => client.UpsertHuntingQueryAsync(h, t));
             await DeployBatchAsync(bundle.AutomationRules, "AutomationRule", a => a.ResolveRuleId(), a => a.DisplayName, (a, _, t) => client.UpsertAutomationRuleAsync(a, t));
             await DeployBatchAsync(bundle.Workbooks, "Workbook", wb => wb.ResolveWorkbookId(), wb => wb.DisplayName, (wb, _, t) => client.UpsertWorkbookAsync(wb, t));
@@ -635,7 +743,7 @@ public sealed class BundleOrchestrator
                         AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", $"Kept, because another {item.ResourceType} in this deployment failed. Fix that and deploy again to remove it.", sw.Elapsed));
                         continue;
                     }
-                    try { if (!options.DryRun) await DeleteResourceAsync(client, item.ResourceType, item.ResourceId, ct); AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, true, options.DryRun ? "WouldDelete" : "Deleted", item.Reason, sw.Elapsed)); }
+                    try { if (!options.DryRun) await DeleteResourceAsync(client, defenderClient, item.ResourceType, item.ResourceId, ct); AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, true, options.DryRun ? "WouldDelete" : "Deleted", item.Reason, sw.Elapsed)); }
                     catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", ex.Message, sw.Elapsed)); }
                 }
 
@@ -643,15 +751,19 @@ public sealed class BundleOrchestrator
         catch (OperationCanceledException) when (!options.DryRun)
         {
             // Record what was done, so that nothing already deployed is left untracked
-            if (!string.IsNullOrWhiteSpace(options.StatePath)) ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, state, summary, tiSucceeded && tiFinished, options.Prune, attempted));
+            if (!string.IsNullOrWhiteSpace(options.StatePath)) ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, defenderClient?.Target, state, summary, tiSucceeded && tiFinished, options.Prune, attempted));
             throw new DeploymentStoppedException(summary, ct);
         }
 
         if (!options.DryRun && !string.IsNullOrWhiteSpace(options.StatePath))
-            ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, state, summary, tiSucceeded, options.Prune));
-        if (plan?.SwitchedOff.Select(i => i.ResourceId).ToHashSet(StringComparer.OrdinalIgnoreCase) is { Count: > 0 } off)
+            ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, defenderClient?.Target, state, summary, tiSucceeded, options.Prune));
+        if (plan?.SwitchedOff.Select(i => $"{i.ResourceType}:{i.ResourceId}").ToHashSet(StringComparer.OrdinalIgnoreCase) is { Count: > 0 } off)
             for (var i = 0; i < summary.Results.Count; i++)
-                if (summary.Results[i] is { ResourceType: "AnalyticRule", Succeeded: true, Message: null } r && off.Contains(r.ResourceId)) summary.Results[i] = r with { Message = options.DryRun ? "would be switched off: it is on in the workspace" : "switched off: it was on in the workspace" };
+                if (summary.Results[i] is { ResourceType: "AnalyticRule" or "DefenderDetection", Succeeded: true, Message: null } r && off.Contains($"{r.ResourceType}:{r.ResourceId}"))
+                {
+                    var where = r.ResourceType == "DefenderDetection" ? "Defender XDR" : "the workspace";
+                    summary.Results[i] = r with { Message = options.DryRun ? $"would be switched off: it is on in {where}" : $"switched off: it was on in {where}" };
+                }
         summary.CompletedAt = DateTimeOffset.UtcNow;
         return summary;
     }
@@ -672,15 +784,18 @@ public sealed class BundleOrchestrator
         return revocations;
     }
 
-    private static Task DeleteResourceAsync(ISentinelClient c, string type, string id, CancellationToken ct) => type switch
+    private static Task DeleteResourceAsync(ISentinelClient c, IDefenderClient? defenderClient, string type, string id, CancellationToken ct) => type switch
     {
         "AnalyticRule" => c.DeleteAnalyticRuleAsync(id, ct), "HuntingQuery" or "KqlParser" => c.DeleteSavedSearchAsync(id, ct),
-        "Watchlist" => c.DeleteWatchlistAsync(id, ct), "AutomationRule" => c.DeleteAutomationRuleAsync(id, ct), "Workbook" => c.DeleteWorkbookAsync(id, ct), _ => Task.CompletedTask
+        "Watchlist" => c.DeleteWatchlistAsync(id, ct), "AutomationRule" => c.DeleteAutomationRuleAsync(id, ct), "Workbook" => c.DeleteWorkbookAsync(id, ct),
+        "DefenderDetection" => defenderClient is not null ? defenderClient.DeleteDetectionRuleAsync(id, ct) : throw new InvalidOperationException("Cannot delete Defender XDR custom detection: Defender tenant is not configured. Provide --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID or --graph-token / GRAPH_ACCESS_TOKEN."),
+        _ => Task.CompletedTask
     };
 
     private static IEnumerable<TrackedResourceEntry> EnumerateTracked(DroverBundle b)
     {
         foreach (var r in b.AnalyticRules) yield return new() { ResourceType = "AnalyticRule", ResourceId = r.ResolveRuleId(), DisplayName = r.DisplayName, SourcePath = r.SourcePath };
+        foreach (var d in b.DefenderDetections) yield return new() { ResourceType = "DefenderDetection", ResourceId = d.ResolveRuleId(), DisplayName = d.DisplayName, SourcePath = d.SourcePath };
         foreach (var h in b.HuntingQueries) yield return new() { ResourceType = "HuntingQuery", ResourceId = h.ResolveSearchId(), DisplayName = h.DisplayName, SourcePath = h.SourcePath };
         foreach (var p in b.Parsers) yield return new() { ResourceType = "KqlParser", ResourceId = p.ResolveSearchId(), DisplayName = p.FunctionAlias, SourcePath = p.SourcePath };
         foreach (var w in b.Watchlists) yield return new() { ResourceType = "Watchlist", ResourceId = w.Alias, DisplayName = w.DisplayName, SourcePath = w.SourcePath };
@@ -688,10 +803,13 @@ public sealed class BundleOrchestrator
         foreach (var wb in b.Workbooks) yield return new() { ResourceType = "Workbook", ResourceId = wb.ResolveWorkbookId(), DisplayName = wb.DisplayName, SourcePath = wb.SourcePath };
     }
 
-    private static DroverStateManifest BuildUpdatedState(DroverBundle bundle, SentinelWorkspaceTarget target, DroverStateManifest? previous, DeploymentSummary summary, bool tiSucceeded, bool pruned = false, IReadOnlySet<string>? attempted = null)
+    private static DroverStateManifest BuildUpdatedState(DroverBundle bundle, SentinelWorkspaceTarget target, DefenderTenantTarget? defenderTarget, DroverStateManifest? previous, DeploymentSummary summary, bool tiSucceeded, bool pruned = false, IReadOnlySet<string>? attempted = null)
     {
         var state = previous ?? new DroverStateManifest();
-        state.WorkspaceKey = ReconciliationEngine.BuildWorkspaceKey(target); state.UpdatedAt = DateTimeOffset.UtcNow;
+        if (target.IsConfigured) state.WorkspaceKey = ReconciliationEngine.BuildWorkspaceKey(target);
+        else if (string.IsNullOrWhiteSpace(state.WorkspaceKey) && defenderTarget is { IsConfigured: true }) state.WorkspaceKey = defenderTarget.ResolveTenantKey();
+        if (defenderTarget is { IsConfigured: true }) state.DefenderTenantKey = defenderTarget.ResolveTenantKey();
+        state.UpdatedAt = DateTimeOffset.UtcNow;
         var failedUpserts = summary.Results.Where(r => !r.Succeeded && r.Action == "Failed").Select(r => $"{r.ResourceType}:{r.ResourceId}").ToHashSet(StringComparer.OrdinalIgnoreCase);
         var failedDeletes = summary.Results.Where(r => !r.Succeeded && r.Action == "DeleteFailed").Select(r => $"{r.ResourceType}:{r.ResourceId}").ToHashSet(StringComparer.OrdinalIgnoreCase);
         var prevMap = new Dictionary<string, TrackedResourceEntry>(StringComparer.OrdinalIgnoreCase);

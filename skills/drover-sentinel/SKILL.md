@@ -91,6 +91,7 @@ Prefer `disable` over `delete` during an incident - it is instantly reversible a
 ```bash
 drover import analytic-rules <file|folder|glob...> --dry-run
 drover import analytic-rules ./rules/new-rule.yaml [--enable|--disable]
+drover import defender-detections ./detections/defender-xdr/*.json --disable-rules --state pack.json --dry-run
 drover import hunting-queries ./hunting/*.yaml
 drover import threat-intel ./threat-intel/**/* --source "SecOps-CTI" --tlp TLP:AMBER [--redact-ti] --dry-run --json
 drover import watchlists ./watchlists/**/* [--yes] --dry-run --json
@@ -143,24 +144,74 @@ drover export ./snapshot [--force] [--json]            # dump the live workspace
 drover schema export ./schema.json [--json]            # export workspace table/column schema cache
 ```
 
-### Import a rule pack, update it, undo it
+### Defender XDR custom detections (CLI only)
 
-Packs such as `sentinel-detections-au` have their rules switched off, so nothing alerts until someone enables them.
+Drover manages Microsoft Defender XDR custom detection rules through Microsoft Graph v1.0 (`/v1.0/security/rules/detectionRules`).
+This is available in the `drover` CLI only; the PowerShell module skips `defenderDetections` with a warning and keeps tracked Defender detections safe from pruning.
 
-```bash
-drover backup create --out before.zip                                  # what the workspace has now
-drover apply drover.yaml --state pack.json --dry-run                   # then without --dry-run
-drover apply drover.yaml --state pack.json --keep-enabled              # later: update the pack, keep on what is on
-printf 'name: undo\n' > undo.yaml && drover apply undo.yaml --state pack.json --prune   # lists what it would delete; --yes does it
+**Permissions to ask a client for:**
+- **Microsoft Sentinel** (if deploying Sentinel rules too): Azure RBAC **Microsoft Sentinel Contributor** on the workspace resource group.
+- **Microsoft Defender XDR (Microsoft Graph)**:
+  - Read-only (`plan`, `drift`, `backup create`, `--dry-run`): `CustomDetection.Read.All` (Application or Delegated, with admin consent).
+  - Create, update, delete, undo, restore: `CustomDetection.ReadWrite.All` (Application or Delegated, with admin consent).
+  - For delegated user sign-ins, the user also needs Defender XDR Unified RBAC **Detection tuning (Manage)** (or Entra role **Security Administrator**).
+- Azure RBAC roles such as **Microsoft Sentinel Contributor** do not grant Graph `CustomDetection.*` permissions, and the Azure CLI's first-party app cannot be granted them. Use an Entra app registration / service principal (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`), Azure DevOps OIDC, or a short-lived Graph token in `GRAPH_ACCESS_TOKEN` / `--graph-token`.
+- A 401 or 403 permission error stops immediately with a permission diagnosis and never looks like an empty tenant.
+
+**Manifest settings (`drover.yaml`):**
+
+```yaml
+defender:
+  tenantId: 00000000-0000-0000-0000-000000000000  # or DEFENDER_TENANT_ID / AZURE_TENANT_ID / --tenant
+  cloud: AzurePublic                               # AzurePublic | AzureUSGovernment | AzureUSGovernmentDoD | AzureChina
+  disableRules: true                               # optional: import all Defender detections switched off (before --keep-enabled)
+defenderDetections:
+  - ./detections/defender-xdr/*.json
 ```
 
-- Always pass `--state`: undo deletes what that file says Drover deployed, and nothing else. Keep it with the client's files.
-- Without `--keep-enabled` or `--skip-existing-enabled`, an import that would switch off live rules changes nothing and exits `6`.
-  `--keep-enabled` updates their query and settings but not on or off, so put tuning in `overlays`. `--skip-existing-enabled` leaves them
-  untouched, so they get no updates.
+**Known Microsoft Defender XDR limits:**
+- Up to **300** custom detection rules per tenant.
+- Queries on Defender XDR tables support only `PT0S` (continuous), `PT1H`, `PT3H`, `PT12H`, or `P1D`.
+- Up to **3** `{{Column}}` placeholders in alert title or description, and up to **20** `customDetails` entries.
+- Microsoft Graph throttles bulk reads and writes (for example 10 list requests per minute per app); Drover retries HTTP 429 using `Retry-After`.
+- Rules Defender turned off automatically (`autoDisabled`) are normalised to `disabled` on write.
+
+### Import a rule pack (Sentinel and Defender), update it, undo it
+
+Packs such as `sentinel-detections-au` have both Sentinel rules (180) and Defender XDR custom detections (85). Pass `--disable-rules` (or set `defender.disableRules: true`) so every rule arrives switched off until the SOC enables it.
+
+```bash
+export SENTINEL_SUBSCRIPTION_ID=<sub-guid>
+export SENTINEL_RESOURCE_GROUP=<rg>
+export SENTINEL_WORKSPACE_NAME=<log-analytics-workspace>
+export DEFENDER_TENANT_ID=<tenant-guid>
+# Auth: AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_CLIENT_SECRET (or GRAPH_ACCESS_TOKEN for Graph)
+
+# 1. Back up what the client has now (Sentinel and Defender in one verified zip)
+drover backup create --out before.zip
+
+# 2. Preview everything before writing (zero ARM or Graph writes)
+drover apply drover.yaml --state pack.json --disable-rules --dry-run
+
+# 3. Import (all Sentinel and Defender rules arrive switched off)
+drover apply drover.yaml --state pack.json --disable-rules
+
+# 4. Update later: update changed queries/settings and keep live SOC-enabled rules on
+drover apply drover.yaml --state pack.json --disable-rules --keep-enabled
+
+# 5. Undo: previews what would be deleted (exit 6); add --yes to delete only what pack.json tracks
+printf 'name: undo\n' > undo.yaml
+drover apply undo.yaml --state pack.json --prune
+drover apply undo.yaml --state pack.json --prune --yes
+```
+
+- Always pass `--state`: undo deletes only the Sentinel and Defender rules that `pack.json` says Drover deployed, leaving the client's own rules untouched. Keep `pack.json` with the client's files.
+- Without `--keep-enabled` or `--skip-existing-enabled`, an import that would switch off live Sentinel or Defender rules changes nothing and exits `6`, naming the affected rules.
+  `--keep-enabled` updates their query and settings while leaving them enabled. `--skip-existing-enabled` leaves them untouched (no updates).
+- Any Sentinel or Defender rule the service rejects (for example a missing table) is reported by name with the exact error; the remaining rules still deploy and the command exits `1`.
 - Sentinel refuses the ID of a deleted rule for some time, so an undone pack may not import again for days. To pause a pack, disable
   its rules instead.
-- Undo also deletes rules that were there before under the same ID. Bring those back from the backup.
+- Undo also deletes rules that were there before under the same ID. Bring those back with `drover restore before.zip --overwrite`.
 
 `validate` and `plan` warn (`DR-LD-001`) about manifest settings Drover does not know and paths that match no files. Read
 these before using `--prune`: Drover keeps deployed content of the affected type instead of treating it as removed, and plans

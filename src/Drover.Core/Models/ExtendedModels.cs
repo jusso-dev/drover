@@ -24,6 +24,8 @@ public sealed class DroverStateManifest
     private Dictionary<string, List<string>> _exchangeBlockedEntries = new(StringComparer.OrdinalIgnoreCase);
 
     public string ApiVersion { get; set; } = "drover-state/v1"; public string WorkspaceKey { get; set; } = ""; public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DefenderTenantKey { get; set; }
     public List<TrackedResourceEntry> Resources { get => _resources; set => _resources = value ?? []; }
     /// <summary>Pattern to STIX ID, for indicators whose feed supplied its own ID. A revocation must reuse it to reach the original.</summary>
     public Dictionary<string, string> ThreatIntelIds { get => _threatIntelIds; set => _threatIntelIds = value is null ? new(StringComparer.OrdinalIgnoreCase) : new(value, StringComparer.OrdinalIgnoreCase); }

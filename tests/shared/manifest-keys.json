@@ -1,7 +1,8 @@
 {
-  "": ["analyticRules", "apiVersion", "automationRules", "contentHub", "defaults", "description", "exchange", "exchangeBlockedDomains", "huntingQueries", "name", "overlays", "parsers", "sigma", "skipLists", "targets", "threatIntel", "watchlists", "workbooks", "workspace", "yara"],
+  "": ["analyticRules", "apiVersion", "automationRules", "contentHub", "defaults", "defender", "defenderDetections", "description", "exchange", "exchangeBlockedDomains", "huntingQueries", "name", "overlays", "parsers", "sigma", "skipLists", "targets", "threatIntel", "watchlists", "workbooks", "workspace", "yara"],
   "contentHub": ["contentId", "deployAnalyticRuleTemplates", "displayName", "enableDeployedRules", "excludeTemplates", "includeTemplates", "severityOverride", "version"],
   "defaults": ["enableImportedRules", "maxConcurrency", "queryFrequency", "queryPeriod", "sigmaProfile", "threatIntelConfidence", "threatIntelSource", "threatIntelTlp", "threatIntelValidDays", "yaraTargetMode"],
+  "defender": ["cloud", "disableRules", "tenantId"],
   "exchange": ["cloud", "organization", "tenantId"],
   "exchangeBlockedDomains": ["expirationDays", "listType", "noExpiration", "notes", "path"],
   "sigma": ["enabled", "mappingFile", "namePrefix", "path", "profile", "queryFrequency", "queryPeriod"],

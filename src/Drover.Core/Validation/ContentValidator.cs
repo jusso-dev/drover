@@ -114,6 +114,18 @@ public sealed partial class ContentValidator
                 Add(report, ValidationSeverity.Error, "DR-KP-004", "KqlParser", p.FunctionAlias, $"Duplicate KQL parser functionAlias '{p.FunctionAlias}' in bundle.", p.SourcePath);
         }
         foreach (var ex in bundle.ExchangeBlockedDomains) ValidateExchangeBlockEntry(ex, report);
+        var seenDefenderIds = new HashSet<string>(bundle.DefenderDetections.Count, StringComparer.OrdinalIgnoreCase);
+        var seenDefenderNames = new HashSet<string>(bundle.DefenderDetections.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var d in bundle.DefenderDetections)
+        {
+            ValidateDefenderDetection(d, report);
+            var did = d.ResolveRuleId();
+            if (!seenDefenderIds.Add(did)) Add(report, ValidationSeverity.Error, "DR-DD-008", "DefenderDetection", string.IsNullOrWhiteSpace(d.DisplayName) ? did : d.DisplayName, $"Duplicate resolved Defender detection ID '{did}'.", d.SourcePath);
+            if (!string.IsNullOrWhiteSpace(d.DisplayName) && !seenDefenderNames.Add(d.DisplayName))
+                Add(report, ValidationSeverity.Warning, "DR-DD-009", "DefenderDetection", d.DisplayName, $"Duplicate Defender detection displayName '{d.DisplayName}'.", d.SourcePath);
+        }
+        if (bundle.DefenderDetections.Count > 300)
+            Add(report, ValidationSeverity.Warning, "DR-DD-011", "Bundle", bundle.Name, $"Bundle contains {bundle.DefenderDetections.Count} Defender XDR custom detections; Microsoft Defender XDR enforces a tenant limit of 300 custom detections.");
         foreach (var w in bundle.LoadWarnings) Add(report, ValidationSeverity.Warning, "DR-LD-001", "Bundle", bundle.Name, w);
         foreach (var (type, name, path) in bundle.AnalyticRules.Select(r => ("AnalyticRule", r.DisplayName, r.SourcePath)).Concat(bundle.HuntingQueries.Select(h => ("HuntingQuery", h.DisplayName, h.SourcePath)))
             .Concat(bundle.Parsers.Select(p => ("KqlParser", p.FunctionAlias, p.SourcePath))).Concat(bundle.AutomationRules.Select(a => ("AutomationRule", a.DisplayName, a.SourcePath))))
@@ -567,6 +579,159 @@ public sealed partial class ContentValidator
         return hostPart.Length >= 4 && hostPart.Contains('.') && !hostPart.EndsWith('.');
     }
 
+    private static readonly Dictionary<string, string> DefenderBetaKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["isEnabled"] = "status",
+        ["period"] = "frequency",
+        ["category"] = "tactics",
+        ["mitreTechniques"] = "tactics",
+        ["impactedAssets"] = "entityMappings",
+        ["responseActions"] = "automatedActions"
+    };
+
+    private static readonly HashSet<string> DefenderNativeTables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AlertEvidence", "AlertInfo", "CloudAppEvents", "DeviceEvents", "DeviceFileCertificateInfo", "DeviceFileEvents",
+        "DeviceImageLoadEvents", "DeviceInfo", "DeviceLogonEvents", "DeviceNetworkEvents", "DeviceNetworkInfo",
+        "DeviceProcessEvents", "DeviceRegistryEvents", "EmailAttachmentInfo", "EmailEvents", "EmailPostDeliveryEvents",
+        "EmailUrlInfo", "IdentityDirectoryEvents", "IdentityLogonEvents", "IdentityQueryEvents", "UrlClickEvents"
+    };
+
+    public ValidationReport ValidateDefenderDetection(DefenderDetectionDefinition rule, ValidationReport? existing = null)
+    {
+        var r = existing ?? new ValidationReport();
+        var name = string.IsNullOrWhiteSpace(rule.DisplayName) ? "(unnamed)" : rule.DisplayName;
+        var p = rule.SourcePath;
+        var body = rule.Body;
+
+        if (string.IsNullOrWhiteSpace(DefenderDetectionDefinition.GetString(body, "displayName")))
+            Add(r, ValidationSeverity.Error, "DR-DD-001", "DefenderDetection", name, "Defender custom detection 'displayName' is required.", p);
+        else if (rule.DisplayName.Length > 256)
+            Add(r, ValidationSeverity.Error, "DR-DD-001", "DefenderDetection", name, $"Defender detection displayName exceeds 256 characters ({rule.DisplayName.Length}).", p);
+
+        if (body.ContainsKey("isEnabled"))
+            Add(r, ValidationSeverity.Error, "DR-DD-007", "DefenderDetection", name, "'isEnabled' is deprecated and not supported in Graph v1.0. Use 'status: enabled' or 'status: disabled'.", p);
+
+        var status = DefenderDetectionDefinition.GetString(body, "status");
+        if (string.IsNullOrWhiteSpace(status))
+            Add(r, ValidationSeverity.Error, "DR-DD-003", "DefenderDetection", name, "'status' is required (use 'enabled' or 'disabled').", p);
+        else if (status.Equals(DefenderDetectionDefinition.StatusAutoDisabled, StringComparison.OrdinalIgnoreCase))
+            Add(r, ValidationSeverity.Error, "DR-DD-003", "DefenderDetection", name, "'autoDisabled' is set by Defender and cannot be deployed. Use 'enabled' or 'disabled'.", p);
+        else if (!status.Equals(DefenderDetectionDefinition.StatusEnabled, StringComparison.OrdinalIgnoreCase) &&
+                 !status.Equals(DefenderDetectionDefinition.StatusDisabled, StringComparison.OrdinalIgnoreCase))
+            Add(r, ValidationSeverity.Error, "DR-DD-003", "DefenderDetection", name, $"Invalid Defender detection status '{status}'. Must be 'enabled' or 'disabled'.", p);
+
+        var query = rule.Query;
+        if (string.IsNullOrWhiteSpace(query))
+            Add(r, ValidationSeverity.Error, "DR-DD-002", "DefenderDetection", name, "'queryCondition.queryText' is required.", p);
+        else
+            KustoSchemaValidator.ValidateKql(query, "DefenderDetection", name, p, r);
+
+        if (body["schedule"] is System.Text.Json.Nodes.JsonObject sched)
+        {
+            if (sched.ContainsKey("period"))
+                Add(r, ValidationSeverity.Error, "DR-DD-007", "DefenderDetection", name, "'schedule.period' is from the beta API. Use 'schedule.frequency' with an ISO-8601 duration (PT0S, PT1H, PT3H, PT12H, or P1D).", p);
+            var freqStr = DefenderDetectionDefinition.GetString(sched, "frequency");
+            if (string.IsNullOrWhiteSpace(freqStr))
+                Add(r, ValidationSeverity.Error, "DR-DD-004", "DefenderDetection", name, "'schedule.frequency' is required (e.g. PT0S, PT1H, PT3H, PT12H, or P1D).", p);
+            else if (!TryParseIsoDuration(freqStr, out var freq))
+                Add(r, ValidationSeverity.Error, "DR-DD-004", "DefenderDetection", name, $"Invalid ISO-8601 schedule.frequency '{freqStr}'. Expected PT0S, PT1H, PT3H, PT12H, or P1D.", p);
+            else if (freq != TimeSpan.Zero)
+            {
+                if (freq < TimeSpan.FromMinutes(5) || freq > TimeSpan.FromDays(14))
+                    Add(r, ValidationSeverity.Error, "DR-DD-004", "DefenderDetection", name, $"schedule.frequency '{freqStr}' must be PT0S (continuous) or between PT5M and P14D.", p);
+                else if (freq.TotalHours is not (1 or 3 or 12 or 24) && !string.IsNullOrWhiteSpace(query) && QueryUsesDefenderTable(query))
+                    Add(r, ValidationSeverity.Error, "DR-DD-004", "DefenderDetection", name, $"Queries over Defender XDR tables support only PT0S, PT1H, PT3H, PT12H, or P1D (got '{freqStr}').", p);
+            }
+        }
+        else
+        {
+            Add(r, ValidationSeverity.Error, "DR-DD-004", "DefenderDetection", name, "'schedule.frequency' is required.", p);
+        }
+
+        if (body["detectionAction"] is not System.Text.Json.Nodes.JsonObject action)
+        {
+            Add(r, ValidationSeverity.Error, "DR-DD-005", "DefenderDetection", name, "'detectionAction.alertTemplate' is required.", p);
+            return r;
+        }
+
+        foreach (var (k, replacement) in DefenderBetaKeys)
+            if (action.ContainsKey(k))
+                Add(r, ValidationSeverity.Error, "DR-DD-007", "DefenderDetection", name, $"'detectionAction.{k}' is from the beta API. Use 'detectionAction.{replacement}'.", p);
+
+        if (action["alertTemplate"] is not System.Text.Json.Nodes.JsonObject tpl)
+        {
+            Add(r, ValidationSeverity.Error, "DR-DD-005", "DefenderDetection", name, "'detectionAction.alertTemplate' is required.", p);
+            return r;
+        }
+
+        foreach (var (k, replacement) in DefenderBetaKeys)
+            if (tpl.ContainsKey(k))
+                Add(r, ValidationSeverity.Error, "DR-DD-007", "DefenderDetection", name, $"'detectionAction.alertTemplate.{k}' is from the beta API. Use '{replacement}'.", p);
+
+        var title = DefenderDetectionDefinition.GetString(tpl, "title");
+        if (string.IsNullOrWhiteSpace(title))
+            Add(r, ValidationSeverity.Error, "DR-DD-005", "DefenderDetection", name, "'detectionAction.alertTemplate.title' is required.", p);
+        else if (CountAlertPlaceholders(title) > 3)
+            Add(r, ValidationSeverity.Error, "DR-DD-011", "DefenderDetection", name, "alertTemplate.title references more than 3 dynamic {{Column}} placeholders (Defender limit is 3).", p);
+
+        var alertDesc = DefenderDetectionDefinition.GetString(tpl, "description");
+        if (!string.IsNullOrWhiteSpace(alertDesc) && CountAlertPlaceholders(alertDesc) > 3)
+            Add(r, ValidationSeverity.Error, "DR-DD-011", "DefenderDetection", name, "alertTemplate.description references more than 3 dynamic {{Column}} placeholders (Defender limit is 3).", p);
+
+        var sev = DefenderDetectionDefinition.GetString(tpl, "severity");
+        if (string.IsNullOrWhiteSpace(sev))
+            Add(r, ValidationSeverity.Error, "DR-DD-006", "DefenderDetection", name, "'detectionAction.alertTemplate.severity' is required (informational, low, medium, or high).", p);
+        else if (!ValidSeverities.Contains(sev))
+            Add(r, ValidationSeverity.Error, "DR-DD-006", "DefenderDetection", name, $"Invalid alertTemplate.severity '{sev}'. Must be informational, low, medium, or high.", p);
+
+        if (tpl["customDetails"] is System.Text.Json.Nodes.JsonObject cd && cd.Count > 20)
+            Add(r, ValidationSeverity.Error, "DR-DD-011", "DefenderDetection", name, $"alertTemplate.customDetails has {cd.Count} entries (Defender limit is 20).", p);
+
+        if (tpl["tactics"] is System.Text.Json.Nodes.JsonArray tactics)
+        {
+            foreach (var entry in tactics.OfType<System.Text.Json.Nodes.JsonObject>())
+            {
+                var tactic = DefenderDetectionDefinition.GetString(entry, "tactic");
+                if (string.IsNullOrWhiteSpace(tactic) || !ValidTactics.Contains(tactic))
+                    Add(r, ValidationSeverity.Error, "DR-DD-010", "DefenderDetection", name, $"Invalid MITRE ATT&CK tactic '{tactic ?? "(empty)"}' in detectionAction.alertTemplate.tactics.", p);
+                if (entry["techniques"] is System.Text.Json.Nodes.JsonArray techs)
+                {
+                    foreach (var techObj in techs.OfType<System.Text.Json.Nodes.JsonObject>())
+                    {
+                        var tech = DefenderDetectionDefinition.GetString(techObj, "technique");
+                        if (string.IsNullOrWhiteSpace(tech) || !TechniqueRegex().IsMatch(tech))
+                            Add(r, ValidationSeverity.Error, "DR-DD-010", "DefenderDetection", name, $"Invalid MITRE ATT&CK technique '{tech ?? "(empty)"}' in detectionAction.alertTemplate.tactics.", p);
+                        if (techObj["subTechniques"] is System.Text.Json.Nodes.JsonArray subs)
+                        {
+                            foreach (var subNode in subs)
+                            {
+                                var sub = subNode is System.Text.Json.Nodes.JsonValue sv && sv.TryGetValue<string>(out var s) ? s : null;
+                                if (string.IsNullOrWhiteSpace(sub) || !SubTechniqueRegex().IsMatch(sub))
+                                    Add(r, ValidationSeverity.Error, "DR-DD-010", "DefenderDetection", name, $"Invalid MITRE ATT&CK sub-technique '{sub ?? "(empty)"}' in detectionAction.alertTemplate.tactics.", p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rule.AutomatedActions is { Count: > 0 } autoActions)
+            Add(r, ValidationSeverity.Warning, "DR-DD-012", "DefenderDetection", name, $"This detection runs unattended automated response actions: {string.Join(", ", autoActions)}.", p);
+
+        return r;
+    }
+
+    private static bool QueryUsesDefenderTable(string query)
+    {
+        foreach (Match m in KqlWordRegex().Matches(query))
+            if (DefenderNativeTables.Contains(m.Value)) return true;
+        return false;
+    }
+
+    private static int CountAlertPlaceholders(string text) =>
+        AlertPlaceholderRegex().Matches(text).Select(m => m.Groups[1].Value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+
     public static void LintKql(string query, string resourceType, string name, string? sourcePath, ValidationReport report)
         => KustoSchemaValidator.ValidateKql(query, resourceType, name, sourcePath, report);
 
@@ -611,4 +776,8 @@ public sealed partial class ContentValidator
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]{0,63}\z")] private static partial Regex WatchlistAliasRegex();
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]{0,19}\z")] private static partial Regex CustomDetailKeyRegex();
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]{0,127}\z")] private static partial Regex KqlIdentifierRegex();
+    [GeneratedRegex(@"^T\d{4}(\.\d{3})?\z")] private static partial Regex TechniqueRegex();
+    [GeneratedRegex(@"^T\d{4}\.\d{3}\z")] private static partial Regex SubTechniqueRegex();
+    [GeneratedRegex(@"\b[A-Za-z_][A-Za-z0-9_]*\b")] private static partial Regex KqlWordRegex();
+    [GeneratedRegex(@"\{\{([^{}]+)\}\}")] private static partial Regex AlertPlaceholderRegex();
 }

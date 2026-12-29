@@ -226,7 +226,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
         options ??= new HtmlReportOptions();
         CountIssues(report, out var errCount, out var warnCount);
         var isValid = errCount == 0;
-        var totalAssets = bundle.AnalyticRules.Count + bundle.HuntingQueries.Count + bundle.ThreatIntelIndicators.Count + bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count + bundle.ContentHubSolutions.Count + bundle.ExchangeBlockedDomains.Count;
+        var totalAssets = bundle.AnalyticRules.Count + bundle.DefenderDetections.Count + bundle.HuntingQueries.Count + bundle.ThreatIntelIndicators.Count + bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count + bundle.ContentHubSolutions.Count + bundle.ExchangeBlockedDomains.Count;
 
         var issuesByKey = new Dictionary<(string, string), List<ValidationIssue>>(PairComparer.Instance);
         foreach (var iss in report.Issues) { var k = (iss.ResourceType, iss.ResourceName); if (!issuesByKey.TryGetValue(k, out var list)) issuesByKey[k] = list = []; list.Add(iss); }
@@ -246,6 +246,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
             }
 
             foreach (var r in bundle.AnalyticRules) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "AnalyticRule", r.DisplayName, r.DisplayName, $"{r.Severity} · {r.Kind} · {r.SourceFormat ?? "Native"}", options.RedactKql ? "// [REDACTED KQL payload]" : r.Query);
+            foreach (var d in bundle.DefenderDetections) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "DefenderDetection", d.DisplayName, d.DisplayName, $"{d.Severity ?? "-"} · {d.Status} · {d.Frequency ?? "-"}", options.RedactKql ? "// [REDACTED KQL payload]" : d.Query);
             foreach (var h in bundle.HuntingQueries) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "HuntingQuery", h.DisplayName, h.DisplayName, $"Tactics: {(h.Tactics.Count > 0 ? string.Join(", ", h.Tactics) : "-")}", options.RedactKql ? "// [REDACTED KQL payload]" : h.Query);
             foreach (var p in bundle.Parsers) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "KqlParser", p.FunctionAlias, p.FunctionAlias, p.DisplayName, options.RedactKql ? "// [REDACTED KQL payload]" : p.Query);
             foreach (var wl in bundle.Watchlists) Emit(ref rowBuf, issuesByKey, ref passCount, ref rowWarnCount, ref rowErrCount, "Watchlist", wl.Alias, wl.Alias, $"{wl.Items.Count} row(s) · key: {wl.ItemsSearchKey}", null);
@@ -271,7 +272,7 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
                 isValid ? totalAssets.ToString() : errCount.ToString(), isValid ? "VALID" : "FAILED", isValid ? "ok" : "err",
                 isValid ? $"{totalAssets} assets validated in {bundle.Name}." : $"{errCount} blocking error(s) found in {bundle.Name}.",
                 isValid ? $"All Sentinel API constraints, ISO-8601 windows, entity mappings, and KQL syntax checks passed ({warnCount} warning(s))." : "Resolve each error below before deploying to Microsoft Sentinel.",
-                [(bundle.AnalyticRules.Count.ToString(), "Analytic Rules", "ok"), (bundle.HuntingQueries.Count.ToString(), "Hunting Queries", "ok"), (bundle.ThreatIntelIndicators.Count.ToString(), "TI Indicators", "upload"), ((bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count + bundle.ExchangeBlockedDomains.Count).ToString(), "Ops Assets", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok"), (warnCount.ToString(), "Warnings", warnCount > 0 ? "warn" : "muted")],
+                [(bundle.AnalyticRules.Count.ToString(), "Analytic Rules", "ok"), ((bundle.DefenderDetections.Count + bundle.HuntingQueries.Count).ToString(), bundle.DefenderDetections.Count > 0 ? "Defender & Hunts" : "Hunting Queries", "ok"), (bundle.ThreatIntelIndicators.Count.ToString(), "TI Indicators", "upload"), ((bundle.Watchlists.Count + bundle.AutomationRules.Count + bundle.Workbooks.Count + bundle.Parsers.Count + bundle.ExchangeBlockedDomains.Count).ToString(), "Ops Assets", "muted"), (errCount.ToString(), "Errors", errCount > 0 ? "err" : "ok"), (warnCount.ToString(), "Warnings", warnCount > 0 ? "warn" : "muted")],
                 [("all", $"All ({totalAssets})"), ("pass", $"Pass ({passCount})"), ("warning", $"Warnings ({rowWarnCount})"), ("error", $"Errors ({rowErrCount})")],
                 ["Status", "Resource", "Item", "Validation Notes"]);
             buf.Raw(rowsHtml);
@@ -365,8 +366,9 @@ for(const c of document.querySelectorAll('[data-copy]'))c.addEventListener('clic
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Dictionary<(string, string), string> BuildQueryLookup(DroverBundle bundle, HtmlReportOptions options)
     {
-        var map = new Dictionary<(string, string), string>(bundle.AnalyticRules.Count + bundle.HuntingQueries.Count + bundle.Parsers.Count + 1, PairComparer.Instance);
+        var map = new Dictionary<(string, string), string>(bundle.AnalyticRules.Count + bundle.DefenderDetections.Count + bundle.HuntingQueries.Count + bundle.Parsers.Count + 1, PairComparer.Instance);
         foreach (var r in bundle.AnalyticRules) if (!string.IsNullOrWhiteSpace(r.Query)) map[("AnalyticRule", r.DisplayName)] = options.RedactKql ? "// [REDACTED KQL payload]" : r.Query;
+        foreach (var d in bundle.DefenderDetections) if (!string.IsNullOrWhiteSpace(d.Query)) map[("DefenderDetection", d.DisplayName)] = options.RedactKql ? "// [REDACTED KQL payload]" : d.Query;
         foreach (var h in bundle.HuntingQueries) if (!string.IsNullOrWhiteSpace(h.Query)) map[("HuntingQuery", h.DisplayName)] = options.RedactKql ? "// [REDACTED KQL payload]" : h.Query;
         foreach (var p in bundle.Parsers) if (!string.IsNullOrWhiteSpace(p.Query)) map[("KqlParser", p.FunctionAlias)] = options.RedactKql ? "// [REDACTED KQL payload]" : p.Query;
         if (bundle.ThreatIntelIndicators.Count > 0)

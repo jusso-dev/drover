@@ -44,7 +44,7 @@ public static class BackupService
     /// reference, such as data connectors, do not count.
     /// </summary>
     public static List<string> MissingContent(BackupManifest manifest) =>
-        [.. (manifest.Warnings ?? []).Where(w => w is not null && (w.StartsWith("watchlist '", StringComparison.Ordinal) || DefaultRestoreKinds.Any(k => IsGapFor(k, w))))];
+        [.. (manifest.Warnings ?? []).Where(w => w is not null && (w.StartsWith("watchlist '", StringComparison.Ordinal) || DefaultRestoreKinds.Any(k => IsGapFor(k, w)) || IsGapFor(RawResourceKinds.DefenderDetections, w)))];
     private static bool IsGapFor(string kind, string warning) => warning.StartsWith($"{kind}: not backed up", StringComparison.OrdinalIgnoreCase);
 
     // Server-owned fields that must not be sent back on PUT.
@@ -66,14 +66,24 @@ public static class BackupService
         return s.Length == 0 ? "item" : s;
     }
 
-    /// <summary>Reads every content collection from the workspace into an in-memory zip. Collections the caller cannot read are skipped with a warning.</summary>
-    public static Task<(byte[] Zip, BackupManifest Manifest)> CreateAsync(ISentinelClient client, string droverVersion, Action<string>? log = null, CancellationToken ct = default) => CreateAsync(client, droverVersion, Limits.Default, log, ct);
-    internal static async Task<(byte[] Zip, BackupManifest Manifest)> CreateAsync(ISentinelClient client, string droverVersion, Limits limits, Action<string>? log = null, CancellationToken ct = default)
+    /// <summary>Reads every content collection from the workspace (and optionally Defender XDR custom detections via Microsoft Graph) into an in-memory zip. Collections the caller cannot read are skipped with a warning.</summary>
+    public static Task<(byte[] Zip, BackupManifest Manifest)> CreateAsync(ISentinelClient? client, string droverVersion, Action<string>? log = null, CancellationToken ct = default, IDefenderClient? defenderClient = null) => CreateAsync(client, droverVersion, Limits.Default, log, ct, defenderClient);
+    internal static async Task<(byte[] Zip, BackupManifest Manifest)> CreateAsync(ISentinelClient? client, string droverVersion, Limits limits, Action<string>? log = null, CancellationToken ct = default, IDefenderClient? defenderClient = null)
     {
-        var manifest = new BackupManifest { DroverVersion = droverVersion, SubscriptionId = client.Target.SubscriptionId, ResourceGroupName = client.Target.ResourceGroupName, WorkspaceName = client.Target.WorkspaceName, Location = client.Target.Location };
+        var sentinelConfigured = client is { Target.IsConfigured: true };
+        var manifest = new BackupManifest
+        {
+            DroverVersion = droverVersion,
+            SubscriptionId = sentinelConfigured ? client!.Target.SubscriptionId : "",
+            ResourceGroupName = sentinelConfigured ? client!.Target.ResourceGroupName : "",
+            WorkspaceName = sentinelConfigured ? client!.Target.WorkspaceName : (defenderClient?.Target.DisplayTarget ?? ""),
+            Location = sentinelConfigured ? client!.Target.Location : null,
+            DefenderTenantId = defenderClient?.Target is { IsConfigured: true } dt ? (string.IsNullOrWhiteSpace(dt.TenantId) ? new Uri(dt.GraphEndpoint).Host : dt.TenantId.Trim()) : null
+        };
         var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal); var rowFiles = new Dictionary<string, (string Alias, int Rows)>(StringComparer.Ordinal);
         void Add(string kindDir, string name, JsonObject obj) => files[$"raw/{kindDir}/{SafeSegment(name)}.json"] = Encoding.UTF8.GetBytes(obj.ToJsonString(DroverInternal.JsonIndented));
 
+        if (client is not null && (sentinelConfigured || defenderClient is null))
         foreach (var kind in RawResourceKinds.All)
         {
             ct.ThrowIfCancellationRequested();
@@ -113,6 +123,29 @@ public static class BackupService
                 }
                 manifest.Counts["watchlistItems"] = total;
                 log?.Invoke($"  {"watchlistItems",-16} {total}");
+            }
+        }
+
+        if (defenderClient is not null)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var detections = await defenderClient.ListRawDetectionRulesAsync(ct);
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var obj in detections)
+                {
+                    var id = TryStr(obj["id"]) ?? TryStr(obj["displayName"]);
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    var unique = seen.Add(SafeSegment(id)) ? id : $"{id}-{DeterministicGuid.FromString(id).ToString("N")[..6]}";
+                    Add(RawResourceKinds.DefenderDetections, unique, obj);
+                }
+                manifest.Counts[RawResourceKinds.DefenderDetections] = detections.Count;
+                log?.Invoke($"  {RawResourceKinds.DefenderDetections,-16} {detections.Count}");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                manifest.Warnings.Add($"{RawResourceKinds.DefenderDetections}: not backed up ({FirstLine(ex.Message)})");
             }
         }
 
@@ -257,14 +290,17 @@ public static class BackupService
     }
 
     /// <summary>Restores (or migrates, when the target differs from the backup's source workspace) a verified backup.</summary>
-    public static async Task<List<ItemDeploymentResult>> RestoreAsync(byte[] zipBytes, ISentinelClient client, RestoreOptions options, Action<string>? log = null, CancellationToken ct = default)
+    public static async Task<List<ItemDeploymentResult>> RestoreAsync(byte[] zipBytes, ISentinelClient? client, RestoreOptions options, Action<string>? log = null, CancellationToken ct = default, IDefenderClient? defenderClient = null)
     {
         var (manifest, files) = Open(zipBytes);
-        var kinds = options.Kinds ?? new HashSet<string>(DefaultRestoreKinds, StringComparer.OrdinalIgnoreCase);
+        var hasDefenderEntries = files.Keys.Any(k => k.StartsWith($"raw/{RawResourceKinds.DefenderDetections}/", StringComparison.Ordinal))
+            || (manifest.Warnings ?? []).Any(w => w is not null && IsGapFor(RawResourceKinds.DefenderDetections, w));
+        var kinds = options.Kinds ?? new HashSet<string>(hasDefenderEntries ? [.. DefaultRestoreKinds, RawResourceKinds.DefenderDetections] : DefaultRestoreKinds, StringComparer.OrdinalIgnoreCase);
         var results = new List<ItemDeploymentResult>();
-        var crossWorkspace = !string.Equals(manifest.SourceWorkspaceResourcePath, client.Target.WorkspaceResourcePath, StringComparison.OrdinalIgnoreCase);
-        var rewrites = new TextRewriter(options.Rewrites, crossWorkspace ? (manifest.SourceWorkspaceResourcePath, client.Target.WorkspaceResourcePath) : null);
-        if (crossWorkspace) log?.Invoke($"Migrating content from '{manifest.WorkspaceName}' to '{client.Target.WorkspaceName}' (workspace resource ids rewritten).");
+        var sentinelConfigured = client is { Target.IsConfigured: true };
+        var crossWorkspace = sentinelConfigured && !string.IsNullOrWhiteSpace(manifest.SubscriptionId) && !string.Equals(manifest.SourceWorkspaceResourcePath, client!.Target.WorkspaceResourcePath, StringComparison.OrdinalIgnoreCase);
+        var rewrites = new TextRewriter(options.Rewrites, crossWorkspace ? (manifest.SourceWorkspaceResourcePath, client!.Target.WorkspaceResourcePath) : null);
+        if (crossWorkspace) log?.Invoke($"Migrating content from '{manifest.WorkspaceName}' to '{client!.Target.WorkspaceName}' (workspace resource ids rewritten).");
 
         List<(string Name, JsonObject Body)> Load(string kind)
         {
@@ -279,6 +315,7 @@ public static class BackupService
             return list;
         }
 
+        if (client is not null && (sentinelConfigured || !hasDefenderEntries))
         foreach (var kind in RawResourceKinds.All)
         {
             if (!kinds.Contains(kind)) continue;
@@ -351,7 +388,63 @@ public static class BackupService
             }
         }
 
-        if (crossWorkspace) await WarnOnUnresolvedReferencesAsync(files, manifest, client, results, rewrites, ct);
+        if (kinds.Contains(RawResourceKinds.DefenderDetections))
+        {
+            ct.ThrowIfCancellationRequested();
+            if ((manifest.Warnings ?? []).FirstOrDefault(w => w is not null && IsGapFor(RawResourceKinds.DefenderDetections, w)) is { } defGap)
+                results.Add(new("DefenderDetection", "*", RawResourceKinds.DefenderDetections, false, "Failed", $"The backup could not read Defender XDR custom detections when it was taken, so there is nothing to restore. {defGap}"));
+            var defItems = new List<(string Id, JsonObject Body)>();
+            foreach (var f in files.Where(f => f.Key.StartsWith($"raw/{RawResourceKinds.DefenderDetections}/", StringComparison.Ordinal)).OrderBy(f => f.Key, StringComparer.Ordinal))
+            {
+                JsonNode? node;
+                try { node = JsonNode.Parse(f.Value); }
+                catch (JsonException ex) { throw new InvalidDataException($"Backup entry '{f.Key}' is not valid JSON: {ex.Message}", ex); }
+                if (node is JsonObject o && (TryStr(o["id"]) ?? TryStr(o["displayName"])) is { Length: > 0 } id)
+                    defItems.Add((id, o));
+            }
+            if (defItems.Count > 0)
+            {
+                if (defenderClient is null)
+                {
+                    results.Add(new("DefenderDetection", "*", RawResourceKinds.DefenderDetections, false, "Failed", $"Backup contains {defItems.Count} Defender XDR custom detection(s), but Defender tenant auth is not configured. Pass --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID or --graph-token / GRAPH_ACCESS_TOKEN (or exclude with --kinds)."));
+                }
+                else
+                {
+                    HashSet<string>? liveDefIds = null;
+                    try
+                    {
+                        var liveDef = await defenderClient.ListRawDetectionRulesAsync(ct);
+                        liveDefIds = liveDef.Select(o => TryStr(o["id"]) ?? "").Where(s => s.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        results.Add(new("DefenderDetection", "*", RawResourceKinds.DefenderDetections, false, "Failed", $"Cannot read target Defender XDR custom detections: {FirstLine(ex.Message)}"));
+                    }
+                    if (liveDefIds is not null)
+                    {
+                        foreach (var (id, raw) in defItems)
+                        {
+                            var body = (JsonObject)raw.DeepClone();
+                            Rewrite(body, rewrites);
+                            if (options.DisableRules) body["status"] = DefenderDetectionDefinition.StatusDisabled;
+                            else if (string.Equals(TryStr(body["status"]), DefenderDetectionDefinition.StatusAutoDisabled, StringComparison.OrdinalIgnoreCase))
+                                body["status"] = DefenderDetectionDefinition.StatusDisabled;
+                            var display = TryStr(body["displayName"]) ?? id;
+                            var exists = liveDefIds.Contains(id);
+                            if (exists && !options.Overwrite)
+                            {
+                                results.Add(new("DefenderDetection", id, display, true, "Skipped", "Exists (pass --overwrite to replace)"));
+                                continue;
+                            }
+                            var action = options.DryRun ? (exists ? "WouldOverwrite" : "WouldCreate") : (exists ? "Overwritten" : "Created");
+                            await RunAsync(results, "DefenderDetection", id, display, action, options.DryRun, () => defenderClient.PutRawDetectionRuleAsync(id, body, exists, ct));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (crossWorkspace && client is not null) await WarnOnUnresolvedReferencesAsync(files, manifest, client, results, rewrites, ct);
         return results;
     }
 

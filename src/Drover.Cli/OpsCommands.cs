@@ -19,10 +19,10 @@ public static partial class Program
     // ---------------- backup ----------------
     private const string BackupUsage = """
         Usage:
-          drover backup create  (--out <file.zip> | --storage-account <name> --container <name> [--prefix <path>]) [--keep <N>] [--dry-run] [--json]
+          drover backup create  (--out <file.zip> | --storage-account <name> --container <name> [--prefix <path>]) [--keep <N>] [--tenant <id>] [--graph-token <jwt>] [--dry-run] [--json]
           drover backup list    --storage-account <name> --container <name> [--prefix <path>] [--json]
           drover backup verify  <file.zip | https://<acct>.blob.core.windows.net/<container>/<blob>.zip>
-          (workspace: --subscription --rg --workspace or SENTINEL_* env vars; storage auth: Entra ID via the same login, role Storage Blob Data Contributor)
+          (workspace: --subscription --rg --workspace or SENTINEL_* env vars; Defender XDR: --tenant / DEFENDER_TENANT_ID / GRAPH_ACCESS_TOKEN; storage auth: Entra ID via the same login, role Storage Blob Data Contributor)
         """;
 
     private static async Task<int> RunBackupAsync(string[] args, CancellationToken ct)
@@ -30,7 +30,7 @@ public static partial class Program
         if (args.Length == 0) return Err(BackupUsage);
         var sub = args[0].ToLowerInvariant();
         var positional = args.Length > 1 && !args[1].StartsWith("--") ? args[1] : null;
-        var opts = ParseOptions(args[(positional is null ? 1 : 2)..], ["json", "dry-run"], [.. WsOpts, "out", "storage-account", "container", "prefix", "keep", "blob-endpoint"]);
+        var opts = ParseOptions(args[(positional is null ? 1 : 2)..], ["json", "dry-run"], [.. WsOpts, .. DefenderOpts, "out", "storage-account", "container", "prefix", "keep", "blob-endpoint"]);
         var json = opts.ContainsKey("json");
         if (FindIgnoredOption("backup", sub, opts) is { } ignored) return Err(ignored);
         if (sub is "create" or "list" && positional is not null) return Err($"'drover backup {sub}' does not take '{positional}'.{(sub == "create" ? " Use --out <file.zip>." : "")}");
@@ -38,7 +38,10 @@ public static partial class Program
         {
             case "create":
             {
-                var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars).");
+                var target = BuildTarget(null, opts);
+                var defenderTarget = BuildDefenderTarget(null, opts);
+                if (!target.IsConfigured && !defenderTarget.IsConfigured)
+                    return Err("Provide --subscription, --rg, and --workspace (or SENTINEL_* env vars), and/or --tenant / DEFENDER_TENANT_ID / GRAPH_ACCESS_TOKEN for Defender XDR.");
                 int? keepCount = null;
                 if (opts.TryGetValue("keep", out var keepRaw))
                 {
@@ -51,10 +54,12 @@ public static partial class Program
                 using var storeLease = store as IDisposable;
                 if (store is null && !opts.ContainsKey("out")) return Err($"Provide --out <file.zip> or --storage-account/--container.\n{BackupUsage}");
                 if (store is null && keepCount is not null) return Err("--keep removes older backups from blob storage, so it needs --storage-account and --container.");
-                using var client = CreateClient(target, opts);
-                if (!json) Console.WriteLine($"Backing up workspace '{target.WorkspaceName}'...");
+                using var client = target.IsConfigured ? CreateClient(target, opts) : null;
+                using var defenderClient = defenderTarget.IsConfigured ? CreateDefenderClient(defenderTarget, opts) : null;
+                var label = target.IsConfigured ? target.WorkspaceName : defenderTarget.DisplayTarget;
+                if (!json) Console.WriteLine($"Backing up '{label}'...");
                 var dryRun = opts.ContainsKey("dry-run");
-                var (zip, manifest) = await BackupService.CreateAsync(client, DroverVersion, json ? null : Console.WriteLine, ct);
+                var (zip, manifest) = await BackupService.CreateAsync(client, DroverVersion, json ? null : Console.WriteLine, ct, defenderClient);
                 var written = new List<string>(); List<string> pruned = [];
                 if (opts.TryGetValue("out", out var outPath))
                 {
@@ -72,10 +77,10 @@ public static partial class Program
                     else if (keepCount is { } keep)
                         pruned = await BackupService.PruneAsync(store, BackupService.BlobPrefix(target, opts.GetValueOrDefault("prefix")), keep, dryRun, ct);
                 }
-                if (json) PrintJson(new { dryRun, workspace = target.WorkspaceName, sizeBytes = zip.Length, sha256 = BackupService.Sha256(zip), counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
+                if (json) PrintJson(new { dryRun, workspace = label, sizeBytes = zip.Length, sha256 = BackupService.Sha256(zip), counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
                 else
                 {
-                    foreach (var w in manifest.Warnings) Warn($"backup of '{target.WorkspaceName}': {w}", opts);
+                    foreach (var w in manifest.Warnings) Warn($"backup of '{label}': {w}", opts);
                     foreach (var w in written) Console.WriteLine($"{(dryRun ? "Would write" : "Wrote")} backup ({zip.Length:N0} bytes, {manifest.Files.Count} files) -> {w}");
                     foreach (var p in pruned) Console.WriteLine($"  {(dryRun ? "would prune" : "pruned")} old backup {p}");
                 }
@@ -120,22 +125,26 @@ public static partial class Program
     // ---------------- restore / migrate ----------------
     private const string RestoreUsage = """
         Usage:
-          drover restore <file.zip | blob-url> [--kinds alertRules,automationRules,...] [--overwrite] [--disable-rules] [--rewrite old=new]... [--dry-run] [--json]
+          drover restore <file.zip | blob-url> [--kinds alertRules,automationRules,defenderDetections,...] [--overwrite] [--disable-rules] [--rewrite old=new]... [--tenant <id>] [--graph-token <jwt>] [--dry-run] [--json]
           drover migrate --to-subscription <id> --to-rg <rg> --to-workspace <ws> [--kinds ...] [--overwrite] [--disable-rules] [--rewrite old=new] [--dry-run] [--json]
                          (source workspace: --subscription --rg --workspace / SENTINEL_* env vars; migrate takes a backup of the source first)
-          Kinds: contentPackages, savedSearches, watchlists, alertRules, automationRules, workbooks (default: all six).
+          Kinds: contentPackages, savedSearches, watchlists, alertRules, automationRules, workbooks, defenderDetections (default: all six Sentinel kinds, plus defenderDetections when present in the backup).
           Existing resources are skipped unless --overwrite. Nothing is deleted.
         """;
 
     private static async Task<int> RunRestoreAsync(string[] args, CancellationToken ct)
     {
         if (args.Length == 0 || args[0].StartsWith("--")) return Err(RestoreUsage);
-        var opts = ParseOptionsMulti(args[1..], ["json", "dry-run", "overwrite", "disable-rules"], [.. WsOpts, "kinds", "rewrite", "storage-account", "blob-endpoint"], out var rewrites);
-        var target = BuildTarget(null, opts); if (!target.IsConfigured) return Err("Provide the TARGET workspace with --subscription, --rg, and --workspace (or SENTINEL_* env vars).");
+        var opts = ParseOptionsMulti(args[1..], ["json", "dry-run", "overwrite", "disable-rules"], [.. WsOpts, .. DefenderOpts, "kinds", "rewrite", "storage-account", "blob-endpoint"], out var rewrites);
+        var target = BuildTarget(null, opts);
+        var defenderTarget = BuildDefenderTarget(null, opts);
+        if (!target.IsConfigured && !defenderTarget.IsConfigured)
+            return Err("Provide the TARGET workspace with --subscription, --rg, and --workspace (or SENTINEL_* env vars), and/or --tenant / DEFENDER_TENANT_ID / GRAPH_ACCESS_TOKEN for Defender XDR.");
         var (zip, err) = await ReadBackupAsync(args[0], opts, ct);
         if (err is not null) return Err(err);
-        using var client = CreateClient(target, opts);
-        return await RestoreCoreAsync(client, zip!, opts, rewrites, ct);
+        using var client = target.IsConfigured ? CreateClient(target, opts) : null;
+        using var defenderClient = defenderTarget.IsConfigured ? CreateDefenderClient(defenderTarget, opts) : null;
+        return await RestoreCoreAsync(client, zip!, opts, rewrites, ct, defenderClient);
     }
 
     private static async Task<int> RunMigrateAsync(string[] args, CancellationToken ct)
@@ -164,14 +173,14 @@ public static partial class Program
         return await RestoreCoreAsync(dst, zip, opts, rewrites, ct);
     }
 
-    internal static async Task<int> RestoreCoreAsync(ISentinelClient client, byte[] zip, Dictionary<string, string> opts, List<string> rewrites, CancellationToken ct)
+    internal static async Task<int> RestoreCoreAsync(ISentinelClient? client, byte[] zip, Dictionary<string, string> opts, List<string> rewrites, CancellationToken ct, IDefenderClient? defenderClient = null)
     {
         var ro = new RestoreOptions { DryRun = opts.ContainsKey("dry-run"), Overwrite = opts.ContainsKey("overwrite"), DisableRules = opts.ContainsKey("disable-rules") };
         if (opts.TryGetValue("kinds", out var kinds))
         {
             ro.Kinds = kinds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var bad = ro.Kinds.Where(k => !RawResourceKinds.All.Contains(k, StringComparer.OrdinalIgnoreCase)).ToList();
-            if (bad.Count > 0) return Err($"Unknown --kinds value(s): {string.Join(", ", bad)}. Valid: {string.Join(", ", RawResourceKinds.All)}.");
+            var bad = ro.Kinds.Where(k => !RawResourceKinds.AllWithDefender.Contains(k, StringComparer.OrdinalIgnoreCase)).ToList();
+            if (bad.Count > 0) return Err($"Unknown --kinds value(s): {string.Join(", ", bad)}. Valid: {string.Join(", ", RawResourceKinds.AllWithDefender)}.");
         }
         foreach (var rw in rewrites)
         {
@@ -179,7 +188,7 @@ public static partial class Program
             ro.Rewrites.Add(new(rw[..eq], rw[(eq + 1)..]));
         }
         List<ItemDeploymentResult> results;
-        try { results = await BackupService.RestoreAsync(zip, client, ro, opts.ContainsKey("json") ? null : Console.WriteLine, ct); }
+        try { results = await BackupService.RestoreAsync(zip, client, ro, opts.ContainsKey("json") ? null : Console.WriteLine, ct, defenderClient); }
         catch (InvalidDataException ex) { return Err($"Backup rejected: {ex.Message}", 2); }
         PrintResults(results, opts.ContainsKey("json"), ro.DryRun);
         return results.All(r => r.Succeeded) ? 0 : 1;
@@ -215,21 +224,25 @@ public static partial class Program
     // ---------------- drift ----------------
     private static async Task<int> RunDriftAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0 || args[0].StartsWith("--")) return Err("Usage: drover drift <drover.yaml> [--diff] [--redact-kql] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--json] [--junit <file>] [--summary <file.md>] [--ado]\n  Exit 0 = no drift, 5 = drift found, 1 = error.");
-        var opts = ParseOptions(args[1..], ["json", "diff", "redact-kql", "unmanaged", "absorb", "attribute", "fail-on-unmanaged", "ado"], [.. WsOpts, "junit", "summary"]);
+        if (args.Length == 0 || args[0].StartsWith("--")) return Err("Usage: drover drift <drover.yaml> [--diff] [--redact-kql] [--unmanaged] [--absorb] [--attribute] [--fail-on-unmanaged] [--tenant <id>] [--graph-token <jwt>] [--json] [--junit <file>] [--summary <file.md>] [--ado]\n  Exit 0 = no drift, 5 = drift found, 1 = error.");
+        var opts = ParseOptions(args[1..], ["json", "diff", "redact-kql", "unmanaged", "absorb", "attribute", "fail-on-unmanaged", "ado"], [.. WsOpts, .. DefenderOpts, "junit", "summary"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(args[0]);
-        var target = BuildTarget(manifest.Workspace, opts); if (!target.IsConfigured) return Err("Provide --subscription, --rg, and --workspace (or workspace in drover.yaml).");
-        var bundle = orch.LoadBundleFor(manifest, Path.GetDirectoryName(Path.GetFullPath(args[0])) ?? Directory.GetCurrentDirectory(), target, out var note);
+        var target = BuildTarget(manifest.Workspace, opts);
+        var defenderTarget = BuildDefenderTarget(manifest.Defender, opts);
+        if (!target.IsConfigured && !defenderTarget.IsConfigured)
+            return Err("Provide --subscription, --rg, and --workspace (or workspace in drover.yaml), and/or --tenant / DEFENDER_TENANT_ID / GRAPH_ACCESS_TOKEN for Defender XDR.");
+        var bundle = orch.LoadBundleFor(manifest, Path.GetDirectoryName(Path.GetFullPath(args[0])) ?? Directory.GetCurrentDirectory(), target.IsConfigured ? target : null, out var note);
         if (note is not null) Console.Error.WriteLine($"  note: {note}");
-        using var client = CreateClient(target, opts);
-        return await DriftCoreAsync(client, bundle, opts, ct);
+        using var client = target.IsConfigured ? CreateClient(target, opts) : null;
+        using var defenderClient = defenderTarget.IsConfigured && (bundle.DefenderDetections.Count > 0 || !target.IsConfigured || opts.ContainsKey("unmanaged") || opts.ContainsKey("fail-on-unmanaged")) ? CreateDefenderClient(defenderTarget, opts) : null;
+        return await DriftCoreAsync(client, bundle, opts, ct, defenderClient: defenderClient);
     }
 
-    internal static async Task<int> DriftCoreAsync(ISentinelClient client, DroverBundle bundle, Dictionary<string, string> opts, CancellationToken ct, TextWriter? stdout = null)
+    internal static async Task<int> DriftCoreAsync(ISentinelClient? client, DroverBundle bundle, Dictionary<string, string> opts, CancellationToken ct, TextWriter? stdout = null, IDefenderClient? defenderClient = null)
     {
         var outWriter = stdout ?? Console.Out;
         var adoMode = opts.ContainsKey("ado") || Core.AzureDevOps.AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines;
-        var report = await DriftService.DetectAsync(bundle, client, new() { IncludeUnmanaged = opts.ContainsKey("unmanaged") || opts.ContainsKey("fail-on-unmanaged"), Absorb = opts.ContainsKey("absorb"), Attribute = opts.ContainsKey("attribute") }, ct);
+        var report = await DriftService.DetectAsync(bundle, client, new() { IncludeUnmanaged = opts.ContainsKey("unmanaged") || opts.ContainsKey("fail-on-unmanaged"), Absorb = opts.ContainsKey("absorb"), Attribute = opts.ContainsKey("attribute") }, ct, defenderClient);
         var json = opts.ContainsKey("json");
         var showDiff = opts.ContainsKey("diff");
         var redactKql = HtmlOpts(opts, adoMode).RedactKql;

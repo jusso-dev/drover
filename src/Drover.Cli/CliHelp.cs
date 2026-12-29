@@ -33,31 +33,34 @@ public static partial class Program
             """,
         "validate" => """
             Usage: drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado] [--json]
-              Validate analytic rules, KQL syntax/schema, STIX 2.1 threat intel patterns, watchlists, automation rules, workbooks and parsers.
+              Validate Sentinel analytic rules, Defender XDR custom detections, KQL syntax/schema, STIX 2.1 threat intel patterns, watchlists, automation rules, workbooks and parsers.
               Exit 0 = valid, 2 = blocking validation errors or parse failure.
             """,
         "plan" => """
-            Usage: drover plan <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--skip-existing-enabled|--keep-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--redact-kql] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
-              Compute a read-only drift and deployment plan against a Sentinel workspace (or --offline).
+            Usage: drover plan <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--disable-rules] [--skip-existing-enabled|--keep-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--tenant <id>] [--graph-token <jwt>] [--graph-endpoint <url>] [--redact-ti] [--redact-kql] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
+              Compute a read-only drift and deployment plan against a Sentinel workspace and/or Defender XDR tenant (or --offline).
               Pass --diff to show field-level and unified KQL diffs. Destructive Replace/Delete diffs are always shown.
+              Pass --disable-rules to plan all Sentinel and Defender rules as switched off (combine with --keep-enabled to leave live enabled rules on).
               Pass --plan-out to save a SHA-256 / HMAC-signed plan artefact for review-gated apply.
               With --targets-file (or 'targets' in the manifest) every listed workspace is planned; --rg, --workspace and --plan-out are refused.
             """,
         "apply" => """
-            Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--skip-existing-enabled|--keep-enabled] [--skip-validation] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
-              Deploy a validated bundle to Microsoft Sentinel.
+            Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--disable-rules] [--skip-existing-enabled|--keep-enabled] [--skip-validation] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--tenant <id>] [--graph-token <jwt>] [--graph-endpoint <url>] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
+              Deploy a validated bundle to Microsoft Sentinel and/or Microsoft Defender XDR custom detections.
               Safety: if live apply detects destructive changes (Delete or Replace), or live rules it would switch off, without --yes or a
               verified --plan-in, Drover defaults to a safe dry-run preview, makes zero writes, and exits with code 6.
-              --keep-enabled updates rules that are on in the workspace and leaves them on. --skip-existing-enabled does not touch them.
+              --disable-rules forces all Sentinel and Defender rules to arrive switched off; combine with --keep-enabled to update live enabled rules and leave them on.
+              --keep-enabled updates rules that are on in the workspace or Defender XDR and leaves them on. --skip-existing-enabled does not touch them.
               With --targets-file (or 'targets' in the manifest) every listed workspace is deployed to, canaries first; --rg, --workspace and --plan-in are refused.
             """,
         "import" => """
             Usage:
-              drover import analytic-rules   <path-or-glob...> [--enable|--disable] [--skip-existing-enabled|--keep-enabled] [--dry-run] [--yes] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
-              drover import hunting-queries  <path-or-glob...> [--dry-run] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
-              drover import threat-intel     <path-or-glob...> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--feed-name <name>] [--tlp TLP:AMBER] [--confidence 75] [--valid-days 90] [--label <tags>] [--description <text>] [--revoke] [--allow-filenames] [--redact-ti] [--state <file>] [--sync-revocations] [--dry-run] [--json]
-              drover import watchlists       <path-or-glob...> [--alias <name>] [--search-key <col>] [--display-name <name>] [--description <text>] [--provider <name>] [--label <tags>] [--dry-run] [--yes] [--force] [--json]
-              drover import exchange-domains <path-or-glob...> [--domain <d1,d2>] [--tenant <id>] [--protect <d1,d2>] [--dry-run] [--json]
+              drover import analytic-rules      <path-or-glob...> [--enable|--disable] [--skip-existing-enabled|--keep-enabled] [--dry-run] [--yes] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
+              drover import defender-detections <path-or-glob...> [--enable|--disable|--disable-rules] [--skip-existing-enabled|--keep-enabled] [--state <file>] [--prune] [--tenant <id>] [--cloud <cloud>] [--graph-token <jwt>] [--graph-endpoint <url>] [--dry-run] [--yes] [--diff] [--force] [--skip-validation] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
+              drover import hunting-queries     <path-or-glob...> [--dry-run] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
+              drover import threat-intel        <path-or-glob...> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--feed-name <name>] [--tlp TLP:AMBER] [--confidence 75] [--valid-days 90] [--label <tags>] [--description <text>] [--revoke] [--allow-filenames] [--redact-ti] [--state <file>] [--sync-revocations] [--dry-run] [--json]
+              drover import watchlists          <path-or-glob...> [--alias <name>] [--search-key <col>] [--display-name <name>] [--description <text>] [--provider <name>] [--label <tags>] [--dry-run] [--yes] [--force] [--json]
+              drover import exchange-domains    <path-or-glob...> [--domain <d1,d2>] [--tenant <id>] [--protect <d1,d2>] [--dry-run] [--json]
             """,
         "export" => """
             Usage: drover export <out-dir> [--enabled-only] [--analytic-rules-only] [--force] [--json] --subscription <id> --rg <rg> --workspace <ws> [--cloud AzurePublic|AzureUSGovernment|AzureChina]
@@ -156,6 +159,7 @@ public static partial class Program
         var (exitCode, category, message, detail) = ex switch
         {
             SentinelApiException api => (1, "sentinel_api", api.Message, (object?)new { statusCode = (int)api.StatusCode, errorCode = api.ErrorCode, method = api.Method, url = api.Url }),
+            DefenderApiException defApi => (1, "defender_api", defApi.Message, new { statusCode = (int)defApi.StatusCode, errorCode = defApi.ErrorCode, method = defApi.Method, url = defApi.Url }),
             ExchangeApiException exApi => (1, "exchange_api", exApi.Message, new { statusCode = (int)exApi.StatusCode }),
             YamlDotNet.Core.YamlException yaml => (2, "yaml_parse", $"YAML parse error at line {yaml.Start.Line}, column {yaml.Start.Column}: {yaml.InnerException?.Message ?? yaml.Message}", new { line = yaml.Start.Line, column = yaml.Start.Column }),
             System.Text.Json.JsonException json => (2, "json_parse", $"JSON parse error{(json.LineNumber.HasValue ? $" at line {json.LineNumber + 1}" : "")}: {json.Message}", new { line = json.LineNumber + 1 }),

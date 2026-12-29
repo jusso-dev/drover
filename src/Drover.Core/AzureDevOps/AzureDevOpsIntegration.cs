@@ -359,6 +359,7 @@ public static class AzureDevOpsReporter
             cases.Add(tc);
         }
         foreach (var r in bundle.AnalyticRules) AddCase("AnalyticRule", r.DisplayName);
+        foreach (var d in bundle.DefenderDetections) AddCase("DefenderDetection", d.DisplayName);
         foreach (var h in bundle.HuntingQueries) AddCase("HuntingQuery", h.DisplayName);
         foreach (var ti in bundle.ThreatIntelIndicators) AddCase("ThreatIntel", string.IsNullOrWhiteSpace(ti.Name) ? ti.RawValue : ti.Name, ti.TlpLevel);
         foreach (var wl in bundle.Watchlists) AddCase("Watchlist", wl.Alias);

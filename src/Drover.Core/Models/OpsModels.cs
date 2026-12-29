@@ -15,6 +15,8 @@ public sealed class BackupManifest
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public string SubscriptionId { get; set; } = ""; public string ResourceGroupName { get; set; } = ""; public string WorkspaceName { get; set; } = "";
     public string? Location { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DefenderTenantId { get; set; }
     private Dictionary<string, int> _counts = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> Counts { get => _counts; set => _counts = DroverInternal.EnsureOrdinalIgnoreCase(value); }
     /// <summary>Relative path (forward slashes) -> lowercase SHA-256 hex.</summary>

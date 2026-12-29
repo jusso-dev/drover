@@ -19,6 +19,7 @@ public static partial class Program
     private static readonly ISerializer YamlSer = new SerializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull).Build();
     private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
     private static readonly string[] WsOpts = ["subscription", "rg", "workspace", "location", "cloud", "token"];
+    private static readonly string[] DefenderOpts = ["tenant", "graph-token", "graph-endpoint"];
     private static readonly AsyncLocal<bool> JsonMode = new();
     private static readonly AsyncLocal<bool> JsonWritten = new();
 
@@ -516,6 +517,7 @@ public static partial class Program
                 counts = new
                 {
                     analyticRules = bundle.AnalyticRules.Count,
+                    defenderDetections = bundle.DefenderDetections.Count,
                     huntingQueries = bundle.HuntingQueries.Count,
                     threatIntelIndicators = bundle.ThreatIntelIndicators.Count,
                     watchlists = bundle.Watchlists.Count,
@@ -528,8 +530,9 @@ public static partial class Program
             });
             return report.IsValid ? 0 : 2;
         }
+        var defPart = bundle.DefenderDetections.Count > 0 ? $", {bundle.DefenderDetections.Count} Defender detection(s)" : "";
         var exPart = bundle.ExchangeBlockedDomains.Count > 0 ? $", {bundle.ExchangeBlockedDomains.Count} Exchange blocked domain(s)" : "";
-        Console.WriteLine($"Validated bundle '{bundle.Name}': {bundle.AnalyticRules.Count} analytic rules, {bundle.HuntingQueries.Count} hunting queries, {bundle.ThreatIntelIndicators.Count} TI indicators, {bundle.Watchlists.Count} watchlists, {bundle.AutomationRules.Count} automation rules, {bundle.Workbooks.Count} workbooks, {bundle.Parsers.Count} parsers{exPart}.");
+        Console.WriteLine($"Validated bundle '{bundle.Name}': {bundle.AnalyticRules.Count} analytic rules{defPart}, {bundle.HuntingQueries.Count} hunting queries, {bundle.ThreatIntelIndicators.Count} TI indicators, {bundle.Watchlists.Count} watchlists, {bundle.AutomationRules.Count} automation rules, {bundle.Workbooks.Count} workbooks, {bundle.Parsers.Count} parsers{exPart}.");
         foreach (var i in AzureDevOpsReporter.Redact(report, sensitiveTi).Issues) Console.WriteLine($"  [{i.Severity}] {i.Code} ({i.ResourceType}/{i.ResourceName}): {i.Message}");
         Console.WriteLine($"Result: {(report.IsValid ? "VALID" : "FAILED")} ({report.ErrorCount} error(s), {report.WarningCount} warning(s))");
         return report.IsValid ? 0 : 2;
@@ -537,9 +540,9 @@ public static partial class Program
 
     private static async Task<int> RunPlanAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0) return Err("Usage: drover plan <drover.yaml> [--offline] [--diff] [--state <file>] [--prune] [--plan-out <file>] [--targets-file <file>] [--canary <ws>] [--check-rbac] [--redact-ti] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment] [--json]");
+        if (args.Length == 0) return Err("Usage: drover plan <drover.yaml> [--offline] [--diff] [--state <file>] [--prune] [--disable-rules] [--plan-out <file>] [--targets-file <file>] [--canary <ws>] [--check-rbac] [--redact-ti] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment] [--json]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["offline", "diff", "json", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled", "keep-enabled"], [.. WsOpts, "tenant", "organization", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
+        var opts = ParseOptions(args[1..], ["offline", "diff", "json", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled", "keep-enabled", "disable-rules"], [.. WsOpts, .. DefenderOpts, "organization", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables(); var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
         var json = opts.ContainsKey("json"); var showDiff = opts.ContainsKey("diff"); WarnWithoutState(opts);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
@@ -548,12 +551,16 @@ public static partial class Program
             return await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, true, new() { DryRun = true, Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled") }, ct);
 
         var bundle = orch.LoadBundle(manifest, baseDir);
+        if (opts.ContainsKey("disable-rules")) BundleOrchestrator.DisableRules(bundle);
         var state = opts.TryGetValue("state", out var sp) ? ReconciliationEngine.LoadState(sp) : null;
         var target = opts.ContainsKey("offline") ? null : BuildTarget(manifest.Workspace, opts);
         using var client = target is { IsConfigured: true } ? CreateClient(target, opts) : null;
+        var needsDefender = bundle.DefenderDetections.Count > 0 || (state?.Resources.Any(r => r.ResourceType.Equals("DefenderDetection", StringComparison.OrdinalIgnoreCase)) == true);
+        var defenderTarget = opts.ContainsKey("offline") ? null : BuildDefenderTarget(manifest.Defender, opts);
+        using var defenderClient = needsDefender && defenderTarget is { IsConfigured: true } ? CreateDefenderClient(defenderTarget, opts) : null;
         if (client is not null && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
-        if (client is not null && opts.ContainsKey("keep-enabled")) await BundleOrchestrator.KeepEnabledAsync(bundle, client, ct);
-        var plan = await orch.BuildPlanAsync(bundle, client, state, opts.ContainsKey("prune"), opts.ContainsKey("skip-existing-enabled"), ct);
+        if ((client is not null || defenderClient is not null) && opts.ContainsKey("keep-enabled")) await BundleOrchestrator.KeepEnabledAsync(bundle, client, ct, defenderClient);
+        var plan = await orch.BuildPlanAsync(bundle, client, state, opts.ContainsKey("prune"), opts.ContainsKey("skip-existing-enabled"), ct, defenderClient);
         if (bundle.ExchangeBlockedDomains.Count > 0)
         {
             var exTarget = opts.ContainsKey("offline") ? new ExchangeTenantTarget() : BuildExchangeTarget(manifest.Exchange, opts);
@@ -564,7 +571,8 @@ public static partial class Program
 
         var htmlOpts = HtmlOpts(opts, adoMode);
         var sensitiveTi = htmlOpts.RedactThreatIntel ? AzureDevOpsReporter.CollectSensitiveThreatIntelNames(bundle) : null;
-        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(new() { GeneratedAt = plan.GeneratedAt, WorkspaceName = plan.WorkspaceName, OfflineMode = plan.OfflineMode, Items = plan.Items, Validation = AzureDevOpsReporter.Redact(plan.Validation, sensitiveTi) }, bundle.Name, target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : null, po, content: bundle); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
+        var planTargetKey = target is { IsConfigured: true } ? ReconciliationEngine.BuildWorkspaceKey(target) : defenderTarget is { IsConfigured: true } ? defenderTarget.ResolveTenantKey() : null;
+        if (opts.TryGetValue("plan-out", out var po)) { ReconciliationEngine.SaveSignedPlan(new() { GeneratedAt = plan.GeneratedAt, WorkspaceName = plan.WorkspaceName, OfflineMode = plan.OfflineMode, Items = plan.Items, Validation = AzureDevOpsReporter.Redact(plan.Validation, sensitiveTi) }, bundle.Name, planTargetKey, po, content: bundle); if (!json) Console.WriteLine($"Wrote signed plan artefact -> {Path.GetFullPath(po)}"); }
         if (opts.TryGetValue("junit", out var jp)) WriteFile(jp, AzureDevOpsReporter.BuildJUnitXml(bundle, plan.Validation, htmlOpts.RedactThreatIntel), json ? null : "JUnit validation report");
         if (opts.TryGetValue("html", out var hp)) WriteFile(hp, HtmlReportRenderer.RenderPlanReport(bundle, plan, manifestPath, htmlOpts), json ? null : "HTML plan report");
         var summaryPath = opts.GetValueOrDefault("summary");
@@ -606,9 +614,9 @@ public static partial class Program
 
     private static async Task<int> RunApplyAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length == 0) return Err("Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4] [--json]");
+        if (args.Length == 0) return Err("Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--disable-rules] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4] [--json]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["dry-run", "yes", "auto-approve", "diff", "redact-ti", "redact-kql", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled", "keep-enabled"], [.. WsOpts, "tenant", "organization", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
+        var opts = ParseOptions(args[1..], ["dry-run", "yes", "auto-approve", "diff", "redact-ti", "redact-kql", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled", "keep-enabled", "disable-rules"], [.. WsOpts, .. DefenderOpts, "organization", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         if (opts.ContainsKey("keep-enabled") && opts.ContainsKey("skip-existing-enabled")) return Err("Specify either --keep-enabled or --skip-existing-enabled, not both.");
         if (!TryParseConcurrency(opts, manifest.Defaults.MaxConcurrency, out var conc)) return 1;
@@ -617,12 +625,15 @@ public static partial class Program
         if (opts.TryGetValue("max-changes", out var rawMax)) { if (!int.TryParse(rawMax, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mc) || mc < 0) return Err($"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."); maxChanges = mc; }
         var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) };
         var fleet = ResolveFleetTargets(manifest, opts);
-        return fleet.Count > 0 ? await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, false, deployOpts, ct) : await ExecuteDeployPipelineAsync(orch.LoadBundle(manifest, baseDir), manifest.Workspace, manifestPath, opts, deployOpts, ct, manifest.Exchange);
+        if (fleet.Count > 0) return await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, false, deployOpts, ct);
+        var bundle = orch.LoadBundle(manifest, baseDir);
+        if (opts.ContainsKey("disable-rules")) BundleOrchestrator.DisableRules(bundle);
+        return await ExecuteDeployPipelineAsync(bundle, manifest.Workspace, manifestPath, opts, deployOpts, ct, manifest.Exchange, manifest.Defender);
     }
 
     private static async Task<int> RunImportAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length < 2) return Err("Usage: drover import <analytic-rules|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [options]");
+        if (args.Length < 2) return Err("Usage: drover import <analytic-rules|defender-detections|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [options]");
         var kind = args[0].ToLowerInvariant();
         if (kind is "exchange-domains" or "exchange-block-domains" or "block-domains")
             return await RunExchangeAsync(["block-domains", .. args[1..]], ct);
@@ -631,6 +642,7 @@ public static partial class Program
         if (specs.Count == 0) return Err("At least one file, directory, or glob path is required.");
         if (kind is "threat-intel" or "ti" or "indicators") return await RunImportThreatIntelAsync(specs, args[idx..], ct);
         if (kind is "watchlists" or "watchlist" or "wl") return await RunImportWatchlistsAsync(specs, args[idx..], ct);
+        if (kind is "defender-detections" or "defender" or "xdr" or "custom-detections") return await RunImportDefenderDetectionsAsync(specs, args[idx..], ct);
 
         var opts = ParseOptions(args[idx..], ["enable", "disable", "dry-run", "yes", "auto-approve", "force", "skip-validation", "check-rbac", "ado", "skip-existing-enabled", "keep-enabled", "json"], [.. WsOpts, "junit", "html", "summary", "concurrency", "schema"]);
         var json = opts.ContainsKey("json");
@@ -640,7 +652,7 @@ public static partial class Program
 
         var cwd = Directory.GetCurrentDirectory(); var bundle = new DroverBundle { Name = $"import-{kind}" };
         var isRules = kind is "analytic-rules" or "rules" or "analytics";
-        if (!isRules && kind is not ("hunting-queries" or "hunting" or "hunts")) return Err($"Unknown import type '{kind}'. Expected: analytic-rules, hunting-queries, threat-intel, watchlists, exchange-domains.");
+        if (!isRules && kind is not ("hunting-queries" or "hunting" or "hunts")) return Err($"Unknown import type '{kind}'. Expected: analytic-rules, defender-detections, hunting-queries, threat-intel, watchlists, exchange-domains.");
         string[] exts = isRules ? [".yaml", ".yml", ".json"] : [".kql", ".yaml", ".yml", ".json"];
         if (MissingPaths(cwd, specs) is { } missing) return Err(missing);
         var fileCount = 0;
@@ -676,18 +688,84 @@ public static partial class Program
         return await ExecuteDeployPipelineAsync(bundle, null, string.Join(", ", specs), opts, new() { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) }, ct);
     }
 
-    private static async Task<int> ExecuteDeployPipelineAsync(DroverBundle bundle, ManifestWorkspaceConfig? wsCfg, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, ManifestExchangeConfig? exCfg = null)
+    private static async Task<int> RunImportDefenderDetectionsAsync(List<string> specs, string[] optArgs, CancellationToken ct)
+    {
+        var opts = ParseOptions(optArgs, ["enable", "disable", "disable-rules", "dry-run", "yes", "auto-approve", "diff", "force", "prune", "skip-validation", "ado", "skip-existing-enabled", "keep-enabled", "json"], [.. WsOpts, .. DefenderOpts, "state", "junit", "html", "summary", "concurrency"]);
+        var json = opts.ContainsKey("json");
+        if (opts.ContainsKey("enable") && (opts.ContainsKey("disable") || opts.ContainsKey("disable-rules"))) return Err("Specify either --enable or --disable/--disable-rules, not both.");
+        if (opts.ContainsKey("keep-enabled") && opts.ContainsKey("skip-existing-enabled")) return Err("Specify either --keep-enabled or --skip-existing-enabled, not both.");
+        if (!TryParseConcurrency(opts, 4, out var conc)) return 1;
+        WarnWithoutState(opts);
+
+        var cwd = Directory.GetCurrentDirectory();
+        if (MissingPaths(cwd, specs) is { } missing) return Err(missing);
+        var bundle = new DroverBundle { Name = "import-defender-detections" };
+        string[] exts = [".json", ".yaml", ".yml"];
+        var fileCount = 0;
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var spec in specs)
+        {
+            var files = BundleOrchestrator.ResolveFiles(cwd, spec, exts);
+            if (!json) Console.WriteLine($"Path '{spec}' matched {files.Count} file(s).");
+            if (files.Count == 0) Console.Error.WriteLine($"  warning: no {string.Join("/", exts)} files matched '{spec}' (relative to '{cwd}').");
+            foreach (var f in files)
+            {
+                if (!seenFiles.Add(Path.GetFullPath(f))) continue;
+                fileCount++;
+                var rel = Path.GetRelativePath(cwd, f);
+                var detections = DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add);
+                foreach (var d in detections)
+                {
+                    if (opts.ContainsKey("enable")) d.Status = DefenderDetectionDefinition.StatusEnabled;
+                    else if (opts.ContainsKey("disable") || opts.ContainsKey("disable-rules")) d.Status = DefenderDetectionDefinition.StatusDisabled;
+                    bundle.DefenderDetections.Add(d);
+                }
+                if (!json) Console.WriteLine($"  {rel}: {detections.Count} Defender detection(s){(detections.Count == 1 ? $" - {detections[0].DisplayName}" : "")}");
+            }
+        }
+        if (!json) Console.WriteLine($"Loaded {bundle.DefenderDetections.Count} Defender XDR custom detection(s) from {fileCount} file(s); {bundle.LoadWarnings.Count} warning(s).");
+        if (bundle.DefenderDetections.Count == 0) return Err($"No Defender XDR custom detections matched path(s): {string.Join(", ", specs)}");
+
+        return await ExecuteDeployPipelineAsync(bundle, null, string.Join(", ", specs), opts, new()
+        {
+            DryRun = opts.ContainsKey("dry-run"),
+            MaxConcurrency = conc,
+            Force = opts.ContainsKey("force"),
+            Prune = opts.ContainsKey("prune"),
+            StatePath = opts.GetValueOrDefault("state"),
+            SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"),
+            KeepEnabled = opts.ContainsKey("keep-enabled"),
+            SkipValidation = opts.ContainsKey("skip-validation"),
+            RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve"))
+        }, ct);
+    }
+
+    private static async Task<int> ExecuteDeployPipelineAsync(DroverBundle bundle, ManifestWorkspaceConfig? wsCfg, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, ManifestExchangeConfig? exCfg = null, ManifestDefenderConfig? defCfg = null)
     {
         var target = BuildTarget(wsCfg, opts);
-        if (!deployOpts.DryRun && !target.IsConfigured) return Err("Workspace target is not configured. Provide --subscription, --rg, and --workspace (or configure workspace in drover.yaml).");
+        var state = !string.IsNullOrWhiteSpace(deployOpts.StatePath) ? ReconciliationEngine.LoadState(deployOpts.StatePath) : null;
+        var hasSentinel = bundle.AnalyticRules.Count > 0 || bundle.HuntingQueries.Count > 0 || bundle.Parsers.Count > 0 || bundle.Watchlists.Count > 0 || bundle.AutomationRules.Count > 0 || bundle.Workbooks.Count > 0 || bundle.ContentHubSolutions.Count > 0 || bundle.ThreatIntelIndicators.Count > 0
+            || (deployOpts.Prune && (state?.Resources.Any(r => !r.ResourceType.Equals("DefenderDetection", StringComparison.OrdinalIgnoreCase)) == true));
+        var hasDefender = bundle.DefenderDetections.Count > 0
+            || (deployOpts.Prune && (state?.Resources.Any(r => r.ResourceType.Equals("DefenderDetection", StringComparison.OrdinalIgnoreCase)) == true));
+        var hasExchange = bundle.ExchangeBlockedDomains.Count > 0;
+
+        if (!deployOpts.DryRun && (hasSentinel || (!hasDefender && !hasExchange)) && !target.IsConfigured)
+            return Err("Workspace target is not configured. Provide --subscription, --rg, and --workspace (or configure workspace in drover.yaml).");
+
+        var defenderTarget = BuildDefenderTarget(defCfg, opts);
+        if (!deployOpts.DryRun && hasDefender && !defenderTarget.IsConfigured)
+            return Err("Defender XDR tenant is not configured. Provide --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID (or --graph-token / GRAPH_ACCESS_TOKEN) or configure defender in drover.yaml.");
+
         using var client = CreateClient(target, opts);
+        using var ownedDefenderClient = (hasDefender || defCfg is not null) && defenderTarget.IsConfigured ? CreateDefenderClient(defenderTarget, opts) : null;
         ExchangeOnlineRestClient? ownedExClient = null;
-        if (bundle.ExchangeBlockedDomains.Count > 0)
+        if (hasExchange)
         {
             var exTarget = BuildExchangeTarget(exCfg, opts);
             if (exTarget.IsConfigured) ownedExClient = CreateExchangeClient(exTarget, opts);
         }
-        try { return await ExecuteDeployWithClientAsync(bundle, client, label, opts, deployOpts, ct, ownedExClient); }
+        try { return await ExecuteDeployWithClientAsync(bundle, client, label, opts, deployOpts, ct, ownedExClient, defenderClient: ownedDefenderClient); }
         finally { ownedExClient?.Dispose(); }
     }
 
@@ -741,8 +819,10 @@ public static partial class Program
     /// <summary>A block list the manifest names was not found, so entries missing from the bundle may still be wanted.</summary>
     private static bool KeepsExchangeEntries(DroverBundle bundle) => bundle.UnresolvedContent.Contains("*") || bundle.UnresolvedContent.Contains("ExchangeBlockDomain");
 
-    internal static async Task<int> ExecuteDeployWithClientAsync(DroverBundle bundle, ISentinelClient client, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, IExchangeOnlineClient? exchangeClient = null, TextWriter? stdout = null, TextWriter? stderr = null)
+    internal static async Task<int> ExecuteDeployWithClientAsync(DroverBundle bundle, ISentinelClient client, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, IExchangeOnlineClient? exchangeClient = null, TextWriter? stdout = null, TextWriter? stderr = null, IDefenderClient? defenderClient = null)
     {
+        deployOpts.DefenderClient ??= defenderClient;
+        var activeDefender = deployOpts.DefenderClient;
         var outWriter = stdout ?? Console.Out;
         var errWriter = stderr ?? Console.Error;
         var adoMode = AzureDevOpsEnvironment.FromEnvironmentVariables().IsAzurePipelines || opts.ContainsKey("ado");
@@ -769,30 +849,32 @@ public static partial class Program
         if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, outWriter, sensitiveTi);
         var warnings = shown.Issues.Where(x => x.Severity == ValidationSeverity.Warning).ToList();
         if (warnings.Count > 0 && !json) { errWriter.WriteLine($"{warnings.Count} warning(s):"); foreach (var i in warnings) errWriter.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"); }
-        if (opts.ContainsKey("keep-enabled") && client.Target.IsConfigured) await BundleOrchestrator.KeepEnabledAsync(bundle, client, ct); // A plan made with it has this content
+        var hasLiveTarget = client.Target.IsConfigured || activeDefender is not null;
+        if (opts.ContainsKey("keep-enabled") && hasLiveTarget) await BundleOrchestrator.KeepEnabledAsync(bundle, client.Target.IsConfigured ? client : null, ct, activeDefender); // A plan made with it has this content
         if (opts.TryGetValue("plan-in", out var pi))
         {
-            var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null);
+            var expectedKey = client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : activeDefender?.Target.ResolveTenantKey();
+            var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, expectedKey);
             BundleDigest.EnsureCovered(art, bundle);
-            if (client.Target.IsConfigured) await BundleDigest.EnsureWorkspaceUnchangedAsync(art.Plan, bundle, client, deployOpts.SkipExistingEnabledAnalyticRules, string.IsNullOrWhiteSpace(deployOpts.StatePath) ? null : ReconciliationEngine.LoadState(deployOpts.StatePath), deployOpts.Prune, ct);
+            if (hasLiveTarget) await BundleDigest.EnsureWorkspaceUnchangedAsync(art.Plan, bundle, client.Target.IsConfigured ? client : null, deployOpts.SkipExistingEnabledAnalyticRules, string.IsNullOrWhiteSpace(deployOpts.StatePath) ? null : ReconciliationEngine.LoadState(deployOpts.StatePath), deployOpts.Prune, ct, activeDefender);
             deployOpts.ReviewedPlan = art.Plan;
             if (!json) outWriter.WriteLine($"Verified signed plan artefact '{pi}' (SHA-256: {art.PayloadSha256[..Math.Min(12, art.PayloadSha256.Length)]}...).");
         }
-        if (!deployOpts.DryRun && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
-        if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
+        if (!deployOpts.DryRun && client.Target.IsConfigured && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
+        if (deployOpts.DryRun && !hasLiveTarget) deployOpts.Force = true;
 
         var orch = new BundleOrchestrator();
         // Safe dry-run preview by default when destructive changes (Delete / Replace) are detected without --yes or a verified --plan-in.
         var confirmed = opts.ContainsKey("yes") || opts.ContainsKey("auto-approve") || deployOpts.ReviewedPlan is not null;
-        var needDestructiveCheck = !deployOpts.DryRun && !confirmed && client.Target.IsConfigured;
-        var needDiffPreview = showDiff && !json && client.Target.IsConfigured && deployOpts.ReviewedPlan is null;
-        // With --disable, switching rules off is what was asked for
-        var mayAskAboutSwitchedOff = !confirmed && !opts.ContainsKey("disable") && client.Target.IsConfigured;
+        var needDestructiveCheck = !deployOpts.DryRun && !confirmed && hasLiveTarget;
+        var needDiffPreview = showDiff && !json && hasLiveTarget && deployOpts.ReviewedPlan is null;
+        // With --disable (on import), switching rules off is what was asked for; --disable-rules still protects live enabled rules.
+        var mayAskAboutSwitchedOff = !confirmed && !opts.ContainsKey("disable") && hasLiveTarget;
         DeploymentPlan? preview = null;
         if (needDestructiveCheck || needDiffPreview || mayAskAboutSwitchedOff)
         {
             var state = !string.IsNullOrWhiteSpace(deployOpts.StatePath) ? ReconciliationEngine.LoadState(deployOpts.StatePath) : null;
-            preview = await orch.BuildPlanAsync(bundle, client, state, deployOpts.Prune, deployOpts.SkipExistingEnabledAnalyticRules, ct);
+            preview = await orch.BuildPlanAsync(bundle, client.Target.IsConfigured ? client : null, state, deployOpts.Prune, deployOpts.SkipExistingEnabledAnalyticRules, ct, activeDefender);
             if (bundle.ExchangeBlockedDomains.Count > 0 && exchangeClient is not null)
             {
                 var exPreview = await ExchangeBlockService.BuildPlanAsync(bundle.ExchangeBlockedDomains, exchangeClient, state, new() { Prune = deployOpts.Prune && !KeepsExchangeEntries(bundle) }, ct);
@@ -881,6 +963,7 @@ public static partial class Program
         var warnings = new List<string>();
         if (opts.ContainsKey("subscription")) warnings.Add("--subscription is not used here: each target names its own subscription.");
         if (manifest.ExchangeBlockedDomains.Count > 0) warnings.Add("Exchange blocked domains belong to a tenant, not a workspace, so a multi-workspace rollout does not deploy them. Use 'drover exchange block-domains'.");
+        if (manifest.DefenderDetections.Count > 0) warnings.Add("Defender XDR custom detections belong to a tenant, not a workspace, so a multi-workspace rollout does not deploy them. Use 'drover apply' without targets or 'drover import defender-detections'.");
         foreach (var w in warnings) Console.Error.WriteLine($"Warning: {w}");
         ChangesBegin(planOnly || deployOpts.DryRun);
         var outcomes = await new MultiWorkspaceOrchestrator().ExecuteFleetAsync(manifest, baseDir, targets, clientFactory ?? (ws => CreateClient(ws, opts)), planOnly, deployOpts, opts.GetValueOrDefault("canary"), opts.ContainsKey("check-rbac"), ct, showDiff);
@@ -967,7 +1050,7 @@ public static partial class Program
         ["rules set"] = [.. RuleFilterOpts, "severity", "frequency", "period", "suppression", "suppression-duration", "create-incident", "add-tactic", "remove-tactic", "append-query"],
         ["ti add"] = ["file", "source", "tlp", "confidence", "valid-days", "description", "label", "allow-filenames", "skip-validation"],
         ["ti revoke"] = ["file", "source", "tlp", "label", "reason", "allow-filenames", "skip-validation"],
-        ["backup create"] = [.. BlobOpts, "out", "keep"],
+        ["backup create"] = [.. BlobOpts, .. DefenderOpts, "out", "keep"],
         ["backup list"] = BlobOpts,
         ["backup verify"] = BlobOpts,
         ["templates outdated"] = TemplatePlanOpts,
@@ -1384,6 +1467,27 @@ public static partial class Program
         ManagementEndpoint = SentinelWorkspaceTarget.ResolveManagementEndpoint(FirstNonEmpty(opts.GetValueOrDefault("cloud"), Environment.GetEnvironmentVariable("SENTINEL_CLOUD"), cfg?.Cloud))
     };
     private static SentinelRestClient CreateClient(SentinelWorkspaceTarget target, Dictionary<string, string> opts) => new(target, CreateTokenProvider(opts, target));
+
+    internal static DefenderTenantTarget BuildDefenderTarget(ManifestDefenderConfig? cfg, Dictionary<string, string> opts)
+    {
+        var explicitToken = FirstNonEmpty(opts.GetValueOrDefault("graph-token"), Environment.GetEnvironmentVariable("GRAPH_ACCESS_TOKEN"));
+        return new DefenderTenantTarget
+        {
+            TenantId = FirstNonEmpty(opts.GetValueOrDefault("tenant"), Environment.GetEnvironmentVariable("DEFENDER_TENANT_ID"), Environment.GetEnvironmentVariable("AZURE_TENANT_ID"), cfg?.TenantId) ?? "",
+            Cloud = FirstNonEmpty(opts.GetValueOrDefault("cloud"), Environment.GetEnvironmentVariable("DEFENDER_CLOUD"), Environment.GetEnvironmentVariable("SENTINEL_CLOUD"), cfg?.Cloud),
+            GraphEndpointOverride = FirstNonEmpty(opts.GetValueOrDefault("graph-endpoint"), Environment.GetEnvironmentVariable("DROVER_GRAPH_ENDPOINT")),
+            HasExplicitToken = !string.IsNullOrWhiteSpace(explicitToken)
+        };
+    }
+
+    private static DefenderRestClient CreateDefenderClient(DefenderTenantTarget target, Dictionary<string, string> opts)
+    {
+        var token = FirstNonEmpty(opts.GetValueOrDefault("graph-token"), Environment.GetEnvironmentVariable("GRAPH_ACCESS_TOKEN"));
+        IAccessTokenProvider provider = !string.IsNullOrWhiteSpace(token)
+            ? new StaticAccessTokenProvider(token)
+            : new AzureIdentityTokenProvider(authorityHost: target.ResolveAuthorityHost(), tenantId: string.IsNullOrWhiteSpace(target.TenantId) ? null : target.TenantId);
+        return new DefenderRestClient(target, provider);
+    }
     // A --token / AZURE_ACCESS_TOKEN is a single-audience ARM token, so blob storage always uses the identity chain.
     private static IAccessTokenProvider CreateTokenProvider(Dictionary<string, string> opts, SentinelWorkspaceTarget? target, bool forStorage = false)
     {
@@ -1438,9 +1542,9 @@ public static partial class Program
           drover convert ti    <path> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--tlp TLP:AMBER] [--out <file>]
           drover schema export <out.json> [--json] --subscription <id> --rg <rg> --workspace <ws>
           drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado] [--json]
-          drover plan     <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--skip-existing-enabled|--keep-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
-          drover apply    <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--skip-existing-enabled|--keep-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
-          drover import   <analytic-rules|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [--dry-run] [--yes] [--force] [--check-rbac] [--ado] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--json]
+          drover plan     <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--disable-rules] [--skip-existing-enabled|--keep-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--tenant <id>] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
+          drover apply    <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--disable-rules] [--skip-existing-enabled|--keep-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--tenant <id>] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
+          drover import   <analytic-rules|defender-detections|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [--dry-run] [--yes] [--force] [--check-rbac] [--ado] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--json]
           drover export   <out-dir>     [--enabled-only] [--analytic-rules-only] [--json] --subscription <id> --rg <rg> --workspace <ws>
           drover hub list [--filter <q>] [--installed] [--json] --subscription <id> --rg <rg> --workspace <ws>
           drover hub install <content-id> [--deploy-rules] [--enable-rules] [--dry-run] [--json] --subscription <id> --rg <rg> --workspace <ws>

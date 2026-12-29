@@ -79,10 +79,13 @@ public interface ISentinelClient
 public static class RawResourceKinds
 {
     public const string AlertRules = "alertRules", AutomationRules = "automationRules", Watchlists = "watchlists", SavedSearches = "savedSearches",
-        Workbooks = "workbooks", Metadata = "metadata", Settings = "settings", DataConnectors = "dataConnectors", ContentPackages = "contentPackages";
+        Workbooks = "workbooks", Metadata = "metadata", Settings = "settings", DataConnectors = "dataConnectors", ContentPackages = "contentPackages",
+        DefenderDetections = "defenderDetections";
     public const string WatchlistItemsPrefix = "watchlistItems:";
-    /// <summary>Backed-up collections in restore order: parsers before the rules that call them, watchlists before rules that read them, rules before the automation rules that reference them.</summary>
+    /// <summary>Backed-up ARM collections in restore order: parsers before the rules that call them, watchlists before rules that read them, rules before the automation rules that reference them.</summary>
     public static readonly string[] All = [ContentPackages, SavedSearches, Watchlists, AlertRules, AutomationRules, Workbooks, Settings, Metadata, DataConnectors];
+    /// <summary>All backup/restore kinds including Microsoft Graph Defender XDR custom detections.</summary>
+    public static readonly string[] AllWithDefender = [.. All, DefenderDetections];
     public static string WatchlistItems(string alias) => WatchlistItemsPrefix + alias;
 }
 
