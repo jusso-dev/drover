@@ -550,7 +550,7 @@ public static partial class ContentLoaders
     private static HuntingQueryDefinition HuntFrom(Dictionary<string, object?> dict, string? filePath)
     {
         // Without a query it is left out, and can be a data file, so nothing else in it may stop the bundle
-        var noQuery = dict.GetValueOrDefault("query") is null or "" or List<object?> { Count: 0 };
+        var noQuery = dict.GetValueOrDefault("query") is null or "" || dict.GetValueOrDefault("query") is List<object?> lines && lines.All(x => x is null or "");
         foreach (var k in new[] { "id", "displayName", "name", "description", "query", "category", "author" })
             if (dict.GetValueOrDefault(k) is List<object?> or Dictionary<string, object?>)
             {
@@ -560,6 +560,7 @@ public static partial class ContentLoaders
         foreach (var k in new[] { "tactics", "techniques", "relevantTechniques" })
             if (!noQuery && (dict.GetValueOrDefault(k) is Dictionary<string, object?> || dict.GetValueOrDefault(k) is List<object?> names && names.Any(x => x is List<object?> or Dictionary<string, object?>)))
                 throw new InvalidDataException($"Invalid hunting query '{filePath}': '{k}' must be text.");
+        if (!noQuery && dict.GetValueOrDefault("tags") is Dictionary<string, object?> map && map.Values.Any(x => x is List<object?> or Dictionary<string, object?>)) throw new InvalidDataException($"Invalid hunting query '{filePath}': what 'tags' holds must be text.");
         // A blank name is a mistake that validation reports, unless the other key has one
         var name = new[] { GetStr(dict, "displayName"), GetStr(dict, "name") }.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
         if (name is null && (dict.ContainsKey("displayName") || dict.ContainsKey("name"))) name = "";
@@ -598,7 +599,7 @@ public static partial class ContentLoaders
             {
                 if (!type.Contains("savedSearches", StringComparison.OrdinalIgnoreCase) || res["properties"] is not JsonObject props) continue;
                 var cat = GetJsonStr(props["category"], p, v) ?? "";
-                if (!cat.Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!cat.Equals("Hunting Queries", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(GetJsonStr(props["functionAlias"], p, v))) continue;
                 var hunt = new HuntingQueryDefinition { Id = ExtractArmResourceLeafName(GetJsonStr(res["name"], p, v)) ?? "", IdFormula = IdFormula(GetJsonStr(res["name"], p, v)), DisplayName = GetJsonStr(props["displayName"], p, v) ?? Path.GetFileNameWithoutExtension(sourcePath ?? "HuntingQuery"), Category = cat, Query = GetJsonStr(props["query"], p, v) ?? "", SourcePath = sourcePath };
                 if (props["tags"] is JsonArray tags) ApplySavedSearchTags(tags, hunt, p, v);
                 hunt.FromPackage = nested;
@@ -628,13 +629,15 @@ public static partial class ContentLoaders
         if (GetJsonStr(o["type"], null, null) is { } type && ResourceType().IsMatch(type) && !type.Contains("savedSearches", StringComparison.OrdinalIgnoreCase)
             && !type.Contains("hunting", StringComparison.OrdinalIgnoreCase) && !HuntingCategory(o)) return false;
         // A live saved search of another category or a function would be replaced by a hunting query
-        if ((GetJsonStr(o["id"], null, null) ?? "").Contains("/savedSearches/", StringComparison.OrdinalIgnoreCase)
-            && (!HuntingCategory(o) || !string.IsNullOrWhiteSpace(GetJsonStr(o["functionAlias"], null, null)))) return false;
+        var id = GetJsonStr(o["id"], null, null);
+        if (!string.IsNullOrWhiteSpace(id) && (IsFunction(o) || id.Contains("/savedSearches/", StringComparison.OrdinalIgnoreCase) && !HuntingCategory(o))) return false;
         if (o.ContainsKey("query")) return true;
-        if (GetJsonStr(o["kind"], null, null) is { } kind && RuleKinds.Contains(kind.Trim()) || RuleOnlySettings.Any(o.ContainsKey)) return false;
+        if (GetJsonStr(o["kind"], null, null) is { } kind && RuleKinds.Contains(kind.Trim())) return false;
         return o.ContainsKey("displayName") || HuntingCategory(o) || HasMisspeltQuery(o.Select(p => p.Key))
-            || ((o.ContainsKey("id") || o.ContainsKey("name")) && (HasAttackNames(o) || InHuntingFolder(filePath)));
+            || (!RuleOnlySettings.Any(o.ContainsKey) && (o.ContainsKey("id") || o.ContainsKey("name")) && (HasAttackNames(o) || InHuntingFolder(filePath)));
     }
+
+    private static bool IsFunction(JsonObject o) => !string.IsNullOrWhiteSpace(GetJsonStr(o["functionAlias"], null, null));
 
     [System.Text.RegularExpressions.GeneratedRegex(@"^\w+(\.\w+)+/")] private static partial System.Text.RegularExpressions.Regex ResourceType();
 

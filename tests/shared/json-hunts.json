@@ -84,7 +84,7 @@
   }
  },
  {
-  "alone": "other",
+  "alone": "lost",
   "inList": "other",
   "entry": {
    "displayName": "R",
@@ -278,6 +278,68 @@
   "entry": {
    "displayName": "H",
    "query": []
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "lost",
+  "entry": {
+   "displayName": "H",
+   "category": "Hunting Queries",
+   "queryPeriod": "P1D",
+   "qurey": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "lost",
+  "entry": {
+   "name": "H",
+   "category": "Hunting Queries",
+   "queryPeriod": "P1D",
+   "kql": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "other",
+  "entry": {
+   "name": "H",
+   "queryPeriod": "P1D",
+   "qurey": "T"
+  }
+ },
+ {
+  "alone": "lost",
+  "inList": "other",
+  "entry": {
+   "displayName": "H",
+   "query": [
+    ""
+   ]
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "id": "abc",
+   "displayName": "H",
+   "functionAlias": "MyParser",
+   "query": "T"
+  }
+ },
+ {
+  "alone": "other",
+  "inList": "other",
+  "entry": {
+   "name": "abc",
+   "properties": {
+    "displayName": "H",
+    "category": "Hunting Queries",
+    "functionAlias": "MyParser",
+    "query": "T"
+   }
   }
  }
 ]

@@ -2798,6 +2798,8 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
             foreach ($file in 'a.json', 'a.yaml') { { Load-DroverHuntingQueriesFromFile "$Dir/$file" } | Should -Throw "*'query' must be text*" }
             [System.IO.File]::WriteAllText("$Dir/a.json", '{"displayName":"H","query":"T","techniques":[{"techniqueID":"T1110"}]}')
             { Load-DroverHuntingQueriesFromFile "$Dir/a.json" } | Should -Throw "*'techniques' must be text*"
+            [System.IO.File]::WriteAllText("$Dir/a.json", '{"displayName":"H","query":"T","tags":{"area":["x","y"]}}')
+            { Load-DroverHuntingQueriesFromFile "$Dir/a.json" } | Should -Throw "*what 'tags' holds must be text*"
             @(Build-DroverSavedSearchTags -Tags @{ reviewed = $true; by = 'x' } | ForEach-Object { $_ } | ForEach-Object { $_.value }) -join ',' | Should -BeExactly 'x,true'
             [System.IO.File]::WriteAllText("$Dir/a.json", '{"displayName":null,"query":"T"}')
             $hunts = Load-DroverHuntingQueriesFromFile "$Dir/a.json"

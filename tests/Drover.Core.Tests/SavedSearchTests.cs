@@ -273,6 +273,8 @@ public sealed class SavedSearchTests : IDisposable
         File.WriteAllText(Path.Combine(_dir, "lines.json"), """{"displayName":"H","query":["T","| take 1"]}"""); File.WriteAllText(Path.Combine(_dir, "lines.yaml"), "name: H\nquery: [T, take]\n");
         File.WriteAllText(Path.Combine(_dir, "layer.json"), """{"displayName":"H","query":"T","techniques":[{"techniqueID":"T1110"}]}""");
         Assert.Contains("'techniques' must be text", Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, "layer.json"))).Message);
+        File.WriteAllText(Path.Combine(_dir, "tags.json"), """{"displayName":"H","query":"T","tags":{"area":["x","y"]}}""");
+        Assert.Contains("what 'tags' holds must be text", Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, "tags.json"))).Message);
         foreach (var file in new[] { "lines.json", "lines.yaml" }) Assert.Contains("'query' must be text", Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, file))).Message);
         // As the Azure CLI lists saved searches, without 'properties'
         File.WriteAllText(Path.Combine(_dir, "flat.json"), """{"id":"/subscriptions/s/resourceGroups/g/providers/Microsoft.OperationalInsights/workspaces/w/savedSearches/abc","name":"abc","type":"Microsoft.OperationalInsights/workspaces/savedSearches","displayName":"H","category":"Hunting Queries","functionAlias":"","query":"T","tags":[{"name":"description","value":"D"},{"name":"tactics","value":"Persistence"},{"name":"area","value":"a"}]}""");

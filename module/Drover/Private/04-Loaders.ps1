@@ -862,13 +862,13 @@ function Test-DroverJsonHunt {
     $type = [string](Get-DroverDictValue $Entry @('type') '')
     if ($type -match '^\w+(\.\w+)+/' -and $type -notlike '*savedSearches*' -and $type -notlike '*hunting*' -and [string](Get-DroverDictValue $Entry @('category') '') -ine 'Hunting Queries') { return $false }
     # A live saved search of another category or a function would be replaced by a hunting query
-    if ([string](Get-DroverDictValue $Entry @('id') '') -like '*/savedSearches/*' -and
-        ([string](Get-DroverDictValue $Entry @('category') '') -ine 'Hunting Queries' -or ([string](Get-DroverDictValue $Entry @('functionAlias') '')).Trim())) { return $false }
+    $id = [string](Get-DroverDictValue $Entry @('id') ''); $function = ([string](Get-DroverDictValue $Entry @('functionAlias') '')).Trim()
+    if ($id.Trim() -and ($function -or ($id -like '*/savedSearches/*' -and [string](Get-DroverDictValue $Entry @('category') '') -ine 'Hunting Queries'))) { return $false }
     if ($keys -contains 'query') { return $true }
     if (([string](Get-DroverDictValue $Entry @('kind') '')).Trim() -in $script:DroverRuleKindNames) { return $false }
-    foreach ($k in $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return $false } }
     if ($keys -contains 'displayName' -or [string](Get-DroverDictValue $Entry @('category') '') -ieq 'Hunting Queries') { return $true }
     if (Test-DroverMisspeltQuery $keys) { return $true }
+    foreach ($k in $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return $false } }
     return ($keys -contains 'id' -or $keys -contains 'name') -and ((Test-DroverAttackNames $Entry) -or (Test-DroverHuntingFolder $Path))
 }
 
@@ -876,7 +876,7 @@ function New-DroverHuntFromDocument {
     <# A hunting query from a file in Drover's own layout, as YAML or JSON #>
     param([System.Collections.IDictionary]$Doc, [string]$Path)
     # Without a query it is left out, and can be a data file, so nothing else in it may stop the bundle
-    $noQuery = [string](Get-DroverDictValue $Doc @('query') '') -eq ''
+    $noQuery = ([string](Get-DroverDictValue $Doc @('query') '')).Trim() -eq ''
     $isText = { param($v) $v -isnot [System.Collections.IDictionary] -and $v -isnot [System.Collections.IList] }
     foreach ($k in 'id', 'displayName', 'name', 'description', 'query', 'category', 'author') {
         if (-not (& $isText (Get-DroverDictValue $Doc @($k)))) {
@@ -888,6 +888,8 @@ function New-DroverHuntFromDocument {
         $names = Get-DroverDictValue $Doc @($k)
         if (-not $noQuery -and ($names -is [System.Collections.IDictionary] -or @($names | Where-Object { -not (& $isText $_) }).Count -gt 0)) { throw (Protect-DroverLogText "Invalid hunting query '$Path': '$k' must be text.") }
     }
+    $tags = Get-DroverDictValue $Doc @('tags')
+    if (-not $noQuery -and $tags -is [System.Collections.IDictionary] -and @($tags.Keys | Where-Object { -not (& $isText $tags[$_]) }).Count -gt 0) { throw (Protect-DroverLogText "Invalid hunting query '$Path': what 'tags' holds must be text.") }
     # A blank name is a mistake that validation reports, unless the other key has one
     $title = [string](Get-DroverDictValue $Doc @('displayName') '')
     if (-not $title.Trim()) { $title = [string](Get-DroverDictValue $Doc @('name', 'displayName') ([System.IO.Path]::GetFileNameWithoutExtension($Path))) }
@@ -953,7 +955,7 @@ function Load-DroverHuntingQueriesFromFile {
                 continue
             }
             # Templates can hold other saved searches as well, with another category or none
-            if ([string](Get-DroverDictValue $p @('category') '') -ine 'Hunting Queries') { continue }
+            if ([string](Get-DroverDictValue $p @('category') '') -ine 'Hunting Queries' -or ([string](Get-DroverDictValue $p @('functionAlias') '')).Trim()) { continue }
             $armId = Get-DroverArmId ([string](Get-DroverDictValue $resolved @('name') ''))
             $info = Get-DroverSavedSearchTags $p['tags']
             $desc = $info.Description; $tactics = $info.Tactics; $techs = $info.Techniques
