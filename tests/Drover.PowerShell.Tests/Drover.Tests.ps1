@@ -1372,7 +1372,7 @@ rule Test_Yara_Ti {
             # 7. drover.ps1 version --json and unknown command --json emit pure JSON with proper exit codes
             $verOut = & (Join-Path $script:RepoRoot 'drover.ps1') version --json
             $LASTEXITCODE | Should -Be 0
-            (($verOut -join "`n") | ConvertFrom-Json).version | Should -Be '0.3.0'
+            (($verOut -join "`n") | ConvertFrom-Json).version | Should -Be (Import-PowerShellDataFile $script:ModuleManifest).ModuleVersion
 
             $errOut = & (Join-Path $script:RepoRoot 'drover.ps1') not-a-real-cmd --json
             $LASTEXITCODE | Should -Be 1

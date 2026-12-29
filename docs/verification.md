@@ -4,8 +4,8 @@ Short record of automated checks, end-to-end stand-in runs, security scans, and 
 
 ## Scope and Commit
 
-- **Target release:** `v0.4.1` (supersedes `v0.4.0`)
-- **Verified commits:** `3755d14` (`v0.4.0` hardening/docs), `4759406` (Test Round 1 adversarial fixes + review), and the `v0.4.1` release tag commit (version bump and changelog only; all 7 check parts re-run on the exact tagged commit)
+- **Target release:** `v0.4.2` (supersedes `v0.4.1`)
+- **Verified commits:** `3755d14` (`v0.4.0` hardening/docs), `4759406` (Test Round 1 adversarial fixes + review), `8b996c8` and `4229890` (Windows PowerShell fixes), and the `v0.4.2` release tag commit (version bump, `drover.ps1` version and release notes; all 7 check parts re-run on the exact tagged commit)
 - **Test environment:** macOS arm64 (.NET 10 SDK, PowerShell 7.6+, Node.js 20, gitleaks, PSScriptAnalyzer, Pester)
 - **Live tenant calls:** none (all Azure ARM and Microsoft Graph calls ran against stateful local stand-ins)
 
@@ -60,9 +60,9 @@ Tested directly against the published `v0.4.0` CLI binary and PowerShell module 
 
 **By design / operational note:** `drover.yaml` supports monorepo symlinks and relative sibling paths intentionally; run untrusted PR plans in isolated CI runners with read-only Azure/Graph identities.
 
-## Test Round 2 (stopped early, no release)
+## Test Round 2 (stopped early)
 
-Started against the published `v0.4.1` binary and the published `v0.4.0` binary with a local stand-in, then ended early on the owner's instruction. No code changed, so `v0.4.1` remains the current release.
+Started against the published `v0.4.1` binary and the published `v0.4.0` binary with a local stand-in, then ended early on the owner's instruction. Round 2 itself changed only documentation; the fixes in `v0.4.2` came from reading the CI results afterwards, below.
 
 | Tried | Result |
 |---|---|
@@ -74,6 +74,18 @@ Started against the published `v0.4.1` binary and the published `v0.4.0` binary 
 | README followed by someone who only downloaded the release | Fault fixed: the CLI examples called a source build, and did not say that `examples/` needs a clone |
 
 **Not run in this round**, so nothing is claimed about them: two people importing overlapping packs at the same time (the stand-in failed before Drover was exercised); a first-time user with a messy export who restores a backup into a different workspace; secrets in output, reports and backup archives, and permissions of written files; a server or feed that sends very large, highly compressed or endless answers; file names, branch names and pipeline variables controlled by a pull request author; spreadsheet formulas in exported CSV files; two runs racing on one state file, and state or lock files left by a crash beyond what round 1 covered.
+
+## Windows PowerShell Fixes (`v0.4.2`)
+
+**Correction for `v0.4.0` and `v0.4.1`.** GitHub's CI, the only place the module is run on Windows PowerShell 5.1, was failing on `main` from 28 December, including both release commits. The checks recorded above ran on macOS only; for 5.1 they were a static analysis, not a test run.
+
+| Fault | Fix and proof |
+|---|---|
+| Deploying a saved plan failed at the end on 5.1, after the changes were made | Reads the plan's items; a test gives PowerShell 7 a plan in the shape 5.1 writes |
+| `drover.ps1` stopped when another copy of the module was loaded | Keeps the module it imports; a test loads a second copy first |
+| `drover.ps1 version` said 0.3.0 | Reads the module version; a test compares the two |
+
+CI run 52491177904 on `4229890`, with the first two fixes, passed every job, including the full PowerShell suite on Windows PowerShell 5.1 and PowerShell 7.
 
 ## What Still Needs a Real Tenant
 

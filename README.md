@@ -76,7 +76,7 @@ Download the prebuilt binary and `SHA256SUMS.txt` from [GitHub Releases](https:/
 **macOS (Apple Silicon):**
 
 ```bash
-VER=v0.4.1
+VER=v0.4.2
 curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/drover-osx-arm64"
 curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/SHA256SUMS.txt"
 grep 'drover-osx-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
@@ -88,7 +88,7 @@ drover --version
 **Linux (x64):**
 
 ```bash
-VER=v0.4.1
+VER=v0.4.2
 curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/drover-linux-x64"
 curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/SHA256SUMS.txt"
 grep 'drover-linux-x64$' SHA256SUMS.txt | sha256sum -c -
@@ -100,7 +100,7 @@ drover --version
 **Windows (PowerShell):**
 
 ```powershell
-$ver = 'v0.4.1'
+$ver = 'v0.4.2'
 Invoke-WebRequest "https://github.com/jusso-dev/drover/releases/download/$ver/drover-win-x64.exe" -OutFile drover.exe
 Invoke-WebRequest "https://github.com/jusso-dev/drover/releases/download/$ver/SHA256SUMS.txt" -OutFile SHA256SUMS.txt
 $expected = (Select-String -Path SHA256SUMS.txt -Pattern 'drover-win-x64\.exe$').Line.Split()[0]
@@ -349,6 +349,7 @@ Exit codes: `0` ok, `1` failure, `2` validation/lint/health/parse check failed (
 | **Upgrading from v0.3.0** | Existing v0.3.0 `--state` files upgrade automatically in place and gain `defenderTenantKey` on the next deploy. Saved v0.3.0 signed plans (which lacked a content digest) are refused with a clear message; regenerate the plan with `drover plan --plan-out`. |
 
 **Known limits:**
+- **`drover.ps1` from a release does not run on its own.** It loads the module from `module/Drover` beside it. Run it from a clone of the repository, or use `Import-Module Drover` with the module zip.
 - **Two people, one workspace.** A `--state` file lists everything in its own pack, including rules another person's pack also has, and it does not record who changed a rule. Undo with one person's state file deletes the shared rules too. Before `--yes`, compare the listed rules with the other pack. Where both packs hold a rule with different settings, the last deployment that writes it wins: `--skip-existing-enabled` does not write a rule that is switched on, and `--keep-enabled` does not switch one off.
 - **Control characters in a state file.** Before deleting, the CLI also refuses a resource ID holding the control characters U+007F to U+009F. The module does not. Drover does not write such IDs, so this needs a state file edited by hand.
 - **Defender XDR custom detections are CLI-only (`drover`).** The PowerShell module skips `defenderDetections` with a warning and preserves tracked `DefenderDetection` entries in shared state files so `-Prune` never deletes them. In `Restore-DroverWorkspace`, Defender detections are reported as a failed item pointing to `drover restore` while Sentinel collections still restore; use `drover restore` for combined Sentinel and Defender backups.

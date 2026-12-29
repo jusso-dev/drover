@@ -2,6 +2,14 @@
 
 All notable changes to Drover are documented here.
 
+## v0.4.2 (2026-12-29)
+
+### Windows PowerShell Fixes
+- `Import-DroverBundle -PlanIn` no longer fails after it has made its changes on Windows PowerShell 5.1 ("The property 'ResourceId' cannot be found"). A plan saved by 5.1 failed the same way in PowerShell 7.
+- `drover.ps1` runs when another copy of the Drover module is already loaded. It stopped with "The term 'Drover Drover' is not recognized".
+- `drover.ps1 version` reports the module's version. It said 0.3.0.
+- The CLI examples in the README work with the downloaded program, and the guides say that `examples/` comes with a clone.
+
 ## v0.4.1 (2026-12-29)
 
 ### Security and Reliability Fixes (Test Round 1)

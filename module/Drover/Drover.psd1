@@ -1,6 +1,6 @@
 @{
     RootModule           = 'Drover.psm1'
-    ModuleVersion        = '0.4.1'
+    ModuleVersion        = '0.4.2'
     GUID                 = 'a7e3b92c-8c1f-4e6a-9d51-2b4d90c3f8a1'
     Author               = 'jusso-dev'
     CompanyName          = 'jusso-dev'
@@ -69,7 +69,7 @@
             Tags         = @('MicrosoftSentinel', 'Sentinel', 'SIEM', 'Sigma', 'YARA', 'ThreatIntel', 'STIX', 'KQL', 'ContentHub', 'Security', 'BlueTeam')
             LicenseUri   = 'https://github.com/jusso-dev/drover/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/jusso-dev/drover'
-            ReleaseNotes = '0.4.1: Security hardening patch (no-redirect HTTP clients, queryFile symlink containment, YAML alias-bomb limits, PR Markdown HTML escaping, state ResourceId validation, and fail-closed backup create).'
+            ReleaseNotes = '0.4.2: Fixes deploying a saved plan on Windows PowerShell 5.1, and drover.ps1 beside an installed copy of the module.'
         }
     }
 }

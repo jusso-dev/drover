@@ -195,9 +195,9 @@ try {
     switch ($cmdLower) {
         { $_ -in 'version', '-v', '--version' } {
             if ($f['json']) {
-                [PSCustomObject]@{ version = '0.3.0'; runtime = "PowerShell $($PSVersionTable.PSVersion)" } | ConvertTo-Json -Compress | Write-DroverJson
+                [PSCustomObject]@{ version = [string]$droverModule.Version; runtime = "PowerShell $($PSVersionTable.PSVersion)" } | ConvertTo-Json -Compress | Write-DroverJson
             } else {
-                Write-Output "drover 0.3.0 (native PowerShell $($PSVersionTable.PSVersion))"
+                Write-Output "drover $($droverModule.Version) (native PowerShell $($PSVersionTable.PSVersion))"
             }
             exit 0
         }
