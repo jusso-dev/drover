@@ -2564,7 +2564,8 @@ rule YaraCommentSafety {
                     (Convert-DroverObjectToOrderedDict $rules[0]).Keys | Should -Not -Contain 'ignoredSettings'
                     $props = (Build-DroverAnalyticRulePayload $rules[0]).properties
                     $sent = if ($props.Contains('alertDetailsOverride')) { $props['alertDetailsOverride'] | ConvertTo-Json -Compress -Depth 5 } else { 'null' }
-                    $sent | Should -BeExactly ($c.sent | ConvertTo-Json -Compress -Depth 5) -Because $c.name
+                    # Windows PowerShell 5.1 turns $null into nothing rather than 'null'
+                    $sent | Should -BeExactly $(if ($null -eq $c.sent) { 'null' } else { $c.sent | ConvertTo-Json -Compress -Depth 5 }) -Because $c.name
                     if ($c.PSObject.Properties['grouping']) { $props.eventGroupingSettings.aggregationKind | Should -BeExactly $c.grouping }
                 }
                 $auto = "displayName: A`norder: 1`nconditions:`n  - propertyName: IncidentSeverity`n    operator: Equals`n    propertyValues: [High]`nactions:`n  - order: 1`n    actionType: ModifyProperties`n    status: Closed`n    classification: Undetermined`n"
@@ -2800,6 +2801,22 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
             $copy = New-DroverAnalyticRuleObject -Id $Id.Replace('1', '2') -DisplayName 'Tuned' -Query 'T' -Severity 'Low' -Enabled $false; $copy.AlertRuleTemplateName = $Id
             Set-DroverKeepEnabled ([PSCustomObject]@{ AnalyticRules = @($copy) }) $m
             $copy.Enabled | Should -BeFalse
+        }
+    }
+
+    It 'Deploys a plan that Windows PowerShell 5.1 saved, and says which rules it switched off' {
+        InModuleScope Drover {
+            $id = '11111111-1111-4111-8111-111111111111'
+            $mock = New-DroverMockClient -WorkspaceName 'ws-51'; Set-DroverTestClient $mock
+            [void](Invoke-DroverClient -Client $mock -Action 'UpsertAnalyticRule' -Payload @{ Rule = (New-DroverAnalyticRuleObject -Id $id -DisplayName 'R' -Query 'T' -Severity 'Low' -Enabled $true) })
+            $bundle = [PSCustomObject]@{ Name = 'b'; ContentHubSolutions = @(); HuntingQueries = @(); ThreatIntelIndicators = @(); Watchlists = @(); AutomationRules = @(); Workbooks = @(); Parsers = @(); LoadWarnings = @()
+                AnalyticRules = @(New-DroverAnalyticRuleObject -Id $id -DisplayName 'R' -Query 'T' -Severity 'Low' -Enabled $false) }
+            $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $mock | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+            # 5.1 writes an array that a script property returns as an object, not as a list
+            $plan.SwitchedOff = [PSCustomObject]@{ value = @($plan.SwitchedOff); Count = 1 }
+            $result = Invoke-DroverDeployBundle -Bundle $bundle -Client $mock -ReviewedPlan $plan
+            $result.AllSucceeded | Should -BeTrue
+            @($result.Results)[0].Message | Should -Be 'switched off: it was on in the workspace'
         }
     }
 

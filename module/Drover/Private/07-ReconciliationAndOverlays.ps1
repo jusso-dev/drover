@@ -1673,7 +1673,14 @@ function Invoke-DroverLockedDeployment {
                 }
             }
         }
-        $switchedOff = @($plan.SwitchedOff | ForEach-Object { $_ } | ForEach-Object { $_.ResourceId })
+        # From the items, not from SwitchedOff: in a plan read from a file it is not a list when Windows PowerShell 5.1 wrote the file
+        $switchedOff = @(foreach ($item in @($plan.Items)) {
+            if ($item.ResourceType -ne 'AnalyticRule' -or $item.Operation -ne 'Update') { continue }
+            $changes = Get-DroverDictValue $item @('Changes') # assigned first, or a list arrives as one item
+            foreach ($change in $changes) {
+                if ((Get-DroverDictValue $change @('Field') '') -eq 'enabled' -and "$(Get-DroverDictValue $change @('After') '')" -eq 'false') { $item.ResourceId }
+            }
+        })
         foreach ($r in $results) { if ($r.ResourceType -eq 'AnalyticRule' -and $r.Succeeded -and -not $r.Message -and $switchedOff -contains $r.ResourceId) { $r.Message = if ($DryRun) { 'would be switched off: it is on in the workspace' } else { 'switched off: it was on in the workspace' } } }
         $finished = $true
     }
