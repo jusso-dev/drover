@@ -896,6 +896,13 @@ function Load-DroverBundle {
     $unresolved = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if (Test-DroverManifestKeys -Node $Manifest -Warnings $warnings) { [void]$unresolved.Add('*') }
     $find = @{ BaseDir = $BaseDir; Warnings = $warnings; Unresolved = $unresolved }
+    # A blank entry leads nowhere, so what it named before is unknown
+    foreach ($section in @('analyticRules', 'AnalyticRule'), @('huntingQueries', 'HuntingQuery'), @('automationRules', 'AutomationRule'), @('workbooks', 'Workbook'), @('parsers', 'KqlParser')) {
+        $entries = Get-DroverDictValue $Manifest @($section[0])
+        if ($entries -is [System.Collections.IList] -and @($entries | Where-Object { [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) {
+            [void](Find-DroverManifestFiles @find -Section $section[0] -Spec '' -Types $section[1])
+        }
+    }
 
     foreach ($ch in (Get-DroverDictList $Manifest @('contentHub'))) {
         if ($ch -is [System.Collections.IDictionary]) {

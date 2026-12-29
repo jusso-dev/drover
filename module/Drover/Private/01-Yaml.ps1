@@ -90,10 +90,21 @@ function ConvertFrom-DroverYaml {
         [AllowEmptyString()]
         [string]$Yaml,
         # Keeps numbers, true and false as they are written
-        [switch]$AsText
+        [switch]$AsText,
+        # Throws when a setting is there twice, of which only the last would count
+        [switch]$UniqueKeys
     )
-    $script:DroverYamlAsText = [bool]$AsText
-    try { return (Parse-DroverYamlSingle -Yaml $Yaml) }
+    # Read as one, several documents would run into each other
+    if ($Yaml -match '(?m)^---(\s|$)') {
+        $docs = ConvertFrom-DroverYamlDocuments -Yaml $Yaml
+        if ($docs.Count -gt 1) { throw [System.FormatException]::new("This YAML holds $($docs.Count) documents, separated by '---'. Put each in a file of its own.") }
+    }
+    $script:DroverYamlAsText = [bool]$AsText; $script:DroverYamlRepeated = $null
+    try {
+        $value = Parse-DroverYamlSingle -Yaml $Yaml
+        if ($UniqueKeys -and $script:DroverYamlRepeated) { throw [System.FormatException]::new((Protect-DroverLogText "'$($script:DroverYamlRepeated)' is there twice. Put what belongs to it in one place.")) }
+        return $value
+    }
     finally { $script:DroverYamlAsText = $false }
 }
 
@@ -341,6 +352,7 @@ function Parse-DroverYamlScalar {
                 if ($sep -gt 0) {
                     $k = Unquote-DroverYamlKey ($p.Substring(0, $sep).Trim())
                     $v = Parse-DroverYamlScalar ($p.Substring($sep + 1).Trim())
+                    if ($map.Contains($k)) { $script:DroverYamlRepeated = $k }
                     $map[$k] = $v
                 }
             }
@@ -797,7 +809,7 @@ function Read-DroverYamlSequence {
                 $childIndent = $State.Lines[$State.Pos].Indent
                 $rest = Read-DroverYamlMapping -State $State -BaseIndent $childIndent
                 if ($rest -is [System.Collections.IDictionary]) {
-                    foreach ($rk in $rest.Keys) { $map[$rk] = $rest[$rk] }
+                    foreach ($rk in $rest.Keys) { if ($map.Contains($rk)) { $script:DroverYamlRepeated = $rk }; $map[$rk] = $rest[$rk] }
                 }
             }
             $list.Add($map)
@@ -834,6 +846,7 @@ function Read-DroverYamlMapping {
         if ($sep -lt 0) { break }
 
         $key = Unquote-DroverYamlKey ($cur.Text.Substring(0, $sep))
+        if ($map.Contains($key)) { $script:DroverYamlRepeated = $key }
         $valPart = $cur.Text.Substring($sep + 1).Trim()
         $headerRawIdx = $cur.Index
         $State.Pos++

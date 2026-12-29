@@ -712,7 +712,8 @@ function Load-DroverAnalyticRulesFromFile {
         }
         elseif ($out.Count -eq 0 -and $OnNothing) { & $OnNothing $full }
     }
-    elseif ($ext -eq '.yaml' -or $ext -eq '.yml') {
+    elseif ($ext -eq '.yaml' -or $ext -eq '.yml' -or -not $OnError) {
+        # A bundle only gets here with another extension when the manifest names the file itself
         $docs = $null
         if ($OnError) {
             $parseRes = ConvertFrom-DroverYamlDocuments -Yaml $text -CaptureError
@@ -921,6 +922,7 @@ function Load-DroverHuntingQueriesFromFile {
 
     if ($ext -eq '.json') {
         $doc = ConvertFrom-DroverJson $text
+        if ($text.Trim() -and $text -notmatch '\A\s*[\[{]') { throw (Protect-DroverLogText "Invalid hunting query JSON '$full': expected an object or a list.") }
         # PowerShell turns a list of one into its item
         $isList = $text -match '\A\s*\['
         $found = if (-not $isList -and (Get-DroverDictValue $doc @('resources'))) { Get-DroverArmResources $doc } else { , @(foreach ($one in @($doc)) { if ($one -is [System.Collections.IDictionary]) { @{ Resource = $one; Type = [string](Get-DroverDictValue $one @('type') ''); Parameters = @{}; Variables = @{}; Nested = $false; Flat = $true } } }) }
@@ -1290,7 +1292,7 @@ function ConvertTo-DroverAutomationRule {
     $rule = [PSCustomObject]@{
         PSTypeName   = 'Drover.AutomationRule'
         Id           = $armId.Id
-        DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full)))
+        DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') '')
         Order        = $order
         Enabled      = if (([string]$enabledRaw).TrimStart().StartsWith('[')) { $true } else { Read-DroverFlag $enabledRaw 'enabled' $true }
         TriggersOn   = $triggersOn
@@ -1320,24 +1322,28 @@ function Load-DroverWorkbookFromFile {
     }
 
     # Unwrap ARM deployment templates containing a Microsoft.Insights/workbooks resource
-    if ($doc['resources'] -is [System.Collections.IEnumerable] -and -not ($doc['resources'] -is [string])) {
+    $resources = Get-DroverDictValue $doc @('resources')
+    if ($resources -is [System.Collections.IEnumerable] -and -not ($resources -is [string])) {
         $params = @{}
-        if ($doc['parameters'] -is [System.Collections.IDictionary]) {
-            foreach ($pk in $doc['parameters'].Keys) {
-                $pv = $doc['parameters'][$pk]
+        $declared = Get-DroverDictValue $doc @('parameters')
+        if ($declared -is [System.Collections.IDictionary]) {
+            foreach ($pk in $declared.Keys) {
+                $pv = $declared[$pk]
                 if ($pv -is [System.Collections.IDictionary] -and $pv.Contains('defaultValue')) { $params[$pk] = $pv['defaultValue'] }
             }
         }
-        $vars = if ($doc['variables'] -is [System.Collections.IDictionary]) { $doc['variables'] } else { @{} }
+        $vars = Get-DroverDictValue $doc @('variables'); if ($vars -isnot [System.Collections.IDictionary]) { $vars = @{} }
         $found = $false
-        foreach ($res in $doc['resources']) {
+        foreach ($res in $resources) {
             if (-not ($res -is [System.Collections.IDictionary])) { continue }
             $rType = [string](Get-DroverDictValue $res @('type') '')
             if ($rType -ilike '*Microsoft.Insights/workbooks') {
                 $resolved = Resolve-DroverArmValue -Value $res -Parameters $params -Variables $vars
                 $rProps = Get-DroverDictValue $resolved @('properties')
-                if ($rProps -is [System.Collections.IDictionary] -and $rProps.Contains('serializedData')) {
-                    $sd = if ($rProps['serializedData'] -is [string]) { $rProps['serializedData'] } else { $rProps['serializedData'] | ConvertTo-Json -Depth 40 -Compress }
+                if ($rProps -is [System.Collections.IDictionary] -and @($rProps.Keys) -contains 'serializedData') {
+                    $content = Get-DroverDictValue $rProps @('serializedData')
+                    $sd = if ($content -is [string]) { $content } else { $content | ConvertTo-Json -Depth 40 -Compress }
+                    $tags = Get-DroverDictValue $resolved @('tags')
                     $armId = Get-DroverArmId ([string](Get-DroverDictValue $resolved @('name', 'id') ''))
                     $location = [string](Get-DroverDictValue $resolved @('location') '')
                     $found = $true
@@ -1348,7 +1354,7 @@ function Load-DroverWorkbookFromFile {
                         Category       = [string](Get-DroverDictValue $rProps @('category') 'sentinel')
                         Version        = [string](Get-DroverDictValue $rProps @('version') 'Notebook/1.0')
                         SerializedData = $sd
-                        Tags           = if ($resolved['tags'] -is [System.Collections.IDictionary]) { $resolved['tags'] } else { @{} }
+                        Tags           = if ($tags -is [System.Collections.IDictionary]) { $tags } else { @{} }
                         Location       = if ($location.TrimStart().StartsWith('[')) { '' } else { $location }
                         SourcePath     = $full
                     }
@@ -1360,8 +1366,11 @@ function Load-DroverWorkbookFromFile {
     }
 
     $props = Get-DroverDictValue $doc @('properties')
-    if ($props -is [System.Collections.IDictionary] -and $props.Contains('serializedData')) {
-        $sd = if ($props['serializedData'] -is [string]) { $props['serializedData'] } else { $props['serializedData'] | ConvertTo-Json -Depth 40 -Compress }
+    if ($props -is [System.Collections.IDictionary] -and (@($props.Keys) -contains 'serializedData' -or [string](Get-DroverDictValue $doc @('type') '') -like '*/workbooks')) {
+        # A workbook resource without its content is a mistake, which validation reports. It is not the content of another workbook.
+        $content = Get-DroverDictValue $props @('serializedData') ''
+        $sd = if ($content -is [string]) { $content } else { $content | ConvertTo-Json -Depth 40 -Compress }
+        $tags = Get-DroverDictValue $doc @('tags')
         return [PSCustomObject]@{
             PSTypeName     = 'Drover.Workbook'
             Id             = [string](Get-DroverDictValue $doc @('name', 'id') '')
@@ -1369,7 +1378,7 @@ function Load-DroverWorkbookFromFile {
             Category       = [string](Get-DroverDictValue $props @('category') 'sentinel')
             Version        = [string](Get-DroverDictValue $props @('version') 'Notebook/1.0')
             SerializedData = $sd
-            Tags           = if ($doc['tags'] -is [System.Collections.IDictionary]) { $doc['tags'] } else { @{} }
+            Tags           = if ($tags -is [System.Collections.IDictionary]) { $tags } else { @{} }
             Location       = [string](Get-DroverDictValue $doc @('location') '')
             SourcePath     = $full
         }
@@ -1458,8 +1467,10 @@ function Load-DroverManifest {
     param([string]$ManifestPath)
     $full = [System.IO.Path]::GetFullPath($ManifestPath)
     if (-not (Test-Path -LiteralPath $full)) { throw (Protect-DroverLogText "Drover manifest not found: '$full'.") }
-    $raw = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($full))
+    # With a section left out, --prune would take its content for removed
+    $raw = try { ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($full)) -UniqueKeys } catch { throw (Protect-DroverLogText "Failed to parse Drover manifest '$full': $($_.Exception.Message)") }
     if (-not ($raw -is [System.Collections.IDictionary])) { throw (Protect-DroverLogText "Failed to parse Drover manifest '$full'.") }
+    if ($raw.Count -eq 0) { throw (Protect-DroverLogText "Failed to parse Drover manifest '$full': file is empty.") }
     return $raw
 }
 

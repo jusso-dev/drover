@@ -2690,6 +2690,29 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
         }
     }
 
+    It 'Stops for an odd bundle, or deploys the same as the CLI' {
+        $cases = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../shared/odd-bundles.json'))
+        InModuleScope Drover -Parameters @{ Cases = $cases; Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'odd')).FullName } {
+            param($Cases, $Dir)
+            $list = ConvertFrom-DroverJson $Cases; $n = 0
+            $wrong = @(foreach ($c in $list) {
+                $at = "$Dir/$n"; $n++
+                foreach ($path in $c['files'].Keys) { [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName("$at/$path")); [System.IO.File]::WriteAllText("$at/$path", $c['files'][$path]) }
+                [System.IO.File]::WriteAllText("$at/drover.yaml", $c['manifest'])
+                $result = try {
+                    $b = Load-DroverBundleFromManifest "$at/drover.yaml"
+                    if (@((Invoke-DroverValidateBundle -Bundle $b).Issues | Where-Object { $_.Severity -eq 'Error' }).Count -gt 0) { 'stops' }
+                    else {
+                        $titles = @(foreach ($group in $b.AnalyticRules, $b.HuntingQueries, $b.Parsers, $b.AutomationRules, $b.Workbooks) { foreach ($item in $group) { $item.DisplayName } })
+                        "$(@($titles | Sort-Object) -join ',');$(@($b.UnresolvedContent | Sort-Object) -join ',')"
+                    }
+                } catch { 'stops' }
+                if ($result -cne $c['result']) { "$($c['name']): $result" }
+            })
+            if ($wrong.Count -gt 0) { throw "Expected other results: $($wrong -join ' | ')" }
+        }
+    }
+
     It 'Prunes nothing when a YAML file in a folder is empty' {
         InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'emptied/r')).Parent.FullName } {
             param($Dir)

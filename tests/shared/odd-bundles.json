@@ -1,0 +1,131 @@
+[
+ {
+  "name": "the section is there twice",
+  "manifest": "analyticRules: [./r]\nanalyticRules: []\n",
+  "files": {
+   "r/a.yaml": "id: 11111111-1111-1111-1111-111111111111\nname: R\nseverity: High\nquery: T\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "a workspace setting is there twice",
+  "manifest": "analyticRules: [./r]\ndefaults: {threatIntelTlp: a}\ndefaults: {threatIntelTlp: b}\n",
+  "files": {
+   "r/a.yaml": "id: 11111111-1111-1111-1111-111111111111\nname: R\nseverity: High\nquery: T\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "the manifest is empty",
+  "manifest": "# nothing\n",
+  "files": {
+   "r/a.yaml": "id: 11111111-1111-1111-1111-111111111111\nname: R\nseverity: High\nquery: T\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "the manifest has two documents",
+  "manifest": "analyticRules: [./r]\n---\nanalyticRules: []\n",
+  "files": {
+   "r/a.yaml": "id: 11111111-1111-1111-1111-111111111111\nname: R\nseverity: High\nquery: T\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "the manifest ends with a marker",
+  "manifest": "---\nanalyticRules: [./r]\n",
+  "files": {
+   "r/a.yaml": "id: 11111111-1111-1111-1111-111111111111\nname: R\nseverity: High\nquery: T\n"
+  },
+  "result": "R;"
+ },
+ {
+  "name": "an entry is blank",
+  "manifest": "analyticRules: ['', ./r]\n",
+  "files": {
+   "r/a.yaml": "id: 11111111-1111-1111-1111-111111111111\nname: R\nseverity: High\nquery: T\n"
+  },
+  "result": "R;AnalyticRule"
+ },
+ {
+  "name": "a rule has another extension",
+  "manifest": "analyticRules: [./r/a.txt]\n",
+  "files": {
+   "r/a.txt": "id: 11111111-1111-1111-1111-111111111111\nname: R\nseverity: High\nquery: T\n"
+  },
+  "result": "R;"
+ },
+ {
+  "name": "two hunting queries in one file",
+  "manifest": "huntingQueries: [./h]\n",
+  "files": {
+   "h/a.yaml": "id: h\nname: H\nquery: T\n---\nid: i\nname: I\nquery: T\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "two automation rules in one file",
+  "manifest": "automationRules: [./a]\n",
+  "files": {
+   "a/a.yaml": "id: 11111111-1111-1111-1111-111111111111\ndisplayName: A\norder: 1\nactions:\n  - order: 1\n    actionType: ModifyProperties\n    severity: High\n---\nid: 11112222-2222-2222-2222-111111111111\ndisplayName: B\norder: 1\nactions:\n  - order: 1\n    actionType: ModifyProperties\n    severity: High\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "two parsers in one file",
+  "manifest": "parsers: [./p]\n",
+  "files": {
+   "p/a.yaml": "id: p\nname: P\nfunctionAlias: P\nquery: T\n---\nid: q\nname: Q\nfunctionAlias: Q\nquery: T\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "a JSON file for hunting queries holds only text",
+  "manifest": "huntingQueries: [./h]\n",
+  "files": {
+   "h/a.json": "\"hello\"",
+   "h/b.yaml": "id: h\nname: H\nquery: T\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "a JSON rule has no name",
+  "manifest": "analyticRules: [./r]\n",
+  "files": {
+   "r/a.json": "{\"id\": \"11111111-1111-1111-1111-111111111111\", \"severity\": \"High\", \"query\": \"T\"}"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "a YAML rule has no name",
+  "manifest": "analyticRules: [./r]\n",
+  "files": {
+   "r/a.yaml": "id: 11111111-1111-1111-1111-111111111111\nseverity: High\nquery: T\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "an automation rule has no name",
+  "manifest": "automationRules: [./a]\n",
+  "files": {
+   "a/a.yaml": "id: 11111111-1111-1111-1111-111111111111\norder: 1\nactions:\n  - order: 1\n    actionType: ModifyProperties\n    severity: High\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "a workbook is written in capitals",
+  "manifest": "workbooks: [./w]\n",
+  "files": {
+   "w/a.json": "{\"Name\": \"11111111-1111-1111-1111-111111111111\", \"Type\": \"Microsoft.Insights/workbooks\", \"Properties\": {\"DisplayName\": \"W\", \"Category\": \"sentinel\", \"SerializedData\": \"{\\\"version\\\":\\\"Notebook/1.0\\\",\\\"items\\\":[]}\"}}"
+  },
+  "result": "W;"
+ },
+ {
+  "name": "a workbook lost its content",
+  "manifest": "workbooks: [./w]\n",
+  "files": {
+   "w/a.json": "{\"name\": \"11111111-1111-1111-1111-111111111111\", \"type\": \"Microsoft.Insights/workbooks\", \"properties\": {\"displayName\": \"W\", \"category\": \"sentinel\", \"serializedData\": null}}"
+  },
+  "result": "stops"
+ }
+]

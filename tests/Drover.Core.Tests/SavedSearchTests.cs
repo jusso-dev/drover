@@ -233,6 +233,33 @@ public sealed class SavedSearchTests : IDisposable
             }
     }
 
+    /// <summary>
+    /// What a damaged or unusual bundle deploys ("titles;types that are not pruned"), or that it stops. The PowerShell module gives the same
+    /// answers, so neither tool takes for removed what the other one keeps.
+    /// </summary>
+    [Fact]
+    public void AnOddBundle_StopsOrDeploysTheSameAsInTheModule()
+    {
+        var n = 0; var wrong = new List<string>();
+        foreach (var c in JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "odd-bundles.json"))))!.AsArray())
+        {
+            var dir = Path.Combine(_dir, $"odd{n++}");
+            foreach (var (path, text) in c!["files"]!.AsObject()) { var file = Path.Combine(dir, path); Directory.CreateDirectory(Path.GetDirectoryName(file)!); File.WriteAllText(file, (string)text!); }
+            File.WriteAllText(Path.Combine(dir, "drover.yaml"), (string)c["manifest"]!);
+            string result;
+            try
+            {
+                var b = new BundleOrchestrator().LoadBundleFromManifest(Path.Combine(dir, "drover.yaml"));
+                result = new ContentValidator().ValidateBundle(b).Issues.Any(i => i.Severity == ValidationSeverity.Error) ? "stops"
+                    : string.Join(",", b.AnalyticRules.Select(r => r.DisplayName).Concat(b.HuntingQueries.Select(h => h.DisplayName)).Concat(b.Parsers.Select(p => p.DisplayName)).Concat(b.AutomationRules.Select(a => a.DisplayName)).Concat(b.Workbooks.Select(w => w.DisplayName)).Order())
+                        + ";" + string.Join(",", b.UnresolvedContent.Order());
+            }
+            catch (InvalidDataException) { result = "stops"; }
+            if (result != (string)c["result"]!) wrong.Add($"{c["name"]}: {result}");
+        }
+        Assert.True(wrong.Count == 0, string.Join(" | ", wrong));
+    }
+
     /// <summary>The settings count in the same way whether a hunting query is written as JSON or YAML.</summary>
     [Fact]
     public void AHuntingQueryInJson_IsReadLikeOneInYaml()

@@ -172,7 +172,7 @@ public static partial class ContentLoaders
         var rule = new AnalyticRuleDefinition
         {
             Id = GetStr(dict, "id") ?? "",
-            DisplayName = GetStr(dict, "displayName") ?? GetStr(dict, "name") ?? Path.GetFileNameWithoutExtension(sourcePath ?? "AnalyticRule"),
+            DisplayName = GetStr(dict, "displayName") ?? GetStr(dict, "name") ?? "", // The file's name would replace the title of the live rule
             Description = GetStr(dict, "description") ?? "",
             Kind = NormalizeKind(GetStr(dict, "kind")),
             Severity = SentinelPayloadBuilder.NormalizeSeverity(GetStr(dict, "severity")),
@@ -355,7 +355,6 @@ public static partial class ContentLoaders
             else if (key.Equals("entityMappings", StringComparison.OrdinalIgnoreCase) || key.Equals("customDetails", StringComparison.OrdinalIgnoreCase) || key.Equals("eventGroupingSettings", StringComparison.OrdinalIgnoreCase) || key.Equals("alertDetailsOverride", StringComparison.OrdinalIgnoreCase) || key.Equals("incidentConfiguration", StringComparison.OrdinalIgnoreCase) || Validation.ContentKeys.BelongsInPart(key.ToString())) return false;
         }
         if (r is null) return false;
-        if (string.IsNullOrEmpty(r.DisplayName)) r.DisplayName = Path.GetFileNameWithoutExtension(sourcePath ?? "AnalyticRule");
         rule = r;
         return true;
     }
@@ -481,7 +480,7 @@ public static partial class ContentLoaders
         {
             Id = S(props["id"]) ?? ExtractArmResourceLeafName(S(obj["name"])) ?? "", IdFormula = IdFormula(S(obj["name"])),
             Etag = S(obj["etag"]), Kind = NormalizeKind(S(obj["kind"]) ?? S(props["kind"])),
-            DisplayName = S(props["displayName"]) ?? S(props["name"]) ?? "Analytic Rule",
+            DisplayName = S(props["displayName"]) ?? S(props["name"]) ?? "",
             Description = S(props["description"]) ?? "", Severity = SentinelPayloadBuilder.NormalizeSeverity(S(props["severity"])),
             Enabled = B(props["enabled"], defaultEnabled), Query = S(props["query"]) ?? "",
             QueryFrequency = NormalizeDuration(S(props["queryFrequency"]), "PT1H"), QueryPeriod = NormalizeDuration(S(props["queryPeriod"]), "PT1H"),
@@ -1106,7 +1105,7 @@ public static partial class ContentLoaders
         JsonObject node;
         try
         {
-            node = JsonNode.Parse(content) as JsonObject ?? throw new InvalidOperationException($"Invalid workbook JSON '{filePath}': expected a JSON object at document root.");
+            node = ParseAnyCase(content) as JsonObject ?? throw new InvalidDataException($"Invalid workbook JSON '{filePath}': expected a JSON object at document root.");
         }
         catch (JsonException ex)
         {
@@ -1140,8 +1139,10 @@ public static partial class ContentLoaders
             }
             if (found.Count > 0) return found;
         }
-        if (node["properties"] is JsonObject props && props["serializedData"] is { } sdNode)
+        if (node["properties"] is JsonObject props && (props.ContainsKey("serializedData") || (GetJsonStr(node["type"], null, null) ?? "").EndsWith("/workbooks", StringComparison.OrdinalIgnoreCase)))
         {
+            // A workbook resource without its content is a mistake, which validation reports. It is not the content of another workbook.
+            var sdNode = props["serializedData"] ?? JsonValue.Create("");
             var serializedData = sdNode is JsonValue sv && sv.TryGetValue<string>(out var sdStr) ? sdStr : sdNode.ToJsonString();
             var wb = new WorkbookDefinition { Id = GetJsonStr(node["name"], null, null) ?? "", DisplayName = GetJsonStr(props["displayName"], null, null) ?? Path.GetFileNameWithoutExtension(filePath), Category = GetJsonStr(props["category"], null, null) ?? "sentinel", Location = Literal(GetJsonStr(node["location"], null, null)) ?? "", Version = GetJsonStr(props["version"], null, null) ?? "Notebook/1.0", SerializedData = serializedData, SourcePath = filePath };
             if (node["tags"] is JsonObject tags) foreach (var (k, v) in tags) if (GetJsonStr(v, null, null) is { } s) wb.Tags[k] = s;
