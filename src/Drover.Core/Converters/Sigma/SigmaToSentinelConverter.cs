@@ -18,6 +18,8 @@ public sealed class SigmaConversionOptions
     public string QueryFrequency { get; set; } = "PT1H";
     public string QueryPeriod { get; set; } = "PT1H";
     public string? NamePrefix { get; set; }
+    /// <summary>Called with the title of each part of a file that has no 'detection', and so gives no rule.</summary>
+    internal Action<string>? OnSkipped { get; set; }
 }
 
 public sealed class SigmaToSentinelConverter
@@ -64,7 +66,9 @@ public sealed class SigmaToSentinelConverter
                     var fast = DroverInternal.ParseYamlMap(yamlContent);
                     if (fast.ContainsKey("correlation") && !fast.ContainsKey("detection"))
                         throw CreateCorrelationUnsupportedException(GetStr(fast, "title") ?? sourcePath ?? "unnamed");
-                    return fast.ContainsKey("detection") ? [ConvertDocument(fast, profile, options, sourcePath)] : [];
+                    if (fast.ContainsKey("detection")) return [ConvertDocument(fast, profile, options, sourcePath)];
+                    options.OnSkipped?.Invoke(GetStr(fast, "title") ?? "");
+                    return [];
                 }
             }
 
@@ -78,7 +82,7 @@ public sealed class SigmaToSentinelConverter
                 if (DroverInternal.NormalizeYamlObject(raw) is not Dictionary<string, object?> norm) continue;
                 if (norm.ContainsKey("correlation") && !norm.ContainsKey("detection"))
                     throw CreateCorrelationUnsupportedException(GetStr(norm, "title") ?? sourcePath ?? "unnamed");
-                if (!norm.ContainsKey("detection")) continue;
+                if (!norm.ContainsKey("detection")) { options.OnSkipped?.Invoke(GetStr(norm, "title") ?? ""); continue; }
                 results.Add(ConvertDocument(norm, profile, options, sourcePath));
             }
             return results;

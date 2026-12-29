@@ -119,5 +119,47 @@
    "w/a.json": "{\"name\": \"11111111-1111-1111-1111-111111111111\", \"type\": \"Microsoft.Insights/workbooks\", \"properties\": {\"displayName\": \"W\", \"category\": \"sentinel\", \"serializedData\": null}}"
   },
   "result": "stops"
+ },
+ {
+  "name": "two Sigma rules in one file",
+  "manifest": "sigma: [{path: ./s}]\n",
+  "files": {
+   "s/a.yml": "title: A\nlogsource:\n  category: process_creation\n  product: windows\ndetection:\n  sel:\n    Image: a.exe\n  condition: sel\n---\ntitle: B\nlogsource:\n  category: process_creation\n  product: windows\ndetection:\n  sel:\n    Image: a.exe\n  condition: sel\n"
+  },
+  "result": "A,B;"
+ },
+ {
+  "name": "a Sigma rule lost its detection",
+  "manifest": "sigma: [{path: ./s}]\n",
+  "files": {
+   "s/a.yml": "title: A\nlogsource:\n  category: process_creation\n  product: windows\ndetection:\n  sel:\n    Image: a.exe\n  condition: sel\n",
+   "s/b.yml": "title: B\nlogsource:\n  category: process_creation\n  product: windows\ndetections:\n  sel:\n    Image: a.exe\n  condition: sel\n"
+  },
+  "result": "A;AnalyticRule"
+ },
+ {
+  "name": "one of two Sigma rules lost its detection",
+  "manifest": "sigma: [{path: ./s}]\n",
+  "files": {
+   "s/a.yml": "title: A\nlogsource:\n  category: process_creation\n  product: windows\ndetection:\n  sel:\n    Image: a.exe\n  condition: sel\n---\ntitle: B\nlogsource:\n  category: process_creation\n  product: windows\ndetections:\n  sel:\n    Image: a.exe\n  condition: sel\n"
+  },
+  "result": "A;AnalyticRule"
+ },
+ {
+  "name": "a Sigma file is empty",
+  "manifest": "sigma: [{path: ./s}]\n",
+  "files": {
+   "s/a.yml": "title: A\nlogsource:\n  category: process_creation\n  product: windows\ndetection:\n  sel:\n    Image: a.exe\n  condition: sel\n",
+   "s/b.yml": "# x\n"
+  },
+  "result": "A;AnalyticRule"
+ },
+ {
+  "name": "a YARA file holds no rule",
+  "manifest": "yara: [{path: ./y}]\n",
+  "files": {
+   "y/a.yar": "// moved\n"
+  },
+  "result": ";AnalyticRule,HuntingQuery"
  }
 ]

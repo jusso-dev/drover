@@ -942,6 +942,12 @@ function Load-DroverBundle {
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'analytic rules' -Type 'AnalyticRule'
     }
 
+    # More likely a mistake than a removed rule
+    $noRule = {
+        param($File, $What, $Types)
+        $warnings.Add("Not everything in '$(Get-DroverRelativePath $BaseDir $File)' is $What. Deployed content of this type is not pruned until it is corrected or removed.")
+        foreach ($t in $Types) { [void]$unresolved.Add($t) }
+    }
     foreach ($src in (Get-DroverDictList $Manifest @('sigma'))) {
         if (-not ($src -is [System.Collections.IDictionary])) { continue }
         $sp = [string](Get-DroverDictValue $src @('path') '')
@@ -955,7 +961,7 @@ function Load-DroverBundle {
         $qp = ConvertTo-DroverIsoDuration ([string](Get-DroverDictValue $src @('queryPeriod') $defPeriod)) $defPeriod
         $np = [string](Get-DroverDictValue $src @('namePrefix') $null)
         foreach ($f in (Find-DroverManifestFiles @find -Section 'sigma' -Spec $sp -Types 'AnalyticRule' -Extensions '.yaml', '.yml')) {
-            foreach ($r in (Convert-DroverSigmaYaml -YamlText ([System.IO.File]::ReadAllText($f)) -Profile $prof -CustomMappingYaml $cmYaml -Enabled $en -QueryFrequency $qf -QueryPeriod $qp -NamePrefix $np -SourcePath $f)) {
+            foreach ($r in (Convert-DroverSigmaYaml -YamlText ([System.IO.File]::ReadAllText($f)) -Profile $prof -CustomMappingYaml $cmYaml -Enabled $en -QueryFrequency $qf -QueryPeriod $qp -NamePrefix $np -SourcePath $f -OnSkipped { & $noRule $f "a Sigma rule with a 'detection'" @('AnalyticRule') })) {
                 $rules.Add($r)
             }
         }
@@ -976,6 +982,7 @@ function Load-DroverBundle {
             $res = Convert-DroverYaraSource -Source ([System.IO.File]::ReadAllText($f)) -TargetMode $tm -OutputKind $ok -ExtractThreatIntel $extTi -Enabled $en -QueryFrequency $qf -QueryPeriod $qp -NamePrefix $np -SourcePath $f
             foreach ($r in $res.AnalyticRules) { $rules.Add($r) }
             foreach ($h in $res.HuntingQueries) { $hunts.Add($h) }
+            if (@($res.AnalyticRules).Count + @($res.HuntingQueries).Count -eq 0) { & $noRule $f 'a YARA rule' @('AnalyticRule', 'HuntingQuery') }
             if ($extTi) { foreach ($ind in $res.ExtractedIndicators) { $tis.Add($ind) } }
         }
     }

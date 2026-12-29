@@ -579,10 +579,21 @@ function Convert-DroverSigmaYaml {
         [string]$QueryFrequency = 'PT1H',
         [string]$QueryPeriod = 'PT1H',
         [string]$NamePrefix = $null,
-        [string]$SourcePath = $null
+        [string]$SourcePath = $null,
+        # Called for each part of the file that has no 'detection', instead of stopping
+        [scriptblock]$OnSkipped = $null,
+        [System.Collections.IDictionary]$Document = $null
     )
 
-    $doc = ConvertFrom-DroverYaml $YamlText
+    if (-not $Document) {
+        $docs = ConvertFrom-DroverYamlDocuments $YamlText
+        if ($docs.Count -eq 0 -and $OnSkipped) { [void](& $OnSkipped); return , @() }
+        if ($docs.Count -gt 1) {
+            $own = @{} + $PSBoundParameters; [void]$own.Remove('YamlText')
+            return , @(foreach ($one in $docs) { foreach ($rule in (Convert-DroverSigmaYaml @own -Document $one)) { $rule } })
+        }
+    }
+    $doc = if ($Document) { $Document } elseif ($docs.Count -eq 1) { $docs[0] }
     if (-not ($doc -is [System.Collections.IDictionary])) {
         throw 'Invalid Sigma rule (document must be a YAML mapping).'
     }
@@ -591,6 +602,7 @@ function Convert-DroverSigmaYaml {
         throw (Protect-DroverLogText "Sigma 2.0 correlation rule '$cTitle' cannot be translated to a single KQL analytic rule; author a multi-stage Sentinel rule instead.")
     }
     if (-not $doc.Contains('detection')) {
+        if ($OnSkipped) { [void](& $OnSkipped); return , @() }
         throw "Invalid Sigma rule (missing 'detection' block)."
     }
 

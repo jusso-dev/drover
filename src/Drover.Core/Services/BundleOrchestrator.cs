@@ -157,6 +157,11 @@ public sealed class BundleOrchestrator
             }
             else bundle.LoadWarnings.Add($"{files.Count} file(s) in '{spec}' hold no {what}, for example '{Path.GetFileName(files[0])}'.");
         }
+        void NoRule(string file, string what, params string[] types)
+        {
+            bundle.LoadWarnings.Add($"Not everything in '{Path.GetRelativePath(baseDir, file)}' is {what}. Deployed content of this type is not pruned until it is corrected or removed.");
+            bundle.UnresolvedContent.UnionWith(types);
+        }
         var seenAnalyticRuleFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.AnalyticRules)
         {
@@ -172,12 +177,18 @@ public sealed class BundleOrchestrator
         foreach (var src in manifest.Sigma)
         {
             var opts = new SigmaConversionOptions { Profile = overlay?.SigmaProfile ?? src.Profile ?? manifest.Defaults.SigmaProfile, CustomMappingYaml = !string.IsNullOrWhiteSpace(src.MappingFile) ? File.ReadAllText(Path.IsPathRooted(src.MappingFile) ? src.MappingFile : Path.Combine(baseDir, src.MappingFile)) : null, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
-            foreach (var f in Find("sigma", src.Path, ["AnalyticRule"], ".yaml", ".yml")) bundle.AnalyticRules.AddRange(_sigma.ConvertFile(f, opts));
+            foreach (var f in Find("sigma", src.Path, ["AnalyticRule"], ".yaml", ".yml"))
+            {
+                // More likely a mistake than a removed rule
+                var without = false; opts.OnSkipped = _ => without = true;
+                var found = _sigma.ConvertFile(f, opts); bundle.AnalyticRules.AddRange(found);
+                if (without || found.Count == 0) NoRule(f, "a Sigma rule with a 'detection'", "AnalyticRule");
+            }
         }
         foreach (var src in manifest.Yara)
         {
             var opts = new YaraConversionOptions { TargetMode = src.TargetMode ?? manifest.Defaults.YaraTargetMode, OutputKind = src.OutputKind, ExtractThreatIntel = src.ExtractThreatIntel, Enabled = overlay?.EnableRules ?? src.Enabled ?? manifest.Defaults.EnableImportedRules, QueryFrequency = src.QueryFrequency ?? manifest.Defaults.QueryFrequency, QueryPeriod = src.QueryPeriod ?? manifest.Defaults.QueryPeriod, NamePrefix = src.NamePrefix };
-            foreach (var f in Find("yara", src.Path, ["AnalyticRule", "HuntingQuery"], ".yar", ".yara")) { var res = _yara.ConvertFile(f, opts); bundle.AnalyticRules.AddRange(res.AnalyticRules); bundle.HuntingQueries.AddRange(res.HuntingQueries); if (src.ExtractThreatIntel) bundle.ThreatIntelIndicators.AddRange(res.ExtractedIndicators); }
+            foreach (var f in Find("yara", src.Path, ["AnalyticRule", "HuntingQuery"], ".yar", ".yara")) { var res = _yara.ConvertFile(f, opts); bundle.AnalyticRules.AddRange(res.AnalyticRules); bundle.HuntingQueries.AddRange(res.HuntingQueries); if (res.AnalyticRules.Count + res.HuntingQueries.Count == 0) NoRule(f, "a YARA rule", "AnalyticRule", "HuntingQuery"); if (src.ExtractThreatIntel) bundle.ThreatIntelIndicators.AddRange(res.ExtractedIndicators); }
         }
         var seenHuntingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in manifest.HuntingQueries)
