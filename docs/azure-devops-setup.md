@@ -137,7 +137,7 @@ Exporting to the same folder again refreshes it. If its `drover.yaml` was edited
 
 ### Skip Existing Enabled Analytic Rules During Rollout
 
-A deployment that would switch off live rules, because the files say `enabled: false`, changes nothing and exits `6` until you choose. `--keep-enabled` / `-KeepEnabled` updates those rules and leaves them on. `--yes` / `-DisableLiveRules` switches them off.
+A deployment that would switch off live rules, because the files say `enabled: false`, changes nothing and exits `6` until you choose. `keepEnabled: true` (or `--keep-enabled` / `-KeepEnabled`) updates those rules and leaves them on. `--yes` / `-DisableLiveRules` switches them off.
 
 To leave enabled rules exactly as they are, set `skipExistingEnabled: true` (or `--skip-existing-enabled` / `-SkipExistingEnabled`). Drover checks live workspace rules by **both** rule GUID and `displayName`: any rule already enabled in Sentinel is safely skipped (`Action: Skipped`) even if the incoming YAML/ARM template has `enabled: false` or `--force` is set:
 
@@ -210,6 +210,7 @@ stages:
 | `subscriptionId` / `resourceGroupName` / `workspaceName` | `''` | Workspace to diff against. |
 | `cloud` | `''` | Optional sovereign cloud (`AzureCloud`, `AzureUSGovernment`, `AzureChinaCloud`). |
 | `skipExistingEnabled` | `false` | Report rules already enabled in Sentinel as skipped. |
+| `keepEnabled` | `false` | Plan updates to rules already enabled in Sentinel without disabling them. |
 | `postPrComment` | `true` | Post/update a plan comment on Azure Repos PRs. Each pipeline job keeps its own comment. When Drover cannot finish, the comment says why, so it does not go on showing the plan of an earlier commit. |
 | `extraArgs` | `''` | Extra `drover` flags, e.g. `--redact-kql`. |
 | `vmImage`, `droverVersion`, `droverSourcePath` | `ubuntu-latest`, `main`, `''` | Agent image; Drover branch/tag to build; or build from a local checkout instead. |
@@ -224,6 +225,7 @@ stages:
 | `rulesPath` / `manifestPath` | `''` / `drover.yaml` | Same as above; runs `drover import analytic-rules` or `drover apply`. |
 | `enableRules` | `keep` | `rulesPath` only: keep the files' `enabled` value or force `true`/`false`. |
 | `skipExistingEnabled` | `false` | Don't touch rules already enabled in Sentinel. |
+| `keepEnabled` | `false` | Update rules already enabled in Sentinel and leave them enabled. |
 | `checkRbac` | `true` | Check the connection's permissions before writing (exit 3 if missing). |
 | `dryRun` | `false` | Show what would change without writing. |
 | `prune` | `false` | `manifestPath` only: delete managed content removed from the repo. |

@@ -46,8 +46,9 @@ public static partial class Program
         "apply" => """
             Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--skip-existing-enabled|--keep-enabled] [--skip-validation] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
               Deploy a validated bundle to Microsoft Sentinel.
-              Safety: if live apply detects destructive changes (Delete or Replace) without --yes or a verified --plan-in,
-              Drover defaults to a safe dry-run preview, makes zero writes, and exits with code 6.
+              Safety: if live apply detects destructive changes (Delete or Replace), or live rules it would switch off, without --yes or a
+              verified --plan-in, Drover defaults to a safe dry-run preview, makes zero writes, and exits with code 6.
+              --keep-enabled updates rules that are on in the workspace and leaves them on. --skip-existing-enabled does not touch them.
               With --targets-file (or 'targets' in the manifest) every listed workspace is deployed to, canaries first; --rg, --workspace and --plan-in are refused.
             """,
         "import" => """

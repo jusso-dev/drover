@@ -345,7 +345,7 @@ public static partial class ExchangeDomainLoader
     private static List<ExchangeBlockEntry> ParseObjectList(List<object?> list, string? sourcePath, ExchangeDomainParseOptions options)
     {
         var results = new List<ExchangeBlockEntry>(); var skipped = 0;
-        foreach (var item in list)
+        foreach (var item in Flat(list))
         {
             if (item is string s)
             {
@@ -366,7 +366,6 @@ public static partial class ExchangeDomainLoader
                 var entry = BuildEntry(rawVal, GetStr(d, "listType"), notes, exp, remove, sourcePath, options);
                 if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);
             }
-            else if (item is List<object?> nested) results.AddRange(ParseObjectList(nested, sourcePath, options)); // A list that is reused with an anchor
             else skipped++;
         }
         return Whole(results, skipped, sourcePath);
@@ -439,7 +438,7 @@ public static partial class ExchangeDomainLoader
     private static List<ExchangeBlockEntry> ParseJsonArray(JsonElement arr, string? sourcePath, ExchangeDomainParseOptions options)
     {
         var results = new List<ExchangeBlockEntry>(); var skipped = 0;
-        foreach (var el in arr.EnumerateArray())
+        foreach (var el in Flat(arr))
         {
             if (el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 } s)
             {
@@ -460,11 +459,14 @@ public static partial class ExchangeDomainLoader
                 var entry = BuildEntry(rawVal, TryJsonStr(el, "listType"), notes, exp, remove, sourcePath, options);
                 if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);
             }
-            else if (el.ValueKind == JsonValueKind.Array) results.AddRange(ParseJsonArray(el, sourcePath, options));
             else if (el.ValueKind != JsonValueKind.String) skipped++;
         }
         return Whole(results, skipped, sourcePath);
     }
+
+    /// <summary>A list that is reused with an anchor is an entry of the other.</summary>
+    private static IEnumerable<object?> Flat(List<object?> list) => list.SelectMany(i => i is List<object?> nested ? Flat(nested) : [i]);
+    private static IEnumerable<JsonElement> Flat(JsonElement list) => list.EnumerateArray().SelectMany(i => i.ValueKind == JsonValueKind.Array ? Flat(i) : [i]);
 
     // Only part of a list would be blocked, and --prune would unblock the rest
     private static void OneList(IEnumerable<string> keys, string? sourcePath)

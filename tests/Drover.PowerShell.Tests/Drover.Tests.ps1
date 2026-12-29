@@ -2791,6 +2791,16 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
                 "$($rule.Enabled)|$($rule.Query[-1])" | Should -Be $case.Live -Because $because
             }
         }
+        { Import-DroverAnalyticRule -Path "$dir/r/a.yaml" -KeepEnabled -Disable } | Should -Throw '*only one of*'
+        # Only the rule that is live itself stays on, not a copy made from the same template
+        InModuleScope Drover -Parameters @{ Id = $id } {
+            param($Id)
+            $m = New-DroverMockClient -WorkspaceName 'ws-copy'
+            [void](Invoke-DroverClient -Client $m -Action 'UpsertAnalyticRule' -Payload @{ Rule = (New-DroverAnalyticRuleObject -Id $Id -DisplayName 'R' -Query 'T' -Severity 'Low' -Enabled $true) })
+            $copy = New-DroverAnalyticRuleObject -Id $Id.Replace('1', '2') -DisplayName 'Tuned' -Query 'T' -Severity 'Low' -Enabled $false; $copy.AlertRuleTemplateName = $Id
+            Set-DroverKeepEnabled ([PSCustomObject]@{ AnalyticRules = @($copy) }) $m
+            $copy.Enabled | Should -BeFalse
+        }
     }
 
     It 'Prunes nothing when a YAML file in a folder is empty' {

@@ -1382,7 +1382,7 @@ function Get-DroverSwitchedOffText {
     param([object]$Plan)
     $off = $Plan.SwitchedOff
     if ($off.Count -eq 0) { return '' }
-    $names = @($off | Select-Object -First 5 | ForEach-Object { $_.DisplayName }) -join ', '
+    $names = @($off | Select-Object -First 5 -Wait | ForEach-Object { $_.DisplayName }) -join ', '
     return "$($off.Count) live rule(s) would be switched off: $names$(if ($off.Count -gt 5) { " and $($off.Count - 5) more" }). Use -KeepEnabled to update them and leave them switched on, -SkipExistingEnabled to leave them as they are, or -DisableLiveRules to switch them off."
 }
 
@@ -1391,9 +1391,12 @@ function Set-DroverKeepEnabled {
     param([object]$Bundle, [object]$Client)
     $off = @($Bundle.AnalyticRules | Where-Object { $_ -and -not $_.Enabled })
     if ($off.Count -eq 0 -or -not $Client) { return }
+    $live = @(Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')
+    # The rule itself has to be live, under its present ID or an earlier one, not a copy of it
+    [void](Sync-DroverDeployedIds -Bundle ([PSCustomObject]@{ AnalyticRules = @($Bundle.AnalyticRules); AutomationRules = @(); HuntingQueries = @(); Parsers = @(); Workbooks = @() }) -Client $Client -Live @{ AnalyticRule = $live })
     $on = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($live in (Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')) { if ($live.Enabled) { [void]$on.Add((Resolve-DroverRuleId $live)) } }
-    foreach ($r in $off) { if (@(Get-DroverRuleKeys $r | ForEach-Object { $_ } | Where-Object { $_ -and $on.Contains($_) }).Count -gt 0) { $r.Enabled = $true } }
+    foreach ($l in $live) { if ($l -and $l.Enabled) { [void]$on.Add((Get-DroverLiveResourceId $l 'AnalyticRule')) } }
+    foreach ($r in $off) { if ($on.Contains((Resolve-DroverRuleId $r))) { $r.Enabled = $true } }
 }
 
 function New-DroverDeploymentSummary {
@@ -1655,6 +1658,8 @@ function Invoke-DroverLockedDeployment {
                 }
             }
         }
+        $switchedOff = @($plan.SwitchedOff | ForEach-Object { $_ } | ForEach-Object { $_.ResourceId })
+        foreach ($r in $results) { if ($r.ResourceType -eq 'AnalyticRule' -and $r.Succeeded -and -not $r.Message -and $switchedOff -contains $r.ResourceId) { $r.Message = if ($DryRun) { 'would be switched off: it is on in the workspace' } else { 'switched off: it was on in the workspace' } } }
         $finished = $true
     }
     finally {

@@ -769,6 +769,7 @@ public static partial class Program
         if (report.IsValid && adoMode && !json) AzureDevOpsReporter.WriteValidationLoggingCommands(report, outWriter, sensitiveTi);
         var warnings = shown.Issues.Where(x => x.Severity == ValidationSeverity.Warning).ToList();
         if (warnings.Count > 0 && !json) { errWriter.WriteLine($"{warnings.Count} warning(s):"); foreach (var i in warnings) errWriter.WriteLine($"  [{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"); }
+        if (opts.ContainsKey("keep-enabled") && client.Target.IsConfigured) await BundleOrchestrator.KeepEnabledAsync(bundle, client, ct); // A plan made with it has this content
         if (opts.TryGetValue("plan-in", out var pi))
         {
             var art = ReconciliationEngine.LoadAndVerifySignedPlan(pi, client.Target.IsConfigured ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null);
@@ -781,7 +782,6 @@ public static partial class Program
         if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
 
         var orch = new BundleOrchestrator();
-        if (opts.ContainsKey("keep-enabled") && client.Target.IsConfigured) await BundleOrchestrator.KeepEnabledAsync(bundle, client, ct);
         // Safe dry-run preview by default when destructive changes (Delete / Replace) are detected without --yes or a verified --plan-in.
         var confirmed = opts.ContainsKey("yes") || opts.ContainsKey("auto-approve") || deployOpts.ReviewedPlan is not null;
         var needDestructiveCheck = !deployOpts.DryRun && !confirmed && client.Target.IsConfigured;
@@ -898,12 +898,12 @@ public static partial class Program
         // Several workspaces share most findings, so each is given once
         var findings = AzureDevOpsReporter.Redact(new() { Issues = [.. outcomes.Where(o => o.Plan is not null).SelectMany(o => o.Plan!.Validation.Issues).Distinct()] }, sensitiveTi);
         if (json)
-            PrintJson(new { bundleName = manifest.Name, planOnly, warnings, issues = findings.Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath }), confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, errorMessage = o.ErrorMessage }) });
+            PrintJson(new { bundleName = manifest.Name, planOnly, warnings, issues = findings.Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath }), confirmationRequired = needsConfirm, allSucceeded = outcomes.All(o => o.Succeeded), outcomes = outcomes.Select(o => new { targetName = o.TargetName, workspaceName = o.WorkspaceName, isCanary = o.IsCanary, succeeded = o.Succeeded, confirmationRequired = o.ConfirmationRequired, changeCount = o.ChangeCount, skippedCount = o.SkippedCount, switchedOff = o.Plan?.SwitchedOff.Select(i => i.DisplayName) ?? [], errorMessage = o.ErrorMessage }) });
         else
             foreach (var o in outcomes)
             {
                 Console.WriteLine($"  [{(o.Succeeded ? "OK" : (o.ConfirmationRequired ? "CONFIRM" : "FAIL"))}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} {(planOnly ? "unchanged" : "skipped")}{(o.ErrorMessage is null ? "" : $" - {o.ErrorMessage}")}");
-                if (planOnly && o.Plan is { SwitchedOff.Count: > 0 }) Console.WriteLine($"    {o.Plan.DescribeSwitchedOff()} {DeploymentPlan.SwitchedOffChoices}");
+                if ((planOnly || deployOpts.DryRun) && o.Plan is { SwitchedOff.Count: > 0 }) Console.WriteLine($"    {o.Plan.DescribeSwitchedOff()} {DeploymentPlan.SwitchedOffChoices}");
                 foreach (var item in (o.Plan?.Items ?? []).Where(i => i.Changes is { Count: > 0 } && (showDiff || (o.ConfirmationRequired || planOnly) && i.Operation is PlanOperation.Replace or PlanOperation.Delete)))
                 {
                     Console.WriteLine($"    {(item.Operation switch { PlanOperation.Create => "+", PlanOperation.Update => "~", PlanOperation.Replace => "!", PlanOperation.Delete => "-", PlanOperation.Upload => "^", _ => "." })} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");

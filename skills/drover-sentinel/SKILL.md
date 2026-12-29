@@ -52,7 +52,7 @@ Never print or echo tokens.
 - Add `--dry-run` to preview any write. Always dry-run first, show the user the result, then run live.
 - Add `--diff` to `plan` or `apply` to inspect field-level and unified KQL diffs (destructive `Replace`/`Delete` diffs are always printed).
 - Exit codes: `0` ok, `1` failure (some item failed / bad args), `2` validation, parse, lint, health, or `--strict` conversion check failed, `3` RBAC preflight failed,
-  `4` rule selector matched nothing or was ambiguous (nothing was changed), `5` drift found (`drover drift`), `6` destructive changes (`Delete`/`Replace`) detected without `--yes` or `--plan-in` (defaulted safely to dry-run preview; nothing was written).
+  `4` rule selector matched nothing or was ambiguous (nothing was changed), `5` drift found (`drover drift`), `6` destructive changes (`Delete`/`Replace`), or live rules that would be switched off (`--keep-enabled` leaves them on; ask before `--yes`), without `--yes` or `--plan-in` (defaulted safely to dry-run preview; nothing was written).
 - Warnings go to stderr (`warning:` / `[DR-..]` codes); results go to stdout.
 
 ## Command reference
@@ -138,7 +138,7 @@ drover init [dir] [--discover] [--dry-run] [--json]                   # scaffold
 drover validate drover.yaml [--json]
 drover plan drover.yaml [--offline] [--diff] [--redact-ti] [--redact-kql] [--json]  # diff vs workspace (+ create ~ update ! replace - delete)
 drover apply drover.yaml --dry-run [--diff] [--redact-ti] [--redact-kql] [--json]
-drover apply drover.yaml [--prune] [--yes]             # destructive Delete/Replace defaults to dry-run (exit 6) unless --yes or --plan-in
+drover apply drover.yaml [--prune] [--yes]             # Delete/Replace or switching off live rules defaults to dry-run (exit 6) unless --yes or --plan-in
 drover export ./snapshot [--force] [--json]            # dump the live workspace to files + drover.yaml; stops if that drover.yaml was edited by hand (--force replaces it)
 drover schema export ./schema.json [--json]            # export workspace table/column schema cache
 ```

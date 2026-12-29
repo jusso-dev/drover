@@ -40,6 +40,9 @@ function Import-DroverAnalyticRule {
         if ($Enable -and $Disable) {
             $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Specify either -Enable or -Disable, not both.'), 'ConflictingEnableFlags', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))))
         }
+        if ($KeepEnabled -and ($Disable -or $SkipExistingEnabled)) {
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Specify only one of -KeepEnabled, -SkipExistingEnabled and -Disable.'), 'ConflictingEnableFlags', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))))
+        }
         $collected = [System.Collections.Generic.List[object]]::new()
         # The IDs of rules read from their own files, also of those that could not be used
         $ownIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

@@ -475,19 +475,19 @@
               <td data-label="Command"><span class="cmd-name">drover plan</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
               <td data-label="Purpose">Compute Terraform-style drift plan with field-level and unified KQL diffs against Sentinel or offline, with optional signed plan artefact and RBAC preflight.</td>
-              <td data-label="Key flags"><code>--offline --diff --skip-existing-enabled --check-rbac --plan-out --redact-ti --html --json</code></td>
+              <td data-label="Key flags"><code>--offline --diff --skip-existing-enabled --keep-enabled --check-rbac --plan-out --redact-ti --html --json</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover apply deploy gitops targets-file canary concurrency yes json redact-ti redact-kql">
               <td data-label="Command"><span class="cmd-name">drover apply</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Deploy a <code>drover.yaml</code> bundle to one workspace or fan out across multiple targets with canary gating. Destructive <code>Delete</code>/<code>Replace</code> changes default safely to dry-run preview (exit 6) unless <code>--yes</code> or <code>--plan-in</code> is passed.</td>
-              <td data-label="Key flags"><code>--dry-run --yes --diff --redact-ti --redact-kql --skip-existing-enabled --plan-in --targets-file --canary --concurrency --max-changes --json</code></td>
+              <td data-label="Purpose">Deploy a <code>drover.yaml</code> bundle to one workspace or fan out across multiple targets with canary gating. Destructive <code>Delete</code>/<code>Replace</code> changes, and switching off live rules, default safely to dry-run preview (exit 6) unless <code>--yes</code> or <code>--plan-in</code> is passed.</td>
+              <td data-label="Key flags"><code>--dry-run --yes --diff --redact-ti --redact-kql --skip-existing-enabled --keep-enabled --plan-in --targets-file --canary --concurrency --max-changes --json</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover import analytic-rules hunting-queries glob arm enable skip json">
               <td data-label="Command"><span class="cmd-name">drover import analytic-rules</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
               <td data-label="Purpose">Manifest-free bulk import of YAML globs, ARM JSON templates, or Content Hub <code>mainTemplate.json</code> into Sentinel.</td>
-              <td data-label="Key flags"><code>--enable --disable --skip-existing-enabled --check-rbac --dry-run --ado --json</code></td>
+              <td data-label="Key flags"><code>--enable --disable --skip-existing-enabled --keep-enabled --check-rbac --dry-run --ado --json</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover export enabled-only analytic-rules-only pull baseline json cloud">
               <td data-label="Command"><span class="cmd-name">drover export</span></td>
@@ -603,13 +603,13 @@
               <td data-label="Command"><span class="cmd-name">DroverSentinel@1</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ado">Azure DevOps</span></td>
               <td data-label="Purpose">Cross-platform <code>Node20_1</code> Azure Pipelines task supporting WIF OIDC &amp; Service Principal auth (including sovereign clouds) for all commands.</td>
-              <td data-label="Key flags"><code>command: validate|plan|apply|import-rules|import-watchlists|export, skipExistingEnabled, checkRbac, confirmDestructive, postPrComment, cloud</code></td>
+              <td data-label="Key flags"><code>command: validate|plan|apply|import-rules|import-watchlists|export, skipExistingEnabled, keepEnabled, checkRbac, confirmDestructive, postPrComment, cloud</code></td>
             </tr>
             <tr data-surface="ado" data-search="drover-validate-plan.yml drover-deploy.yml drover-install.yml templates starter pipeline sentinel-content.yml cloud confirmdestructive">
               <td data-label="Command"><span class="cmd-name">azure-pipelines/templates/*</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ado">Azure DevOps</span></td>
               <td data-label="Purpose">Validate/plan job for PRs, approval-gated deploy job, and an install step. Starter pipeline: <code>azure-pipelines/examples/sentinel-content.yml</code>.</td>
-              <td data-label="Key flags"><code>rulesPath | manifestPath, azureServiceConnection, environmentName, enableRules, skipExistingEnabled, checkRbac, confirmDestructive, cloud, extraArgs</code></td>
+              <td data-label="Key flags"><code>rulesPath | manifestPath, azureServiceConnection, environmentName, enableRules, skipExistingEnabled, keepEnabled, checkRbac, confirmDestructive, cloud, extraArgs</code></td>
             </tr>
           </tbody>
         </table>

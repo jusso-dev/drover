@@ -105,8 +105,10 @@ public sealed class BundleOrchestrator
     public static async Task KeepEnabledAsync(DroverBundle bundle, ISentinelClient client, CancellationToken ct = default)
     {
         if (bundle.AnalyticRules.All(r => r.Enabled)) return;
-        var on = (await client.ListAnalyticRulesAsync(ct)).Where(r => r.Enabled).Select(DeployedNames.LiveName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var r in bundle.AnalyticRules) if (!r.Enabled && r.KnownIds().Any(on.Contains)) r.Enabled = true;
+        var live = DeployedNames.MarkLive(await client.ListAnalyticRulesAsync(ct), client.Target);
+        DeployedNames.Adopt(bundle.AnalyticRules, live, client.Target, "AnalyticRule", r => r.DisplayName, r => r.SourcePath);
+        var on = live.Where(r => r.Enabled).Select(DeployedNames.LiveName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in bundle.AnalyticRules) if (!r.Enabled && on.Contains(r.ResolveRuleId())) r.Enabled = true;
     }
 
     /// <summary>
@@ -647,6 +649,9 @@ public sealed class BundleOrchestrator
 
         if (!options.DryRun && !string.IsNullOrWhiteSpace(options.StatePath))
             ReconciliationEngine.SaveState(options.StatePath, BuildUpdatedState(bundle, client.Target, state, summary, tiSucceeded, options.Prune));
+        if (plan?.SwitchedOff.Select(i => i.ResourceId).ToHashSet(StringComparer.OrdinalIgnoreCase) is { Count: > 0 } off)
+            for (var i = 0; i < summary.Results.Count; i++)
+                if (summary.Results[i] is { ResourceType: "AnalyticRule", Succeeded: true, Message: null } r && off.Contains(r.ResourceId)) summary.Results[i] = r with { Message = options.DryRun ? "would be switched off: it is on in the workspace" : "switched off: it was on in the workspace" };
         summary.CompletedAt = DateTimeOffset.UtcNow;
         return summary;
     }

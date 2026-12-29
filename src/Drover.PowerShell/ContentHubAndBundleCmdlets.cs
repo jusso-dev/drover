@@ -102,14 +102,16 @@ public sealed class GetDroverPlanCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, Mandatory = true)] public string ManifestPath { get; set; } = "";
     [Parameter] public SwitchParameter Offline { get; set; } [Parameter] public string? StatePath { get; set; }
-    [Parameter] public SwitchParameter Prune { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; } [Parameter] public string? PlanOut { get; set; }
+    [Parameter] public SwitchParameter Prune { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; } [Parameter] public SwitchParameter KeepEnabled { get; set; } [Parameter] public string? PlanOut { get; set; }
     protected override void EndProcessing()
     {
         var orch = new BundleOrchestrator(); var path = ResolvePsPath(ManifestPath);
         var client = Offline.IsPresent ? null : DroverSession.Client;
         var bundle = orch.LoadBundleFor(orch.LoadManifest(path), Path.GetDirectoryName(path) ?? Directory.GetCurrentDirectory(), client?.Target, out var note);
         if (note is not null) WriteWarning(note);
+        if (KeepEnabled.IsPresent && client is not null) BundleOrchestrator.KeepEnabledAsync(bundle, client, CancellationToken).GetAwaiter().GetResult();
         var plan = orch.BuildPlanAsync(bundle, client, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, SkipExistingEnabled.IsPresent, CancellationToken).GetAwaiter().GetResult();
+        if (plan.SwitchedOff.Count > 0) WriteWarning($"{plan.DescribeSwitchedOff()} Use -KeepEnabled to update them and leave them switched on, or -SkipExistingEnabled to leave them as they are.");
         if (!string.IsNullOrWhiteSpace(PlanOut)) ReconciliationEngine.SaveSignedPlan(plan, bundle.Name, client is not null ? ReconciliationEngine.BuildWorkspaceKey(client.Target) : null, ResolvePsPath(PlanOut), content: bundle);
         WriteObject(plan);
     }

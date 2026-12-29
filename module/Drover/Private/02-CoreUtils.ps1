@@ -163,9 +163,10 @@ function ConvertFrom-DroverJson {
             $script:DroverJsonOptions = if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { @{ DateKind = 'String' } } else { @{} }
         }
         $jsonOptions = $script:DroverJsonOptions
+        $read = { $Json | ConvertFrom-Json -AsHashtable -Depth 64 -ErrorAction Stop @jsonOptions }
         # Newer templates, such as those Bicep makes, give each resource a name instead of listing them
-        if ($Json -match '"languageVersion"\s*:') { return (ConvertTo-DroverResourceList ($Json | ConvertFrom-Json -AsHashtable -Depth 64 -ErrorAction Stop @jsonOptions)) }
-        return ($Json | ConvertFrom-Json -AsHashtable -Depth 64 -ErrorAction Stop @jsonOptions)
+        if ($Json -match '"languageVersion"\s*:') { return (ConvertTo-DroverResourceList (& $read)) }
+        return (& $read)
     }
     Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
     $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer

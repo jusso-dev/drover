@@ -256,8 +256,9 @@ public static class AzureDevOpsReporter
         var sb = new StringBuilder().AppendLine(PrCommentMarker)
             .AppendLine($"## Drover Sentinel Plan ({(plan.OfflineMode ? "Offline" : plan.WorkspaceName)})").AppendLine()
             .AppendLine($"- **Create**: `{plan.CreateCount}` | **Update**: `{plan.UpdateCount}` | **Replace**: `{plan.ReplaceCount}` | **Delete**: `{plan.DeleteCount}` | **Upload**: `{plan.UploadCount}` | **Unchanged**: `{plan.UnchangedCount}`")
-            .AppendLine($"- **Validation**: {(plan.Validation.IsValid ? "PASSED" : "FAILED")} (`{plan.Validation.ErrorCount}` error(s), `{plan.Validation.WarningCount}` warning(s))").AppendLine()
-            .AppendLine("| Action | Resource Type | Name | Details |").AppendLine("| :--- | :--- | :--- | :--- |");
+            .AppendLine($"- **Validation**: {(plan.Validation.IsValid ? "PASSED" : "FAILED")} (`{plan.Validation.ErrorCount}` error(s), `{plan.Validation.WarningCount}` warning(s))").AppendLine();
+        if (plan.SwitchedOff.Count > 0) sb.AppendLine($"**{EscapeMd(plan.DescribeSwitchedOff())}** `--keep-enabled` updates them and leaves them on.").AppendLine();
+        sb.AppendLine("| Action | Resource Type | Name | Details |").AppendLine("| :--- | :--- | :--- | :--- |");
         foreach (var item in plan.Items)
             sb.AppendLine($"| {(item.Operation switch { PlanOperation.Create => "`+ Create`", PlanOperation.Update => "`~ Update`", PlanOperation.Replace => "`! Replace`", PlanOperation.Delete => "`- Delete`", PlanOperation.Upload => "`^ Upload`", PlanOperation.Unchanged => "`= Unchanged`", _ => "`- Skip`" })} | {item.ResourceType} | {EscapeMd(item.DisplayName)} | {EscapeMd(item.Reason)} |");
         var withDiffs = plan.Items.Where(i => i.Changes is { Count: > 0 }).ToList();

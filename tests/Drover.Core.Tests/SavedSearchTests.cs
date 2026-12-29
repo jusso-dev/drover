@@ -314,6 +314,8 @@ public sealed class SavedSearchTests : IDisposable
     [InlineData("domains: [{domain: one.example}, {doman: two.example}]\n", "yaml", "1 of the entries")]
     [InlineData("{\"domains\":[\"one.example\"],\"senders\":[\"a@two.example\"]}", "json", "several lists")]
     [InlineData("[{\"domain\":\"one.example\"},{\"doman\":\"two.example\"}]", "json", "1 of the entries")]
+    [InlineData("x-base: &base [{host: bad.example}, {host: worse.example}]\ndomains: [*base, three.example]\n", "yaml", "2 of the entries")]
+    [InlineData("[[{\"host\":\"bad.example\"}],\"three.example\"]", "json", "1 of the entries")]
     public void ABlockListThatIsOnlyPartlyRead_IsAnError(string text, string format, string error) =>
         Assert.Contains(error, Assert.Throws<InvalidDataException>(() => ExchangeDomainLoader.ParseContent(text, format)).Message);
 

@@ -170,7 +170,7 @@ public sealed class MultiWorkspaceOrchestrator
                 }
                 DeploymentPlan? reviewedPlan = null;
                 var needsConfirmation = !baseOpts.DryRun && baseOpts.RequireConfirmationForDestructive;
-                if (needsConfirmation || previewPlans)
+                if (needsConfirmation || previewPlans || baseOpts.DryRun && bundle.AnalyticRules.Any(r => !r.Enabled))
                 {
                     var preview = outcome.Plan = await _orchestrator.BuildPlanAsync(bundle, client, wsStatePath is not null ? ReconciliationEngine.LoadState(wsStatePath) : null, baseOpts.Prune, baseOpts.SkipExistingEnabledAnalyticRules, ct);
                     if (needsConfirmation && (preview.HasDestructiveChanges || preview.SwitchedOff.Count > 0))

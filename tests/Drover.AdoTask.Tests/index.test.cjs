@@ -205,6 +205,11 @@ test('a plan without a workspace says that it compares with nothing', { skip: pr
   const online = (await startTask('echo "ARGS $*"', { INPUT_COMMAND: 'plan', INPUT_SUBSCRIPTIONID: 's', INPUT_RESOURCEGROUPNAME: 'r', INPUT_WORKSPACENAME: 'w', INPUT_STATEPATH: 'state.json', INPUT_PRUNE: 'true' }).exited).output;
   assert.match(online, /ARGS plan .*--subscription s --rg r --workspace w .*--prune --state state\.json/);
   assert.doesNotMatch(online, /--offline|not compared/);
+  for (const command of ['plan', 'apply', 'import-rules']) {
+    const kept = await startTask('echo "ARGS $*"; exit 6', { INPUT_COMMAND: command, INPUT_RULESPATH: 'r', INPUT_KEEPENABLED: 'true' }).exited;
+    assert.match(kept.output, /ARGS .*--keep-enabled/);
+    assert.match(kept.output, /keepEnabled: true/);
+  }
 });
 
 test('an input that cannot be read is reported on the pull request', { skip: process.platform === 'win32' }, async () => {

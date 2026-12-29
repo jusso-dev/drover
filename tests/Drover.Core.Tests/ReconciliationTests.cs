@@ -396,6 +396,33 @@ public sealed class ReconciliationTests
         else Assert.DoesNotContain("switched off", errors.ToString());
     }
 
+    /// <summary>Only the rule that is live itself stays on, not a copy of it or one with the same title.</summary>
+    [Fact]
+    public async Task KeepEnabled_GoesByTheDeployedRule_AndItsPlanCanBeApplied()
+    {
+        const string id = "11111111-1111-4111-8111-111111111111"; var copy = id.Replace('1', '2'); var client = new InMemorySentinelClient();
+        await client.UpsertAnalyticRuleAsync(new() { Id = id, DisplayName = "R", Query = "old", Enabled = true });
+        await client.UpsertAnalyticRuleAsync(new() { DisplayName = "S", Query = "old", Enabled = true });
+        DroverBundle Pack() => new() { Name = "pack", AnalyticRules = [new() { Id = id, DisplayName = "R", Query = "new", Enabled = false }, new() { Id = copy, DisplayName = "S", AlertRuleTemplateName = id, Query = "new", Enabled = false }] };
+        var file = Path.Combine(Path.GetTempPath(), $"drover-keep-{Guid.NewGuid():N}.json");
+        try
+        {
+            var planned = Pack(); await BundleOrchestrator.KeepEnabledAsync(planned, client);
+            Assert.Equal([true, false], planned.AnalyticRules.Select(r => r.Enabled));
+            ReconciliationEngine.SaveSignedPlan(await new BundleOrchestrator().BuildPlanAsync(planned, client), "pack", ReconciliationEngine.BuildWorkspaceKey(client.Target), file, content: planned);
+            var output = new StringWriter();
+            Assert.Equal(0, await Drover.Cli.Program.ExecuteDeployWithClientAsync(Pack(), client, "drover.yaml", new(StringComparer.OrdinalIgnoreCase) { ["keep-enabled"] = "true", ["plan-in"] = file, ["skip-validation"] = "true" }, new(), default, null, output, new StringWriter()));
+            Assert.True(client.AnalyticRules.Single(r => r.Id == id) is { Enabled: true, Query: "new" });
+        }
+        finally { File.Delete(file); }
+
+        // What was switched off on purpose is reported as that
+        var said = new StringWriter();
+        await Drover.Cli.Program.ExecuteDeployWithClientAsync(Pack(), client, "drover.yaml", new(StringComparer.OrdinalIgnoreCase) { ["yes"] = "true", ["skip-validation"] = "true" }, new(), default, null, said, new StringWriter());
+        Assert.Matches(@"R -> Upserted \(switched off", said.ToString());
+        Assert.Contains("would be switched off: R", Drover.Core.AzureDevOps.AzureDevOpsReporter.RenderPlanMarkdown(new() { Items = [new("AnalyticRule", id, "R", PlanOperation.Update, "Changed", null, [new("enabled", "true", "false")])] }));
+    }
+
     [Fact]
     public async Task ApplyDefaultsToSafeDryRunOnDestructiveChangesUnlessConfirmedWithYesOrSignedPlan()
     {

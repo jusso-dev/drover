@@ -184,6 +184,14 @@
       "helpMarkDown": "When true, skip any analytic rule whose ID or DisplayName is already enabled in the target Sentinel workspace so live production rules are never overwritten or disabled."
     },
     {
+      "name": "keepEnabled",
+      "type": "boolean",
+      "label": "Update Live Rules and Leave Them Enabled",
+      "defaultValue": false,
+      "required": false,
+      "helpMarkDown": "Updates rules that are enabled in the workspace without disabling them, also when the file says enabled: false, as in a rule pack. Use this or skipExistingEnabled, not both."
+    },
+    {
       "name": "enabledOnly",
       "type": "boolean",
       "label": "Export Enabled Rules Only (for export)",
@@ -267,7 +275,7 @@
       "label": "Confirm Destructive Changes (--yes)",
       "defaultValue": false,
       "required": false,
-      "helpMarkDown": "Explicitly confirm destructive Delete or Replace operations. When false (default), Drover previews destructive changes safely and exits with code 6."
+      "helpMarkDown": "Explicitly confirm destructive Delete or Replace operations, and disabling live rules. When false (default), Drover previews destructive changes safely and exits with code 6."
     },
     {
       "name": "statePath",

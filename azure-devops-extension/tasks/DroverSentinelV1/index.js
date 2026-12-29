@@ -331,6 +331,7 @@ async function main() {
   const exchangeProtectedDomains = getInput('exchangeProtectedDomains');
   const enableRules = getInput('enableRules', 'keep').toLowerCase();
   const skipExistingEnabled = getBoolInput('skipExistingEnabled', false);
+  const keepEnabled = getBoolInput('keepEnabled', false);
   const enabledOnly = getBoolInput('enabledOnly', false);
   const analyticRulesOnly = getBoolInput('analyticRulesOnly', false);
   const endpointId = getInput('connectedServiceNameARM');
@@ -420,6 +421,7 @@ async function main() {
       if (checkRbac) cliArgs.push('--check-rbac');
       if (prune) cliArgs.push('--prune');
       if (skipExistingEnabled) cliArgs.push('--skip-existing-enabled');
+      if (keepEnabled) cliArgs.push('--keep-enabled');
       if (statePath) cliArgs.push('--state', statePath);
       if (planOut) cliArgs.push('--plan-out', planOut);
       if (postPrComment) cliArgs.push('--pr-comment');
@@ -435,6 +437,7 @@ async function main() {
       if (checkRbac) cliArgs.push('--check-rbac');
       if (prune) cliArgs.push('--prune');
       if (skipExistingEnabled) cliArgs.push('--skip-existing-enabled');
+      if (keepEnabled) cliArgs.push('--keep-enabled');
       if (statePath) cliArgs.push('--state', statePath);
       if (planIn) cliArgs.push('--plan-in', planIn);
       if (targetsFile) {
@@ -458,6 +461,7 @@ async function main() {
       if (enableRules === 'true') cliArgs.push('--enable');
       else if (enableRules === 'false') cliArgs.push('--disable');
       if (skipExistingEnabled) cliArgs.push('--skip-existing-enabled');
+      if (keepEnabled) cliArgs.push('--keep-enabled');
       if (dryRun) cliArgs.push('--dry-run');
       if (confirmDestructive) cliArgs.push('--yes');
       if (force) cliArgs.push('--force');
@@ -560,7 +564,7 @@ async function main() {
   const status = await runDrover(cmd, cliArgs, env);
 
   if (status === 6) {
-    console.error('##vso[task.logissue type=warning]Destructive changes (Delete/Replace), or live rules that would be switched off, were previewed safely without modifying Azure. Set confirmDestructive: true or supply a reviewed planIn artifact.');
+    console.error('##vso[task.logissue type=warning]Destructive changes (Delete/Replace), or live rules that would be switched off, were previewed safely without modifying Azure. To update rules that are on and leave them on, set keepEnabled: true. To confirm everything shown, including switching rules off, set confirmDestructive: true or supply a reviewed planIn artifact.');
   }
 
   process.exit(status ?? 1);

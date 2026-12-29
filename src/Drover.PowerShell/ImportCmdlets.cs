@@ -32,7 +32,8 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
     private readonly ContentValidator _validator = new();
     private int _failed;
 
-    protected override void BeginProcessing() { if (Enable.IsPresent && Disable.IsPresent) ThrowTerminatingError(new ErrorRecord(new ArgumentException("Specify either -Enable or -Disable, not both."), "ConflictingEnableFlags", ErrorCategory.InvalidArgument, null)); }
+    protected override void BeginProcessing() { if (Enable.IsPresent && Disable.IsPresent) ThrowTerminatingError(new ErrorRecord(new ArgumentException("Specify either -Enable or -Disable, not both."), "ConflictingEnableFlags", ErrorCategory.InvalidArgument, null));
+        if (KeepEnabled.IsPresent && (Disable.IsPresent || SkipExistingEnabled.IsPresent)) ThrowTerminatingError(new ErrorRecord(new ArgumentException("Specify only one of -KeepEnabled, -SkipExistingEnabled and -Disable."), "ConflictingEnableFlags", ErrorCategory.InvalidArgument, null)); }
     protected override void ProcessRecord()
     {
         var items = ParameterSetName == "Object"
@@ -87,8 +88,9 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
         var mayDisable = !Disable.IsPresent && _rules.Any(r => !r.Enabled);
         if ((SkipExistingEnabled.IsPresent || mayDisable) && DroverSession.Client is { } existingClient)
         {
-            var live = existingClient.ListAnalyticRulesAsync(CancellationToken).GetAwaiter().GetResult();
-            enabledIds = live.Where(r => r.Enabled).Select(r => r.ResolveRuleId()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var live = Drover.Core.Services.DeployedNames.MarkLive(existingClient.ListAnalyticRulesAsync(CancellationToken).GetAwaiter().GetResult(), existingClient.Target);
+            Drover.Core.Services.DeployedNames.Adopt(_rules, live, existingClient.Target, "AnalyticRule", r => r.DisplayName, r => r.SourcePath); // It may be live under an ID from an earlier release
+            enabledIds = live.Where(r => r.Enabled).Select(Drover.Core.Services.DeployedNames.LiveName).ToHashSet(StringComparer.OrdinalIgnoreCase);
             enabledNames = live.Where(r => r.Enabled && !string.IsNullOrWhiteSpace(r.DisplayName)).Select(r => r.DisplayName.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
         var read = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
