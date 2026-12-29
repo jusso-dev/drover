@@ -1130,7 +1130,7 @@ function Load-DroverWatchlists {
         $own = if ($doc -is [System.Collections.IDictionary] -and $doc.Contains('watchlists')) { $doc['watchlists'] } elseif ($doc -is [System.Collections.IDictionary] -and -not (Get-DroverDictValue $doc @('path', 'itemsSearchKey', 'alias'))) { @() } else { $doc }
         $entries = @($own); $own = @($entries | Where-Object { $_ -is [System.Collections.IDictionary] })
         if ($own.Count -lt $entries.Count) { & $warn "Not every entry in the watchlist descriptor '$file' has settings such as 'path'." }
-        if ($own.Count -eq 0 -and $files.Count -gt 1) { & $warn "No watchlist was found in '$file'." }
+        if ($own.Count -eq 0) { & $warn "No watchlist was found in '$file'." }
         foreach ($one in $own) {
             $config = Merge-DroverWatchlistConfig -Own $one -Given $Entry -SingleFile ($files.Count -eq 1)
             if (-not $config['path'].Trim()) { & $warn "Skipped watchlist descriptor '$file': missing 'path' to CSV/JSON data file."; continue }
@@ -1146,7 +1146,7 @@ function Load-DroverWatchlists {
         $found++
         Load-DroverWatchlistFromFile -Config (Merge-DroverWatchlistConfig -Own (Get-DroverWatchlistSidecar $file $warn) -Given $Entry -SingleFile $single) -ResolvedPath $file
     }
-    if ($found -eq 0 -and -not $many) { & $warn "No watchlist was found in '$full'."; [void]$Unresolved.Add('Watchlist') }
+    if ($found -eq 0) { [void]$Unresolved.Add('Watchlist') }
 }
 
 function Load-DroverWatchlistFromFile {
@@ -1275,7 +1275,7 @@ function Load-DroverAutomationRuleFromFile {
     $doc = if ($full.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) { ConvertFrom-DroverJson $text } else { ConvertFrom-DroverYaml $text }
     $resources = Get-DroverDictValue $doc @('resources')
     if ($null -eq $resources) {
-        if (@($doc | Where-Object { $_ -isnot [System.Collections.IDictionary] }).Count -gt 0) { throw (Protect-DroverLogText "Invalid automation rule '$full': not every entry in the list is a rule.") }
+        if (@($doc | Where-Object { $_ -isnot [System.Collections.IDictionary] -or $_.Count -eq 0 }).Count -gt 0) { throw (Protect-DroverLogText "Invalid automation rule '$full': not every entry in the list is a rule.") }
         $found = @(foreach ($one in $doc) { if ($one -is [System.Collections.IDictionary] -and $one.Count -gt 0) { ConvertTo-DroverAutomationRule $one $full } })
         if ($found.Count -eq 0) { throw (Protect-DroverLogText "Invalid automation rule '$full'.") }
         return $found

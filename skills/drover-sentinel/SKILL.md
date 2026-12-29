@@ -147,7 +147,7 @@ drover schema export ./schema.json [--json]            # export workspace table/
 these before using `--prune`: Drover keeps deployed content of the affected type instead of treating it as removed, and plans
 show it as "Kept". It does the same when it can only read part of the content: a folder that cannot be read, a link that leads nowhere,
 JSON without a `query`, a Sigma or YARA file without a rule, a function among the hunting queries, or a watchlist description that is
-damaged or whose data file is missing. An empty folder that exists does count as removed. To retire a rule, delete its file: an
+damaged or whose data file is missing. An empty folder that exists does count as removed, except for watchlists and Exchange block lists. To retire a rule, delete its file: an
 empty or comment-only rule in YAML stops the CLI, and in the PowerShell module it keeps everything of its type. Start a setting with `x-` if it is your own note.
 
 `apply --plan-in <plan.json>` deploys a plan saved with `plan --plan-out`. It is refused, and nothing is deployed, when the files

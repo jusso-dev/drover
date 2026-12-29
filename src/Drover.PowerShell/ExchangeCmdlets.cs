@@ -70,6 +70,7 @@ public sealed class ImportDroverExchangeBlockedDomainCmdlet : DroverCmdletBase
             NoExpiration = !ExpiresDays.HasValue
         };
         var entries = new List<ExchangeBlockEntry>(); var read = 0; var complete = true;
+        OnFilesMissing = () => complete = false;
         if (ParameterSetName == "Domain")
             entries.AddRange(ExchangeDomainLoader.ParseContent(string.Join('\n', Domain), "txt", "ps", parseOpts));
         else

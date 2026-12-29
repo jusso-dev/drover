@@ -14,6 +14,9 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
 
     protected string ResolvePsPath(string path) => GetUnresolvedProviderPathFromPSPath(path);
 
+    /// <summary>Called for each path, or folder in one, whose files are missing from what ResolveInputFiles gives.</summary>
+    protected Action? OnFilesMissing { get; set; }
+
     protected IEnumerable<string> ResolveInputFiles(string[] paths, params string[] extensions) =>
         ResolveInputFiles(paths, recurseFilenameWildcards: false, extensions);
 
@@ -31,6 +34,7 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
             {
                 var msg = $"Cannot import from '{p}' (resolved to '{resolved}'): path does not exist.";
                 WriteError(new ErrorRecord(new FileNotFoundException(msg, resolved), "PathNotFound", ErrorCategory.ObjectNotFound, p));
+                OnFilesMissing?.Invoke();
                 continue;
             }
 
@@ -48,8 +52,8 @@ public abstract class DroverCmdletBase : PSCmdlet, IDisposable
                 }
             }
 
-            var files = BundleOrchestrator.ResolveFiles(cwd, effectiveSpec, extensions);
-            if (files.Count == 0) { WriteWarning($"No {string.Join("/", extensions)} files matched path '{p}' (resolved to '{resolved}')."); continue; }
+            var files = BundleOrchestrator.ResolveFiles(cwd, effectiveSpec, extensions, d => { WriteWarning($"'{d}' was left out, because it cannot be read or links back to a folder above it."); OnFilesMissing?.Invoke(); });
+            if (files.Count == 0) { OnFilesMissing?.Invoke(); WriteWarning($"No {string.Join("/", extensions)} files matched path '{p}' (resolved to '{resolved}')."); continue; }
             WriteHostInfo($"Resolved '{p}' -> {files.Count} file(s).");
             foreach (var f in files)
             {

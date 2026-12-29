@@ -46,7 +46,7 @@ public static partial class ExchangeDomainLoader
             {
                 null => true,
                 List<object?> list => list.Count == 0,
-                Dictionary<string, object?> map => map.Count == 0 || map.ContainsKey("objects") || ListKeys.Any(k => map.TryGetValue(k, out var v) && v is null or List<object?> { Count: 0 }),
+                Dictionary<string, object?> map => map.Count == 0 || map.ContainsKey("objects") || ListKeys.Where(map.ContainsKey).ToList() is { Count: > 0 } lists && lists.All(k => map[k] is null or List<object?> { Count: 0 }),
                 _ => false
             };
         }
@@ -336,7 +336,7 @@ public static partial class ExchangeDomainLoader
             };
             OneList(ListKeys.Where(k => map.TryGetValue(k, out var v) && v is List<object?> { Count: > 0 }), sourcePath);
             foreach (var key in ListKeys)
-                if (map.TryGetValue(key, out var raw) && raw is List<object?> items)
+                if (map.TryGetValue(key, out var raw) && raw is List<object?> { Count: > 0 } items)
                     return ParseObjectList(items, sourcePath, fileOpts);
         }
         return [];
@@ -366,6 +366,8 @@ public static partial class ExchangeDomainLoader
                 var entry = BuildEntry(rawVal, GetStr(d, "listType"), notes, exp, remove, sourcePath, options);
                 if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);
             }
+            else if (item is List<object?> nested) results.AddRange(ParseObjectList(nested, sourcePath, options)); // A list that is reused with an anchor
+            else skipped++;
         }
         return Whole(results, skipped, sourcePath);
     }
@@ -428,7 +430,7 @@ public static partial class ExchangeDomainLoader
             };
             OneList(ListKeys.Where(k => root.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Array && v.GetArrayLength() > 0), sourcePath);
             foreach (var key in ListKeys)
-                if (root.TryGetProperty(key, out var arr) && arr.ValueKind == JsonValueKind.Array)
+                if (root.TryGetProperty(key, out var arr) && arr.ValueKind == JsonValueKind.Array && arr.GetArrayLength() > 0)
                     return ParseJsonArray(arr, sourcePath, fileOpts);
         }
         return results;
@@ -458,6 +460,8 @@ public static partial class ExchangeDomainLoader
                 var entry = BuildEntry(rawVal, TryJsonStr(el, "listType"), notes, exp, remove, sourcePath, options);
                 if (!string.IsNullOrWhiteSpace(entry.Value)) results.Add(entry);
             }
+            else if (el.ValueKind == JsonValueKind.Array) results.AddRange(ParseJsonArray(el, sourcePath, options));
+            else if (el.ValueKind != JsonValueKind.String) skipped++;
         }
         return Whole(results, skipped, sourcePath);
     }

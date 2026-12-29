@@ -163,13 +163,30 @@ function ConvertFrom-DroverJson {
             $script:DroverJsonOptions = if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { @{ DateKind = 'String' } } else { @{} }
         }
         $jsonOptions = $script:DroverJsonOptions
+        # Newer templates, such as those Bicep makes, give each resource a name instead of listing them
+        if ($Json -match '"languageVersion"\s*:') { return (ConvertTo-DroverResourceList ($Json | ConvertFrom-Json -AsHashtable -Depth 64 -ErrorAction Stop @jsonOptions)) }
         return ($Json | ConvertFrom-Json -AsHashtable -Depth 64 -ErrorAction Stop @jsonOptions)
     }
     Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
     $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $ser.MaxJsonLength = [int]::MaxValue
     $ser.RecursionLimit = 100
+    if ($Json -match '"languageVersion"\s*:') { return (ConvertTo-DroverResourceList (ConvertTo-DroverPs5Hashtable ($ser.DeserializeObject($Json)))) }
     return (ConvertTo-DroverPs5Hashtable ($ser.DeserializeObject($Json)))
+}
+
+function ConvertTo-DroverResourceList {
+    <# Turns the named resources of a template, and of templates in it, into a list as older templates have #>
+    param([object]$Node)
+    if ($Node -isnot [System.Collections.IDictionary]) { return $Node }
+    foreach ($key in @($Node.Keys)) {
+        $value = $Node[$key]
+        if ($key -ieq 'resources' -and $value -is [System.Collections.IDictionary] -and $value.Count -gt 0 -and
+            @($value.Values | Where-Object { $_ -isnot [System.Collections.IDictionary] -or $null -eq (Get-DroverDictValue $_ @('type')) }).Count -eq 0) { $value = @($value.Values) }
+        if ($key -ieq 'resources' -and $value -is [System.Collections.IList]) { $Node[$key] = [object[]]@(foreach ($one in $value) { ConvertTo-DroverResourceList $one }) }
+        elseif ($key -in 'properties', 'template', 'mainTemplate') { $Node[$key] = ConvertTo-DroverResourceList $value }
+    }
+    return $Node
 }
 
 function ConvertFrom-DroverJsonObject {
@@ -432,7 +449,9 @@ function Get-DroverRealPlace {
                       else {
                           $at = $Folder.FullName
                           for ($n = 0; $n -lt 40; $n++) {
-                              $link = [string]@((Get-Item -LiteralPath $at -Force -ErrorAction Stop).Target)[0]
+                              $item = Get-Item -LiteralPath $at -Force -ErrorAction Stop
+                              # For an ordinary file, Target can name its other hard links
+                              $link = if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { [string]@($item.Target)[0] }
                               if (-not $link) { break }
                               $at = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($at), $link))
                           }

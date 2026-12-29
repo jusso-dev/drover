@@ -61,6 +61,9 @@ public sealed class BundleOrchestrator
         {
             var yaml = File.ReadAllText(manifestPath);
             var manifest = DroverInternal.YamlCamel.Deserialize<DroverManifest>(yaml) ?? throw new InvalidDataException($"Failed to parse Drover manifest '{manifestPath}': file is empty.");
+            foreach (var (section, blank) in new[] { ("contentHub", manifest.ContentHub.Any(e => e is null)), ("sigma", manifest.Sigma.Any(e => e is null)), ("yara", manifest.Yara.Any(e => e is null)), ("threatIntel", manifest.ThreatIntel.Any(e => e is null)),
+                ("watchlists", manifest.Watchlists.Any(e => e is null)), ("exchangeBlockedDomains", manifest.ExchangeBlockedDomains.Any(e => e is null)) })
+                if (blank) throw new InvalidDataException($"Failed to parse Drover manifest '{manifestPath}': each entry in '{section}' needs settings, as in '- path: ./folder'.");
             ManifestKeys.Check(yaml, manifest);
             return manifest;
         }
@@ -245,14 +248,16 @@ public sealed class BundleOrchestrator
             {
                 var files = ResolveFiles(baseDir, eff, [".csv", ".json", ".yaml", ".yml"], d => Unreadable(d, "Deployed content of this type is not pruned until it can be", "watchlists", "Watchlist"));
                 if (files.Count == 0) { bundle.LoadWarnings.Add($"No watchlist files matched '{eff}'."); bundle.UnresolvedContent.Add("Watchlist"); continue; }
-                bundle.Watchlists.AddRange(ContentLoaders.LoadWatchlistsFromFiles(files, wl, bundle.LoadWarnings.Add, null, () => bundle.UnresolvedContent.Add("Watchlist")));
+                var inFolder = ContentLoaders.LoadWatchlistsFromFiles(files, wl, bundle.LoadWarnings.Add, null, () => bundle.UnresolvedContent.Add("Watchlist"));
+                if (inFolder.Count == 0) bundle.UnresolvedContent.Add("Watchlist");
+                bundle.Watchlists.AddRange(inFolder);
             }
             else if (!File.Exists(resolved)) { bundle.LoadWarnings.Add($"Watchlist file not found: {resolved}"); bundle.UnresolvedContent.Add("Watchlist"); continue; }
             else
             {
                 // The file can be the settings for a data file, or have them next to it
                 var found = ContentLoaders.LoadWatchlistsFromFiles([resolved], wl, bundle.LoadWarnings.Add, null, () => bundle.UnresolvedContent.Add("Watchlist"));
-                if (found.Count == 0) { bundle.LoadWarnings.Add($"No watchlist was found in '{resolved}'."); bundle.UnresolvedContent.Add("Watchlist"); }
+                if (found.Count == 0) { if (!bundle.LoadWarnings.Any(w => w.Contains(resolved, StringComparison.Ordinal))) bundle.LoadWarnings.Add($"No watchlist was found in '{resolved}'."); bundle.UnresolvedContent.Add("Watchlist"); }
                 bundle.Watchlists.AddRange(found);
             }
         }

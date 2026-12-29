@@ -317,6 +317,18 @@ public sealed class SavedSearchTests : IDisposable
     public void ABlockListThatIsOnlyPartlyRead_IsAnError(string text, string format, string error) =>
         Assert.Contains(error, Assert.Throws<InvalidDataException>(() => ExchangeDomainLoader.ParseContent(text, format)).Message);
 
+    [Theory]
+    [InlineData("domains: []\nsenders: [a@one.example]\n", "yaml", "a@one.example", false)]
+    [InlineData("{\"domains\":[],\"senders\":[\"a@one.example\"]}", "json", "a@one.example", false)]
+    [InlineData("x-base: &base [one.example, two.example]\ndomains: [*base, three.example]\n", "yaml", "one.example,two.example,three.example", false)]
+    [InlineData("domains: []\nsenders:\n", "yaml", "", true)]
+    [InlineData("domains: []\nsenders: x\n", "yaml", "", false)]
+    public void ABlockList_IsReadInFull(string text, string format, string entries, bool empty)
+    {
+        Assert.Equal(entries, string.Join(",", ExchangeDomainLoader.ParseContent(text, format).Select(e => e.Value)));
+        Assert.Equal(empty, ExchangeDomainLoader.IsEmptyList(text, format));
+    }
+
     /// <summary>Both are saved searches, so deleting the one would delete the other.</summary>
     [Fact]
     public async Task AHuntingQueryThatBecameAParser_IsNotPruned()

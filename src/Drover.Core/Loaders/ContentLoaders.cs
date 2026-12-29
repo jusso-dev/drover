@@ -369,9 +369,13 @@ public static partial class ContentLoaders
     {
         using var doc = JsonDocument.Parse(json);
         return Copy(doc.RootElement);
+        // Newer templates, such as those Bicep makes, give each resource a name instead of listing them
+        static bool Named(JsonProperty p) => p.Name.Equals("resources", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Object
+            && p.Value.EnumerateObject().Any() && p.Value.EnumerateObject().All(r => r.Value.ValueKind == JsonValueKind.Object && r.Value.TryGetProperty("type", out _));
         static JsonNode? Copy(JsonElement e) => e.ValueKind switch
         {
-            JsonValueKind.Object => new JsonObject(e.EnumerateObject().GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(g => KeyValuePair.Create(g.Key, g.Key.Equals("serializedData", StringComparison.OrdinalIgnoreCase) ? JsonNode.Parse(g.Last().Value.GetRawText()) : Copy(g.Last().Value))), new JsonNodeOptions { PropertyNameCaseInsensitive = true }),
+            JsonValueKind.Object => new JsonObject(e.EnumerateObject().GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(g => KeyValuePair.Create(g.Key, g.Key.Equals("serializedData", StringComparison.OrdinalIgnoreCase) ? JsonNode.Parse(g.Last().Value.GetRawText())
+                : Named(g.Last()) ? new JsonArray([.. g.Last().Value.EnumerateObject().Select(r => Copy(r.Value))]) : Copy(g.Last().Value))), new JsonNodeOptions { PropertyNameCaseInsensitive = true }),
             JsonValueKind.Array => new JsonArray([.. e.EnumerateArray().Select(Copy)]),
             JsonValueKind.Null => null,
             _ => JsonValue.Create(e.Clone())
@@ -855,7 +859,8 @@ public static partial class ContentLoaders
             if (!File.Exists(candidate)) continue;
             try
             {
-                if (DroverInternal.YamlCamel.Deserialize<WatchlistSourceConfig>(File.ReadAllText(candidate)) is { } config) return config;
+                var yaml = File.ReadAllText(candidate);
+                if (DroverInternal.ParseYamlMap(yaml).Count > 0 && DroverInternal.YamlCamel.Deserialize<WatchlistSourceConfig>(yaml) is { } config) return config;
                 onWarning?.Invoke($"The watchlist sidecar '{candidate}' is empty.");
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -895,7 +900,7 @@ public static partial class ContentLoaders
             if (fileList.Count > 1 && IsSidecarFileName(name) && HasSiblingDataFile(yf, dataFileSet)) continue;
             var dir = Path.GetDirectoryName(yf) ?? ".";
             var specs = ParseWatchlistDescriptorYaml(File.ReadAllText(yf), yf, Lost);
-            if (specs.Count == 0 && fileList.Count > 1) Lost($"No watchlist was found in '{yf}'.");
+            if (specs.Count == 0) Lost($"No watchlist was found in '{yf}'.");
             foreach (var spec in specs)
             {
                 var merged = MergeWatchlistConfig(spec, defaults, singleFile: fileList.Count == 1);
@@ -1022,7 +1027,7 @@ public static partial class ContentLoaders
         try
         {
             doc = Path.GetExtension(filePath).Equals(".json", StringComparison.OrdinalIgnoreCase)
-                ? JsonNode.Parse(content, new JsonNodeOptions { PropertyNameCaseInsensitive = true })
+                ? ParseAnyCase(content)
                 : YamlToJson(DroverInternal.YamlCamel.Deserialize<object?>(content));
         }
         catch (JsonException ex)

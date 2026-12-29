@@ -902,7 +902,8 @@ function Load-DroverBundle {
     if (Test-DroverManifestKeys -Node $Manifest -Warnings $warnings) { [void]$unresolved.Add('*') }
     $find = @{ BaseDir = $BaseDir; Warnings = $warnings; Unresolved = $unresolved }
     foreach ($section in 'sigma', 'yara', 'threatIntel', 'watchlists') {
-        if (@(Get-DroverDictList $Manifest @($section) | ForEach-Object { $_ } | Where-Object { $_ -isnot [System.Collections.IDictionary] }).Count -gt 0) { throw (Protect-DroverLogText "Each entry in '$section' needs settings, as in '- path: ./folder'.") }
+        $entries = Get-DroverDictValue $Manifest @($section)
+        if ($null -ne $entries -and $entries -isnot [System.Collections.IDictionary] -and @(foreach ($one in $entries) { if ($one -isnot [System.Collections.IDictionary]) { 1 } }).Count -gt 0) { throw (Protect-DroverLogText "Each entry in '$section' needs settings, as in '- path: ./folder'.") }
     }
     $seenFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     # A blank entry leads nowhere, so what it named before is unknown
