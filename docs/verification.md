@@ -47,6 +47,19 @@ Tested with the full `sentinel-detections-au` rule pack (180 Sentinel analytic r
 | Backup -> Undo -> Restore (`backup create`, `apply undo.yaml --prune --yes`, `restore`) | Verified combined zip (182 Sentinel + 87 Defender + 15 hunting + 1 watchlist); undo removed only the 180 Sentinel + 85 Defender pack rules (keeping client's own 4 rules); restore brought all 285 items back |
 | Published GitHub release install check (CLI binary + PowerShell zip + `SHA256SUMS.txt`) | Verified after publishing `v0.4.0` release assets |
 
+## Test Round 1: Real-User and Adversarial Hardening (`v0.4.1`)
+
+Tested directly against the published `v0.4.0` CLI binary and PowerShell module zip with local loopback stand-ins (never a live tenant), then re-verified after fixing all real faults found:
+
+| Test Area | What Held | Real Faults Found and Fixed |
+|---|---|---|
+| **Messy pack & SOC workflows** | Mixed YAML/ARM duplicate IDs (`DR-AR-009`, `DR-DD-008`), CRLF + UTF-8 BOM, odd characters in names, broken KQL/frequency validation, SIGTERM halfway + resume, portal tuning `plan --diff` / `drift --diff`, partial 1-rule import, selective 1-rule undo while preserving SOC-enabled rules, expired 401 / forbidden 403 / missing `SYSTEM_ACCESSTOKEN` messages all held. | `drover backup create` previously wrote an empty 0-file zip and exited `0` when every restorable collection failed (for example `403` on Defender-only backup); now exits `1` without writing an empty zip. |
+| **Untrusted packs & injection** | HTML report XSS escaping (CLI + PowerShell), pipeline `##vso[...]` neutralisation, deeply nested JSON rejection (depth 64), backup SHA-256 tamper detection, zip-slip rejection, and unmanifested zip file rejection all held. | Fixed Defender YAML `queryFile` path traversal and symlink escape (`ResolveContainedFile`), added depth (64) and node-count (50k/100k) caps against YAML alias bombs in `DefenderDetectionLoader` and `DroverInternal.NormalizeYamlObject`, and escaped raw `<`, `>`, and backticks in Markdown PR comments and summaries (`EscapeMd` and `ConvertTo-DroverMarkdownCell`). |
+| **Signed plans & state files** | Stripped HMAC rejection, swapped Defender/Sentinel files after signing, and plan replay after live tenant drift all held. | Rejected tampered state `ResourceId` values containing `/`, `\`, `..`, `?`, `#`, `%`, or control characters before `DELETE`/REST calls in both C# (`ValidateResourceId`) and PowerShell prune. |
+| **Hostile / broken APIs** | Cross-host `@odata.nextLink` refusal, pagination loop abort, 1000-page ceiling, wrong-tenant JWT refusal before any HTTP call, and malformed HTML/JSON 200 responses all held. | Disabled `AllowAutoRedirect` on every owned C# `HttpClient` (`DroverInternal.CreateHttpClient`) and PowerShell `HttpClient` (`New-DroverNoRedirectHttpClient`) so HTTP `302`/`307` redirects to another host fail closed instead of being followed. |
+
+**By design / operational note:** `drover.yaml` supports monorepo symlinks and relative sibling paths intentionally; run untrusted PR plans in isolated CI runners with read-only Azure/Graph identities.
+
 ## What Still Needs a Real Tenant
 
 The following items cannot be proven against local stand-ins and must be checked against a real client workspace/tenant before enabling detections in production:

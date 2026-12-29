@@ -23,7 +23,7 @@ function Connect-DroverExchange {
     if ($script:DroverExchangeSession.HttpClient) {
         try { $script:DroverExchangeSession.HttpClient.Dispose() } catch { }
     }
-    $http = [System.Net.Http.HttpClient]::new()
+    $http = New-DroverNoRedirectHttpClient -TimeoutSeconds 120
     $http.Timeout = [TimeSpan]::FromSeconds(120)
     $script:DroverExchangeSession = @{
         TenantId     = $TenantId
@@ -49,8 +49,7 @@ function Invoke-DroverExchangeHttp {
     )
     Test-DroverAllowedEndpoint -Url $Uri -ManagementEndpoint $script:DroverExchangeSession.Endpoint
     if (-not $script:DroverExchangeSession.HttpClient) {
-        $script:DroverExchangeSession.HttpClient = [System.Net.Http.HttpClient]::new()
-        $script:DroverExchangeSession.HttpClient.Timeout = [TimeSpan]::FromSeconds(120)
+        $script:DroverExchangeSession.HttpClient = New-DroverNoRedirectHttpClient -TimeoutSeconds 120
     }
     $scope = "$($script:DroverExchangeSession.Endpoint)/.default"
     $maxRetries = 4

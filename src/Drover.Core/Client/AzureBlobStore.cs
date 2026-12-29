@@ -31,7 +31,7 @@ public sealed partial class AzureBlobStore : IBlobStore, IDisposable
     {
         if (!containerUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Blob container URL must use https.", nameof(containerUri));
         _containerUri = new Uri(containerUri.GetLeftPart(UriPartial.Path).TrimEnd('/'));
-        _tokens = tokens; _ownsHttp = http is null; _http = http ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        _tokens = tokens; _ownsHttp = http is null; _http = http ?? DroverInternal.CreateHttpClient(TimeSpan.FromMinutes(10));
         _scope = "https://storage.azure.com/.default";
     }
 

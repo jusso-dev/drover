@@ -74,7 +74,7 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
         _tokenProvider = tokenProvider ?? throw new ArgumentNullException(nameof(tokenProvider));
         _options = options ?? new SentinelClientOptions();
         _ownsHttp = httpClient is null;
-        _http = httpClient ?? new HttpClient { Timeout = _options.HttpTimeout };
+        _http = httpClient ?? DroverInternal.CreateHttpClient(_options.HttpTimeout);
         _endpointUri = new Uri(Target.AdminApiEndpoint);
         _retryPipeline = _options.MaxRetries <= 0 ? ResiliencePipeline<HttpResponseMessage>.Empty : new ResiliencePipelineBuilder<HttpResponseMessage>().AddRetry(new RetryStrategyOptions<HttpResponseMessage>
         {

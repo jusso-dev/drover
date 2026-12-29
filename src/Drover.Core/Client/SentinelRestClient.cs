@@ -114,7 +114,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         _tokenProvider = tokenProvider ?? throw new ArgumentNullException(nameof(tokenProvider));
         _options = options ?? new SentinelClientOptions();
         _ownsHttp = httpClient is null;
-        _http = httpClient ?? new HttpClient { Timeout = _options.HttpTimeout };
+        _http = httpClient ?? DroverInternal.CreateHttpClient(_options.HttpTimeout);
         _managementUri = new Uri(Target.ManagementEndpoint);
         _armWriteLimiter = new(_options.ArmWriteRequestsPerMinute, TimeSpan.FromMinutes(1));
         _tiRateLimiter = new(_options.ThreatIntelRequestsPerMinute, TimeSpan.FromMinutes(1));
@@ -245,7 +245,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         }
     }
 
-    public Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"alertRules/{Uri.EscapeDataString(ruleId)}", preview: true), ct);
+    public Task DeleteAnalyticRuleAsync(string ruleId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"alertRules/{Uri.EscapeDataString(DroverInternal.ValidateResourceId(ruleId, "AnalyticRule"))}", preview: true), ct);
 
     // --- Saved Searches ---
     private string SavedSearchUrl(string name) => WsUrl($"savedSearches/{Uri.EscapeDataString(name)}");
@@ -273,7 +273,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 
     public async Task<List<HuntingQueryDefinition>> ListHuntingQueriesAsync(CancellationToken ct = default) => (await ListSavedSearchesSplitAsync(ct)).Hunts;
     public async Task UpsertHuntingQueryAsync(HuntingQueryDefinition h, CancellationToken ct = default) => await SendJsonAsync(HttpMethod.Put, SavedSearchUrl(await DeployedNames.ResolveForWriteAsync(h, Target, name => TitleAsync(SavedSearchUrl(name), ct))), SentinelPayloadBuilder.BuildHuntingQueryPayload(h), ct);
-    public Task DeleteSavedSearchAsync(string searchId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(WsUrl($"savedSearches/{Uri.EscapeDataString(searchId)}"), ct);
+    public Task DeleteSavedSearchAsync(string searchId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(WsUrl($"savedSearches/{Uri.EscapeDataString(DroverInternal.ValidateResourceId(searchId, "SavedSearch")!)}"), ct);
     public async Task<List<KqlParserDefinition>> ListParsersAsync(CancellationToken ct = default) => (await ListSavedSearchesSplitAsync(ct)).Parsers;
     public async Task UpsertParserAsync(KqlParserDefinition p, CancellationToken ct = default)
     {
@@ -454,7 +454,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         return (puts, [.. live.Where(r => !kept.Contains(r)).Select(r => r.Id!)]);
     }
 
-    public Task DeleteWatchlistAsync(string alias, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"watchlists/{Uri.EscapeDataString(alias)}"), ct);
+    public Task DeleteWatchlistAsync(string alias, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"watchlists/{Uri.EscapeDataString(DroverInternal.ValidateResourceId(alias, "Watchlist")!)}"), ct);
 
     private async Task WaitForWatchlistProvisioningAsync(string wlUrl, JsonObject? latest, CancellationToken ct)
     {
@@ -524,7 +524,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         await SendJsonAsync(HttpMethod.Put, url, SentinelPayloadBuilder.MergeExistingArmResource(await TryGetJsonObjectAsync(url, ct), SentinelPayloadBuilder.BuildAutomationRulePayload(rule)), ct);
     }
 
-    public Task DeleteAutomationRuleAsync(string ruleId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"automationRules/{Uri.EscapeDataString(ruleId)}"), ct);
+    public Task DeleteAutomationRuleAsync(string ruleId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(SiUrl($"automationRules/{Uri.EscapeDataString(DroverInternal.ValidateResourceId(ruleId, "AutomationRule")!)}"), ct);
 
     public async Task<List<WorkbookDefinition>> ListWorkbooksAsync(CancellationToken ct = default)
     {
@@ -551,7 +551,7 @@ public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
         await SendJsonAsync(HttpMethod.Put, url, payload, ct);
     }
 
-    public Task DeleteWorkbookAsync(string workbookId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(WbUrl($"/{Uri.EscapeDataString(workbookId)}"), ct);
+    public Task DeleteWorkbookAsync(string workbookId, CancellationToken ct = default) => SendDeleteIgnoreNotFoundAsync(WbUrl($"/{Uri.EscapeDataString(DroverInternal.ValidateResourceId(workbookId, "Workbook")!)}"), ct);
 
     // --- Content Hub ---
     public async Task<List<ContentHubPackageInfo>> ListContentHubCatalogAsync(string? filter = null, CancellationToken ct = default)

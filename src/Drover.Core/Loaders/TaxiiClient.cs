@@ -10,7 +10,7 @@ namespace Drover.Core.Loaders;
 
 public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 3, TimeSpan? baseRetryDelay = null) : IDisposable
 {
-    private readonly HttpClient _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+    private readonly HttpClient _http = httpClient ?? DroverInternal.CreateHttpClient(TimeSpan.FromSeconds(60));
     private readonly bool _ownsHttp = httpClient is null;
     private readonly int _maxRetries = Math.Max(0, maxRetries);
     private readonly TimeSpan _baseRetryDelay = baseRetryDelay ?? TimeSpan.FromMilliseconds(500);

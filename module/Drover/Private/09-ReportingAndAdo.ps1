@@ -331,7 +331,7 @@ $($cases.ToString())  </testsuite>
 
 function ConvertTo-DroverMarkdownCell {
     param([object]$Text)
-    return ([string]$Text).Replace('|', '\|').Replace("`r", ' ').Replace("`n", ' ')
+    return ([string]$Text).Replace('<', '&lt;').Replace('>', '&gt;').Replace('`', '&#96;').Replace('|', '\|').Replace("`r", ' ').Replace("`n", ' ')
 }
 
 function Get-DroverIssueMarkdown {

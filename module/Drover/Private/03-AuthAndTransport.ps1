@@ -612,14 +612,22 @@ function Build-DroverAnalyticRulePayload {
     return [ordered]@{ kind = $kind; properties = $props }
 }
 
+function New-DroverNoRedirectHttpClient {
+    param([int]$TimeoutSeconds = 120)
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [System.Net.Http.HttpClient]::new($handler, $true)
+    $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
+    return $client
+}
+
 function New-DroverRestClient {
     param(
         [PSCustomObject]$Target,
         [string]$StaticToken = $null,
         [string]$TenantId = $null
     )
-    $http = [System.Net.Http.HttpClient]::new()
-    $http.Timeout = [TimeSpan]::FromSeconds(120)
+    $http = New-DroverNoRedirectHttpClient -TimeoutSeconds 120
     $authHost = Resolve-DroverAuthorityHost $Target.ManagementEndpoint
     @{
         Kind       = 'Rest'

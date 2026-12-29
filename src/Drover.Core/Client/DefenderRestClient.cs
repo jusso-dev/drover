@@ -99,7 +99,7 @@ public sealed class DefenderRestClient : IDefenderClient, IDisposable
         _tokenProvider = tokenProvider ?? throw new ArgumentNullException(nameof(tokenProvider));
         _options = options ?? new SentinelClientOptions { MaxRetries = 5, MaxRetryDelay = TimeSpan.FromSeconds(60) };
         _ownsHttp = httpClient is null;
-        _http = httpClient ?? new HttpClient { Timeout = _options.HttpTimeout };
+        _http = httpClient ?? DroverInternal.CreateHttpClient(_options.HttpTimeout);
         _graphUri = new Uri(Target.GraphEndpoint);
 
         // GET and DELETE are idempotent: retry 429, 408, 5xx, and transport errors.
@@ -131,7 +131,7 @@ public sealed class DefenderRestClient : IDefenderClient, IDisposable
     }
 
     private string RulesUrl => $"{Target.GraphEndpoint}{DetectionRulesRelativePath}";
-    private string RuleUrl(string id) => $"{RulesUrl}/{Uri.EscapeDataString(id)}";
+    private string RuleUrl(string id) => $"{RulesUrl}/{Uri.EscapeDataString(DroverInternal.ValidateResourceId(id, "Defender detection"))}";
 
     public async Task<List<DefenderDetectionDefinition>> ListDetectionRulesAsync(CancellationToken ct = default)
     {

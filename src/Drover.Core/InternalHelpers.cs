@@ -10,6 +10,88 @@ namespace Drover.Core;
 
 internal static class DroverInternal
 {
+    /// <summary>Creates an HttpClient that never follows HTTP redirects, preventing cross-host redirect hijacking or spoofed empty-tenant responses.</summary>
+    public static HttpClient CreateHttpClient(TimeSpan timeout) =>
+        new(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(2) }, disposeHandler: true) { Timeout = timeout };
+
+    /// <summary>Rejects resource IDs containing path separators, traversal sequences, query/fragment markers, or control characters.</summary>
+    public static string ValidateResourceId(string? id, string label)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            throw new InvalidOperationException($"Refusing to use an empty or invalid resource ID for {label}.");
+        var trimmed = id.Trim();
+        if (trimmed is "." or ".." || trimmed.Contains("..", StringComparison.Ordinal) ||
+            trimmed.IndexOfAny(['/', '\\', '?', '#', '%', '\0']) >= 0 ||
+            trimmed.Any(char.IsControl))
+            throw new InvalidOperationException($"Refusing to use invalid resource ID '{trimmed}' for {label} (path separators, traversal sequences, and control characters are not allowed).");
+        return trimmed;
+    }
+
+    /// <summary>Resolves a relative file path and guarantees both the path and any symlink target remain inside <paramref name="baseDir"/>.</summary>
+    public static string ResolveContainedFile(string baseDir, string relativePath, string label)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Contains('\0'))
+            throw new InvalidOperationException($"Refusing invalid {label} path '{relativePath}'.");
+        if (Path.IsPathRooted(relativePath))
+            throw new InvalidOperationException($"Refusing {label} path '{relativePath}': absolute paths are not allowed.");
+        var rootFull = CanonicalPath(baseDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var rootPrefix = rootFull + Path.DirectorySeparatorChar;
+        var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var candidate = Path.GetFullPath(Path.Combine(rootFull, relativePath));
+        if (!candidate.StartsWith(rootPrefix, cmp))
+            throw new InvalidOperationException($"Refusing {label} path '{relativePath}': path escapes '{baseDir}'.");
+        var parentDir = Path.GetDirectoryName(candidate);
+        if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir))
+        {
+            var realParent = CanonicalPath(parentDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!realParent.Equals(rootFull, cmp) && !realParent.StartsWith(rootPrefix, cmp))
+                throw new InvalidOperationException($"Refusing {label} path '{relativePath}': parent symbolic link escapes '{baseDir}'.");
+        }
+        if (File.Exists(candidate))
+        {
+            var realTarget = CanonicalPath(candidate);
+            if (!realTarget.StartsWith(rootPrefix, cmp))
+                throw new InvalidOperationException($"Refusing {label} path '{relativePath}': symbolic link target escapes '{baseDir}'.");
+        }
+        return candidate;
+    }
+
+    private static string CanonicalPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        try
+        {
+            FileSystemInfo info = Directory.Exists(full) ? new DirectoryInfo(full) : new FileInfo(full);
+            if (info.ResolveLinkTarget(returnFinalTarget: true) is { } target) full = Path.GetFullPath(target.FullName);
+            // Also resolve symlinks in parent directories (e.g. /var -> /private/var on macOS)
+            var dir = Directory.Exists(full) ? full : Path.GetDirectoryName(full);
+            var leaf = Directory.Exists(full) ? null : Path.GetFileName(full);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                var parts = new Stack<string>();
+                var cur = dir;
+                while (!string.IsNullOrEmpty(cur))
+                {
+                    var di = new DirectoryInfo(cur);
+                    if (di.LinkTarget is not null && di.ResolveLinkTarget(returnFinalTarget: true) is { } dt)
+                    {
+                        cur = Path.GetFullPath(dt.FullName);
+                        break;
+                    }
+                    var parent = Path.GetDirectoryName(cur);
+                    if (string.IsNullOrEmpty(parent) || parent == cur) break;
+                    parts.Push(Path.GetFileName(cur));
+                    cur = parent;
+                }
+                while (parts.Count > 0) cur = Path.Combine(cur, parts.Pop());
+                full = leaf is null ? cur : Path.Combine(cur, leaf);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return full;
+    }
+
     /// <summary>
     /// Sends a request, and reports a timeout as a failed request. HttpClient reports one as a cancelled task, which looks as if the
     /// user had stopped the command: it was not retried, and it ended the whole deployment.
@@ -150,26 +232,44 @@ internal static class DroverInternal
     public static Dictionary<string, object?> ParseYamlMap(string yaml) =>
         NormalizeYamlObject(YamlRaw.Deserialize<object>(yaml)) as Dictionary<string, object?> ?? new(StringComparer.OrdinalIgnoreCase);
 
-    public static object? NormalizeYamlObject(object? obj) => obj switch
+    public static object? NormalizeYamlObject(object? obj)
     {
-        Dictionary<string, object?> sd when sd.Comparer == StringComparer.OrdinalIgnoreCase => sd,
-        IDictionary<object, object> d => NormalizeDictionary(d),
-        IDictionary<string, object?> d => NormalizeStringDictionary(d),
-        IList<object?> l => l.Select(NormalizeYamlObject).ToList(),
-        _ => obj
-    };
+        var budget = 100_000;
+        return NormalizeYamlObjectCore(obj, 0, ref budget);
+    }
 
-    private static Dictionary<string, object?> NormalizeDictionary(IDictionary<object, object> source)
+    private static object? NormalizeYamlObjectCore(object? obj, int depth, ref int budget)
     {
-        var result = new Dictionary<string, object?>(source.Count, StringComparer.OrdinalIgnoreCase);
-        foreach (var (k, v) in source) result[k?.ToString() ?? ""] = NormalizeYamlObject(v);
+        if (depth > 64) throw new InvalidDataException("YAML structure exceeds maximum nesting depth (64).");
+        if (--budget < 0) throw new InvalidDataException("YAML document exceeds maximum node count (100,000); possible alias expansion bomb.");
+        return obj switch
+        {
+            Dictionary<string, object?> sd when sd.Comparer == StringComparer.OrdinalIgnoreCase => sd,
+            IDictionary<object, object> d => NormalizeDictionary(d, depth + 1, ref budget),
+            IDictionary<string, object?> d => NormalizeStringDictionary(d, depth + 1, ref budget),
+            IList<object?> l => NormalizeList(l, depth + 1, ref budget),
+            _ => obj
+        };
+    }
+
+    private static List<object?> NormalizeList(IList<object?> source, int depth, ref int budget)
+    {
+        var list = new List<object?>(Math.Min(source.Count, 1024));
+        foreach (var item in source) list.Add(NormalizeYamlObjectCore(item, depth, ref budget));
+        return list;
+    }
+
+    private static Dictionary<string, object?> NormalizeDictionary(IDictionary<object, object> source, int depth, ref int budget)
+    {
+        var result = new Dictionary<string, object?>(Math.Min(source.Count, 1024), StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in source) result[k?.ToString() ?? ""] = NormalizeYamlObjectCore(v, depth, ref budget);
         return result;
     }
 
-    private static Dictionary<string, object?> NormalizeStringDictionary(IDictionary<string, object?> source)
+    private static Dictionary<string, object?> NormalizeStringDictionary(IDictionary<string, object?> source, int depth, ref int budget)
     {
-        var result = new Dictionary<string, object?>(source.Count, StringComparer.OrdinalIgnoreCase);
-        foreach (var (k, v) in source) result[k] = NormalizeYamlObject(v);
+        var result = new Dictionary<string, object?>(Math.Min(source.Count, 1024), StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in source) result[k] = NormalizeYamlObjectCore(v, depth, ref budget);
         return result;
     }
 

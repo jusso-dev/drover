@@ -61,6 +61,16 @@ public static partial class Program
                 var dryRun = opts.ContainsKey("dry-run");
                 var (zip, manifest) = await BackupService.CreateAsync(client, DroverVersion, json ? null : Console.WriteLine, ct, defenderClient);
                 var written = new List<string>(); List<string> pruned = [];
+                if (manifest.Files.Count == 0 && BackupService.MissingContent(manifest).Count > 0)
+                {
+                    if (json) PrintJson(new { dryRun, workspace = label, failed = true, sizeBytes = 0, counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
+                    else
+                    {
+                        foreach (var w in manifest.Warnings) Warn($"backup of '{label}': {w}", opts);
+                        Console.Error.WriteLine($"Error: Backup of '{label}' could not read any restorable collection, so no backup file was written.");
+                    }
+                    return 1;
+                }
                 if (opts.TryGetValue("out", out var outPath))
                 {
                     if (!dryRun) WriteBytes(outPath, zip);

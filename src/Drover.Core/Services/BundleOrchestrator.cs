@@ -788,13 +788,17 @@ public sealed class BundleOrchestrator
         return revocations;
     }
 
-    private static Task DeleteResourceAsync(ISentinelClient c, IDefenderClient? defenderClient, string type, string id, CancellationToken ct) => type switch
+    private static Task DeleteResourceAsync(ISentinelClient c, IDefenderClient? defenderClient, string type, string id, CancellationToken ct)
     {
-        "AnalyticRule" => c.DeleteAnalyticRuleAsync(id, ct), "HuntingQuery" or "KqlParser" => c.DeleteSavedSearchAsync(id, ct),
-        "Watchlist" => c.DeleteWatchlistAsync(id, ct), "AutomationRule" => c.DeleteAutomationRuleAsync(id, ct), "Workbook" => c.DeleteWorkbookAsync(id, ct),
-        "DefenderDetection" => defenderClient is not null ? defenderClient.DeleteDetectionRuleAsync(id, ct) : throw new InvalidOperationException("Cannot delete Defender XDR custom detection: Defender tenant is not configured. Provide --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID or --graph-token / GRAPH_ACCESS_TOKEN."),
-        _ => Task.CompletedTask
-    };
+        var safeId = DroverInternal.ValidateResourceId(id, type);
+        return type switch
+        {
+            "AnalyticRule" => c.DeleteAnalyticRuleAsync(safeId, ct), "HuntingQuery" or "KqlParser" => c.DeleteSavedSearchAsync(safeId, ct),
+            "Watchlist" => c.DeleteWatchlistAsync(safeId, ct), "AutomationRule" => c.DeleteAutomationRuleAsync(safeId, ct), "Workbook" => c.DeleteWorkbookAsync(safeId, ct),
+            "DefenderDetection" => defenderClient is not null ? defenderClient.DeleteDetectionRuleAsync(safeId, ct) : throw new InvalidOperationException("Cannot delete Defender XDR custom detection: Defender tenant is not configured. Provide --tenant / DEFENDER_TENANT_ID / AZURE_TENANT_ID or --graph-token / GRAPH_ACCESS_TOKEN."),
+            _ => Task.CompletedTask
+        };
+    }
 
     private static IEnumerable<TrackedResourceEntry> EnumerateTracked(DroverBundle b)
     {

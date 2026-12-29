@@ -49,7 +49,7 @@ public sealed class AzureDevOpsEnvironment
 public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = null, HttpClient? httpClient = null, Uri? authorityHost = null) : IAccessTokenProvider, IDisposable
 {
     private readonly AzureDevOpsEnvironment _env = env ?? AzureDevOpsEnvironment.FromEnvironmentVariables();
-    private readonly HttpClient _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+    private readonly HttpClient _http = httpClient ?? DroverInternal.CreateHttpClient(TimeSpan.FromSeconds(60));
     private readonly bool _ownsHttp = httpClient is null;
     private readonly Uri _authorityHost = authorityHost ?? new Uri("https://login.microsoftonline.com/");
 
@@ -404,7 +404,7 @@ public static class AzureDevOpsReporter
         var marker = CommentMarkerFor(env);
         markdownContent = FitPullRequestComment(markdownContent.Contains(PrCommentMarker, StringComparison.Ordinal) ? markdownContent.Replace(PrCommentMarker, marker, StringComparison.Ordinal) : $"{marker}\n{markdownContent}");
         if (!string.IsNullOrWhiteSpace(env.PipelineName)) markdownContent = $"{markdownContent.TrimEnd()}\n\nFrom pipeline {Code(env.PipelineName)}{(string.IsNullOrWhiteSpace(env.JobName) ? "" : $", job {Code(env.JobName)}")}.\n";
-        var owns = httpClient is null; var http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        var owns = httpClient is null; var http = httpClient ?? DroverInternal.CreateHttpClient(TimeSpan.FromSeconds(60));
         try
         {
             var prBase = $"{env.CollectionUri!.TrimEnd('/')}/{Uri.EscapeDataString(env.TeamProject!)}/_apis/git/repositories/{Uri.EscapeDataString(env.RepositoryId!)}/pullRequests/{Uri.EscapeDataString(env.PullRequestId!)}/threads";
@@ -475,5 +475,5 @@ public static class AzureDevOpsReporter
     }
 
     private static HttpRequestMessage AuthReq(HttpMethod m, string url, string token, string? json = null) { var r = new HttpRequestMessage(m, url); r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token); if (json is not null) r.Content = new StringContent(json, Encoding.UTF8, "application/json"); return r; }
-    private static string EscapeMd(string s) => s.Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
+    private static string EscapeMd(string s) => s.Replace("<", "&lt;").Replace(">", "&gt;").Replace("`", "&#96;").Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
 }

@@ -1653,6 +1653,10 @@ function Invoke-DroverLockedDeployment {
                 }
                 try {
                     if (-not $DryRun) {
+                        $rid = [string]$del.ResourceId
+                        if ([string]::IsNullOrWhiteSpace($rid) -or $rid -in '.', '..' -or $rid.Contains('..') -or $rid -match '[/\\?#%\x00-\x1F]') {
+                            throw (Protect-DroverLogText "Refusing to delete invalid resource ID '$rid' for $($del.ResourceType).")
+                        }
                         switch ($del.ResourceType) {
                             'AnalyticRule'   { Invoke-DroverClient -Client $Client -Action 'DeleteAnalyticRule' -Payload @{ RuleId = $del.ResourceId } }
                             'HuntingQuery'   { Invoke-DroverClient -Client $Client -Action 'DeleteSavedSearch' -Payload @{ SearchId = $del.ResourceId } }

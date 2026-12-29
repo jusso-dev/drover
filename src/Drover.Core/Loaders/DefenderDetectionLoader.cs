@@ -98,12 +98,13 @@ public static class DefenderDetectionLoader
         foreach (var doc in stream.Documents)
         {
             if (doc.RootNode is not YamlMappingNode map || map.Children.Count == 0) continue;
-            var obj = YamlNodeToJson(map) as JsonObject;
+            var budget = 50_000;
+            var obj = YamlNodeToJson(map, null, 0, ref budget) as JsonObject;
             if (obj is null) { skipped++; continue; }
-            // Support queryFile (relative .kql file, as used in sentinel-workbench)
+            // Support queryFile (relative .kql file inside the rule folder, as used in sentinel-workbench)
             if (DefenderDetectionDefinition.GetString(obj, "queryFile") is { Length: > 0 } qf && obj["queryCondition"] is null)
             {
-                var qPath = Path.IsPathRooted(qf) ? qf : Path.Combine(baseDir, qf);
+                var qPath = DroverInternal.ResolveContainedFile(baseDir, qf, $"Defender detection '{sourcePath ?? "(inline)"}' queryFile");
                 if (!File.Exists(qPath))
                     throw new FileNotFoundException($"Defender detection '{sourcePath ?? "(inline)"}' references queryFile '{qf}' which was not found at '{qPath}'.", qPath);
                 obj["queryCondition"] = new JsonObject { ["queryText"] = File.ReadAllText(qPath) };
@@ -194,29 +195,36 @@ public static class DefenderDetectionLoader
         throw new InvalidDataException($"Defender detection in '{sourcePath ?? "(inline)"}' has an invalid 'id' value (expected a string or number).");
     }
 
-    private static JsonNode? YamlNodeToJson(YamlNode node, string? parentKey = null) => node switch
+    private static JsonNode? YamlNodeToJson(YamlNode node, string? parentKey, int depth, ref int budget)
     {
-        YamlMappingNode map => ConvertMap(map),
-        YamlSequenceNode seq => ConvertSeq(seq),
-        YamlScalarNode scalar => ConvertScalar(scalar, parentKey),
-        _ => null
-    };
+        if (depth > 64)
+            throw new InvalidDataException("Defender detection YAML exceeds maximum nesting depth (64).");
+        if (--budget < 0)
+            throw new InvalidDataException("Defender detection YAML exceeds maximum node count (50,000); possible alias expansion bomb.");
+        return node switch
+        {
+            YamlMappingNode map => ConvertMap(map, depth + 1, ref budget),
+            YamlSequenceNode seq => ConvertSeq(seq, depth + 1, ref budget),
+            YamlScalarNode scalar => ConvertScalar(scalar, parentKey),
+            _ => null
+        };
+    }
 
-    private static JsonObject ConvertMap(YamlMappingNode map)
+    private static JsonObject ConvertMap(YamlMappingNode map, int depth, ref int budget)
     {
         var obj = new JsonObject();
         foreach (var (k, v) in map.Children)
         {
             if (k is YamlScalarNode { Value: { } key })
-                obj[key] = YamlNodeToJson(v, key);
+                obj[key] = YamlNodeToJson(v, key, depth, ref budget);
         }
         return obj;
     }
 
-    private static JsonArray ConvertSeq(YamlSequenceNode seq)
+    private static JsonArray ConvertSeq(YamlSequenceNode seq, int depth, ref int budget)
     {
         var arr = new JsonArray();
-        foreach (var item in seq.Children) arr.Add(YamlNodeToJson(item, null));
+        foreach (var item in seq.Children) arr.Add(YamlNodeToJson(item, null, depth, ref budget));
         return arr;
     }
 
