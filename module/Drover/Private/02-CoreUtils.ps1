@@ -1,6 +1,6 @@
 # Core deterministic utilities, normalization, globbing, and model constructors
 
-$script:DroverVersion = '0.4.0'
+$script:DroverVersion = '0.4.1'
 
 function Get-DroverCoalesce {
     param([object]$Value, [object]$Fallback)

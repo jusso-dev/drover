@@ -2,6 +2,16 @@
 
 All notable changes to Drover are documented here.
 
+## v0.4.1 (2026-12-29)
+
+### Security and Reliability Fixes (Test Round 1)
+- Disabled automatic HTTP redirect following across all owned C# `HttpClient` instances (`DroverInternal.CreateHttpClient`), PowerShell `HttpClient` instances (`New-DroverNoRedirectHttpClient`), and PowerShell `Invoke-RestMethod`/`Invoke-WebRequest` calls (`-MaximumRedirection 0`) so cross-host `302`/`307` redirects fail closed instead of sending request metadata to untrusted hosts or accepting spoofed empty responses. TAXII 2.1 preserves trailing `/objects/` and allows only same-origin redirects (up to 3 hops).
+- Locked Defender YAML `queryFile` resolution strictly inside the pack/manifest root (`ResolveContainedFile`), blocking parent traversal (`..`), absolute paths, and direct or chained symbolic links escaping the pack while keeping sibling `../queries/*.kql` layouts within the pack working.
+- Added depth (64) and node-count (50,000 / 100,000) limits to `DefenderDetectionLoader` and `DroverInternal.NormalizeYamlObject` to stop YAML alias expansion bombs, with offending file paths included in errors.
+- Escaped raw HTML (`<`, `>`) and backticks in Markdown PR comments and summaries (`EscapeMd` and `ConvertTo-DroverMarkdownCell`) while keeping `<` and `>` readable inside Markdown code spans (`MdCode` and `ConvertTo-DroverMarkdownCodeSpan`).
+- Rejected tampered state `ResourceId` values containing path separators, `..`, `?`, `%`, or control characters before `DELETE` and REST calls in C# (`ValidateResourceId`) and PowerShell prune.
+- Changed `drover backup create` and `Backup-DroverWorkspace` so that when every restorable collection fails (for example `403 Forbidden` with zero restorable reads), no empty backup zip is written and the command fails with exit code `1` / a terminating error.
+
 ## v0.4.0 (2026-12-29)
 
 ### Microsoft Defender XDR Custom Detections (CLI)

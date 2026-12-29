@@ -76,7 +76,7 @@ Download the prebuilt binary and `SHA256SUMS.txt` from [GitHub Releases](https:/
 **macOS (Apple Silicon):**
 
 ```bash
-VER=v0.4.0
+VER=v0.4.1
 curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/drover-osx-arm64"
 curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/SHA256SUMS.txt"
 grep 'drover-osx-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
@@ -88,7 +88,7 @@ drover --version
 **Linux (x64):**
 
 ```bash
-VER=v0.4.0
+VER=v0.4.1
 curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/drover-linux-x64"
 curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/SHA256SUMS.txt"
 grep 'drover-linux-x64$' SHA256SUMS.txt | sha256sum -c -
@@ -100,7 +100,7 @@ drover --version
 **Windows (PowerShell):**
 
 ```powershell
-$ver = 'v0.4.0'
+$ver = 'v0.4.1'
 Invoke-WebRequest "https://github.com/jusso-dev/drover/releases/download/$ver/drover-win-x64.exe" -OutFile drover.exe
 Invoke-WebRequest "https://github.com/jusso-dev/drover/releases/download/$ver/SHA256SUMS.txt" -OutFile SHA256SUMS.txt
 $expected = (Select-String -Path SHA256SUMS.txt -Pattern 'drover-win-x64\.exe$').Line.Split()[0]

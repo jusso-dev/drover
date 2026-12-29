@@ -4,8 +4,8 @@ Short record of automated checks, end-to-end stand-in runs, security scans, and 
 
 ## Scope and Commit
 
-- **Target release:** `v0.4.0`
-- **Verified commits:** `3755d14` (hardening, secret redaction, docs, and review fixes) and the `v0.4.0` release tag commit (version bump and changelog only; all 7 check parts re-run on the exact tagged commit)
+- **Target release:** `v0.4.1` (supersedes `v0.4.0`)
+- **Verified commits:** `3755d14` (`v0.4.0` hardening/docs), `4759406` (Test Round 1 adversarial fixes + review), and the `v0.4.1` release tag commit (version bump and changelog only; all 7 check parts re-run on the exact tagged commit)
 - **Test environment:** macOS arm64 (.NET 10 SDK, PowerShell 7.6+, Node.js 20, gitleaks, PSScriptAnalyzer, Pester)
 - **Live tenant calls:** none (all Azure ARM and Microsoft Graph calls ran against stateful local stand-ins)
 
@@ -13,7 +13,7 @@ Short record of automated checks, end-to-end stand-in runs, security scans, and 
 
 | Check | Result |
 |---|---|
-| .NET Core + CLI unit & integration suite (`dotnet test tests/Drover.Core.Tests`) | 744 / 744 passed (0 failed, 0 skipped), including `DefenderDetectionsTests` and `SecretScrubberTests` |
+| .NET Core + CLI unit & integration suite (`dotnet test tests/Drover.Core.Tests`) | 750 / 750 passed (0 failed, 0 skipped), including `DefenderDetectionsTests`, `SecretScrubberTests`, and `AdversarialHardeningTests` |
 | PowerShell Pester suite (3 shards across module + CLI parity + PS 5.1 guards) | 194 / 194 passed (0 failed) |
 | PowerShell ScriptAnalyzer (PS 5.1 compatibility & lint) | Clean (0 errors) |
 | Azure DevOps `DroverSentinel@1` Node20 task tests (`tests/Drover.AdoTask.Tests`) | 15 / 15 passed (including SIGTERM/SIGINT cancellation and `keepEnabled`) |
