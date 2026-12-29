@@ -37,14 +37,14 @@ public static partial class Program
               Exit 0 = valid, 2 = blocking validation errors or parse failure.
             """,
         "plan" => """
-            Usage: drover plan <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--skip-existing-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--redact-kql] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
+            Usage: drover plan <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--skip-existing-enabled|--keep-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--redact-kql] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
               Compute a read-only drift and deployment plan against a Sentinel workspace (or --offline).
               Pass --diff to show field-level and unified KQL diffs. Destructive Replace/Delete diffs are always shown.
               Pass --plan-out to save a SHA-256 / HMAC-signed plan artefact for review-gated apply.
               With --targets-file (or 'targets' in the manifest) every listed workspace is planned; --rg, --workspace and --plan-out are refused.
             """,
         "apply" => """
-            Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--skip-existing-enabled] [--skip-validation] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
+            Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--skip-existing-enabled|--keep-enabled] [--skip-validation] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
               Deploy a validated bundle to Microsoft Sentinel.
               Safety: if live apply detects destructive changes (Delete or Replace) without --yes or a verified --plan-in,
               Drover defaults to a safe dry-run preview, makes zero writes, and exits with code 6.
@@ -52,7 +52,7 @@ public static partial class Program
             """,
         "import" => """
             Usage:
-              drover import analytic-rules   <path-or-glob...> [--enable|--disable] [--skip-existing-enabled] [--dry-run] [--yes] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
+              drover import analytic-rules   <path-or-glob...> [--enable|--disable] [--skip-existing-enabled|--keep-enabled] [--dry-run] [--yes] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
               drover import hunting-queries  <path-or-glob...> [--dry-run] [--force] [--schema <file.json>] [--skip-validation] [--check-rbac] [--junit <file>] [--html <file>] [--summary <file>] [--ado] [--concurrency 4] [--json]
               drover import threat-intel     <path-or-glob...> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--feed-name <name>] [--tlp TLP:AMBER] [--confidence 75] [--valid-days 90] [--label <tags>] [--description <text>] [--revoke] [--allow-filenames] [--redact-ti] [--state <file>] [--sync-revocations] [--dry-run] [--json]
               drover import watchlists       <path-or-glob...> [--alias <name>] [--search-key <col>] [--display-name <name>] [--description <text>] [--provider <name>] [--label <tags>] [--dry-run] [--yes] [--force] [--json]

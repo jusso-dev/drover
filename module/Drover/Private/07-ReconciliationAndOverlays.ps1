@@ -1372,8 +1372,28 @@ function Build-DroverDeploymentPlan {
     $plan | Add-Member -MemberType ScriptProperty -Name UploadCount      -Value { (@($this.Items | Where-Object Operation -eq 'Upload')).Count }
     $plan | Add-Member -MemberType ScriptProperty -Name UnchangedCount   -Value { (@($this.Items | Where-Object Operation -eq 'Unchanged')).Count }
     $plan | Add-Member -MemberType ScriptProperty -Name TotalChangeCount      -Value { (@($this.Items | Where-Object { $_.Operation -in 'Create', 'Update', 'Replace', 'Delete', 'Upload' })).Count }
+    # Live rules that detect now and would stop, usually because a rule pack has its rules switched off
+    $plan | Add-Member -MemberType ScriptProperty -Name SwitchedOff -Value { , @($this.Items | Where-Object { $_.ResourceType -eq 'AnalyticRule' -and $_.Operation -eq 'Update' -and @($_.Changes | Where-Object { $_ -and $_.Field -eq 'enabled' -and "$($_.After)" -eq 'false' }).Count -gt 0 }) }
     $plan | Add-Member -MemberType ScriptProperty -Name HasDestructiveChanges -Value { ($this.DeleteCount + $this.ReplaceCount) -gt 0 }
     return $plan
+}
+
+function Get-DroverSwitchedOffText {
+    param([object]$Plan)
+    $off = $Plan.SwitchedOff
+    if ($off.Count -eq 0) { return '' }
+    $names = @($off | Select-Object -First 5 | ForEach-Object { $_.DisplayName }) -join ', '
+    return "$($off.Count) live rule(s) would be switched off: $names$(if ($off.Count -gt 5) { " and $($off.Count - 5) more" }). Use -KeepEnabled to update them and leave them switched on, -SkipExistingEnabled to leave them as they are, or -DisableLiveRules to switch them off."
+}
+
+function Set-DroverKeepEnabled {
+    <# Leaves each rule that is switched on in the workspace switched on, while the rest of it is updated #>
+    param([object]$Bundle, [object]$Client)
+    $off = @($Bundle.AnalyticRules | Where-Object { $_ -and -not $_.Enabled })
+    if ($off.Count -eq 0 -or -not $Client) { return }
+    $on = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($live in (Invoke-DroverClient -Client $Client -Action 'ListAnalyticRules')) { if ($live.Enabled) { [void]$on.Add((Resolve-DroverRuleId $live)) } }
+    foreach ($r in $off) { if (@(Get-DroverRuleKeys $r | ForEach-Object { $_ } | Where-Object { $_ -and $on.Contains($_) }).Count -gt 0) { $r.Enabled = $true } }
 }
 
 function New-DroverDeploymentSummary {

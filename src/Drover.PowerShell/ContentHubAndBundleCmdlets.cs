@@ -123,6 +123,7 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
     [Parameter] public SwitchParameter SkipValidation { get; set; } [Parameter] public SwitchParameter Force { get; set; } [Parameter] public SwitchParameter Prune { get; set; }
     [Parameter] public SwitchParameter ForceTarget { get; set; } [Parameter] public string? StatePath { get; set; } [Parameter] public string? PlanIn { get; set; }
     [Parameter] public int? MaxChanges { get; set; } [Parameter] public SwitchParameter SyncRevocations { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; }
+    [Parameter] public SwitchParameter KeepEnabled { get; set; } [Parameter] public SwitchParameter DisableLiveRules { get; set; }
 
     protected override void EndProcessing()
     {
@@ -154,9 +155,12 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
             foreach (var w in report.Issues.Where(x => x.Severity == ValidationSeverity.Warning)) WriteWarning($"[{w.Code}] {w.ResourceType}/{w.ResourceName}: {w.Message}");
             if (!report.IsValid) { foreach (var i in report.Issues.Where(x => x.Severity == ValidationSeverity.Error)) WriteError(new ErrorRecord(new InvalidOperationException($"[{i.Code}] {i.ResourceType}/{i.ResourceName}: {i.Message}"), i.Code, ErrorCategory.InvalidData, i)); return; }
         }
+        if (KeepEnabled.IsPresent && DroverSession.Client is { } known) BundleOrchestrator.KeepEnabledAsync(bundle, known, CancellationToken).GetAwaiter().GetResult();
+        const string choices = "Use -KeepEnabled to update them and leave them switched on, -SkipExistingEnabled to leave them as they are, or -DisableLiveRules to switch them off.";
         if (!ShouldProcess(bundle.Name, "Deploy Drover Bundle to Microsoft Sentinel"))
         {
             var p = orch.BuildPlanAsync(bundle, DroverSession.Client, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, SkipExistingEnabled.IsPresent, CancellationToken).GetAwaiter().GetResult();
+            if (!DisableLiveRules.IsPresent && p.SwitchedOff.Count > 0) WriteWarning($"{p.DescribeSwitchedOff()} {choices}");
             WriteObject(new DeploymentSummary { DryRun = true, Results = p.Items.Select(i => i.ResourceType == "ContentHubSolution" && i.Reason == SolutionVersions.NotOffered
                 ? new ItemDeploymentResult(i.ResourceType, i.ResourceId, i.DisplayName, false, "Failed", i.Reason)
                 : new ItemDeploymentResult(i.ResourceType, i.ResourceId, i.DisplayName, true, $"Would{i.Operation}", i.Reason)).ToList() });
@@ -168,6 +172,15 @@ public sealed class ImportDroverBundleCmdlet : DroverCmdletBase
         {
             BundleDigest.EnsureCovered(reviewed, bundle);
             BundleDigest.EnsureWorkspaceUnchangedAsync(reviewed.Plan, bundle, client, SkipExistingEnabled.IsPresent, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, CancellationToken).GetAwaiter().GetResult();
+        }
+        else if (!DisableLiveRules.IsPresent && bundle.AnalyticRules.Any(r => !r.Enabled))
+        {
+            var p = orch.BuildPlanAsync(bundle, client, string.IsNullOrWhiteSpace(StatePath) ? null : ReconciliationEngine.LoadState(ResolvePsPath(StatePath)), Prune.IsPresent, SkipExistingEnabled.IsPresent, CancellationToken).GetAwaiter().GetResult();
+            if (p.SwitchedOff.Count > 0)
+            {
+                ThrowTerminatingError(new ErrorRecord(new InvalidOperationException($"{p.DescribeSwitchedOff()} {choices} Nothing was changed."), "LiveRulesWouldBeDisabled", ErrorCategory.InvalidOperation, ManifestPath));
+                return;
+            }
         }
         WriteObject(orch.DeployBundleAsync(bundle, client, new DeployOptions { MaxConcurrency = MaxConcurrency, Force = Force.IsPresent, Prune = Prune.IsPresent, StatePath = string.IsNullOrWhiteSpace(StatePath) ? null : ResolvePsPath(StatePath), ReviewedPlan = reviewed?.Plan, MaxChanges = MaxChanges, SyncThreatIntelRevocations = SyncRevocations.IsPresent, SkipExistingEnabledAnalyticRules = SkipExistingEnabled.IsPresent, SkipValidation = SkipValidation.IsPresent }, CancellationToken).GetAwaiter().GetResult());
     }

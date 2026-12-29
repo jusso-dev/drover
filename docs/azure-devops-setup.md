@@ -137,7 +137,9 @@ Exporting to the same folder again refreshes it. If its `drover.yaml` was edited
 
 ### Skip Existing Enabled Analytic Rules During Rollout
 
-Set `skipExistingEnabled: true` (or `--skip-existing-enabled` / `-SkipExistingEnabled`). Drover checks live workspace rules by **both** rule GUID and `displayName`: any rule already enabled in Sentinel is safely skipped (`Action: Skipped`) even if the incoming YAML/ARM template has `enabled: false` or `--force` is set:
+A deployment that would switch off live rules, because the files say `enabled: false`, changes nothing and exits `6` until you choose. `--keep-enabled` / `-KeepEnabled` updates those rules and leaves them on. `--yes` / `-DisableLiveRules` switches them off.
+
+To leave enabled rules exactly as they are, set `skipExistingEnabled: true` (or `--skip-existing-enabled` / `-SkipExistingEnabled`). Drover checks live workspace rules by **both** rule GUID and `displayName`: any rule already enabled in Sentinel is safely skipped (`Action: Skipped`) even if the incoming YAML/ARM template has `enabled: false` or `--force` is set:
 
 ```yaml
 # Option A: DroverSentinel@1 direct analytic rules import (skips existing enabled rules)
@@ -225,7 +227,7 @@ stages:
 | `checkRbac` | `true` | Check the connection's permissions before writing (exit 3 if missing). |
 | `dryRun` | `false` | Show what would change without writing. |
 | `prune` | `false` | `manifestPath` only: delete managed content removed from the repo. |
-| `confirmDestructive` | `false` | Pass `--yes` to confirm destructive `Delete`/`Replace` changes (default `false` previews safely and exits `6`). |
+| `confirmDestructive` | `false` | Pass `--yes` to confirm destructive `Delete`/`Replace` changes and switching off live rules (default `false` previews safely and exits `6`). |
 | `extraArgs` | `''` | Extra flags, e.g. `--max-changes 50`. |
 | `vmImage`, `droverVersion`, `droverSourcePath` | as above | |
 

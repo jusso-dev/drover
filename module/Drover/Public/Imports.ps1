@@ -32,6 +32,7 @@ function Import-DroverAnalyticRule {
         [switch]$Enable,
         [switch]$Disable,
         [switch]$SkipExistingEnabled,
+        [switch]$KeepEnabled,
         [switch]$Recurse = $true
     )
 
@@ -168,7 +169,8 @@ function Import-DroverAnalyticRule {
     end {
         $enabledIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $enabledNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        if ($SkipExistingEnabled -and $script:DroverSession.Client) {
+        $mayDisable = -not $Disable -and @($collected | Where-Object { -not $_.Enabled }).Count -gt 0
+        if (($SkipExistingEnabled -or $mayDisable) -and $script:DroverSession.Client) {
             foreach ($lr in (Invoke-DroverClient -Client $script:DroverSession.Client -Action 'ListAnalyticRules')) {
                 if ($lr.Enabled) {
                     [void]$enabledIds.Add((Resolve-DroverRuleId $lr))
@@ -195,6 +197,15 @@ function Import-DroverAnalyticRule {
             if ($SkipExistingEnabled -and ($enabledIds.Contains($id) -or ($rule.DisplayName -and $enabledNames.Contains($rule.DisplayName.Trim())))) {
                 Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'Skipped' 'Already enabled in workspace' ([timespan]::Zero) $srcPath)
                 continue
+            }
+            if ($mayDisable -and -not $rule.Enabled -and $enabledIds.Contains($id)) {
+                if ($KeepEnabled) { $rule.Enabled = $true }
+                else {
+                    $off = 'Not changed: this rule is switched on in the workspace and off in the file. Use -KeepEnabled to update it and leave it on, -SkipExistingEnabled to leave it as it is, or -Disable to switch it off.'
+                    $PSCmdlet.WriteError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("$($rule.DisplayName): $off"), 'LiveRuleWouldBeDisabled', [System.Management.Automation.ErrorCategory]::InvalidOperation, $rule))))
+                    Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $false 'Failed' $off ([timespan]::Zero) $srcPath)
+                    continue
+                }
             }
             if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText "$($rule.DisplayName) ($id)"), 'Upsert Sentinel Analytic Rule')) {
                 Write-Output (New-DroverItemDeploymentResult 'AnalyticRule' $id $rule.DisplayName $true 'WhatIf' 'Skipped by -WhatIf' ([timespan]::Zero) $srcPath)

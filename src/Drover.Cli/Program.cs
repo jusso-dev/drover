@@ -539,19 +539,20 @@ public static partial class Program
     {
         if (args.Length == 0) return Err("Usage: drover plan <drover.yaml> [--offline] [--diff] [--state <file>] [--prune] [--plan-out <file>] [--targets-file <file>] [--canary <ws>] [--check-rbac] [--redact-ti] [--ado] [--junit <file>] [--html <file>] [--summary <file.md>] [--pr-comment] [--json]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["offline", "diff", "json", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
+        var opts = ParseOptions(args[1..], ["offline", "diff", "json", "ado", "pr-comment", "prune", "check-rbac", "redact-ti", "redact-kql", "skip-existing-enabled", "keep-enabled"], [.. WsOpts, "tenant", "organization", "junit", "html", "summary", "state", "plan-out", "targets-file", "canary"]);
         var adoEnv = AzureDevOpsEnvironment.FromEnvironmentVariables(); var adoMode = adoEnv.IsAzurePipelines || opts.ContainsKey("ado");
         var json = opts.ContainsKey("json"); var showDiff = opts.ContainsKey("diff"); WarnWithoutState(opts);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
         var fleet = ResolveFleetTargets(manifest, opts);
         if (fleet.Count > 0)
-            return await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, true, new() { DryRun = true, Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled") }, ct);
+            return await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, true, new() { DryRun = true, Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled") }, ct);
 
         var bundle = orch.LoadBundle(manifest, baseDir);
         var state = opts.TryGetValue("state", out var sp) ? ReconciliationEngine.LoadState(sp) : null;
         var target = opts.ContainsKey("offline") ? null : BuildTarget(manifest.Workspace, opts);
         using var client = target is { IsConfigured: true } ? CreateClient(target, opts) : null;
         if (client is not null && opts.ContainsKey("check-rbac") && !await CheckRbacAsync(client, !json, ct)) return 3;
+        if (client is not null && opts.ContainsKey("keep-enabled")) await BundleOrchestrator.KeepEnabledAsync(bundle, client, ct);
         var plan = await orch.BuildPlanAsync(bundle, client, state, opts.ContainsKey("prune"), opts.ContainsKey("skip-existing-enabled"), ct);
         if (bundle.ExchangeBlockedDomains.Count > 0)
         {
@@ -579,6 +580,7 @@ public static partial class Program
                 workspace = plan.WorkspaceName,
                 valid = plan.Validation.IsValid,
                 hasDestructiveChanges = plan.HasDestructiveChanges,
+                switchedOff = plan.SwitchedOff.Select(i => i.DisplayName),
                 create = plan.CreateCount, update = plan.UpdateCount, replace = plan.ReplaceCount, delete = plan.DeleteCount, upload = plan.UploadCount, unchanged = plan.UnchangedCount,
                 items = plan.Items.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, sourcePath = i.SourcePath, changes = RedactChanges(i.Changes, htmlOpts.RedactKql) }),
                 issues = AzureDevOpsReporter.Redact(plan.Validation, sensitiveTi).Issues.Select(i => new { severity = i.Severity.ToString(), code = i.Code, resourceType = i.ResourceType, resourceName = i.ResourceName, message = i.Message, sourcePath = i.SourcePath })
@@ -595,6 +597,7 @@ public static partial class Program
         }
         if (plan.HasDestructiveChanges)
             Console.WriteLine($"Note: Plan includes destructive changes (!{plan.ReplaceCount} replace, -{plan.DeleteCount} delete). Live apply requires --yes or --plan-in.");
+        if (plan.SwitchedOff.Count > 0) Warn($"{plan.DescribeSwitchedOff()} {DeploymentPlan.SwitchedOffChoices}", opts);
         // In a pipeline they are in the log already, as errors and warnings of the run
         if (!adoMode) PrintIssues(plan.Validation, sensitiveTi);
         Console.WriteLine($"Summary: +{plan.CreateCount} create, ~{plan.UpdateCount} update, !{plan.ReplaceCount} replace, -{plan.DeleteCount} delete, ^{plan.UploadCount} upload, ={plan.UnchangedCount} unchanged | Validation: {plan.Validation.ErrorCount} error(s), {plan.Validation.WarningCount} warning(s)");
@@ -605,13 +608,14 @@ public static partial class Program
     {
         if (args.Length == 0) return Err("Usage: drover apply <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--state <file>] [--plan-in <file>] [--targets-file <file>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--ado] [--html <file>] [--summary <file.md>] [--concurrency 4] [--json]");
         var manifestPath = args[0];
-        var opts = ParseOptions(args[1..], ["dry-run", "yes", "auto-approve", "diff", "redact-ti", "redact-kql", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled"], [.. WsOpts, "tenant", "organization", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
+        var opts = ParseOptions(args[1..], ["dry-run", "yes", "auto-approve", "diff", "redact-ti", "redact-kql", "json", "ado", "skip-validation", "force", "prune", "check-rbac", "sync-revocations", "skip-existing-enabled", "keep-enabled"], [.. WsOpts, "tenant", "organization", "html", "summary", "concurrency", "state", "plan-in", "targets-file", "canary", "max-changes"]);
         var orch = new BundleOrchestrator(); var manifest = orch.LoadManifest(manifestPath); var baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? Directory.GetCurrentDirectory();
+        if (opts.ContainsKey("keep-enabled") && opts.ContainsKey("skip-existing-enabled")) return Err("Specify either --keep-enabled or --skip-existing-enabled, not both.");
         if (!TryParseConcurrency(opts, manifest.Defaults.MaxConcurrency, out var conc)) return 1;
         WarnWithoutState(opts);
         int? maxChanges = null;
         if (opts.TryGetValue("max-changes", out var rawMax)) { if (!int.TryParse(rawMax, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mc) || mc < 0) return Err($"Invalid --max-changes value '{rawMax}'. Expected a non-negative integer."); maxChanges = mc; }
-        var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) };
+        var deployOpts = new DeployOptions { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), Prune = opts.ContainsKey("prune"), StatePath = opts.GetValueOrDefault("state"), MaxChanges = maxChanges, SyncThreatIntelRevocations = opts.ContainsKey("sync-revocations"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) };
         var fleet = ResolveFleetTargets(manifest, opts);
         return fleet.Count > 0 ? await RunFleetAsync(manifest, manifestPath, baseDir, fleet, opts, false, deployOpts, ct) : await ExecuteDeployPipelineAsync(orch.LoadBundle(manifest, baseDir), manifest.Workspace, manifestPath, opts, deployOpts, ct, manifest.Exchange);
     }
@@ -628,9 +632,10 @@ public static partial class Program
         if (kind is "threat-intel" or "ti" or "indicators") return await RunImportThreatIntelAsync(specs, args[idx..], ct);
         if (kind is "watchlists" or "watchlist" or "wl") return await RunImportWatchlistsAsync(specs, args[idx..], ct);
 
-        var opts = ParseOptions(args[idx..], ["enable", "disable", "dry-run", "yes", "auto-approve", "force", "skip-validation", "check-rbac", "ado", "skip-existing-enabled", "json"], [.. WsOpts, "junit", "html", "summary", "concurrency", "schema"]);
+        var opts = ParseOptions(args[idx..], ["enable", "disable", "dry-run", "yes", "auto-approve", "force", "skip-validation", "check-rbac", "ado", "skip-existing-enabled", "keep-enabled", "json"], [.. WsOpts, "junit", "html", "summary", "concurrency", "schema"]);
         var json = opts.ContainsKey("json");
         if (opts.ContainsKey("enable") && opts.ContainsKey("disable")) return Err("Specify either --enable or --disable, not both.");
+        if (opts.Keys.Count(k => k is "disable" or "keep-enabled" or "skip-existing-enabled") > 1 && opts.ContainsKey("keep-enabled")) return Err("Specify only one of --keep-enabled, --skip-existing-enabled and --disable.");
         if (!TryParseConcurrency(opts, 4, out var conc)) return 1;
 
         var cwd = Directory.GetCurrentDirectory(); var bundle = new DroverBundle { Name = $"import-{kind}" };
@@ -668,7 +673,7 @@ public static partial class Program
         if (!json) Console.WriteLine($"Loaded {bundle.AnalyticRules.Count} analytic rule(s) and {bundle.HuntingQueries.Count} hunting query(s) from {fileCount} file(s); {bundle.LoadWarnings.Count} skipped/warning(s).");
         if (bundle.AnalyticRules.Count + bundle.HuntingQueries.Count == 0) return Err($"No {kind} matched path(s): {string.Join(", ", specs)}");
 
-        return await ExecuteDeployPipelineAsync(bundle, null, string.Join(", ", specs), opts, new() { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) }, ct);
+        return await ExecuteDeployPipelineAsync(bundle, null, string.Join(", ", specs), opts, new() { DryRun = opts.ContainsKey("dry-run"), MaxConcurrency = conc, Force = opts.ContainsKey("force"), SkipExistingEnabledAnalyticRules = opts.ContainsKey("skip-existing-enabled"), KeepEnabled = opts.ContainsKey("keep-enabled"), SkipValidation = opts.ContainsKey("skip-validation"), RequireConfirmationForDestructive = !(opts.ContainsKey("yes") || opts.ContainsKey("auto-approve")) }, ct);
     }
 
     private static async Task<int> ExecuteDeployPipelineAsync(DroverBundle bundle, ManifestWorkspaceConfig? wsCfg, string label, Dictionary<string, string> opts, DeployOptions deployOpts, CancellationToken ct, ManifestExchangeConfig? exCfg = null)
@@ -776,12 +781,15 @@ public static partial class Program
         if (deployOpts.DryRun && !client.Target.IsConfigured) deployOpts.Force = true;
 
         var orch = new BundleOrchestrator();
+        if (opts.ContainsKey("keep-enabled") && client.Target.IsConfigured) await BundleOrchestrator.KeepEnabledAsync(bundle, client, ct);
         // Safe dry-run preview by default when destructive changes (Delete / Replace) are detected without --yes or a verified --plan-in.
         var confirmed = opts.ContainsKey("yes") || opts.ContainsKey("auto-approve") || deployOpts.ReviewedPlan is not null;
         var needDestructiveCheck = !deployOpts.DryRun && !confirmed && client.Target.IsConfigured;
         var needDiffPreview = showDiff && !json && client.Target.IsConfigured && deployOpts.ReviewedPlan is null;
+        // With --disable, switching rules off is what was asked for
+        var mayAskAboutSwitchedOff = !confirmed && !opts.ContainsKey("disable") && client.Target.IsConfigured;
         DeploymentPlan? preview = null;
-        if (needDestructiveCheck || needDiffPreview)
+        if (needDestructiveCheck || needDiffPreview || mayAskAboutSwitchedOff)
         {
             var state = !string.IsNullOrWhiteSpace(deployOpts.StatePath) ? ReconciliationEngine.LoadState(deployOpts.StatePath) : null;
             preview = await orch.BuildPlanAsync(bundle, client, state, deployOpts.Prune, deployOpts.SkipExistingEnabledAnalyticRules, ct);
@@ -790,7 +798,9 @@ public static partial class Program
                 var exPreview = await ExchangeBlockService.BuildPlanAsync(bundle.ExchangeBlockedDomains, exchangeClient, state, new() { Prune = deployOpts.Prune && !KeepsExchangeEntries(bundle) }, ct);
                 preview.Items.AddRange(exPreview.Items);
             }
-            if (needDestructiveCheck && preview.HasDestructiveChanges)
+            var switchedOff = mayAskAboutSwitchedOff && preview.SwitchedOff.Count > 0 ? $"{preview.DescribeSwitchedOff()} {DeploymentPlan.SwitchedOffChoices}" : null;
+            if (deployOpts.DryRun && switchedOff is not null) errWriter.WriteLine($"Warning: {switchedOff}");
+            if (needDestructiveCheck && (preview.HasDestructiveChanges || switchedOff is not null))
             {
                 var destructive = preview.Items.Where(i => i.Operation is PlanOperation.Delete or PlanOperation.Replace).ToList();
                 if (json)
@@ -801,20 +811,22 @@ public static partial class Program
                         confirmationRequired = true,
                         deleteCount = preview.DeleteCount,
                         replaceCount = preview.ReplaceCount,
-                        message = $"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)). Defaulting to safe dry-run preview; pass --yes to confirm or --plan-in <plan.json>.",
+                        switchedOff = preview.SwitchedOff.Select(i => i.DisplayName),
+                        message = !preview.HasDestructiveChanges ? $"{switchedOff} Nothing was changed." : $"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)). Defaulting to safe dry-run preview; pass --yes to confirm or --plan-in <plan.json>.",
                         destructiveItems = destructive.Select(i => new { resourceType = i.ResourceType, resourceId = i.ResourceId, displayName = i.DisplayName, operation = i.Operation.ToString(), reason = i.Reason, changes = RedactChanges(i.Changes, redactKql) })
                     });
                 }
                 else
                 {
-                    errWriter.WriteLine($"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)). Defaulting to safe dry-run preview (no workspace changes made):");
+                    if (switchedOff is not null) errWriter.WriteLine($"{switchedOff} Nothing was changed.");
+                    if (preview.HasDestructiveChanges) errWriter.WriteLine($"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)). Defaulting to safe dry-run preview (no workspace changes made):");
                     foreach (var item in destructive)
                     {
                         errWriter.WriteLine($"  {(item.Operation == PlanOperation.Replace ? "!" : "-")} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
                         if (item.Changes is { Count: > 0 })
                             foreach (var line in ReconciliationEngine.FormatFieldDiffLines(item.Changes, redactKql: redactKql)) errWriter.WriteLine(line);
                     }
-                    errWriter.WriteLine("Re-run with --yes to confirm destructive changes, or apply a reviewed plan with --plan-in <plan.json>.");
+                    if (preview.HasDestructiveChanges) errWriter.WriteLine("Re-run with --yes to confirm destructive changes, or apply a reviewed plan with --plan-in <plan.json>.");
                 }
                 if (Failure.Value is { } notes) notes.Markdown = AzureDevOpsReporter.RenderConfirmationMarkdown(preview, redactKql, sensitiveTi);
                 return ExitConfirmationRequired;
@@ -891,6 +903,7 @@ public static partial class Program
             foreach (var o in outcomes)
             {
                 Console.WriteLine($"  [{(o.Succeeded ? "OK" : (o.ConfirmationRequired ? "CONFIRM" : "FAIL"))}] {o.TargetName} ({o.WorkspaceName}): {o.ChangeCount} change(s), {o.SkippedCount} {(planOnly ? "unchanged" : "skipped")}{(o.ErrorMessage is null ? "" : $" - {o.ErrorMessage}")}");
+                if (planOnly && o.Plan is { SwitchedOff.Count: > 0 }) Console.WriteLine($"    {o.Plan.DescribeSwitchedOff()} {DeploymentPlan.SwitchedOffChoices}");
                 foreach (var item in (o.Plan?.Items ?? []).Where(i => i.Changes is { Count: > 0 } && (showDiff || (o.ConfirmationRequired || planOnly) && i.Operation is PlanOperation.Replace or PlanOperation.Delete)))
                 {
                     Console.WriteLine($"    {(item.Operation switch { PlanOperation.Create => "+", PlanOperation.Update => "~", PlanOperation.Replace => "!", PlanOperation.Delete => "-", PlanOperation.Upload => "^", _ => "." })} [{item.ResourceType,-18}] {item.DisplayName} -- {item.Reason}");
@@ -1425,8 +1438,8 @@ public static partial class Program
           drover convert ti    <path> [--format Auto|Stix|Misp|Csv|Txt] [--source <name>] [--tlp TLP:AMBER] [--out <file>]
           drover schema export <out.json> [--json] --subscription <id> --rg <rg> --workspace <ws>
           drover validate <drover.yaml> [--schema <schema.json>] [--test-query] [--redact-ti] [--redact-kql] [--junit <file.xml>] [--html <report.html>] [--ado] [--json]
-          drover plan     <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--skip-existing-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
-          drover apply    <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--skip-existing-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
+          drover plan     <drover.yaml> [--offline] [--diff] [--state <file.json>] [--prune] [--skip-existing-enabled|--keep-enabled] [--plan-out <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--check-rbac] [--redact-ti] [--html <report.html>] [--junit <file.xml>] [--summary <file.md>] [--ado] [--pr-comment] [--json]
+          drover apply    <drover.yaml> [--dry-run] [--yes] [--diff] [--redact-ti] [--redact-kql] [--force] [--prune] [--skip-existing-enabled|--keep-enabled] [--state <file.json>] [--plan-in <file.json>] [--targets-file <file.yaml>] [--canary <ws>] [--max-changes <N>] [--check-rbac] [--sync-revocations] [--html <report.html>] [--summary <file.md>] [--ado] [--concurrency 4] [--json]
           drover import   <analytic-rules|hunting-queries|threat-intel|watchlists|exchange-domains> <path-or-glob...> [--dry-run] [--yes] [--force] [--check-rbac] [--ado] [--junit <file.xml>] [--html <report.html>] [--summary <file.md>] [--json]
           drover export   <out-dir>     [--enabled-only] [--analytic-rules-only] [--json] --subscription <id> --rg <rg> --workspace <ws>
           drover hub list [--filter <q>] [--installed] [--json] --subscription <id> --rg <rg> --workspace <ws>

@@ -147,14 +147,20 @@ function Get-DroverPlan {
         [string]$StatePath,
         [switch]$Prune,
         [switch]$SkipExistingEnabled,
+        [switch]$KeepEnabled,
         [string]$PlanOut,
         [switch]$RedactThreatIntel
     )
+    if ($KeepEnabled -and $SkipExistingEnabled) {
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Specify either -KeepEnabled or -SkipExistingEnabled, not both.'), 'ConflictingEnableFlags', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))))
+    }
     $client = if ($Offline) { $null } else { $script:DroverSession.Client }
     $bundle = Load-DroverBundleFromManifest (Resolve-DroverPath $ManifestPath) $(if ($client) { $client.Target })
     $state  = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Load-DroverState (Resolve-DroverPath $StatePath) } else { $null }
     if ($Prune -and -not $state) { Write-DroverWarning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
+    if ($KeepEnabled) { Set-DroverKeepEnabled $bundle $client }
     $plan   = Build-DroverDeploymentPlan -Bundle $bundle -Client $client -State $state -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
+    if ($plan.SwitchedOff.Count -gt 0) { Write-DroverWarning (Get-DroverSwitchedOffText $plan) }
     if ($RedactThreatIntel) { $plan.Validation.Issues = @(Hide-DroverThreatIntelIssues @($plan.Validation.Issues) $true $bundle) }
     if (-not [string]::IsNullOrWhiteSpace($PlanOut)) {
         Save-DroverSignedPlan -Plan $plan -BundleName $bundle.Name -WorkspaceKey (Build-DroverWorkspaceKey $(if ($client) { $client.Target } else { $null })) -OutputPath (Resolve-DroverPath $PlanOut) -Content $bundle
@@ -176,8 +182,13 @@ function Import-DroverBundle {
         [Nullable[int]]$MaxChanges = $null,
         [switch]$SyncRevocations,
         [switch]$SkipExistingEnabled,
+        [switch]$KeepEnabled,
+        [switch]$DisableLiveRules,
         [switch]$RedactThreatIntel
     )
+    if ($KeepEnabled -and $SkipExistingEnabled) {
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new('Specify either -KeepEnabled or -SkipExistingEnabled, not both.'), 'ConflictingEnableFlags', [System.Management.Automation.ErrorCategory]::InvalidArgument, $null))))
+    }
 
     if ($null -ne $MaxChanges -and [int]$MaxChanges -lt 0) {
         $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([ArgumentException]::new("-MaxChanges must be zero or positive (got $([int]$MaxChanges))."), 'InvalidMaxChanges', [System.Management.Automation.ErrorCategory]::InvalidArgument, $MaxChanges))))
@@ -221,8 +232,10 @@ function Import-DroverBundle {
     $sp = if (-not [string]::IsNullOrWhiteSpace($StatePath)) { Resolve-DroverPath $StatePath } else { $null }
     if (-not $sp -and $Prune) { Write-DroverWarning '-Prune has no effect without -StatePath: Drover only removes what the state file says it deployed.' }
     if (-not $sp -and $SyncRevocations) { Write-DroverWarning '-SyncRevocations has no effect without -StatePath: the state file lists the indicators each feed had before.' }
+    if ($KeepEnabled) { Set-DroverKeepEnabled $bundle $script:DroverSession.Client }
     if (-not $PSCmdlet.ShouldProcess((Protect-DroverLogText $bundle.Name), 'Deploy Drover Bundle to Microsoft Sentinel')) {
         $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $script:DroverSession.Client -State $(if ($sp) { Load-DroverState $sp } else { $null }) -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
+        if (-not $DisableLiveRules -and $plan.SwitchedOff.Count -gt 0) { Write-DroverWarning (Get-DroverSwitchedOffText $plan) }
         $res = @($plan.Items | ForEach-Object {
             $possible = $_.ResourceType -ne 'ContentHubSolution' -or $_.Reason -ne $script:DroverSolutionNotOffered
             New-DroverItemDeploymentResult $_.ResourceType $_.ResourceId $_.DisplayName $possible $(if ($possible) { "Would$($_.Operation)" } else { 'Failed' }) $_.Reason
@@ -238,6 +251,14 @@ function Import-DroverBundle {
         Assert-DroverPlanCovers $artifact $bundle
         Assert-DroverWorkspaceUnchanged -Reviewed $artifact.plan -Bundle $bundle -Client $client -SkipExistingEnabled $SkipExistingEnabled -State $(if ($sp) { Load-DroverState $sp } else { $null }) -Prune $Prune
         $reviewed = $artifact.plan
+    }
+    elseif (-not $DisableLiveRules -and @($bundle.AnalyticRules | Where-Object { $_ -and -not $_.Enabled }).Count -gt 0) {
+        # A rule pack has its rules switched off, and importing it again must not quietly switch off what the SOC has switched on
+        $plan = Build-DroverDeploymentPlan -Bundle $bundle -Client $client -State $(if ($sp) { Load-DroverState $sp } else { $null }) -IncludeOrphans:$Prune -SkipExistingEnabled:$SkipExistingEnabled
+        if ($plan.SwitchedOff.Count -gt 0) {
+            $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("$(Get-DroverSwitchedOffText $plan) Nothing was changed."), 'LiveRulesWouldBeDisabled', [System.Management.Automation.ErrorCategory]::InvalidOperation, $ManifestPath))))
+        }
+        if (-not $Force) { $reviewed = $plan }
     }
     Write-Output (Invoke-DroverDeployBundle -Bundle $bundle -Client $client -DryRun $false -Force:$Force -Prune:$Prune -StatePath $sp -MaxChanges $MaxChanges -SkipExistingEnabled:$SkipExistingEnabled -SyncRevocations:$SyncRevocations -ReviewedPlan $reviewed)
 }

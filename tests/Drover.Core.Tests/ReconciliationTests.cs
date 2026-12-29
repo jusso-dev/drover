@@ -370,6 +370,32 @@ public sealed class ReconciliationTests
         finally { if (File.Exists(planFile)) File.Delete(planFile); }
     }
 
+    /// <summary>A rule pack has its rules switched off, so importing it again must not quietly switch off what the SOC has switched on.</summary>
+    [Theory]
+    [InlineData("", 6, true, "old")]
+    [InlineData("yes", 0, false, "new")]
+    [InlineData("disable", 0, false, "new")]
+    [InlineData("skip-existing-enabled", 0, true, "old")]
+    [InlineData("keep-enabled", 0, true, "new")]
+    [InlineData("dry-run", 0, true, "old")]
+    public async Task ImportingAgain_DoesNotSwitchOffLiveRules_UnlessAsked(string option, int exit, bool enabled, string query)
+    {
+        const string id = "11111111-1111-4111-8111-111111111111";
+        var client = new InMemorySentinelClient();
+        await client.UpsertAnalyticRuleAsync(new() { Id = id, DisplayName = "R", Query = "old", Enabled = true }); client.WriteCalls.Clear();
+        var bundle = new DroverBundle { Name = "pack", AnalyticRules = [new() { Id = id, DisplayName = "R", Query = "new", Enabled = false }, new() { Id = id.Replace('1', '2'), DisplayName = "S", Query = "new", Enabled = false }] };
+        var opts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["skip-validation"] = "true" }; if (option.Length > 0) opts[option] = "true";
+        var errors = new StringWriter();
+        Assert.Equal(exit, await Drover.Cli.Program.ExecuteDeployWithClientAsync(bundle, client, "drover.yaml", opts,
+            new DeployOptions { DryRun = option == "dry-run", SkipExistingEnabledAnalyticRules = option == "skip-existing-enabled" }, default, null, new StringWriter(), errors));
+        var live = client.AnalyticRules.Single(r => r.Id == id);
+        Assert.Equal((enabled, query), (live.Enabled, live.Query));
+        // Nothing at all is written while it waits for an answer
+        Assert.Equal(exit == 6 || option == "dry-run" ? 1 : 2, client.AnalyticRules.Count);
+        if (option is "" or "dry-run") { Assert.Contains("1 live rule(s) would be switched off: R", errors.ToString()); Assert.Contains("--keep-enabled", errors.ToString()); }
+        else Assert.DoesNotContain("switched off", errors.ToString());
+    }
+
     [Fact]
     public async Task ApplyDefaultsToSafeDryRunOnDestructiveChangesUnlessConfirmedWithYesOrSignedPlan()
     {

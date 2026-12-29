@@ -35,6 +35,8 @@ public sealed class DeployOptions
     public bool SkipExistingEnabledAnalyticRules { get; set; }
     public bool SkipValidation { get; set; }
     public bool RequireConfirmationForDestructive { get; set; }
+    /// <summary>Updates rules that are switched on in the workspace without switching them off.</summary>
+    public bool KeepEnabled { get; set; }
 }
 
 public sealed class ExportOptions
@@ -97,6 +99,14 @@ public sealed class BundleOrchestrator
             bool Same(string? a, string? b) => !string.IsNullOrWhiteSpace(a) && string.Equals(a.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
             return (rule, PlanOperation.Create, "", live.FirstOrDefault(l => Same(l.AlertRuleTemplateName, rule.AlertRuleTemplateName) || Same(l.DisplayName, rule.DisplayName)));
         }).ToList();
+    }
+
+    /// <summary>Leaves each rule that is switched on in the workspace switched on, while the rest of it is updated.</summary>
+    public static async Task KeepEnabledAsync(DroverBundle bundle, ISentinelClient client, CancellationToken ct = default)
+    {
+        if (bundle.AnalyticRules.All(r => r.Enabled)) return;
+        var on = (await client.ListAnalyticRulesAsync(ct)).Where(r => r.Enabled).Select(DeployedNames.LiveName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in bundle.AnalyticRules) if (!r.Enabled && r.KnownIds().Any(on.Contains)) r.Enabled = true;
     }
 
     /// <summary>

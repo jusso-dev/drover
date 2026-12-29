@@ -148,6 +148,7 @@ public sealed class MultiWorkspaceOrchestrator
                 if (!rbac.AllAllowed) { outcome.Succeeded = false; outcome.ErrorMessage = $"RBAC preflight failed: missing permissions: {string.Join(", ", rbac.Checks.Where(c => !c.Allowed).Select(c => c.RequiredAction))}"; return outcome; }
             }
             var wsStatePath = string.IsNullOrWhiteSpace(baseOpts.StatePath) ? null : WorkspaceStatePath(baseOpts.StatePath, cfg, disambiguateState, wsTarget);
+            if (baseOpts.KeepEnabled) await BundleOrchestrator.KeepEnabledAsync(bundle, client, ct);
             if (planOnly)
             {
                 var plan = outcome.Plan = await _orchestrator.BuildPlanAsync(bundle, client, wsStatePath is not null ? ReconciliationEngine.LoadState(wsStatePath) : null, baseOpts.Prune, baseOpts.SkipExistingEnabledAnalyticRules, ct);
@@ -172,13 +173,15 @@ public sealed class MultiWorkspaceOrchestrator
                 if (needsConfirmation || previewPlans)
                 {
                     var preview = outcome.Plan = await _orchestrator.BuildPlanAsync(bundle, client, wsStatePath is not null ? ReconciliationEngine.LoadState(wsStatePath) : null, baseOpts.Prune, baseOpts.SkipExistingEnabledAnalyticRules, ct);
-                    if (needsConfirmation && preview.HasDestructiveChanges)
+                    if (needsConfirmation && (preview.HasDestructiveChanges || preview.SwitchedOff.Count > 0))
                     {
                         outcome.ConfirmationRequired = true;
                         outcome.Succeeded = false;
                         outcome.ChangeCount = preview.TotalChangeCount;
                         outcome.SkippedCount = preview.UnchangedCount;
-                        outcome.ErrorMessage = $"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)); defaulting to safe dry-run preview (pass --yes to confirm).";
+                        outcome.ErrorMessage = (preview.HasDestructiveChanges ? $"Destructive changes detected ({preview.DeleteCount} delete(s), {preview.ReplaceCount} replace(s)); defaulting to safe dry-run preview (pass --yes to confirm). " : "")
+                            + (preview.SwitchedOff.Count > 0 ? $"{preview.DescribeSwitchedOff()} {DeploymentPlan.SwitchedOffChoices}" : "");
+                        outcome.ErrorMessage = outcome.ErrorMessage.TrimEnd();
                         return outcome;
                     }
                     if (!baseOpts.Force) reviewedPlan = preview;

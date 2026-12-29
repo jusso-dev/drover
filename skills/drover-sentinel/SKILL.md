@@ -143,6 +143,25 @@ drover export ./snapshot [--force] [--json]            # dump the live workspace
 drover schema export ./schema.json [--json]            # export workspace table/column schema cache
 ```
 
+### Import a rule pack, update it, undo it
+
+Packs such as `sentinel-detections-au` have their rules switched off, so nothing alerts until someone enables them.
+
+```bash
+drover backup create --out before.zip                                  # what the workspace has now
+drover apply drover.yaml --state pack.json --dry-run                   # then without --dry-run
+drover apply drover.yaml --state pack.json --keep-enabled              # later: update the pack, keep on what is on
+printf 'name: undo\n' > undo.yaml && drover apply undo.yaml --state pack.json --prune   # lists what it would delete; --yes does it
+```
+
+- Always pass `--state`: undo deletes what that file says Drover deployed, and nothing else. Keep it with the client's files.
+- Without `--keep-enabled` or `--skip-existing-enabled`, an import that would switch off live rules changes nothing and exits `6`.
+  `--keep-enabled` updates their query and settings but not on or off, so put tuning in `overlays`. `--skip-existing-enabled` leaves them
+  untouched, so they get no updates.
+- Sentinel refuses the ID of a deleted rule for some time, so an undone pack may not import again for days. To pause a pack, disable
+  its rules instead.
+- Undo also deletes rules that were there before under the same ID. Bring those back from the backup.
+
 `validate` and `plan` warn (`DR-LD-001`) about manifest settings Drover does not know and paths that match no files. Read
 these before using `--prune`: Drover keeps deployed content of the affected type instead of treating it as removed, and plans
 show it as "Kept". It does the same when it can only read part of the content: a folder that cannot be read, a link that leads nowhere,

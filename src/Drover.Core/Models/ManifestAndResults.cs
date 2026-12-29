@@ -162,6 +162,10 @@ public sealed class DeploymentPlan
     public int UnchangedCount => Items.Count(i => i.Operation == PlanOperation.Unchanged);
     public int TotalChangeCount => Items.Count(i => i.Operation is PlanOperation.Create or PlanOperation.Update or PlanOperation.Replace or PlanOperation.Delete or PlanOperation.Upload);
     public bool HasDestructiveChanges => DeleteCount > 0 || ReplaceCount > 0;
+    /// <summary>Live rules that detect now and would stop, usually because a rule pack has its rules switched off. Nothing would be alerted on in the meantime, so it takes a yes.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public List<PlanItem> SwitchedOff => Items.Where(i => i is { ResourceType: "AnalyticRule", Operation: PlanOperation.Update } && i.Changes?.Any(c => c.Field == "enabled" && "false".Equals(c.After, StringComparison.OrdinalIgnoreCase)) == true).ToList();
+    public string DescribeSwitchedOff() => SwitchedOff is var off && off.Count == 0 ? "" : $"{off.Count} live rule(s) would be switched off: {string.Join(", ", off.Take(5).Select(i => i.DisplayName))}{(off.Count > 5 ? $" and {off.Count - 5} more" : "")}.";
+    public const string SwitchedOffChoices = "Add --keep-enabled to update them and leave them switched on, --skip-existing-enabled to leave them as they are, or --yes to switch them off.";
 }
 
 public sealed record ItemDeploymentResult(string ResourceType, string ResourceId, string DisplayName, bool Succeeded, string Action, string? Message = null, TimeSpan Duration = default);

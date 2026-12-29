@@ -318,7 +318,7 @@ public static class AzureDevOpsReporter
     /// <summary>The plan of a deployment that made no changes, because it would delete or replace something and nobody confirmed that.</summary>
     public static string RenderConfirmationMarkdown(DeploymentPlan plan, bool redactKql = false, IReadOnlySet<string>? sensitiveThreatIntelNames = null) =>
         RenderPlanMarkdown(plan, redactKql, sensitiveThreatIntelNames).Replace(PrCommentMarker + Environment.NewLine,
-            $"{PrCommentMarker}{Environment.NewLine}**Nothing was changed.** This would delete {plan.DeleteCount} and replace {plan.ReplaceCount} item(s). Run it again with `--yes` to confirm.{Environment.NewLine}{Environment.NewLine}", StringComparison.Ordinal);
+            $"{PrCommentMarker}{Environment.NewLine}**Nothing was changed.** {(plan.HasDestructiveChanges ? $"This would delete {plan.DeleteCount} and replace {plan.ReplaceCount} item(s). " : "")}{(plan.SwitchedOff.Count > 0 ? $"This would switch off {plan.SwitchedOff.Count} live rule(s); `--keep-enabled` updates them and leaves them on. " : "")}Run it again with `--yes` to confirm.{Environment.NewLine}{Environment.NewLine}", StringComparison.Ordinal);
 
     public static string RenderDeploymentMarkdown(DeploymentSummary summary)
     {

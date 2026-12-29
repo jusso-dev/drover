@@ -2765,6 +2765,34 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
         }
     }
 
+    It 'Does not switch off live rules when a pack is imported again, unless asked' {
+        $id = '11111111-1111-4111-8111-111111111111'; $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'pack/r')).Parent.FullName
+        [System.IO.File]::WriteAllText("$dir/r/a.yaml", "id: $id`nname: R`nseverity: Low`nenabled: false`nqueryFrequency: PT1H`nqueryPeriod: PT1H`ntriggerOperator: gt`ntriggerThreshold: 0`nquery: SigninLogs | take 2`n")
+        [System.IO.File]::WriteAllText("$dir/drover.yaml", "name: pack`nanalyticRules: [./r]`n")
+        foreach ($case in @{ Options = @{}; Live = 'True|1'; Stops = $true }, @{ Options = @{ DisableLiveRules = $true }; Live = 'False|2' }, @{ Options = @{ SkipExistingEnabled = $true }; Live = 'True|1' }, @{ Options = @{ KeepEnabled = $true }; Live = 'True|2' }) {
+            foreach ($path in "$dir/drover.yaml", "$dir/r/a.yaml") {
+                $mock = InModuleScope Drover -Parameters @{ Id = $id } {
+                    param($Id)
+                    $m = New-DroverMockClient -WorkspaceName 'ws-pack'; Set-DroverTestClient $m
+                    [void](Invoke-DroverClient -Client $m -Action 'UpsertAnalyticRule' -Payload @{ Rule = (New-DroverAnalyticRuleObject -Id $Id -DisplayName 'R' -Query 'SigninLogs | take 1' -Severity 'Low' -Enabled $true) })
+                    $m
+                }
+                $options = $case.Options; $because = "$path $($options.Keys)"
+                if ($path -like '*drover.yaml') {
+                    $work = { Import-DroverBundle -ManifestPath $path @options -WarningAction SilentlyContinue }
+                    if ($case.Stops) { $work | Should -Throw '*1 live rule(s) would be switched off: R*-KeepEnabled*' } else { (& $work).AllSucceeded | Should -BeTrue -Because $because }
+                }
+                else {
+                    if ($options.ContainsKey('DisableLiveRules')) { $options = @{ Disable = $true } }
+                    $result = Import-DroverAnalyticRule -Path $path @options -ErrorAction SilentlyContinue
+                    $result.Succeeded | Should -Be (-not $case.Stops) -Because $because
+                }
+                $rule = @($mock.AnalyticRules)[0]
+                "$($rule.Enabled)|$($rule.Query[-1])" | Should -Be $case.Live -Because $because
+            }
+        }
+    }
+
     It 'Prunes nothing when a YAML file in a folder is empty' {
         InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'emptied/r')).Parent.FullName } {
             param($Dir)

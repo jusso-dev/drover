@@ -24,7 +24,7 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
 {
     [Parameter(Position = 0, ParameterSetName = "Path", Mandatory = true, ValueFromPipelineByPropertyName = true), Alias("FullName")] public string[] Path { get; set; } = [];
     [Parameter(ParameterSetName = "Object", Mandatory = true, ValueFromPipeline = true)] public AnalyticRuleDefinition[] InputObject { get; set; } = [];
-    [Parameter] public SwitchParameter Enable { get; set; } [Parameter] public SwitchParameter Disable { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; }
+    [Parameter] public SwitchParameter Enable { get; set; } [Parameter] public SwitchParameter Disable { get; set; } [Parameter] public SwitchParameter SkipExistingEnabled { get; set; } [Parameter] public SwitchParameter KeepEnabled { get; set; }
     [Parameter] public SwitchParameter Recurse { get; set; } = new SwitchParameter(true);
     private readonly List<AnalyticRuleDefinition> _rules = [];
     /// <summary>The IDs of rules read from their own files, also of those that could not be used.</summary>
@@ -84,7 +84,8 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
     {
         WriteHostInfo($"Importing {_rules.Count} analytic rule(s){(_failed > 0 ? $", {_failed} failed validation/parsing" : "")}.");
         HashSet<string>? enabledIds = null, enabledNames = null;
-        if (SkipExistingEnabled.IsPresent && DroverSession.Client is { } existingClient)
+        var mayDisable = !Disable.IsPresent && _rules.Any(r => !r.Enabled);
+        if ((SkipExistingEnabled.IsPresent || mayDisable) && DroverSession.Client is { } existingClient)
         {
             var live = existingClient.ListAnalyticRulesAsync(CancellationToken).GetAwaiter().GetResult();
             enabledIds = live.Where(r => r.Enabled).Select(r => r.ResolveRuleId()).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -101,6 +102,16 @@ public sealed class ImportDroverAnalyticRuleCmdlet : DroverCmdletBase
             if (note is not null) { WriteWarning($"{rule.DisplayName}: {note}"); WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", note)); continue; }
             if (SkipExistingEnabled.IsPresent && ((enabledIds?.Contains(id) == true) || (!string.IsNullOrWhiteSpace(rule.DisplayName) && enabledNames?.Contains(rule.DisplayName.Trim()) == true)))
             { WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, true, "Skipped", "Already enabled in workspace")); continue; }
+            if (mayDisable && !rule.Enabled && enabledIds?.Contains(id) == true)
+            {
+                if (KeepEnabled.IsPresent) rule.Enabled = true;
+                else
+                {
+                    const string off = "Not changed: this rule is switched on in the workspace and off in the file. Use -KeepEnabled to update it and leave it on, -SkipExistingEnabled to leave it as it is, or -Disable to switch it off.";
+                    WriteError(new ErrorRecord(new InvalidOperationException($"{rule.DisplayName}: {off}"), "LiveRuleWouldBeDisabled", ErrorCategory.InvalidOperation, rule));
+                    WriteObject(new ItemDeploymentResult("AnalyticRule", id, rule.DisplayName, false, "Failed", off)); continue;
+                }
+            }
             ExecuteUpsert("AnalyticRule", id, rule.DisplayName, $"{rule.DisplayName} ({id})", "Upsert Sentinel Analytic Rule", "UpsertAnalyticRuleFailed", rule, async () => { await DroverSession.RequireClient().UpsertAnalyticRuleAsync(rule, CancellationToken); return "Upserted"; });
         }
     }

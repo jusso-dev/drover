@@ -215,7 +215,7 @@ jobs:
                   drover @cli
                   $code = $LASTEXITCODE
                   if ($code -eq 6) {
-                    Write-Host '##vso[task.logissue type=warning]Destructive changes (Delete/Replace) were detected and previewed without writing. Re-run with confirmDestructive: true or supply a reviewed --plan-in artefact.'
+                    Write-Host '##vso[task.logissue type=warning]Destructive changes (Delete/Replace), or live rules that would be switched off, were previewed without writing. To update rules and leave them on, add --keep-enabled to extraArgs. Otherwise re-run with confirmDestructive: true or supply a reviewed --plan-in artefact.'
                   }
                   exit $code
 

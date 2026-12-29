@@ -560,7 +560,7 @@ async function main() {
   const status = await runDrover(cmd, cliArgs, env);
 
   if (status === 6) {
-    console.error('##vso[task.logissue type=warning]Destructive changes (Delete/Replace) were previewed safely without modifying Azure. Set confirmDestructive: true or supply a reviewed planIn artifact.');
+    console.error('##vso[task.logissue type=warning]Destructive changes (Delete/Replace), or live rules that would be switched off, were previewed safely without modifying Azure. Set confirmDestructive: true or supply a reviewed planIn artifact.');
   }
 
   process.exit(status ?? 1);
