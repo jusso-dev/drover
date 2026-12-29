@@ -2768,6 +2768,17 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
         }
     }
 
+    It 'Refuses a hunting query whose text is a list, and reports a blank name' {
+        InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'lines')).FullName } {
+            param($Dir)
+            [System.IO.File]::WriteAllText("$Dir/a.json", '{"displayName":"H","query":["T","| take 1"]}'); [System.IO.File]::WriteAllText("$Dir/a.yaml", "name: H`nquery: [T, take]`n")
+            foreach ($file in 'a.json', 'a.yaml') { { Load-DroverHuntingQueriesFromFile "$Dir/$file" } | Should -Throw "*'query' must be text*" }
+            [System.IO.File]::WriteAllText("$Dir/a.json", '{"displayName":null,"query":"T"}')
+            $hunts = Load-DroverHuntingQueriesFromFile "$Dir/a.json"
+            $hunts[0].DisplayName | Should -Be ''
+        }
+    }
+
     It 'Imports the other hunting queries of a JSON file when one has no query' {
         InModuleScope Drover -Parameters @{ File = (Join-Path $TestDrive 'hunts.json') } {
             param($File)

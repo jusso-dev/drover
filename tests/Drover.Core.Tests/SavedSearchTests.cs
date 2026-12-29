@@ -241,6 +241,13 @@ public sealed class SavedSearchTests : IDisposable
         File.WriteAllText(Path.Combine(_dir, "logons.yaml"), "query: T\nrelevantTechniques: [T1110]\ntechniques: [T1078, T1110]\ntactics: [Persistence]\ntags: {area: a}\nauthor: SOC\n");
         string Text(string file) { var h = Assert.Single(ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, file))); return SentinelPayloadBuilder.BuildHuntingQueryPayload(h).ToJsonString() + h.Id; }
         Assert.Equal(Text("logons.yaml"), Text("logons.json")); Assert.Contains("logons", Text("logons.json"));
+
+        // A query written as a list of lines was refused and must not be deployed as something else
+        File.WriteAllText(Path.Combine(_dir, "lines.json"), """{"displayName":"H","query":["T","| take 1"]}"""); File.WriteAllText(Path.Combine(_dir, "lines.yaml"), "name: H\nquery: [T, take]\n");
+        foreach (var file in new[] { "lines.json", "lines.yaml" }) Assert.Contains("'query' must be text", Assert.Throws<InvalidDataException>(() => ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, file))).Message);
+        // A blank name is a mistake, not a query called after its file
+        File.WriteAllText(Path.Combine(_dir, "blank.json"), """{"displayName":null,"query":"T"}""");
+        Assert.Equal("", ContentLoaders.LoadHuntingQueries(Path.Combine(_dir, "blank.json"))[0].DisplayName);
     }
 
     /// <summary>Data next to rules can have a severity too.</summary>

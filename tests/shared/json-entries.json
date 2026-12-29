@@ -278,5 +278,42 @@
    "kind": "NRT",
    "kql": "T"
   }
+ },
+ {
+  "is": "rule",
+  "file": "Hunting Queries/a.json",
+  "entry": {
+   "displayName": "R",
+   "incidentConfiguration": {},
+   "kql": "T"
+  }
+ },
+ {
+  "is": "unclear",
+  "entry": {
+   "name": "Coverage",
+   "tactics": [
+    "Persistence"
+   ],
+   "enabled": "partial"
+  }
+ },
+ {
+  "is": "other",
+  "entry": {
+   "name": "Report",
+   "techniques": 14
+  }
+ },
+ {
+  "is": "unclear",
+  "entry": {
+   "name": "R",
+   "tactics": [
+    "Persistence",
+    null
+   ],
+   "kql": "T"
+  }
  }
 ]

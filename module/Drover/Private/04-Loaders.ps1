@@ -183,8 +183,8 @@ function Test-DroverRuleContent {
     schedule decides first: leaving out a real rule could delete it. Many published hunting queries only say what they are by their
     folder. The CLI has the same function.
     #>
-    param([System.Collections.IDictionary]$Settings, [string]$Kind, [string]$Type, [string]$Path, [switch]$AnyQuery)
-    $keys = @($Settings.Keys) + @(if ($AnyQuery) { 'query' })
+    param([System.Collections.IDictionary]$Settings, [string]$Kind, [string]$Type, [string]$Path, [switch]$MisspeltQuery)
+    $keys = @($Settings.Keys) + @(if ($MisspeltQuery) { 'query' })
     if ($keys -contains 'functionAlias' -or $Type -like '*savedSearches*') { return $false }
     if ($Kind.Trim() -in $script:DroverRuleKindNames) { return $true }
     foreach ($k in 'queryFrequency', 'queryPeriod', 'triggerOperator', 'triggerThreshold') { if ($keys -contains $k) { return $true } }
@@ -239,12 +239,12 @@ function Get-DroverJsonEntryKind {
     $type = [string](Get-DroverDictValue $Entry @('type') '')
     $keys = @($props.Keys | ForEach-Object { [string]$_ })
     $misspelt = $keys -notcontains 'query' -and (Test-DroverMisspeltQuery $keys)
-    # In a folder for hunting queries, one without its query is still one of those
-    if (-not (Test-DroverRuleContent -Settings $props -Kind $kind -Type $type -Path $Path -AnyQuery)) { return 'Other' }
+    if (-not (Test-DroverRuleContent -Settings $props -Kind $kind -Type $type -Path $Path -MisspeltQuery:$misspelt)) { return 'Other' }
     if ($type.TrimEnd() -like '*/actions') { return 'Other' } # The playbook a rule starts
     if ($kind -in $script:DroverRuleKindNames -or $type -like '*alertRule*') { return 'Rule' }
     foreach ($k in @('query') + $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return 'Rule' } }
     if ($misspelt) { return 'Rule' }
+    if (Test-DroverHuntingFolder $Path) { return 'Other' } # A hunting query that lost its query
     $severity = $keys -contains 'severity'
     if ($severity -and $keys -contains 'displayName') { return 'Rule' }
     # Settings rules have, and other content too
@@ -656,13 +656,14 @@ function Load-DroverAnalyticRulesFromFile {
                 $props = Get-DroverDictValue $one @('properties')
                 if ($props -isnot [System.Collections.IDictionary]) { $props = $one; $one = @{ name = [string](Get-DroverDictValue $one @('id', 'name') ''); kind = [string](Get-DroverDictValue $one @('kind') 'Scheduled'); properties = $props } }
                 if ($what -eq 'Other') { continue }
-                $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true
                 if ($what -eq 'Unclear') {
                     $unclear++
-                    # The copy's own ID can be a formula, and then comes from its name
-                    if ($r -and $OnUnused) { foreach ($own in $r.Id, '') { & $OnUnused (Resolve-DroverRuleId ([PSCustomObject]@{ Id = $own; DisplayName = $r.DisplayName })) } }
+                    # Only what it is called: the rest may be data that a rule cannot have. The copy's own ID can be a formula, and then comes from its name
+                    $title = [string](Get-DroverDictValue $props @('displayName', 'name') ''); $id = [string](Get-DroverDictValue $props @('id') (Get-DroverArmId ([string]$one['name'])).Id)
+                    if ($OnUnused) { foreach ($own in $id, '') { & $OnUnused (Resolve-DroverRuleId ([PSCustomObject]@{ Id = $own; DisplayName = $title })) } }
                     continue
                 }
+                $r = ConvertFrom-DroverArmAnalyticRule -ArmObject $one -SourcePath $full -DefaultEnabled $true
                 if ($r) { $out.Add($r) }
             }
         }
@@ -857,7 +858,7 @@ function Test-DroverJsonHunt {
     $keys = @($Entry.Keys | ForEach-Object { [string]$_ })
     # Another kind of resource, as the API gives it
     $type = [string](Get-DroverDictValue $Entry @('type') '')
-    if ($type.Contains('/') -and $type -notlike '*savedSearches*') { return $false }
+    if ($type -match '^\w+(\.\w+)+/' -and $type -notlike '*savedSearches*') { return $false }
     if ($keys -contains 'query') { return $true }
     if (([string](Get-DroverDictValue $Entry @('kind') '')).Trim() -in $script:DroverRuleKindNames) { return $false }
     foreach ($k in $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return $false } }
@@ -869,6 +870,10 @@ function Test-DroverJsonHunt {
 function New-DroverHuntFromDocument {
     <# A hunting query from a file in Drover's own layout, as YAML or JSON #>
     param([System.Collections.IDictionary]$Doc, [string]$Path)
+    foreach ($k in 'id', 'displayName', 'name', 'description', 'query', 'category', 'author') {
+        $v = Get-DroverDictValue $Doc @($k)
+        if ($v -is [System.Collections.IDictionary] -or $v -is [System.Collections.IList]) { throw (Protect-DroverLogText "Invalid hunting query '$Path': '$k' must be text.") }
+    }
     # A blank name is a mistake that validation reports, unless the other key has one
     $title = [string](Get-DroverDictValue $Doc @('displayName') '')
     if (-not $title.Trim()) { $title = [string](Get-DroverDictValue $Doc @('name', 'displayName') ([System.IO.Path]::GetFileNameWithoutExtension($Path))) }
