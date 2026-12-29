@@ -61,7 +61,7 @@ public static partial class Program
                 var dryRun = opts.ContainsKey("dry-run");
                 var (zip, manifest) = await BackupService.CreateAsync(client, DroverVersion, json ? null : Console.WriteLine, ct, defenderClient);
                 var written = new List<string>(); List<string> pruned = [];
-                if (manifest.Files.Count == 0 && BackupService.MissingContent(manifest).Count > 0)
+                if (!BackupService.HasAnyRestorableRead(manifest) && BackupService.MissingContent(manifest).Count > 0)
                 {
                     if (json) PrintJson(new { dryRun, workspace = label, failed = true, sizeBytes = 0, counts = manifest.Counts, warnings = manifest.Warnings, written, pruned });
                     else

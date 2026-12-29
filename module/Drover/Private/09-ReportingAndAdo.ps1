@@ -334,6 +334,16 @@ function ConvertTo-DroverMarkdownCell {
     return ([string]$Text).Replace('<', '&lt;').Replace('>', '&gt;').Replace('`', '&#96;').Replace('|', '\|').Replace("`r", ' ').Replace("`n", ' ')
 }
 
+function ConvertTo-DroverMarkdownCodeSpan {
+    param([object]$Text)
+    $flat = ([string]$Text).Replace("`r", ' ').Replace("`n", ' ')
+    $maxRun = 0; $cur = 0
+    foreach ($ch in $flat.ToCharArray()) { if ($ch -eq '`') { $cur++; if ($cur -gt $maxRun) { $maxRun = $cur } } else { $cur = 0 } }
+    $ticks = '`' * ($maxRun + 1)
+    if ($flat.StartsWith('`') -or $flat.EndsWith('`')) { return "$ticks $flat $ticks" }
+    return "$ticks$flat$ticks"
+}
+
 function Get-DroverIssueMarkdown {
     <# Validation findings as a list, for pull request comments and pipeline summaries #>
     param([object[]]$Issues, [bool]$RedactThreatIntel = $false)
@@ -380,7 +390,7 @@ function Render-DroverPlanMarkdown {
             foreach ($ch in @($it.Changes)) {
                 if ($RedactThreatIntel -and $it.ResourceType -ieq 'ThreatIntel') { & $line "- **$(ConvertTo-DroverMarkdownCell $ch.Field)**: ``[REDACTED Threat Intel detail]``" }
                 elseif ($RedactKql -and ([string]$ch.Field) -ieq 'query') { & $line "- **$(ConvertTo-DroverMarkdownCell $ch.Field)**: ``[REDACTED KQL diff]``" }
-                else { & $line "- **$(ConvertTo-DroverMarkdownCell $ch.Field)**: ``$(ConvertTo-DroverMarkdownCell (Get-DroverCoalesce $ch.Before '(none)'))`` -> ``$(ConvertTo-DroverMarkdownCell (Get-DroverCoalesce $ch.After '(none)'))``" }
+                else { & $line "- **$(ConvertTo-DroverMarkdownCell $ch.Field)**: $(ConvertTo-DroverMarkdownCodeSpan (Get-DroverCoalesce $ch.Before '(none)')) -> $(ConvertTo-DroverMarkdownCodeSpan (Get-DroverCoalesce $ch.After '(none)'))" }
             }
             & $line
         }
@@ -450,7 +460,7 @@ function Invoke-DroverAdoPrComment {
     $escRepo = [Uri]::EscapeDataString($repo)
     $escPrId = [Uri]::EscapeDataString($prId)
     $baseUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads?api-version=7.1"
-    $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers -TimeoutSec 30
+    $threads = Invoke-RestMethod -Method Get -Uri $baseUrl -Headers $headers -TimeoutSec 30 -MaximumRedirection 0
     # With a token it does not accept, Azure DevOps can answer with its sign-in page instead of an error
     if ($threads -isnot [PSCustomObject] -or -not $threads.PSObject.Properties['value']) { throw (Protect-DroverLogText "Azure DevOps did not return the comments of PR #$prId, so the plan was not posted. Check that the build service may contribute to pull requests.") }
     # Without one of its own, a job takes over the comment that all jobs shared in earlier versions
@@ -465,10 +475,10 @@ function Invoke-DroverAdoPrComment {
     if ($existing) {
         $cid = $markerComment.id
         $patchUrl = "$($coll.TrimEnd('/'))/$escProj/_apis/git/repositories/$escRepo/pullRequests/$escPrId/threads/$($existing.id)/comments/${cid}?api-version=7.1"
-        [void](Invoke-RestMethod -Method Patch -Uri $patchUrl -Headers $headers -ContentType 'application/json; charset=utf-8' -Body (@{ content = $Markdown } | ConvertTo-Json) -TimeoutSec 30)
+        [void](Invoke-RestMethod -Method Patch -Uri $patchUrl -Headers $headers -ContentType 'application/json; charset=utf-8' -Body (@{ content = $Markdown } | ConvertTo-Json) -TimeoutSec 30 -MaximumRedirection 0)
         return "Updated Azure DevOps PR #$prId comment thread $($existing.id)."
     }
     $body = @{ comments = @(@{ parentCommentId = 0; content = $Markdown; commentType = 1 }); status = 1 } | ConvertTo-Json -Depth 5
-    $created = Invoke-RestMethod -Method Post -Uri $baseUrl -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 30
+    $created = Invoke-RestMethod -Method Post -Uri $baseUrl -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 30 -MaximumRedirection 0
     return "Posted Azure DevOps PR #$prId comment thread $($created.id)."
 }

@@ -1654,7 +1654,7 @@ function Invoke-DroverLockedDeployment {
                 try {
                     if (-not $DryRun) {
                         $rid = [string]$del.ResourceId
-                        if ([string]::IsNullOrWhiteSpace($rid) -or $rid -in '.', '..' -or $rid.Contains('..') -or $rid -match '[/\\?#%\x00-\x1F]') {
+                        if ([string]::IsNullOrWhiteSpace($rid) -or $rid -in '.', '..' -or $rid.Contains('..') -or $rid -match '[/\\?%\x00-\x1F]') {
                             throw (Protect-DroverLogText "Refusing to delete invalid resource ID '$rid' for $($del.ResourceType).")
                         }
                         switch ($del.ResourceType) {

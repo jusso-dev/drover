@@ -133,7 +133,7 @@ function Get-DroverAccessToken {
         }
         $sep = if ($oidcUri.Contains('?')) { '&' } else { '?' }
         $reqUrl = "${oidcUri}${sep}api-version=7.1&serviceConnectionId=$([Uri]::EscapeDataString($svcConn))"
-        $oidcResp = Invoke-RestMethod -Method Post -Uri $reqUrl -Headers @{ Authorization = "Bearer $sysTok" } -ContentType 'application/json' -Body '{}'
+        $oidcResp = Invoke-RestMethod -Method Post -Uri $reqUrl -Headers @{ Authorization = "Bearer $sysTok" } -ContentType 'application/json' -Body '{}' -MaximumRedirection 0
         $assertion = $oidcResp.oidcToken
         $tokenUrl = "$($TokenCache.AuthorityHost)/$([Uri]::EscapeDataString($tid))/oauth2/v2.0/token"
         $parsedTok = $null
@@ -147,7 +147,7 @@ function Get-DroverAccessToken {
             client_assertion_type = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
             client_assertion      = $assertion
         }
-        $tokResp = Invoke-RestMethod -Method Post -Uri $tokenUrl -ContentType 'application/x-www-form-urlencoded' -Body $body
+        $tokResp = Invoke-RestMethod -Method Post -Uri $tokenUrl -ContentType 'application/x-www-form-urlencoded' -Body $body -MaximumRedirection 0
         $exp = [DateTimeOffset]::UtcNow.AddSeconds([int](Get-DroverCoalesce $tokResp.expires_in 3600))
         $TokenCache.Cache[$Scope] = @{ Token = $tokResp.access_token; ExpiresOn = $exp }
         return $tokResp.access_token

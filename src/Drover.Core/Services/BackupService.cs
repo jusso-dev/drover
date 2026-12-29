@@ -45,6 +45,9 @@ public static class BackupService
     /// </summary>
     public static List<string> MissingContent(BackupManifest manifest) =>
         [.. (manifest.Warnings ?? []).Where(w => w is not null && (w.StartsWith("watchlist '", StringComparison.Ordinal) || DefaultRestoreKinds.Any(k => IsGapFor(k, w)) || IsGapFor(RawResourceKinds.DefenderDetections, w)))];
+    /// <summary>True when at least one restorable collection (Sentinel or Defender) was read without error, even if it contained zero items.</summary>
+    public static bool HasAnyRestorableRead(BackupManifest manifest) =>
+        manifest.Counts is not null && (DefaultRestoreKinds.Any(k => manifest.Counts.ContainsKey(k)) || manifest.Counts.ContainsKey(RawResourceKinds.DefenderDetections));
     private static bool IsGapFor(string kind, string warning) => warning.StartsWith($"{kind}: not backed up", StringComparison.OrdinalIgnoreCase);
 
     // Server-owned fields that must not be sent back on PUT.

@@ -915,9 +915,9 @@ function Invoke-DroverBlobRequest {
     }
     if ($Method -eq 'PUT') { $headers['x-ms-blob-type'] = 'BlockBlob' }
     if ($null -ne $Content) {
-        return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers -Body $Content -ContentType $ContentType -UseBasicParsing -TimeoutSec 120
+        return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers -Body $Content -ContentType $ContentType -UseBasicParsing -TimeoutSec 120 -MaximumRedirection 0
     }
-    return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 120
+    return Invoke-WebRequest -Method $Method -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 120 -MaximumRedirection 0
 }
 
 function Get-DroverTemplateRule {

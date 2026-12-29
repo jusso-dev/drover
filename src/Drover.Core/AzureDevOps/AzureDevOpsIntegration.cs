@@ -278,7 +278,7 @@ public static class AzureDevOpsReporter
                         sb.AppendLine($"- **{EscapeMd(ch.Field)}**:").Append(fence).AppendLine("diff").AppendLine(ch.UnifiedDiff).AppendLine(fence);
                     }
                     else
-                        sb.AppendLine($"- **{EscapeMd(ch.Field)}**: `{EscapeMd(ch.Before ?? "(none)")}` -> `{EscapeMd(ch.After ?? "(none)")}`");
+                        sb.AppendLine($"- **{EscapeMd(ch.Field)}**: {MdCode(ch.Before ?? "(none)")} -> {MdCode(ch.After ?? "(none)")}");
                 }
                 sb.AppendLine();
             }
@@ -297,7 +297,7 @@ public static class AzureDevOpsReporter
             var redactTi = sensitiveThreatIntelNames is { Count: > 0 } && i.ResourceType.Equals("ThreatIntel", StringComparison.OrdinalIgnoreCase) && sensitiveThreatIntelNames.Contains(i.ResourceName);
             var resName = redactTi ? "[REDACTED - sensitive TLP]" : i.ResourceName;
             var msg = redactTi ? $"[REDACTED sensitive indicator finding ({i.Code})]" : i.Message;
-            sb.AppendLine($"- **[{i.Severity}] `{EscapeMd(i.Code)}`** `{EscapeMd(i.ResourceType)}/{EscapeMd(resName)}`: {EscapeMd(msg)}");
+            sb.AppendLine($"- **[{i.Severity}] {MdCode(i.Code)}** {MdCode($"{i.ResourceType}/{resName}")}: {EscapeMd(msg)}");
         }
     }
 
@@ -476,4 +476,12 @@ public static class AzureDevOpsReporter
 
     private static HttpRequestMessage AuthReq(HttpMethod m, string url, string token, string? json = null) { var r = new HttpRequestMessage(m, url); r.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token); if (json is not null) r.Content = new StringContent(json, Encoding.UTF8, "application/json"); return r; }
     private static string EscapeMd(string s) => s.Replace("<", "&lt;").Replace(">", "&gt;").Replace("`", "&#96;").Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
+    private static string MdCode(string s)
+    {
+        var flat = s.Replace("\r", " ").Replace("\n", " ");
+        var maxRun = 0; var cur = 0;
+        foreach (var ch in flat) { if (ch == '`') { if (++cur > maxRun) maxRun = cur; } else cur = 0; }
+        var ticks = new string('`', maxRun + 1);
+        return flat.StartsWith('`') || flat.EndsWith('`') ? $"{ticks} {flat} {ticks}" : $"{ticks}{flat}{ticks}";
+    }
 }

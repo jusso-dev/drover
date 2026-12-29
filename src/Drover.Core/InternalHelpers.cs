@@ -14,82 +14,77 @@ internal static class DroverInternal
     public static HttpClient CreateHttpClient(TimeSpan timeout) =>
         new(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(2) }, disposeHandler: true) { Timeout = timeout };
 
-    /// <summary>Rejects resource IDs containing path separators, traversal sequences, query/fragment markers, or control characters.</summary>
+    /// <summary>Rejects resource IDs containing path separators, traversal sequences, query/encoding markers, or control characters.</summary>
     public static string ValidateResourceId(string? id, string label)
     {
         if (string.IsNullOrWhiteSpace(id))
             throw new InvalidOperationException($"Refusing to use an empty or invalid resource ID for {label}.");
         var trimmed = id.Trim();
         if (trimmed is "." or ".." || trimmed.Contains("..", StringComparison.Ordinal) ||
-            trimmed.IndexOfAny(['/', '\\', '?', '#', '%', '\0']) >= 0 ||
+            trimmed.IndexOfAny(['/', '\\', '?', '%', '\0']) >= 0 ||
             trimmed.Any(char.IsControl))
             throw new InvalidOperationException($"Refusing to use invalid resource ID '{trimmed}' for {label} (path separators, traversal sequences, and control characters are not allowed).");
         return trimmed;
     }
 
-    /// <summary>Resolves a relative file path and guarantees both the path and any symlink target remain inside <paramref name="baseDir"/>.</summary>
-    public static string ResolveContainedFile(string baseDir, string relativePath, string label)
+    /// <summary>Resolves <paramref name="relativePath"/> relative to <paramref name="baseDir"/> and guarantees both the path and every symlink target remain inside <paramref name="containmentRoot"/> (defaults to <paramref name="baseDir"/>).</summary>
+    public static string ResolveContainedFile(string baseDir, string relativePath, string label, string? containmentRoot = null)
     {
         if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Contains('\0'))
             throw new InvalidOperationException($"Refusing invalid {label} path '{relativePath}'.");
         if (Path.IsPathRooted(relativePath))
             throw new InvalidOperationException($"Refusing {label} path '{relativePath}': absolute paths are not allowed.");
-        var rootFull = CanonicalPath(baseDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var effectiveRoot = string.IsNullOrWhiteSpace(containmentRoot) ? baseDir : containmentRoot;
+        var rootFull = CanonicalPath(effectiveRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var rootPrefix = rootFull + Path.DirectorySeparatorChar;
         var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var candidate = Path.GetFullPath(Path.Combine(rootFull, relativePath));
+        var resolvedBase = CanonicalPath(baseDir);
+        var candidate = Path.GetFullPath(Path.Combine(resolvedBase, relativePath));
         if (!candidate.StartsWith(rootPrefix, cmp))
-            throw new InvalidOperationException($"Refusing {label} path '{relativePath}': path escapes '{baseDir}'.");
-        var parentDir = Path.GetDirectoryName(candidate);
-        if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir))
-        {
-            var realParent = CanonicalPath(parentDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (!realParent.Equals(rootFull, cmp) && !realParent.StartsWith(rootPrefix, cmp))
-                throw new InvalidOperationException($"Refusing {label} path '{relativePath}': parent symbolic link escapes '{baseDir}'.");
-        }
-        if (File.Exists(candidate))
-        {
-            var realTarget = CanonicalPath(candidate);
-            if (!realTarget.StartsWith(rootPrefix, cmp))
-                throw new InvalidOperationException($"Refusing {label} path '{relativePath}': symbolic link target escapes '{baseDir}'.");
-        }
-        return candidate;
+            throw new InvalidOperationException($"Refusing {label} path '{relativePath}': path escapes '{effectiveRoot}'.");
+        var realCandidate = CanonicalPath(candidate);
+        if (!realCandidate.StartsWith(rootPrefix, cmp))
+            throw new InvalidOperationException($"Refusing {label} path '{relativePath}': symbolic link target escapes '{effectiveRoot}'.");
+        return realCandidate;
     }
 
     private static string CanonicalPath(string path)
     {
-        var full = Path.GetFullPath(path);
-        try
+        var current = Path.GetFullPath(path);
+        for (var hops = 0; hops < 40; hops++)
         {
-            FileSystemInfo info = Directory.Exists(full) ? new DirectoryInfo(full) : new FileInfo(full);
-            if (info.ResolveLinkTarget(returnFinalTarget: true) is { } target) full = Path.GetFullPath(target.FullName);
-            // Also resolve symlinks in parent directories (e.g. /var -> /private/var on macOS)
-            var dir = Directory.Exists(full) ? full : Path.GetDirectoryName(full);
-            var leaf = Directory.Exists(full) ? null : Path.GetFileName(full);
-            if (!string.IsNullOrEmpty(dir))
+            var root = Path.GetPathRoot(current) ?? "";
+            var rel = current[root.Length..];
+            var segments = rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            var built = root;
+            var resolvedAny = false;
+            for (var i = 0; i < segments.Length; i++)
             {
-                var parts = new Stack<string>();
-                var cur = dir;
-                while (!string.IsNullOrEmpty(cur))
+                built = Path.Combine(built, segments[i]);
+                try
                 {
-                    var di = new DirectoryInfo(cur);
-                    if (di.LinkTarget is not null && di.ResolveLinkTarget(returnFinalTarget: true) is { } dt)
+                    FileSystemInfo? info = Directory.Exists(built) ? new DirectoryInfo(built)
+                        : File.Exists(built) ? new FileInfo(built)
+                        : null;
+                    if (info?.LinkTarget is not null)
                     {
-                        cur = Path.GetFullPath(dt.FullName);
+                        var target = info.LinkTarget;
+                        var resolvedLink = Path.IsPathRooted(target)
+                            ? Path.GetFullPath(target)
+                            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(built) ?? root, target));
+                        for (var j = i + 1; j < segments.Length; j++)
+                            resolvedLink = Path.Combine(resolvedLink, segments[j]);
+                        current = Path.GetFullPath(resolvedLink);
+                        resolvedAny = true;
                         break;
                     }
-                    var parent = Path.GetDirectoryName(cur);
-                    if (string.IsNullOrEmpty(parent) || parent == cur) break;
-                    parts.Push(Path.GetFileName(cur));
-                    cur = parent;
                 }
-                while (parts.Count > 0) cur = Path.Combine(cur, parts.Pop());
-                full = leaf is null ? cur : Path.Combine(cur, leaf);
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
+            if (!resolvedAny) return current;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-        return full;
+        throw new InvalidOperationException($"Symbolic link chain for '{path}' exceeded maximum resolution depth (40).");
     }
 
     /// <summary>

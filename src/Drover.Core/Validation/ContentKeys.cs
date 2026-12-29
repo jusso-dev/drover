@@ -85,7 +85,7 @@ internal static partial class ContentKeys
         var found = Misspelt(type, keys).Select(m => Message(m, "")).ToList();
         if (type != "AutomationRule") return found;
         Dictionary<string, object?> doc;
-        try { doc = DroverInternal.ParseYamlMap(text); } catch (YamlDotNet.Core.YamlException) { return found; }
+        try { doc = DroverInternal.ParseYamlMap(text); } catch (Exception ex) when (ex is YamlDotNet.Core.YamlException or InvalidDataException) { return found; }
         foreach (var part in new[] { "conditions", "actions" })
             if (doc.GetValueOrDefault(part) is List<object?> items)
                 for (var i = 0; i < items.Count; i++)

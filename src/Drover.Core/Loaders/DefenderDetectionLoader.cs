@@ -10,7 +10,7 @@ namespace Drover.Core.Loaders;
 /// <summary>Loads Microsoft Defender XDR custom detection rules from Graph v1.0 JSON or YAML files.</summary>
 public static class DefenderDetectionLoader
 {
-    public static List<DefenderDetectionDefinition> LoadFile(string path, Action<string>? warn = null, Action<string>? onEmpty = null, Action? onSkipped = null)
+    public static List<DefenderDetectionDefinition> LoadFile(string path, Action<string>? warn = null, Action<string>? onEmpty = null, Action? onSkipped = null, string? containmentRoot = null)
     {
         var ext = Path.GetExtension(path);
         var text = File.ReadAllText(path);
@@ -24,7 +24,7 @@ public static class DefenderDetectionLoader
         if (ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
             return ParseJson(text, path, warn, onEmpty, onSkipped);
         if (ext.Equals(".yaml", StringComparison.OrdinalIgnoreCase) || ext.Equals(".yml", StringComparison.OrdinalIgnoreCase))
-            return ParseYaml(text, path, warn, onEmpty, onSkipped);
+            return ParseYaml(text, path, warn, onEmpty, onSkipped, containmentRoot);
 
         warn?.Invoke($"Unsupported Defender detection file extension '{ext}' in '{path}'. Expected .json, .yaml, or .yml.");
         onEmpty?.Invoke(path);
@@ -79,7 +79,7 @@ public static class DefenderDetectionLoader
         return results;
     }
 
-    public static List<DefenderDetectionDefinition> ParseYaml(string yaml, string? sourcePath = null, Action<string>? warn = null, Action<string>? onEmpty = null, Action? onSkipped = null)
+    public static List<DefenderDetectionDefinition> ParseYaml(string yaml, string? sourcePath = null, Action<string>? warn = null, Action<string>? onEmpty = null, Action? onSkipped = null, string? containmentRoot = null)
     {
         var stream = new YamlStream();
         try
@@ -95,16 +95,17 @@ public static class DefenderDetectionLoader
         var results = new List<DefenderDetectionDefinition>();
         var skipped = 0;
         var baseDir = string.IsNullOrWhiteSpace(sourcePath) ? Directory.GetCurrentDirectory() : (Path.GetDirectoryName(Path.GetFullPath(sourcePath)) ?? Directory.GetCurrentDirectory());
+        var rootDir = string.IsNullOrWhiteSpace(containmentRoot) ? baseDir : containmentRoot;
         foreach (var doc in stream.Documents)
         {
             if (doc.RootNode is not YamlMappingNode map || map.Children.Count == 0) continue;
             var budget = 50_000;
-            var obj = YamlNodeToJson(map, null, 0, ref budget) as JsonObject;
+            var obj = YamlNodeToJson(map, null, 0, ref budget, sourcePath) as JsonObject;
             if (obj is null) { skipped++; continue; }
-            // Support queryFile (relative .kql file inside the rule folder, as used in sentinel-workbench)
+            // Support queryFile (relative .kql file inside the pack root, as used in sentinel-workbench)
             if (DefenderDetectionDefinition.GetString(obj, "queryFile") is { Length: > 0 } qf && obj["queryCondition"] is null)
             {
-                var qPath = DroverInternal.ResolveContainedFile(baseDir, qf, $"Defender detection '{sourcePath ?? "(inline)"}' queryFile");
+                var qPath = DroverInternal.ResolveContainedFile(baseDir, qf, $"Defender detection '{sourcePath ?? "(inline)"}' queryFile", rootDir);
                 if (!File.Exists(qPath))
                     throw new FileNotFoundException($"Defender detection '{sourcePath ?? "(inline)"}' references queryFile '{qf}' which was not found at '{qPath}'.", qPath);
                 obj["queryCondition"] = new JsonObject { ["queryText"] = File.ReadAllText(qPath) };
@@ -195,36 +196,36 @@ public static class DefenderDetectionLoader
         throw new InvalidDataException($"Defender detection in '{sourcePath ?? "(inline)"}' has an invalid 'id' value (expected a string or number).");
     }
 
-    private static JsonNode? YamlNodeToJson(YamlNode node, string? parentKey, int depth, ref int budget)
+    private static JsonNode? YamlNodeToJson(YamlNode node, string? parentKey, int depth, ref int budget, string? sourcePath)
     {
         if (depth > 64)
-            throw new InvalidDataException("Defender detection YAML exceeds maximum nesting depth (64).");
+            throw new InvalidDataException($"Defender detection YAML '{sourcePath ?? "(inline)"}' exceeds maximum nesting depth (64).");
         if (--budget < 0)
-            throw new InvalidDataException("Defender detection YAML exceeds maximum node count (50,000); possible alias expansion bomb.");
+            throw new InvalidDataException($"Defender detection YAML '{sourcePath ?? "(inline)"}' exceeds maximum node count (50,000); possible alias expansion bomb.");
         return node switch
         {
-            YamlMappingNode map => ConvertMap(map, depth + 1, ref budget),
-            YamlSequenceNode seq => ConvertSeq(seq, depth + 1, ref budget),
+            YamlMappingNode map => ConvertMap(map, depth + 1, ref budget, sourcePath),
+            YamlSequenceNode seq => ConvertSeq(seq, depth + 1, ref budget, sourcePath),
             YamlScalarNode scalar => ConvertScalar(scalar, parentKey),
             _ => null
         };
     }
 
-    private static JsonObject ConvertMap(YamlMappingNode map, int depth, ref int budget)
+    private static JsonObject ConvertMap(YamlMappingNode map, int depth, ref int budget, string? sourcePath)
     {
         var obj = new JsonObject();
         foreach (var (k, v) in map.Children)
         {
             if (k is YamlScalarNode { Value: { } key })
-                obj[key] = YamlNodeToJson(v, key, depth, ref budget);
+                obj[key] = YamlNodeToJson(v, key, depth, ref budget, sourcePath);
         }
         return obj;
     }
 
-    private static JsonArray ConvertSeq(YamlSequenceNode seq, int depth, ref int budget)
+    private static JsonArray ConvertSeq(YamlSequenceNode seq, int depth, ref int budget, string? sourcePath)
     {
         var arr = new JsonArray();
-        foreach (var item in seq.Children) arr.Add(YamlNodeToJson(item, null, depth, ref budget));
+        foreach (var item in seq.Children) arr.Add(YamlNodeToJson(item, null, depth, ref budget, sourcePath));
         return arr;
     }
 

@@ -722,7 +722,7 @@ public static partial class Program
                 if (!seenFiles.Add(Path.GetFullPath(f))) continue;
                 fileCount++;
                 var rel = Path.GetRelativePath(cwd, f);
-                var detections = DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add, _ => bundle.UnresolvedContent.Add("DefenderDetection"), () => bundle.UnresolvedContent.Add("DefenderDetection"));
+                var detections = DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add, _ => bundle.UnresolvedContent.Add("DefenderDetection"), () => bundle.UnresolvedContent.Add("DefenderDetection"), containmentRoot: cwd);
                 foreach (var d in detections)
                 {
                     if (opts.ContainsKey("enable")) d.Status = DefenderDetectionDefinition.StatusEnabled;

@@ -35,6 +35,8 @@ public sealed class BackupDroverWorkspaceCmdlet : DroverCmdletBase
         var version = typeof(BackupService).Assembly.GetName().Version?.ToString(3) ?? "0.4.0";
         var (zip, manifest) = BackupService.CreateAsync(client, version, m => WriteVerbose(m), CancellationToken).GetAwaiter().GetResult();
         foreach (var w in manifest.Warnings) WriteWarning(w);
+        if (!BackupService.HasAnyRestorableRead(manifest) && BackupService.MissingContent(manifest).Count > 0)
+            throw new InvalidOperationException($"Backup of '{client.Target.WorkspaceName}' could not read any restorable collection, so no backup file was written.");
         if (ParameterSetName == "File")
         {
             var p = ResolvePsPath(OutputPath);

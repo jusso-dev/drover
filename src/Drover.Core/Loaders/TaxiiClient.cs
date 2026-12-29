@@ -31,7 +31,8 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
         var qIdx = rawTrimmed.IndexOf('?');
         var pathPart = (qIdx >= 0 ? rawTrimmed[..qIdx] : rawTrimmed).TrimEnd('/');
         var existingQuery = qIdx >= 0 ? rawTrimmed[(qIdx + 1)..].TrimStart('&') : "";
-        if (!pathPart.EndsWith("/objects", StringComparison.OrdinalIgnoreCase)) pathPart += "/objects/";
+        if (pathPart.EndsWith("/objects", StringComparison.OrdinalIgnoreCase)) pathPart += "/";
+        else pathPart += "/objects/";
         var baseUri = string.IsNullOrEmpty(existingQuery) ? pathPart : $"{pathPart}?{existingQuery}";
 
         var results = new List<ThreatIntelIndicator>();
@@ -75,9 +76,12 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
 
     private async Task<HttpResponseMessage> SendWithRetryAsync(string url, ThreatIntelSourceConfig config, CancellationToken ct)
     {
+        var origin = new Uri(url);
+        var currentUrl = url;
+        var redirects = 0;
         for (var attempt = 0; ; attempt++)
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            using var req = new HttpRequestMessage(HttpMethod.Get, currentUrl);
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/taxii+json") { Parameters = { new NameValueHeaderValue("version", "2.1") } });
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             ApplyAuth(req, config);
@@ -88,6 +92,18 @@ public sealed class TaxiiClient(HttpClient? httpClient = null, int maxRetries = 
             {
                 var delay = TimeSpan.FromMilliseconds(Math.Min(_maxRetryDelay.TotalMilliseconds, _baseRetryDelay.TotalMilliseconds * (1 << attempt)));
                 if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
+                continue;
+            }
+
+            if (resp.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+                && resp.Headers.Location is { } loc && redirects < 3)
+            {
+                var next = loc.IsAbsoluteUri ? loc.AbsoluteUri : new Uri(new Uri(currentUrl), loc).AbsoluteUri;
+                resp.Dispose();
+                DroverInternal.EnsureAllowedEndpoint(origin, next, "TAXII redirect");
+                currentUrl = next;
+                redirects++;
+                attempt--;
                 continue;
             }
 

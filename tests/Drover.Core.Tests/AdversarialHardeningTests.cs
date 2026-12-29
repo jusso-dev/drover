@@ -46,9 +46,20 @@ public sealed class AdversarialHardeningTests
             File.CreateSymbolicLink(linkPath, outside);
             Assert.Throws<InvalidOperationException>(() => DefenderDetectionLoader.ParseYaml(MakeYaml("link.kql"), yamlPath));
 
-            // Legitimate relative queryFile inside the rule folder still loads
-            File.WriteAllText(Path.Combine(packDir, "good.kql"), "DeviceProcessEvents | project Timestamp, DeviceId, ReportId");
-            var loaded = DefenderDetectionLoader.ParseYaml(MakeYaml("good.kql"), yamlPath);
+            // Chained symlinks: b -> root (outside pack), a -> b/sub must also be caught
+            var bLink = Path.Combine(packDir, "b");
+            Directory.CreateSymbolicLink(bLink, root);
+            var aLink = Path.Combine(packDir, "a");
+            Directory.CreateSymbolicLink(aLink, Path.Combine("b"));
+            Assert.Throws<InvalidOperationException>(() => DefenderDetectionLoader.ParseYaml(MakeYaml("a/secret.txt"), yamlPath));
+
+            // Legitimate sibling queryFile inside containment root (pack/rules/rule.yaml -> ../queries/good.kql) still loads
+            var rulesSub = Path.Combine(packDir, "rules");
+            var queriesSub = Path.Combine(packDir, "queries");
+            Directory.CreateDirectory(rulesSub);
+            Directory.CreateDirectory(queriesSub);
+            File.WriteAllText(Path.Combine(queriesSub, "good.kql"), "DeviceProcessEvents | project Timestamp, DeviceId, ReportId");
+            var loaded = DefenderDetectionLoader.ParseYaml(MakeYaml("../queries/good.kql"), Path.Combine(rulesSub, "rule.yaml"), containmentRoot: packDir);
             Assert.Single(loaded);
             Assert.Contains("DeviceProcessEvents", loaded[0].Query);
         }
@@ -81,7 +92,8 @@ public sealed class AdversarialHardeningTests
             OfflineMode = true,
             Items =
             [
-                new PlanItem("AnalyticRule", "id-1", "</script><img src=x onerror=alert(1)> `code` | col\n# Fake", PlanOperation.Create, "<b>raw</b> `reason`")
+                new PlanItem("AnalyticRule", "id-1", "</script><img src=x onerror=alert(1)> `code` | col\n# Fake", PlanOperation.Create, "<b>raw</b> `reason`",
+                    Changes: [new FieldDiff("threshold", "Count > 5", "Count < 10")])
             ]
         };
         var md = AzureDevOpsReporter.RenderPlanMarkdown(plan);
@@ -90,6 +102,8 @@ public sealed class AdversarialHardeningTests
         Assert.DoesNotContain("<b>raw</b>", md);
         Assert.Contains("&lt;img src=x onerror=alert(1)&gt;", md);
         Assert.Contains("&#96;code&#96;", md);
+        // Inside code spans, < and > stay literal so KQL and threshold diffs remain readable
+        Assert.Contains("`Count > 5` -> `Count < 10`", md);
 
         var depMd = AzureDevOpsReporter.RenderDeploymentMarkdown(new DeploymentSummary
         {

@@ -27,7 +27,7 @@ public static partial class ContentLoaders
         // Most rules need no second look
         if (QueryLine().IsMatch(content) && !OtherWords.Any(w => content.Contains(w, StringComparison.OrdinalIgnoreCase)) && !InHuntingFolder(filePath)) return false;
         Dictionary<string, object?> doc;
-        try { doc = DroverInternal.ParseYamlMap(content); } catch (YamlDotNet.Core.YamlException) { return false; }
+        try { doc = DroverInternal.ParseYamlMap(content); } catch (Exception ex) when (ex is YamlDotNet.Core.YamlException or InvalidDataException) { return false; }
         bool Has(params string[] keys) => keys.Any(doc.ContainsKey);
         if (doc.Count == 0) return false; // An empty file or a list is more likely damaged, so reading it as a rule fails
         if (!Has(RuleKeys)) return true;
@@ -164,7 +164,7 @@ public static partial class ContentLoaders
         if (TryParseAnalyticRuleDirect(yaml, sourcePath, out var direct)) return direct;
         Dictionary<string, object?> dict;
         try { dict = DroverInternal.ParseYamlMap(yaml); }
-        catch (YamlDotNet.Core.YamlException ex)
+        catch (Exception ex) when (ex is YamlDotNet.Core.YamlException or InvalidDataException)
         {
             throw new InvalidDataException($"Invalid analytic rule YAML{(string.IsNullOrWhiteSpace(sourcePath) ? "" : $" '{sourcePath}'")}: {ex.Message}", ex);
         }
@@ -547,7 +547,7 @@ public static partial class ContentLoaders
         if (ext == ".json") return ParseHuntingQueryJson(content, filePath);
         Dictionary<string, object?> dict;
         try { dict = DroverInternal.ParseYamlMap(content); }
-        catch (YamlDotNet.Core.YamlException ex)
+        catch (Exception ex) when (ex is YamlDotNet.Core.YamlException or InvalidDataException)
         {
             throw new InvalidDataException($"Invalid hunting query YAML '{filePath}': {ex.Message}", ex);
         }

@@ -218,7 +218,7 @@ public sealed class BundleOrchestrator
             foreach (var f in Find("defenderDetections", p, ["DefenderDetection"], ".json", ".yaml", ".yml"))
             {
                 if (seenDefenderFiles.Add(Path.GetFullPath(f)))
-                    bundle.DefenderDetections.AddRange(DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"DefenderDetection:{Path.GetFullPath(x)}"), () => bundle.UnresolvedContent.Add("DefenderDetection")));
+                    bundle.DefenderDetections.AddRange(DefenderDetectionLoader.LoadFile(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"DefenderDetection:{Path.GetFullPath(x)}"), () => bundle.UnresolvedContent.Add("DefenderDetection"), containmentRoot: baseDir));
                 if (nothingIn.Contains($"DefenderDetection:{Path.GetFullPath(f)}")) without.Add(f);
             }
             Nothing(p, without, "Defender XDR custom detections", "DefenderDetection");

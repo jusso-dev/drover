@@ -25,6 +25,17 @@ function Backup-DroverWorkspace {
     $client = Get-DroverRequiredClient
     $res = Invoke-DroverBackupCreate -Client $client
     foreach ($w in $res.Manifest.Warnings) { Write-DroverWarning $w }
+    $restorableKinds = @('contentPackages', 'savedSearches', 'watchlists', 'alertRules', 'automationRules', 'workbooks', 'defenderDetections')
+    $anyRestorable = $false
+    if ($res.Manifest.Counts) {
+        foreach ($rk in $restorableKinds) {
+            if ($res.Manifest.Counts -is [System.Collections.IDictionary] -and $res.Manifest.Counts.Contains($rk)) { $anyRestorable = $true; break }
+            if ($res.Manifest.Counts.PSObject.Properties[$rk]) { $anyRestorable = $true; break }
+        }
+    }
+    if (-not $anyRestorable -and @(Get-DroverBackupGaps -Warnings $res.Manifest.Warnings).Count -gt 0) {
+        $PSCmdlet.ThrowTerminatingError((Protect-DroverError ([System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new("Backup of '$($client.Target.WorkspaceName)' could not read any restorable collection, so no backup file was written."), 'BackupFailed', [System.Management.Automation.ErrorCategory]::InvalidOperation, $client.Target.WorkspaceName))))
+    }
     if ($PSCmdlet.ParameterSetName -eq 'File') {
         $p = Resolve-DroverPath $OutputPath
         if ($PSCmdlet.ShouldProcess($p, 'Write Sentinel workspace backup zip')) {
