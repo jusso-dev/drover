@@ -30,10 +30,37 @@ public sealed class SecretScrubberTests
     }
 
     [Fact]
-    public void Scrub_PreservesNormalKqlAndResourceIds()
+    public void Scrub_RedactsJsonSecretsEscapedSasAndLongBodiesBeforeTruncation()
     {
-        var kql = "DeviceProcessEvents | where Timestamp > ago(1h) and AccountName != 'svc-backup' | project Timestamp, DeviceId, ReportId";
+        var jsonBody = "{\"refresh_token\":\"0.AXopaqueTokenValue123456\",\"client_secret\":\"abc~SecretValue123456\",\"url\":\"https://acct.blob.core.windows.net/b/f.zip?sv=2023\\u0026sig=JsonSasSig987654321\"}";
+        var scrubbed = SecretScrubber.Scrub(jsonBody);
+        Assert.DoesNotContain("0.AXopaqueTokenValue123456", scrubbed);
+        Assert.DoesNotContain("abc~SecretValue123456", scrubbed);
+        Assert.DoesNotContain("JsonSasSig987654321", scrubbed);
+        // Must remain valid JSON (escaped quotes and quotes intact)
+        using var doc = System.Text.Json.JsonDocument.Parse(scrubbed);
+        Assert.Equal("[REDACTED]", doc.RootElement.GetProperty("refresh_token").GetString());
+        Assert.Equal("[REDACTED]", doc.RootElement.GetProperty("client_secret").GetString());
+
+        // Long (>800 char) error body containing a full JWT past the 800-char mark must scrub BEFORE truncating
+        var longJwt = $"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.{new string('A', 780).Insert(0, "eyJ")}.SigPart1234567890";
+        var longBody = "Proxy error echoing raw token: " + longJwt;
+        var apiEx = new SentinelApiException(HttpStatusCode.BadGateway, "GET", "https://management.azure.com/test", longBody);
+        Assert.DoesNotContain("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9", apiEx.Message);
+        Assert.Contains("[REDACTED-JWT]", apiEx.Message);
+    }
+
+    [Fact]
+    public void Scrub_PreservesNormalKqlRuleNamesAndJsonEscaping()
+    {
+        var kql = "DeviceProcessEvents | extend id_token = tostring(Props.t) | where Timestamp > ago(1h) and AccountName != 'svc-backup'";
         Assert.Equal(kql, SecretScrubber.Scrub(kql));
+        var ruleName = "Legacy Basic authentication sign-in";
+        Assert.Equal(ruleName, SecretScrubber.Scrub(ruleName));
+        var jsonWrapped = "{\"query\":\"Url has \\\"access_token=abcdefgh\\\" and Url has \\\"?sig=xyz123\\\"\"}";
+        var scrubbedJson = SecretScrubber.Scrub(jsonWrapped);
+        using var parsed = System.Text.Json.JsonDocument.Parse(scrubbedJson);
+        Assert.Contains("[REDACTED]", parsed.RootElement.GetProperty("query").GetString());
     }
 
     [Fact]

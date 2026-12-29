@@ -3,9 +3,10 @@
 #
 # Setup:
 #   - An Entra app / user-assigned identity with a federated credential for this repo (environment or branch subject).
-#   - Roles: Microsoft Sentinel Reader + Log Analytics Reader on the workspace; Storage Blob Data Contributor on the container.
+#   - Roles: Microsoft Sentinel Reader + Log Analytics Reader on the workspace; Storage Blob Data Contributor on the container;
+#     if drover.yaml includes defenderDetections, also grant Microsoft Graph Application permission CustomDetection.Read.All (admin consent).
 #   - Repo variables: AZURE_CLIENT_ID, AZURE_TENANT_ID, SENTINEL_SUBSCRIPTION_ID, SENTINEL_RESOURCE_GROUP,
-#     SENTINEL_WORKSPACE_NAME, DROVER_BACKUP_STORAGE_ACCOUNT, DROVER_BACKUP_CONTAINER.
+#     SENTINEL_WORKSPACE_NAME, DROVER_BACKUP_STORAGE_ACCOUNT, DROVER_BACKUP_CONTAINER, optional DEFENDER_TENANT_ID.
 
 name: Sentinel operations
 
@@ -22,6 +23,7 @@ env:
   SENTINEL_SUBSCRIPTION_ID: ${{ vars.SENTINEL_SUBSCRIPTION_ID }}
   SENTINEL_RESOURCE_GROUP: ${{ vars.SENTINEL_RESOURCE_GROUP }}
   SENTINEL_WORKSPACE_NAME: ${{ vars.SENTINEL_WORKSPACE_NAME }}
+  DEFENDER_TENANT_ID: ${{ vars.DEFENDER_TENANT_ID }}
   SENTINEL_CLOUD: ${{ vars.SENTINEL_CLOUD }}
 
 jobs:

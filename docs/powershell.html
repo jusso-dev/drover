@@ -495,7 +495,7 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
           <details class="faq-item">
             <summary>Deploying Microsoft Defender XDR custom detections (<code>defenderDetections</code> in <code>drover.yaml</code>)</summary>
             <div class="faq-item__body">
-              <p>Defender XDR custom detections (Microsoft Graph v1.0 <code>/v1.0/security/rules/detectionRules</code>) are managed by the compiled <code>drover</code> CLI only. The PowerShell module skips <code>defenderDetections</code> with a warning, preserves tracked <code>DefenderDetection</code> entries in shared state files so <code>-Prune</code> never deletes them, and stops with guidance if you try to restore a backup zip that contains Defender detections.</p>
+              <p>Defender XDR custom detections (Microsoft Graph v1.0 <code>/v1.0/security/rules/detectionRules</code>) are managed by the compiled <code>drover</code> CLI only. The PowerShell module skips <code>defenderDetections</code> with a warning and preserves tracked <code>DefenderDetection</code> entries in shared state files so <code>-Prune</code> never deletes them. In <code>Restore-DroverWorkspace</code>, Defender detections are reported as a failed item pointing to <code>drover restore</code> while Sentinel collections still restore.</p>
               <p><strong>Fix:</strong> Use the <code>drover</code> CLI (<code>drover plan</code>, <code>drover apply</code>, <code>drover import defender-detections</code>, <code>drover backup create</code>, <code>drover restore</code>) whenever a pack includes Defender XDR custom detections.</p>
             </div>
           </details>

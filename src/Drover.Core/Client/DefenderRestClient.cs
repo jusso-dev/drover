@@ -40,11 +40,11 @@ public sealed class DefenderApiException(HttpStatusCode statusCode, string metho
     {
         var summary = TryExtractError(responseBody, out var parsedCode);
         var code = errorCode ?? parsedCode;
-        if (string.IsNullOrWhiteSpace(summary))
-            summary = responseBody.Length <= 800 ? responseBody : responseBody[..800] + "...";
+        var safeSummary = Services.SecretScrubber.Scrub(string.IsNullOrWhiteSpace(summary) ? responseBody : summary);
+        if (string.IsNullOrWhiteSpace(summary) && safeSummary.Length > 800)
+            safeSummary = safeSummary[..800] + "...";
         var codePart = string.IsNullOrWhiteSpace(code) ? "" : $" [{code}]";
         var safeUrl = Services.SecretScrubber.Scrub(url);
-        var safeSummary = Services.SecretScrubber.Scrub(summary);
         var safeHint = string.IsNullOrWhiteSpace(hint) ? "" : " " + Services.SecretScrubber.Scrub(hint);
         return $"Microsoft Graph Defender API returned HTTP {(int)statusCode} ({statusCode}){codePart} for {method} {safeUrl}: {safeSummary}{safeHint}";
     }

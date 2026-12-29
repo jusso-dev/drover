@@ -203,7 +203,7 @@ public sealed class MultiWorkspaceOrchestrator
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { outcome.Succeeded = false; outcome.ErrorMessage = "Stopped before anything was changed."; }
         // A request that times out is cancelled too, and must not end the rollout for the other workspaces
-        catch (Exception ex) { outcome.Succeeded = false; outcome.ErrorMessage = ex is OperationCanceledException ? $"A request timed out: {ex.Message}" : ex.Message; }
+        catch (Exception ex) { outcome.Succeeded = false; outcome.ErrorMessage = SecretScrubber.Scrub(ex is OperationCanceledException ? $"A request timed out: {ex.Message}" : ex.Message); }
         finally { if (client is IDisposable d) d.Dispose(); outcome.Duration = sw.Elapsed; }
         return outcome;
     }

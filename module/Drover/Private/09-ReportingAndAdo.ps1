@@ -22,17 +22,33 @@ function Test-DroverInPipeline { return $env:TF_BUILD -ieq 'true' -or $env:GITHU
 
 # A pipeline runs any log line that holds a logging command, such as ##vso[task.setvariable ...]. Names and messages come from content
 # files, so without this a rule title in a pull request could set variables for the steps that follow.
+function Protect-DroverSecretText {
+    param([Parameter(Position = 0)][AllowNull()][AllowEmptyString()][string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    $s = [regex]::Replace($Text, '(?i)\bBearer\s+[A-Za-z0-9\-._~+/]{16,}=*', 'Bearer [REDACTED]')
+    $s = [regex]::Replace($s, '(?i)(\bAuthorization\s*[:=]\s*\\?["'']?\s*)Basic\s+[A-Za-z0-9+/]{8,}={0,2}', '$1Basic [REDACTED]')
+    $s = [regex]::Replace($s, '(?i)\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})(?=$|[^A-Za-z0-9+/=])', {
+        param($m)
+        $cand = $m.Groups[1].Value
+        if ($cand.Length -lt 8 -or ($cand.Length % 4) -ne 0) { return $m.Value }
+        try {
+            $dec = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($cand))
+            $colon = $dec.IndexOf(':')
+            if ($colon -gt 0 -and $colon -lt ($dec.Length - 1) -and $dec -notmatch '[\x00-\x1F]') { return 'Basic [REDACTED]' }
+        } catch { }
+        return $m.Value
+    })
+    $s = [regex]::Replace($s, '\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b', '[REDACTED-JWT]')
+    $s = [regex]::Replace($s, '(?i)((?:client_secret|access_token|refresh_token|id_token|client_assertion|api_key|apikey)(?:\\?["''])?)(\s*[:=]\s*\\?["'']?)([^"''\s\\&,;}{()]{6,})(?=$|["''\s\\&,;}{])', '$1$2[REDACTED]')
+    $s = [regex]::Replace($s, '(?i)((?:[?&]|\\u0026)(?:sig|sv_sig)=)([^&\s"''\\]+)', '$1[REDACTED]')
+    return $s
+}
+
 function Protect-DroverLogText {
     param([Parameter(Position = 0)][AllowNull()][AllowEmptyString()][string]$Text, [switch]$Json)
-    if ([string]::IsNullOrEmpty($Text)) { return $Text }
-    $scrubbed = [regex]::Replace($Text, '(?i)\bBearer\s+[A-Za-z0-9\-._~+/]{16,}=*', 'Bearer [REDACTED]')
-    $scrubbed = [regex]::Replace($scrubbed, '(?i)\bBasic\s+[A-Za-z0-9+/]{12,}={0,2}', 'Basic [REDACTED]')
-    $scrubbed = [regex]::Replace($scrubbed, '\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b', '[REDACTED-JWT]')
-    $scrubbed = [regex]::Replace($scrubbed, '(?i)(client_secret|access_token|refresh_token|id_token|client_assertion|api_key|apikey)(\s*[:=]\s*["'']?)([^"''\s&,;}{]{6,})', '$1$2[REDACTED]')
-    $scrubbed = [regex]::Replace($scrubbed, '(?i)([?&](?:sig|sv_sig)=)([^&\s"'']+)', '$1[REDACTED]')
-    if (-not (Test-DroverInPipeline)) { return $scrubbed }
+    if ([string]::IsNullOrEmpty($Text) -or -not (Test-DroverInPipeline)) { return $Text }
     # GitHub Actions takes ##[ anywhere in a line, and :: where a line starts
-    $safe = [regex]::Replace($scrubbed, '(?i)##(vso)?\[', $(if ($Json) { '##$1\u005B' } else { '##$1%5B' }))
+    $safe = [regex]::Replace($Text, '(?i)##(vso)?\[', $(if ($Json) { '##$1\u005B' } else { '##$1%5B' }))
     if ($Json) { return $safe }
     return [regex]::Replace($safe, '(?<=^|[\r\n])([^\S\r\n]*)::', '$1:%3A')
 }
@@ -40,7 +56,7 @@ function Protect-DroverLogText {
 function Protect-DroverError {
     param([Parameter(Mandatory, Position = 0)][System.Management.Automation.ErrorRecord]$ErrorRecord)
     $message = if ($ErrorRecord.ErrorDetails -and $ErrorRecord.ErrorDetails.Message) { $ErrorRecord.ErrorDetails.Message } else { $ErrorRecord.Exception.Message }
-    $safe = Protect-DroverLogText $message
+    $safe = Protect-DroverLogText (Protect-DroverSecretText $message)
     if ($safe -cne $message) { $ErrorRecord.ErrorDetails = [System.Management.Automation.ErrorDetails]::new($safe) }
     return $ErrorRecord
 }

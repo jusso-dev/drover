@@ -13,7 +13,7 @@ Short record of automated checks, end-to-end stand-in runs, security scans, and 
 
 | Check | Result |
 |---|---|
-| .NET Core + CLI unit & integration suite (`dotnet test tests/Drover.Core.Tests`) | 743 / 743 passed (0 failed, 0 skipped), including `DefenderDetectionsTests` and `SecretScrubberTests` |
+| .NET Core + CLI unit & integration suite (`dotnet test tests/Drover.Core.Tests`) | 744 / 744 passed (0 failed, 0 skipped), including `DefenderDetectionsTests` and `SecretScrubberTests` |
 | PowerShell Pester suite (3 shards across module + CLI parity + PS 5.1 guards) | 194 / 194 passed (0 failed) |
 | PowerShell ScriptAnalyzer (PS 5.1 compatibility & lint) | Clean (0 errors) |
 | Azure DevOps `DroverSentinel@1` Node20 task tests (`tests/Drover.AdoTask.Tests`) | 15 / 15 passed (including SIGTERM/SIGINT cancellation and `keepEnabled`) |

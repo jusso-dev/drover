@@ -298,7 +298,8 @@ export DEFENDER_TENANT_ID=<tenant-guid>
 # Auth: Entra app registration / service principal (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_CLIENT_SECRET)
 # or Azure DevOps / GitHub OIDC, or GRAPH_ACCESS_TOKEN for Microsoft Graph.
 
-# 1. Back up the client's live Sentinel and Defender XDR rules into one verified zip
+# 1. Back up the client's live Sentinel and Defender XDR rules into one verified zip.
+#    Stop if backup create prints any "not backed up" warning (for example missing CustomDetection.Read.All).
 drover backup create --out before.zip
 drover backup verify before.zip
 
@@ -312,10 +313,11 @@ drover apply drover.yaml --plan-in plan.json --state pack.json --disable-rules
 # 4. Update later: pull in improved queries without switching off rules the SOC has enabled
 drover apply drover.yaml --state pack.json --disable-rules --keep-enabled
 
-# 5. Undo (removes only what pack.json tracks; client-owned rules stay untouched)
+# 5. Undo (removes every ID tracked in pack.json; compare IDs against before.zip before passing --yes,
+#    because any pre-existing rule that shared a pack ID will also be deleted)
 printf 'apiVersion: drover/v1\nname: undo\n' > undo.yaml
 drover apply undo.yaml --state pack.json --prune           # safe preview (exit 6)
-drover apply undo.yaml --state pack.json --prune --yes     # deletes tracked pack rules only
+drover apply undo.yaml --state pack.json --prune --yes     # deletes tracked pack rules
 
 # 6. Recover from backup if needed (non-destructive by default; add --overwrite to replace existing items)
 drover restore before.zip --dry-run
@@ -341,7 +343,7 @@ Exit codes: `0` ok, `1` failure, `2` validation/lint/health/parse check failed (
 | **Upgrading from v0.3.0** | Existing v0.3.0 `--state` files upgrade automatically in place and gain `defenderTenantKey` on the next deploy. Saved v0.3.0 signed plans (which lacked a content digest) are refused with a clear message; regenerate the plan with `drover plan --plan-out`. |
 
 **Known limits:**
-- **Defender XDR custom detections are CLI-only (`drover`).** The PowerShell module skips `defenderDetections` with a warning, preserves tracked `DefenderDetection` entries in shared state files, and refuses to restore backups containing Defender detections (directing you to `drover restore`).
+- **Defender XDR custom detections are CLI-only (`drover`).** The PowerShell module skips `defenderDetections` with a warning and preserves tracked `DefenderDetection` entries in shared state files so `-Prune` never deletes them. In `Restore-DroverWorkspace`, Defender detections are reported as a failed item pointing to `drover restore` while Sentinel collections still restore; use `drover restore` for combined Sentinel and Defender backups.
 - **Microsoft Defender XDR tenant limits:** up to **300** custom detection rules per tenant; Defender XDR table queries support only `PT0S`, `PT1H`, `PT3H`, `PT12H`, or `P1D`; up to **3** `{{Column}}` placeholders in alert title/description; up to **20** `customDetails` entries.
 - **Sovereign clouds:** Commercial (`AzurePublic`) and GCC use `https://graph.microsoft.com`; GCC High (`AzureUSGovernment` / `GCCHigh`) uses `https://graph.microsoft.us`; DoD (`AzureUSGovernmentDoD`) uses `https://dod-graph.microsoft.us`; China (`AzureChina`) uses `https://microsoftgraph.chinacloudapi.cn`.
 

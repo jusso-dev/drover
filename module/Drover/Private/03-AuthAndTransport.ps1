@@ -338,7 +338,9 @@ function Invoke-DroverHttp {
                         }
                     } catch { }
                 }
+                $detailMsg = Protect-DroverSecretText $detailMsg
                 if ($detailMsg.Length -gt 800) { $detailMsg = $detailMsg.Substring(0, 800) + '...' }
+                $safeUrl = Protect-DroverSecretText $Url
                 $hint = switch ($code) {
                     401 { " Hint: verify your Azure login (Connect-AzAccount / 'az login') or refresh the access token." }
                     403 { " Hint: verify RBAC permissions on the workspace (e.g. Microsoft Sentinel Contributor)." }
@@ -348,7 +350,7 @@ function Invoke-DroverHttp {
                     429 { " Hint: ARM/Sentinel throttled requests after retries; slow down or re-run." }
                     default { '' }
                 }
-                $ex = [System.InvalidOperationException]::new((Protect-DroverLogText "Sentinel API $Method $Url failed (HTTP $code): $detailMsg$hint"))
+                $ex = [System.InvalidOperationException]::new((Protect-DroverLogText "Sentinel API $Method $safeUrl failed (HTTP $code): $detailMsg$hint"))
                 $ex.Data['StatusCode'] = $code
                 $ex.Data['ResponseBody'] = $respText
                 throw $ex
@@ -370,8 +372,10 @@ function Invoke-DroverHttp {
                     $parsedBody = ConvertFrom-DroverJson $respText
                 }
                 catch {
-                    $preview = if ($respText.Length -le 240) { $respText } else { $respText.Substring(0, 240) + '...' }
-                    throw [System.InvalidOperationException]::new((Protect-DroverLogText "Sentinel API $Method $Url returned invalid JSON ($($_.Exception.Message)): $preview"), $_.Exception)
+                    $cleanResp = Protect-DroverSecretText $respText
+                    $preview = if ($cleanResp.Length -le 240) { $cleanResp } else { $cleanResp.Substring(0, 240) + '...' }
+                    $safeUrl = Protect-DroverSecretText $Url
+                    throw [System.InvalidOperationException]::new((Protect-DroverLogText "Sentinel API $Method $safeUrl returned invalid JSON ($($_.Exception.Message)): $preview"), $_.Exception)
                 }
             }
             $bodyStatus = ''

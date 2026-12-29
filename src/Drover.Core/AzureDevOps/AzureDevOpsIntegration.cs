@@ -135,7 +135,7 @@ public sealed class AzureDevOpsOidcTokenProvider(AzureDevOpsEnvironment? env = n
 
     private static string TruncateError(string body)
     {
-        var single = body.Replace("\r", " ").Replace("\n", " ").Trim();
+        var single = Services.SecretScrubber.Scrub(body).Replace("\r", " ").Replace("\n", " ").Trim();
         return single.Length > 500 ? single[..500] + "..." : single;
     }
 

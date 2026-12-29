@@ -975,8 +975,11 @@ public sealed class SentinelApiException : Exception
         errorCode = null;
         errorDetail = null;
         var summary = TryParseArmError(responseBody, out errorCode, out errorDetail);
-        if (string.IsNullOrWhiteSpace(summary))
-            summary = responseBody.Length <= 800 ? responseBody : responseBody[..800] + "...";
+        var safeSummary = Services.SecretScrubber.Scrub(string.IsNullOrWhiteSpace(summary) ? responseBody : summary);
+        if (string.IsNullOrWhiteSpace(summary) && safeSummary.Length > 800)
+            safeSummary = safeSummary[..800] + "...";
+        var safeUrl = Services.SecretScrubber.Scrub(url);
+        if (errorDetail is not null) errorDetail = Services.SecretScrubber.Scrub(errorDetail);
 
         var hint = statusCode switch
         {
@@ -988,8 +991,6 @@ public sealed class SentinelApiException : Exception
             HttpStatusCode.TooManyRequests => " Hint: ARM/Sentinel throttled requests after retries; lower --concurrency and try again.",
             _ => ""
         };
-        var safeUrl = Services.SecretScrubber.Scrub(url);
-        var safeSummary = Services.SecretScrubber.Scrub(summary);
         return $"Sentinel API {method} {safeUrl} failed with {(int)statusCode} ({statusCode}): {safeSummary}{hint}";
     }
 

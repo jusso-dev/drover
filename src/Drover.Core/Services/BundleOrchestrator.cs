@@ -270,7 +270,7 @@ public sealed class BundleOrchestrator
                 bundle.HasLiveThreatFeeds = true;
                 if (string.IsNullOrWhiteSpace(src.CollectionUrl)) { bundle.LoadWarnings.Add("TAXII 2.1 threatIntel source is missing collectionUrl."); bundle.UnavailableThreatFeeds.Add(opts.FeedName); continue; }
                 try { using var taxii = new TaxiiClient(); bundle.ThreatIntelIndicators.AddRange(taxii.PullCollectionAsync(src, opts).GetAwaiter().GetResult()); }
-                catch (Exception ex) { bundle.LoadWarnings.Add($"TAXII 2.1 pull from '{src.CollectionUrl}' failed: {ex.Message}"); bundle.UnavailableThreatFeeds.Add(opts.FeedName); }
+                catch (Exception ex) { bundle.LoadWarnings.Add($"TAXII 2.1 pull from '{SecretScrubber.Scrub(src.CollectionUrl)}' failed: {SecretScrubber.Scrub(ex.Message)}"); bundle.UnavailableThreatFeeds.Add(opts.FeedName); }
             }
             else
             {

@@ -28,10 +28,10 @@ public sealed class ExchangeApiException(HttpStatusCode statusCode, string url, 
     internal static string FormatMessage(HttpStatusCode statusCode, string url, string responseBody, string? hint = null)
     {
         var summary = TryExtractError(responseBody);
-        if (string.IsNullOrWhiteSpace(summary))
-            summary = responseBody.Length <= 800 ? responseBody : responseBody[..800] + "...";
+        var safeSummary = Services.SecretScrubber.Scrub(string.IsNullOrWhiteSpace(summary) ? responseBody : summary);
+        if (string.IsNullOrWhiteSpace(summary) && safeSummary.Length > 800)
+            safeSummary = safeSummary[..800] + "...";
         var safeUrl = Services.SecretScrubber.Scrub(url);
-        var safeSummary = Services.SecretScrubber.Scrub(summary);
         return $"Exchange Online Admin API returned HTTP {(int)statusCode} ({statusCode}) for {safeUrl}: {safeSummary}{(string.IsNullOrWhiteSpace(hint) ? "" : hint)}";
     }
 

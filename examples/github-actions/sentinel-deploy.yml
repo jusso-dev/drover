@@ -2,15 +2,18 @@
 # Copy to .github/workflows/ in the repo that holds your drover.yaml.
 #
 # Setup:
-#   - Entra app registration with a federated credential for this repo/environment (no client secret).
-#   - Sentinel roles:
-#       * PR plan identity: Microsoft Sentinel Reader on the workspace/RG.
-#       * Deploy identity (gated behind GitHub Environment 'sentinel-production'): Microsoft Sentinel Contributor.
-#   - Defender XDR (optional, if drover.yaml includes defenderDetections):
-#       * PR plan app: Microsoft Graph Application permission CustomDetection.Read.All (admin consent).
-#       * Deploy app: Microsoft Graph Application permission CustomDetection.ReadWrite.All (admin consent).
-#   - Repo variables: AZURE_CLIENT_ID, AZURE_TENANT_ID, SENTINEL_SUBSCRIPTION_ID,
-#     SENTINEL_RESOURCE_GROUP, SENTINEL_WORKSPACE_NAME, optional DEFENDER_TENANT_ID, SENTINEL_CLOUD.
+#   - Use TWO separate Entra app registrations with OIDC federated credentials (zero client secrets):
+#       * AZURE_PLAN_CLIENT_ID (read-only, pull_request & branch federated credential):
+#           - Sentinel: Microsoft Sentinel Reader on the workspace/RG.
+#           - Defender XDR (if drover.yaml includes defenderDetections): Graph Application permission CustomDetection.Read.All (admin consent).
+#       * AZURE_DEPLOY_CLIENT_ID (write, federated credential restricted ONLY to GitHub Environment 'sentinel-production'):
+#           - Sentinel: Microsoft Sentinel Contributor (or custom analytic-rules-only role) on the workspace/RG.
+#           - Defender XDR (optional): Graph Application permission CustomDetection.ReadWrite.All (admin consent).
+#   - Repo variables: AZURE_PLAN_CLIENT_ID, AZURE_DEPLOY_CLIENT_ID, AZURE_TENANT_ID,
+#     SENTINEL_SUBSCRIPTION_ID, SENTINEL_RESOURCE_GROUP, SENTINEL_WORKSPACE_NAME,
+#     optional DEFENDER_TENANT_ID, SENTINEL_CLOUD.
+#   - State file persistence: if you use --prune or undo, restore drover-state.json from durable storage
+#     (for example an Azure Storage blob container) before apply and upload it afterwards.
 
 name: Sentinel and Defender content
 
@@ -50,14 +53,14 @@ jobs:
 
       - uses: azure/login@v2
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          client-id: ${{ vars.AZURE_PLAN_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.SENTINEL_SUBSCRIPTION_ID }}
 
-      - name: Validate and plan
+      - name: Validate and plan (matches deploy flags; redacts sensitive TLP indicators)
         run: |
-          drover validate drover.yaml --junit validation.xml --html validation.html
-          drover plan drover.yaml --keep-enabled --diff --redact-ti \
+          drover validate drover.yaml --redact-ti --junit validation.xml --html validation.html
+          drover plan drover.yaml --disable-rules --keep-enabled --diff --redact-ti \
             --plan-out plan.json --html plan.html --summary plan.md
           cat plan.md >> "$GITHUB_STEP_SUMMARY"
 
@@ -77,8 +80,16 @@ jobs:
     needs: validate-and-plan
     runs-on: ubuntu-latest
     environment: sentinel-production
+    concurrency:
+      group: sentinel-deploy-${{ vars.SENTINEL_WORKSPACE_NAME }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: drover-plan
+          path: .
 
       - name: Install verified drover CLI
         run: |
@@ -91,16 +102,18 @@ jobs:
 
       - uses: azure/login@v2
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          client-id: ${{ vars.AZURE_DEPLOY_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.SENTINEL_SUBSCRIPTION_ID }}
 
-      - name: Deploy bundle (keep live SOC-enabled rules on)
+      - name: Deploy reviewed plan (keep live SOC-enabled rules on)
         run: |
           drover apply drover.yaml \
-            --state .drover-state.json \
+            --plan-in plan.json \
+            --state drover-state.json \
             --disable-rules \
             --keep-enabled \
+            --redact-ti \
             --check-rbac \
             --html deploy.html \
             --summary deploy.md
@@ -113,4 +126,4 @@ jobs:
           path: |
             deploy.html
             deploy.md
-            .drover-state.json
+            drover-state.json
