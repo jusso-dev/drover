@@ -1533,9 +1533,11 @@ function Invoke-DroverRuleDiscovery {
         $segs = $relPath.Split('/')
         if ($segs | Where-Object { $ignoredDirs -contains $_ }) { continue }
 
-        $doc = $null
-        try { $doc = ConvertFrom-DroverYaml ([System.IO.File]::ReadAllText($file.FullName)) } catch { $skipped.Add($relPath); continue }
-        if (-not ($doc -is [System.Collections.IDictionary]) -or $doc.Count -eq 0) { $skipped.Add($relPath); continue }
+        $docs = $null
+        try { $docs = ConvertFrom-DroverYamlDocuments ([System.IO.File]::ReadAllText($file.FullName)) } catch { $skipped.Add($relPath); continue }
+        if ($docs.Count -eq 0 -or @($docs | Where-Object { $_ -isnot [System.Collections.IDictionary] }).Count -gt 0) { $skipped.Add($relPath); continue }
+        # What any of its documents says counts for the file
+        $doc = @{}; foreach ($one in $docs) { foreach ($k in $one.Keys) { $doc[[string]$k] = $one[$k] } }
 
         $keys = @($doc.Keys | ForEach-Object { [string]$_ })
         # Exclude manifests, Sigma (including 2.0 correlation), overlays, pipelines, automation rules, parsers

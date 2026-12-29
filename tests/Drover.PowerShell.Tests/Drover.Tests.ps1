@@ -150,6 +150,17 @@ Describe 'Drover PowerShell Module' {
         }
     }
 
+    It 'Discovers a YAML file that holds several rules' {
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'several/r') -Force).FullName
+        $rule = "name: One`nkind: Scheduled`nseverity: High`nquery: T`n"
+        [System.IO.File]::WriteAllText("$dir/a.yaml", "$rule---`n$($rule.Replace('One', 'Two'))")
+        [System.IO.File]::WriteAllText("$dir/b.yaml", "$rule---`n- a`n")
+        $found = Find-DroverAnalyticRule -Path (Split-Path $dir)
+        $found.TotalRules | Should -Be 1
+        $found.Folders[0].Rules[0].DisplayName | Should -Be 'One'
+        @($found.SkippedFiles) -join ',' | Should -Be 'r/b.yaml'
+    }
+
     It 'Exports JUnit XML, redacted HTML report, and handles Azure DevOps PR comment with -WhatIf' {
         $manifest = Join-Path $script:ExamplesDir 'drover.yaml'
         $junitPath = Join-Path ([System.IO.Path]::GetTempPath()) ("drover-junit-" + [guid]::NewGuid().ToString('N') + '.xml')
