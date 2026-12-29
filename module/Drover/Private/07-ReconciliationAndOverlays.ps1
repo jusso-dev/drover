@@ -730,11 +730,12 @@ function Find-DroverManifestFiles {
     The files one manifest path leads to. A folder that is there but empty is a choice. A path that leads nowhere is more likely a
     mistake, so it is reported and its resource types are added to -Unresolved, which keeps them from being pruned.
     #>
-    param([string]$BaseDir, [string]$Section, [string]$Spec, [string[]]$Types, [string[]]$Extensions, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved)
+    param([string]$BaseDir, [string]$Section, [string]$Spec, [string[]]$Types, [string[]]$Extensions, [System.Collections.Generic.List[string]]$Warnings, [System.Collections.Generic.HashSet[string]]$Unresolved, [System.Collections.Generic.List[string]]$Emptied = $null)
     $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($Spec) -Extensions $Extensions -OnUnreadable {
         param($folder)
-        $Warnings.Add("The folder '$(Get-DroverRelativePath $BaseDir $folder)' could not be read. Deployed content of this type is not pruned until it can be.")
-        foreach ($t in $Types) { [void]$Unresolved.Add($t) }
+        $Warnings.Add("'$(Get-DroverRelativePath $BaseDir $folder)' was left out, because it cannot be read or links back to a folder above it. Deployed content of this type is not pruned until it can be.")
+        # It may also hold the own files of what a package has switched off
+        foreach ($t in $Types) { [void]$Unresolved.Add($t); if ($null -ne $Emptied) { $Emptied.Add($t) } }
     }
     if (@($files).Count -eq 0 -and ([string]::IsNullOrWhiteSpace($Spec) -or $Spec -match '[*?]' -or -not (Test-Path -LiteralPath (Resolve-DroverPath $Spec $BaseDir) -PathType Container))) {
         $Warnings.Add("No files matched '$Spec' in '$Section'. Deployed content of this type is not pruned until the path is corrected or the entry is removed.")
@@ -764,7 +765,7 @@ function Remove-DroverPackageCopies {
     $n = 0
     if ($Emptied -contains 'AnalyticRule') { $n += $Rules.RemoveAll({ param($r) $null -ne $r.PSObject.Properties['FromPackage'] }) }
     if ($Emptied -contains 'HuntingQuery') { $n += $Hunts.RemoveAll({ param($h) $null -ne $h.PSObject.Properties['FromPackage'] }) }
-    if ($n -gt 0) { $Warnings.Add("$n item(s) in solution packages were left out, because a file here is empty and one of them may be its copy.") }
+    if ($n -gt 0) { $Warnings.Add("$n item(s) in solution packages were left out, because a file here is empty or cannot be read, and may be one of theirs.") }
 }
 
 function Test-DroverEmptiedFile {
@@ -929,7 +930,7 @@ function Load-DroverBundle {
     $seenRuleFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('analyticRules')))) {
         $without = [System.Collections.Generic.List[string]]::new()
-        foreach ($f in (Find-DroverManifestFiles @find -Section 'analyticRules' -Spec $p -Types 'AnalyticRule' -Extensions '.yaml', '.yml', '.json')) {
+        foreach ($f in (Find-DroverManifestFiles @find -Section 'analyticRules' -Spec $p -Types 'AnalyticRule' -Emptied $emptied -Extensions '.yaml', '.yml', '.json')) {
             if ($nothingIn.Contains("rules:$f")) { $without.Add($f) }
             if ($seenRuleFiles.Add($f)) {
                 foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'AnalyticRule')) { $without.Add($file); [void]$nothingIn.Add("rules:$file") } else { $emptied.Add('AnalyticRule') } } -OnUnused { param($id) $unusedIds.Add($id) } -OnLost {
@@ -990,7 +991,7 @@ function Load-DroverBundle {
     $seenHuntFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('huntingQueries')))) {
         $without = [System.Collections.Generic.List[string]]::new()
-        foreach ($f in (Find-DroverManifestFiles @find -Section 'huntingQueries' -Spec $p -Types 'HuntingQuery' -Extensions '.yaml', '.yml', '.json', '.kql')) {
+        foreach ($f in (Find-DroverManifestFiles @find -Section 'huntingQueries' -Spec $p -Types 'HuntingQuery' -Emptied $emptied -Extensions '.yaml', '.yml', '.json', '.kql')) {
             if ($nothingIn.Contains("hunts:$f")) { $without.Add($f) }
             if (-not $seenHuntFiles.Add($f)) { continue }
             if ($f -like '*.kql' -and (Test-DroverEmptiedFile @find -Path $f -Type 'HuntingQuery')) { $emptied.Add('HuntingQuery'); continue }
@@ -1018,7 +1019,7 @@ function Load-DroverBundle {
         $url = [string](Get-DroverDictValue $src @('collectionUrl') '')
         $feed = @(@('feedName', 'source', 'collectionUrl', 'path' | ForEach-Object { [string](Get-DroverDictValue $src @($_) '') }) | Where-Object { $_.Trim() })[0]
         $tiFiles = if ([string](Get-DroverDictValue $src @('type') 'File') -ieq 'Taxii') { $warnings.Add("TAXII feeds need the Drover CLI, so '$url' was not read."); @() }
-                   else { Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($tp) -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc') -OnUnreadable { param($folder) $warnings.Add("The folder '$(Get-DroverRelativePath $BaseDir $folder)' could not be read. Nothing its feed sent before is revoked."); if ($feed) { [void]$unavailableFeeds.Add($feed) } } }
+                   else { Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($tp) -Extensions @('.json', '.csv', '.txt', '.stix', '.ioc') -OnUnreadable { param($folder) $warnings.Add("'$(Get-DroverRelativePath $BaseDir $folder)' was left out, because it cannot be read or links back to a folder above it. Nothing its feed sent before is revoked."); if ($feed) { [void]$unavailableFeeds.Add($feed) } } }
         if (@($tiFiles).Count -eq 0) {
             if ($tp) { $warnings.Add("No threat intelligence files matched '$tp'.") }
             # Its indicators are unknown, not gone, so nothing may be revoked
@@ -1323,6 +1324,11 @@ function Build-DroverDeploymentPlan {
                 $ids = Get-DroverResourceIds -Item $item -Kind $group.Kind
                 foreach ($known in @($ids.Current; $ids.Legacy)) { [void]$desiredKeys.Add("$($group.Kind):$known") }
             }
+        }
+        # Both are saved searches, so deleting the one would delete the other
+        foreach ($k in @($desiredKeys)) {
+            if ($k -like 'KqlParser:*') { [void]$desiredKeys.Add("HuntingQuery:$($k.Substring(10))") }
+            elseif ($k -like 'HuntingQuery:*') { [void]$desiredKeys.Add("KqlParser:$($k.Substring(13))") }
         }
         $unresolved = Get-DroverDictList $Bundle @('UnresolvedContent')
         foreach ($prev in $State.Resources) {

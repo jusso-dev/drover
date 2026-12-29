@@ -278,16 +278,26 @@ public sealed class SavedSearchTests : IDisposable
         if (OperatingSystem.IsWindows()) return; // Links and locked folders need other rights there
         var shared = JsonNode.Parse(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "shared", "folders.json"))))!;
         foreach (var (path, text) in shared["files"]!.AsObject()) { var file = Path.Combine(_dir, path); Directory.CreateDirectory(Path.GetDirectoryName(file)!); File.WriteAllText(file, (string)text!); }
-        foreach (var (path, target) in shared["links"]!.AsObject()) Directory.CreateSymbolicLink(Path.Combine(_dir, path), (string)target!);
-        var locked = Path.Combine(_dir, (string)shared["locked"]!); var manifest = Path.Combine(_dir, "drover.yaml");
+        foreach (var (path, target) in shared["links"]!.AsObject()) { Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(_dir, path))!); Directory.CreateSymbolicLink(Path.Combine(_dir, path), (string)target!); }
+        var manifest = Path.Combine(_dir, "drover.yaml");
         foreach (var c in shared["cases"]!.AsArray())
         {
-            if (c!["locked"] is not null && !Directory.Exists(locked)) Directory.CreateDirectory(locked, UnixFileMode.None);
+            var locked = (string?)c!["locked"] is { } l ? Directory.CreateDirectory(Path.Combine(_dir, l), UnixFileMode.None) : null;
             File.WriteAllText(manifest, $"analyticRules: ['{c["spec"]}']\n");
             var b = new BundleOrchestrator().LoadBundleFromManifest(manifest);
             Assert.Equal((c["spec"]!.ToString(), (string)c["result"]!), (c["spec"]!.ToString(), string.Join(",", b.AnalyticRules.Select(r => r.DisplayName).Order(StringComparer.Ordinal)) + ";" + string.Join(",", b.UnresolvedContent)));
+            locked?.Delete();
         }
-        File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    /// <summary>Both are saved searches, so deleting the one would delete the other.</summary>
+    [Fact]
+    public async Task AHuntingQueryThatBecameAParser_IsNotPruned()
+    {
+        File.WriteAllText(Path.Combine(_dir, "p.yaml"), "id: p\nname: P\nfunctionAlias: MyParser\nquery: T\n"); var manifest = Path.Combine(_dir, "drover.yaml"); File.WriteAllText(manifest, "parsers: [./p.yaml]\n");
+        var state = new DroverStateManifest { Resources = [new() { ResourceType = "HuntingQuery", ResourceId = "p", DisplayName = "P" }, new() { ResourceType = "HuntingQuery", ResourceId = "old", DisplayName = "Old" }] };
+        var plan = await new BundleOrchestrator().BuildPlanAsync(new BundleOrchestrator().LoadBundleFromManifest(manifest), new InMemorySentinelClient(), state, includeOrphans: true);
+        Assert.Equal("old", Assert.Single(plan.Items, i => i.Operation == PlanOperation.Delete).ResourceId);
     }
 
     /// <summary>The settings count in the same way whether a hunting query is written as JSON or YAML.</summary>

@@ -585,16 +585,17 @@ function Convert-DroverSigmaYaml {
         [System.Collections.IDictionary]$Document = $null
     )
 
-    if (-not $Document) {
+    if ($null -eq $Document) {
         $docs = ConvertFrom-DroverYamlDocuments $YamlText
         if ($docs.Count -eq 0 -and $OnSkipped) { [void](& $OnSkipped); return , @() }
         if ($docs.Count -gt 1) {
             $own = @{} + $PSBoundParameters; [void]$own.Remove('YamlText')
-            return , @(foreach ($one in $docs) { foreach ($rule in (Convert-DroverSigmaYaml @own -Document $one)) { $rule } })
+            return , @(foreach ($one in $docs) { if ($one -isnot [System.Collections.IDictionary]) { $one = @{} }; foreach ($rule in (Convert-DroverSigmaYaml @own -Document $one)) { $rule } })
         }
     }
-    $doc = if ($Document) { $Document } elseif ($docs.Count -eq 1) { $docs[0] }
+    $doc = if ($null -ne $Document) { $Document } elseif ($docs.Count -eq 1) { $docs[0] }
     if (-not ($doc -is [System.Collections.IDictionary])) {
+        if ($OnSkipped) { [void](& $OnSkipped); return , @() }
         throw 'Invalid Sigma rule (document must be a YAML mapping).'
     }
     if ($doc.Contains('correlation') -and -not $doc.Contains('detection')) {

@@ -2720,16 +2720,22 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
             param($Shared, $Dir)
             $shared = ConvertFrom-DroverJson $Shared
             foreach ($path in $shared['files'].Keys) { [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName("$Dir/$path")); [System.IO.File]::WriteAllText("$Dir/$path", $shared['files'][$path]) }
-            foreach ($path in $shared['links'].Keys) { ln -s $shared['links'][$path] "$Dir/$path" }
-            $locked = "$Dir/$($shared['locked'])"
-            try {
-                foreach ($c in $shared['cases']) {
-                    if ($c['locked'] -and -not (Test-Path -LiteralPath $locked)) { [void][System.IO.Directory]::CreateDirectory($locked); chmod 000 $locked }
+            foreach ($path in $shared['links'].Keys) { [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName("$Dir/$path")); ln -s $shared['links'][$path] "$Dir/$path" }
+            foreach ($c in $shared['cases']) {
+                $locked = if ($c['locked']) { "$Dir/$($c['locked'])" }
+                try {
+                    if ($locked) { [void][System.IO.Directory]::CreateDirectory($locked); chmod 000 $locked }
                     $b = Load-DroverBundle -Manifest @{ analyticRules = @($c['spec']) } -BaseDir $Dir
                     "$(@($b.AnalyticRules | ForEach-Object { $_.DisplayName } | Sort-Object) -join ',');$(@($b.UnresolvedContent) -join ',')" | Should -BeExactly $c['result'] -Because $c['spec']
                 }
+                finally { if ($locked) { [System.IO.Directory]::Delete($locked) } }
             }
-            finally { if (Test-Path -LiteralPath $locked) { chmod 700 $locked } }
+
+            # Both are saved searches, so deleting the hunting query would delete the parser
+            [System.IO.File]::WriteAllText("$Dir/p.yaml", "id: p`nname: P`nfunctionAlias: MyParser`nquery: T`n")
+            $state = [PSCustomObject]@{ Resources = @([PSCustomObject]@{ ResourceType = 'HuntingQuery'; ResourceId = 'p'; DisplayName = 'P' }, [PSCustomObject]@{ ResourceType = 'HuntingQuery'; ResourceId = 'old'; DisplayName = 'Old' }) }
+            $plan = Build-DroverDeploymentPlan -Bundle (Load-DroverBundle -Manifest @{ parsers = @('./p.yaml') } -BaseDir $Dir) -Client $null -State $state -IncludeOrphans $true
+            @($plan.Items | Where-Object Operation -eq 'Delete' | ForEach-Object { $_.ResourceId }) -join ',' | Should -Be 'old'
         }
     }
 

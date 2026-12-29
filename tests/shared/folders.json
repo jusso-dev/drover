@@ -4,13 +4,19 @@
   "r/.h/b.yaml": "id: 22222222-1111-1111-1111-111111111111\nname: Dot\nseverity: Low\nquery: T\n",
   "r/.h/in/c.yaml": "id: 33333333-1111-1111-1111-111111111111\nname: DotDeep\nseverity: Low\nquery: T\n",
   "r/.git/d.yaml": "id: 44444444-1111-1111-1111-111111111111\nname: Git\nseverity: Low\nquery: T\n",
-  "out/e.yaml": "id: 55555555-1111-1111-1111-111111111111\nname: Linked\nseverity: Low\nquery: T\n"
+  "out/e.yaml": "id: 55555555-1111-1111-1111-111111111111\nname: Linked\nseverity: Low\nquery: T\n",
+  "shared/top.yaml": "id: 66666666-1111-1111-1111-111111111111\nname: Top\nseverity: Low\nquery: T\n",
+  "shared/team/t.yaml": "id: 77777777-1111-1111-1111-111111111111\nname: Team\nseverity: Low\nquery: T\n",
+  "m/a.yaml": "id: 88888888-1111-1111-1111-111111111111\nname: M\nseverity: Low\nquery: T\n",
+  "sol/Package/mainTemplate.json": "{\"resources\": [{\"type\": \"x/contentTemplates\", \"properties\": {\"mainTemplate\": {\"resources\": [{\"type\": \"y/AlertRuleTemplates\", \"name\": \"99999999-1111-1111-1111-111111111111\", \"kind\": \"Scheduled\", \"properties\": {\"displayName\": \"Off\", \"severity\": \"Low\", \"enabled\": false, \"query\": \"T\"}}]}}}]}"
  },
  "links": {
   "r/link": "../out",
-  "r/loop": "."
+  "r/loop": ".",
+  "linked/team": "../shared/team",
+  "shared/team/up": "..",
+  "m/pack": "../missing"
  },
- "locked": "r/shut",
  "cases": [
   {
    "spec": "./r",
@@ -22,7 +28,7 @@
   },
   {
    "spec": "./r/*/b.yaml",
-   "result": "Dot;"
+   "result": "Dot;AnalyticRule"
   },
   {
    "spec": "./r/*.yaml",
@@ -30,18 +36,35 @@
   },
   {
    "spec": "./r",
-   "locked": true,
+   "locked": "r/shut",
    "result": "Dot,DotDeep,Linked,Plain;AnalyticRule"
   },
   {
    "spec": "./r/**/*.yaml",
-   "locked": true,
+   "locked": "r/shut",
    "result": "Dot,DotDeep,Linked,Plain;AnalyticRule"
   },
   {
    "spec": "./r/*.yaml",
-   "locked": true,
+   "locked": "r/shut",
    "result": "Plain;"
+  },
+  {
+   "spec": "./linked",
+   "result": "Team,Top;"
+  },
+  {
+   "spec": "./m",
+   "result": "M;AnalyticRule"
+  },
+  {
+   "spec": "./sol",
+   "result": "Off;"
+  },
+  {
+   "spec": "./sol",
+   "locked": "sol/Analytic Rules",
+   "result": ";AnalyticRule"
   }
  ]
 }

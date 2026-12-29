@@ -239,7 +239,7 @@
   }
  },
  {
-  "alone": "other",
+  "alone": "lost",
   "inList": "other",
   "entry": {
    "id": "/subscriptions/s/x/savedSearches/abc",
@@ -251,7 +251,7 @@
   }
  },
  {
-  "alone": "other",
+  "alone": "lost",
   "inList": "other",
   "entry": {
    "id": "/subscriptions/s/x/savedSearches/abc",
@@ -261,8 +261,8 @@
   }
  },
  {
-  "alone": "other",
-  "inList": "other",
+  "alone": "lost",
+  "inList": "lost",
   "entry": {
    "id": "/subscriptions/s/x/savedSearches/abc",
    "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
@@ -320,7 +320,7 @@
   }
  },
  {
-  "alone": "other",
+  "alone": "lost",
   "inList": "other",
   "entry": {
    "id": "abc",
@@ -330,8 +330,8 @@
   }
  },
  {
-  "alone": "other",
-  "inList": "other",
+  "alone": "lost",
+  "inList": "lost",
   "entry": {
    "name": "abc",
    "properties": {

@@ -861,15 +861,21 @@ function Test-DroverJsonHunt {
     # Another kind of resource, as the API gives it
     $type = [string](Get-DroverDictValue $Entry @('type') '')
     if ($type -match '^\w+(\.\w+)+/' -and $type -notlike '*savedSearches*' -and $type -notlike '*hunting*' -and [string](Get-DroverDictValue $Entry @('category') '') -ine 'Hunting Queries') { return $false }
-    # A live saved search of another category or a function would be replaced by a hunting query
-    $id = [string](Get-DroverDictValue $Entry @('id') ''); $function = ([string](Get-DroverDictValue $Entry @('functionAlias') '')).Trim()
-    if ($id.Trim() -and ($function -or ($id -like '*/savedSearches/*' -and [string](Get-DroverDictValue $Entry @('category') '') -ine 'Hunting Queries'))) { return $false }
     if ($keys -contains 'query') { return $true }
     if (([string](Get-DroverDictValue $Entry @('kind') '')).Trim() -in $script:DroverRuleKindNames) { return $false }
     if ($keys -contains 'displayName' -or [string](Get-DroverDictValue $Entry @('category') '') -ieq 'Hunting Queries') { return $true }
     if (Test-DroverMisspeltQuery $keys) { return $true }
     foreach ($k in $script:DroverRuleOnlySettings) { if ($keys -contains $k) { return $false } }
     return ($keys -contains 'id' -or $keys -contains 'name') -and ((Test-DroverAttackNames $Entry) -or (Test-DroverHuntingFolder $Path))
+}
+
+function Test-DroverOtherSearch {
+    <# Whether it names a live function or saved search of another category, which a hunting query would replace. The CLI has the same function. #>
+    param([System.Collections.IDictionary]$Entry)
+    $id = [string](Get-DroverDictValue $Entry @('id') '')
+    if (-not $id.Trim()) { return $false }
+    if (([string](Get-DroverDictValue $Entry @('functionAlias') '')).Trim()) { return $true }
+    return $id -like '*/savedSearches/*' -and [string](Get-DroverDictValue $Entry @('category') '') -ine 'Hunting Queries'
 }
 
 function New-DroverHuntFromDocument {
@@ -920,6 +926,7 @@ function Load-DroverHuntingQueriesFromFile {
     if (-not $OnNothing -and $OnWarning) { $OnNothing = { param($file) & $OnWarning "No hunting queries were found in '$file'." } }
     $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
     $text = [System.IO.File]::ReadAllText($full)
+    $other = [System.Collections.Generic.List[string]]::new(); $otherText = "Left out '{0}' ({1}): it is a function or another saved search, which a hunting query would replace."
     $out = [System.Collections.Generic.List[object]]::new()
 
     if ($ext -eq '.json') {
@@ -938,7 +945,8 @@ function Load-DroverHuntingQueriesFromFile {
             if (-not ($p -is [System.Collections.IDictionary])) {
                 # Drover's own layout as JSON. A list can hold rules as well, so only what says it is a hunting query is taken from one
                 if ($isList -and [string](Get-DroverDictValue $res @('category') '') -ine 'Hunting Queries') { continue }
-                if ($f['Flat'] -and (Test-DroverJsonHunt $res $full)) {
+                if ($f['Flat'] -and (Test-DroverOtherSearch $res)) { $other.Add([string](Get-DroverDictValue $res @('displayName', 'name') '')) }
+                elseif ($f['Flat'] -and (Test-DroverJsonHunt $res $full)) {
                     $hunt = New-DroverHuntFromDocument $res $full
                     # The Azure CLI lists saved searches without 'properties'
                     if ($hunt.Id -like '*/savedSearches/*') { $hunt.Id = (Get-DroverArmId $hunt.Id).Id }
@@ -955,7 +963,8 @@ function Load-DroverHuntingQueriesFromFile {
                 continue
             }
             # Templates can hold other saved searches as well, with another category or none
-            if ([string](Get-DroverDictValue $p @('category') '') -ine 'Hunting Queries' -or ([string](Get-DroverDictValue $p @('functionAlias') '')).Trim()) { continue }
+            if ([string](Get-DroverDictValue $p @('category') '') -ine 'Hunting Queries') { continue }
+            if (([string](Get-DroverDictValue $p @('functionAlias') '')).Trim()) { $other.Add([string](Get-DroverDictValue $p @('displayName') '')); continue }
             $armId = Get-DroverArmId ([string](Get-DroverDictValue $resolved @('name') ''))
             $info = Get-DroverSavedSearchTags $p['tags']
             $desc = $info.Description; $tactics = $info.Tactics; $techs = $info.Techniques
@@ -1003,7 +1012,8 @@ function Load-DroverHuntingQueriesFromFile {
         }
         # As in JSON: a function would be replaced by a hunting query
         if (([string](Get-DroverDictValue $doc @('id') '')).Trim() -and ([string](Get-DroverDictValue $doc @('functionAlias') '')).Trim()) {
-            if ($OnNothing) { & $OnNothing $full }
+            if ($OnWarning) { & $OnWarning ($otherText -f [string](Get-DroverDictValue $doc @('displayName', 'name') ''), $full) }
+            if ($OnLost) { & $OnLost $full }
             return , @()
         }
         $q = [string](Get-DroverDictValue $doc @('query') '')
@@ -1014,8 +1024,9 @@ function Load-DroverHuntingQueriesFromFile {
         elseif ($OnUnused) { & $OnUnused (New-DroverHuntFromDocument $doc $full).DisplayName }
     }
     if ($OnUnused) { foreach ($h in $out) { if ([string]::IsNullOrWhiteSpace($h.Query) -and $ext -notin '.yaml', '.yml' -and -not $h.PSObject.Properties['FromPackage']) { & $OnUnused $h.DisplayName } } }
-    if ($OnLost -and $ext -eq '.json' -and @($out | Where-Object { [string]::IsNullOrWhiteSpace($_.Query) }).Count -gt 0) { & $OnLost $full }
-    if ($OnNothing -and $ext -eq '.json' -and $out.Count -eq 0) { & $OnNothing $full }
+    if ($OnWarning) { foreach ($name in $other) { & $OnWarning ($otherText -f $name, $full) } }
+    if ($OnLost -and $ext -eq '.json' -and ($other.Count -gt 0 -or @($out | Where-Object { [string]::IsNullOrWhiteSpace($_.Query) }).Count -gt 0)) { & $OnLost $full }
+    if ($OnNothing -and $ext -eq '.json' -and $out.Count -eq 0 -and $other.Count -eq 0) { & $OnNothing $full }
     $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) -or $ext -in '.yaml', '.yml' })
     if ($OnWarning -and ($kept.Count -lt $out.Count -or $out.Count -eq 0) -and $ext -ne '.json') {
         $label = if ($ext -eq '.kql') { $out[0].DisplayName } else { [string](Get-DroverDictValue $doc @('displayName', 'name') ([System.IO.Path]::GetFileNameWithoutExtension($full))) }
@@ -1095,7 +1106,7 @@ function Load-DroverWatchlists {
     if ($many) {
         $files = Resolve-DroverFiles -BaseDir $BaseDir -Patterns @($spec) -Extensions '.csv', '.json', '.yaml', '.yml' -OnUnreadable {
             param($folder)
-            $Warnings.Add("The folder '$(Get-DroverRelativePath $BaseDir $folder)' could not be read. Deployed content of this type is not pruned until it can be.")
+            $Warnings.Add("'$(Get-DroverRelativePath $BaseDir $folder)' was left out, because it cannot be read or links back to a folder above it. Deployed content of this type is not pruned until it can be.")
             [void]$Unresolved.Add('Watchlist')
         }
         if ($files.Count -eq 0) { $Warnings.Add("No watchlist files matched '$spec'."); [void]$Unresolved.Add('Watchlist'); return }

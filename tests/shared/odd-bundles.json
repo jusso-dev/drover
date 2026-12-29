@@ -201,7 +201,7 @@
    "h/a.yaml": "id: h\nname: H\nquery: T\n",
    "h/p.yaml": "id: p\nname: P\nfunctionAlias: MyParser\nquery: T\n"
   },
-  "result": "H;"
+  "result": "H;HuntingQuery"
  },
  {
   "name": "a function is named as a hunting query",
@@ -219,5 +219,30 @@
    "h/a.json": "{\"name\": \"abc\", \"properties\": {\"category\": \"Hunting Queries\", \"query\": \"T\"}}"
   },
   "result": "stops"
+ },
+ {
+  "name": "a function in the API's layout lies with the hunting queries",
+  "manifest": "huntingQueries: [./h]\n",
+  "files": {
+   "h/a.yaml": "id: h\nname: H\nquery: T\n",
+   "h/p.json": "{\"name\": \"abc\", \"properties\": {\"displayName\": \"P\", \"category\": \"Hunting Queries\", \"functionAlias\": \"MyParser\", \"query\": \"T\"}}"
+  },
+  "result": "H;HuntingQuery"
+ },
+ {
+  "name": "a part of a Sigma file is a list",
+  "manifest": "sigma: [{path: ./s}]\n",
+  "files": {
+   "s/a.yml": "title: A\nlogsource:\n  category: process_creation\n  product: windows\ndetection:\n  sel:\n    Image: a.exe\n  condition: sel\n---\n- title: B\n"
+  },
+  "result": "A;AnalyticRule"
+ },
+ {
+  "name": "a Sigma file is a list",
+  "manifest": "sigma: [{path: ./s}]\n",
+  "files": {
+   "s/a.yml": "- title: B\n"
+  },
+  "result": ";AnalyticRule"
  }
 ]

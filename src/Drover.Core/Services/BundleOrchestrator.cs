@@ -125,8 +125,11 @@ public sealed class BundleOrchestrator
         if (manifest.HasUnknownSection) bundle.UnresolvedContent.Add("*");
         void Unreadable(string folder, string then, params string[] types)
         {
-            bundle.LoadWarnings.Add($"The folder '{Path.GetRelativePath(baseDir, folder)}' could not be read. {then}.");
+            bundle.LoadWarnings.Add($"'{Path.GetRelativePath(baseDir, folder)}' was left out, because it cannot be read or links back to a folder above it. {then}.");
             bundle.UnresolvedContent.UnionWith(types);
+            // It may hold the own files of what a package has switched off
+            if (types.Contains("AnalyticRule")) bundle.UnusedRuleIds.Add("*");
+            if (types.Contains("HuntingQuery")) bundle.UnusedHuntNames.Add("*");
         }
         // A folder that is there but empty is a choice. A path that leads nowhere is more likely a mistake, and must not look like removed content.
         List<string> Find(string section, string spec, string[] types, params string[] extensions)
@@ -310,8 +313,8 @@ public sealed class BundleOrchestrator
         if (!bundle.AnalyticRules.Any(r => r.FromPackage) && !bundle.HuntingQueries.Any(h => h.FromPackage)) return;
         var rules = bundle.AnalyticRules.Where(r => !r.FromPackage).Select(r => r.ResolveRuleId()).Concat(bundle.UnusedRuleIds).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var hunts = bundle.HuntingQueries.Where(h => !h.FromPackage).Select(h => h.DisplayName).Concat(bundle.UnusedHuntNames).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var n = bundle.AnalyticRules.RemoveAll(r => r.FromPackage && rules.Contains(r.ResolveRuleId())) + bundle.HuntingQueries.RemoveAll(h => h.FromPackage && (hunts.Contains(h.DisplayName) || hunts.Contains("*")));
-        if (n > 0) bundle.LoadWarnings.Add($"{n} item(s) in solution packages were left out, because their own files are here as well.");
+        var n = bundle.AnalyticRules.RemoveAll(r => r.FromPackage && (rules.Contains(r.ResolveRuleId()) || rules.Contains("*"))) + bundle.HuntingQueries.RemoveAll(h => h.FromPackage && (hunts.Contains(h.DisplayName) || hunts.Contains("*")));
+        if (n > 0) bundle.LoadWarnings.Add($"{n} item(s) in solution packages were left out, because their own files are here as well{(rules.Contains("*") || hunts.Contains("*") ? " or may be in what could not be read" : "")}.");
     }
 
     internal static void ApplyWorkspaceOverlay(DroverBundle bundle, WorkspaceOverlayConfig overlay)
@@ -433,6 +436,10 @@ public sealed class BundleOrchestrator
         {
             var desiredKeys = new HashSet<string>(DeployedNames.StateKeys(bundle), StringComparer.OrdinalIgnoreCase); var desiredPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var e in EnumerateTracked(bundle)) { desiredKeys.Add($"{e.ResourceType}:{e.ResourceId}"); if (!string.IsNullOrWhiteSpace(e.SourcePath)) desiredPaths.Add($"{e.ResourceType}:{e.SourcePath}"); }
+            // Both are saved searches, so deleting the one would delete the other
+            foreach (var k in desiredKeys.ToList())
+                if (k.StartsWith("KqlParser:", StringComparison.OrdinalIgnoreCase)) desiredKeys.Add($"HuntingQuery:{k[10..]}");
+                else if (k.StartsWith("HuntingQuery:", StringComparison.OrdinalIgnoreCase)) desiredKeys.Add($"KqlParser:{k[13..]}");
             var seenOrphans = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var t in state.Resources)
             {
@@ -836,7 +843,7 @@ public sealed class BundleOrchestrator
             if (File.Exists(full)) return [full];
             if (!Directory.Exists(full)) return [];
             var extSet = new HashSet<string>(extensions, StringComparer.OrdinalIgnoreCase);
-            return FilesIn(full, true, onUnreadable)
+            return FilesIn(full, true, false, onUnreadable)
                 .Where(f => (extSet.Count == 0 || extSet.Contains(Path.GetExtension(f))))
                 .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
         }
@@ -851,7 +858,7 @@ public sealed class BundleOrchestrator
         var isSingleSeg = !relGlob.Contains('/');
         var regex = GlobToRegex(relGlob);
         var results = new List<string>();
-        foreach (var file in FilesIn(searchRoot, !(isSingleSeg && !relGlob.Contains("**", StringComparison.Ordinal)), onUnreadable))
+        foreach (var file in FilesIn(searchRoot, !(isSingleSeg && !relGlob.Contains("**", StringComparison.Ordinal)), relGlob.Split('/')[..^1].Any(s => s != "**"), onUnreadable))
             if (regex.IsMatch(isSingleSeg ? Path.GetFileName(file) : Path.GetRelativePath(searchRoot, file).Replace('\\', '/'))) results.Add(Path.GetFullPath(file));
         return results.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
     }
@@ -860,7 +867,8 @@ public sealed class BundleOrchestrator
     /// The files in a folder, also in hidden and linked ones, but not those of git and the "._" files macOS adds on some drives. The PowerShell
     /// module has the same function: what one tool deploys and the other does not see would be pruned.
     /// </summary>
-    private static List<string> FilesIn(string root, bool recurse, Action<string>? onUnreadable)
+    /// <param name="namesFolders">Whether the pattern is about folders by name. A link back can then have a name that nothing else here has.</param>
+    private static List<string> FilesIn(string root, bool recurse, bool namesFolders, Action<string>? onUnreadable)
     {
         var found = new List<string>();
         void Read(string folder, string real, List<string> above)
@@ -869,6 +877,8 @@ public sealed class BundleOrchestrator
             // One folder that cannot be read, common on Windows, does not stop the rest
             try { files = Directory.GetFiles(folder); folders = recurse ? Directory.GetDirectories(folder) : []; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { onUnreadable?.Invoke(folder); return; }
+            // A link to nothing, or to a folder that may not be opened, is among the files
+            if (recurse) foreach (var f in files) if (RealPlace(f) is var there && there != f && !File.Exists(there)) onUnreadable?.Invoke(f);
             found.AddRange(files.Where(f => !Path.GetFileName(f).StartsWith("._", StringComparison.Ordinal)));
             above = [.. above, real];
             foreach (var next in folders)
@@ -876,18 +886,19 @@ public sealed class BundleOrchestrator
                 var name = Path.GetFileName(next);
                 if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)) continue;
                 // A link back to a folder this one is in would go on for ever
-                var place = RealPlace(next, Path.Combine(real, name));
-                if (!above.Contains(place, StringComparer.OrdinalIgnoreCase)) Read(next, place, above);
+                var place = RealPlace(Path.Combine(real, name));
+                if (!above.Contains(place, OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase)) Read(next, place, above);
+                else if (namesFolders) onUnreadable?.Invoke(next);
             }
         }
-        Read(root, RealPlace(root, root), []);
+        Read(root, RealPlace(root), []);
         return found;
     }
 
-    private static string RealPlace(string folder, string otherwise)
+    private static string RealPlace(string folder)
     {
-        try { return Path.TrimEndingDirectorySeparator(Directory.ResolveLinkTarget(folder, true)?.FullName ?? otherwise); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Path.TrimEndingDirectorySeparator(otherwise); }
+        try { return Path.TrimEndingDirectorySeparator(Directory.ResolveLinkTarget(folder, true)?.FullName ?? folder); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Path.TrimEndingDirectorySeparator(folder); }
     }
 
     private static Regex GlobToRegex(string glob)

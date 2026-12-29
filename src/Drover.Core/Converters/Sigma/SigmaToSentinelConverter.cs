@@ -79,7 +79,7 @@ public sealed class SigmaToSentinelConverter
             while (parser.Accept<DocumentStart>(out _))
             {
                 var raw = DroverInternal.YamlRaw.Deserialize<object>(parser);
-                if (DroverInternal.NormalizeYamlObject(raw) is not Dictionary<string, object?> norm) continue;
+                if (DroverInternal.NormalizeYamlObject(raw) is not Dictionary<string, object?> norm) { if (raw is not null) options.OnSkipped?.Invoke(""); continue; }
                 if (norm.ContainsKey("correlation") && !norm.ContainsKey("detection"))
                     throw CreateCorrelationUnsupportedException(GetStr(norm, "title") ?? sourcePath ?? "unnamed");
                 if (!norm.ContainsKey("detection")) { options.OnSkipped?.Invoke(GetStr(norm, "title") ?? ""); continue; }

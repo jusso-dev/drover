@@ -10,6 +10,8 @@ public sealed class HuntingQueryDefinition : Services.IDeployable
     public List<string> Warnings { get => _warnings ??= []; set => _warnings = value; }
     internal bool HasWarnings => _warnings is { Count: > 0 };
     internal bool FromPackage { get; set; }
+    /// <summary>A function, or a saved search of another category, that a hunting query would replace. It is left out, and nothing is pruned.</summary>
+    internal bool IsOther { get; set; }
     public string ResolveSearchId() => Deployed?.Name ?? (!string.IsNullOrWhiteSpace(Id) ? Id.Trim() : $"drover-hunt-{DeterministicGuid.FromString($"hunting:{DisplayName}"):N}");
     internal Services.DeployedName? Deployed;
     Services.DeployedName? Services.IDeployable.Deployed { get => Deployed; set => Deployed = value; }
