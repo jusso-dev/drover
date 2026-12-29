@@ -81,7 +81,7 @@ public sealed class DefenderRestClient : IDefenderClient, IDisposable
     private const string WritePermission = "CustomDetection.ReadWrite.All";
 
     private static readonly MediaTypeWithQualityHeaderValue JsonAccept = new("application/json");
-    private static readonly ProductInfoHeaderValue UserAgent = new("Drover-Defender", "0.3.0");
+    private static readonly ProductInfoHeaderValue UserAgent = new("Drover-Defender", "0.4.0");
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;

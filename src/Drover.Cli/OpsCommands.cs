@@ -12,7 +12,7 @@ namespace Drover.Cli;
 /// <summary>Operational commands: backup / restore / migrate, drift, rule health, bulk set, template upgrade, coverage, Defender-portal lint.</summary>
 public static partial class Program
 {
-    internal const string DroverVersion = "0.3.0";
+    internal const string DroverVersion = "0.4.0";
     internal const int ExitDrift = 5;
     internal const int ExitConfirmationRequired = 6;
 

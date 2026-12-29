@@ -32,7 +32,7 @@ public sealed class BackupDroverWorkspaceCmdlet : DroverCmdletBase
     protected override void EndProcessing()
     {
         var client = DroverSession.RequireClient();
-        var version = typeof(BackupService).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
+        var version = typeof(BackupService).Assembly.GetName().Version?.ToString(3) ?? "0.4.0";
         var (zip, manifest) = BackupService.CreateAsync(client, version, m => WriteVerbose(m), CancellationToken).GetAwaiter().GetResult();
         foreach (var w in manifest.Warnings) WriteWarning(w);
         if (ParameterSetName == "File")

@@ -57,7 +57,7 @@ public sealed class ExchangeOnlineRestClient : IExchangeOnlineClient, IDisposabl
     public const int MaxNotesLength = 255;
 
     private static readonly MediaTypeWithQualityHeaderValue JsonAccept = new("application/json");
-    private static readonly ProductInfoHeaderValue UserAgent = new("Drover-Exchange", "0.3.0");
+    private static readonly ProductInfoHeaderValue UserAgent = new("Drover-Exchange", "0.4.0");
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;

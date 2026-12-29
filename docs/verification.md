@@ -5,7 +5,7 @@ Short record of automated checks, end-to-end stand-in runs, security scans, and 
 ## Scope and Commit
 
 - **Target release:** `v0.4.0`
-- **Verified branch / commit:** updated at release commit before tagging (see `git show v0.4.0`)
+- **Verified commits:** `3755d14` (hardening, secret redaction, docs, and review fixes) and the `v0.4.0` release tag commit (version bump and changelog only; all 7 check parts re-run on the exact tagged commit)
 - **Test environment:** macOS arm64 (.NET 10 SDK, PowerShell 7.6+, Node.js 20, gitleaks, PSScriptAnalyzer, Pester)
 - **Live tenant calls:** none (all Azure ARM and Microsoft Graph calls ran against stateful local stand-ins)
 

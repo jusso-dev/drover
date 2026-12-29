@@ -92,7 +92,7 @@ public static class RawResourceKinds
 public sealed partial class SentinelRestClient : ISentinelClient, IDisposable
 {
     private static readonly MediaTypeWithQualityHeaderValue JsonAccept = new("application/json");
-    private static readonly ProductInfoHeaderValue UserAgent = new("Drover-Sentinel", "0.3.0");
+    private static readonly ProductInfoHeaderValue UserAgent = new("Drover-Sentinel", "0.4.0");
     private static readonly string[] MillisecondRetryHeaders = ["x-ms-retry-after-ms", "retry-after-ms"];
 
     private readonly HttpClient _http;
