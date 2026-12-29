@@ -30,7 +30,9 @@ public sealed class ExchangeApiException(HttpStatusCode statusCode, string url, 
         var summary = TryExtractError(responseBody);
         if (string.IsNullOrWhiteSpace(summary))
             summary = responseBody.Length <= 800 ? responseBody : responseBody[..800] + "...";
-        return $"Exchange Online Admin API returned HTTP {(int)statusCode} ({statusCode}) for {url}: {summary}{(string.IsNullOrWhiteSpace(hint) ? "" : hint)}";
+        var safeUrl = Services.SecretScrubber.Scrub(url);
+        var safeSummary = Services.SecretScrubber.Scrub(summary);
+        return $"Exchange Online Admin API returned HTTP {(int)statusCode} ({statusCode}) for {safeUrl}: {safeSummary}{(string.IsNullOrWhiteSpace(hint) ? "" : hint)}";
     }
 
     private static string? TryExtractError(string body)

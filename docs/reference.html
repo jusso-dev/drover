@@ -471,23 +471,23 @@
               <td data-label="Purpose">Offline (or <code>--test-query</code> live) Kusto KQL, schema, STIX 2.1, watchlist, and MITRE ATT&amp;CK validation for a bundle.</td>
               <td data-label="Key flags"><code>--schema --test-query --html --junit --ado --json</code></td>
             </tr>
-            <tr data-surface="cli" data-search="drover plan drift diff offline plan-out check-rbac json">
+            <tr data-surface="cli" data-search="drover plan drift diff offline plan-out check-rbac json defender tenant keep-enabled disable-rules">
               <td data-label="Command"><span class="cmd-name">drover plan</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Compute Terraform-style drift plan with field-level and unified KQL diffs against Sentinel or offline, with optional signed plan artefact and RBAC preflight.</td>
-              <td data-label="Key flags"><code>--offline --diff --skip-existing-enabled --keep-enabled --check-rbac --plan-out --redact-ti --html --json</code></td>
+              <td data-label="Purpose">Compute Terraform-style drift plan with field-level and unified KQL diffs against Sentinel and Defender XDR (or offline), with optional signed plan artefact and RBAC preflight.</td>
+              <td data-label="Key flags"><code>--offline --diff --disable-rules --skip-existing-enabled --keep-enabled --tenant --graph-token --check-rbac --plan-out --redact-ti --html --json</code></td>
             </tr>
-            <tr data-surface="cli" data-search="drover apply deploy gitops targets-file canary concurrency yes json redact-ti redact-kql">
+            <tr data-surface="cli" data-search="drover apply deploy gitops targets-file canary concurrency yes json redact-ti redact-kql defender tenant disable-rules">
               <td data-label="Command"><span class="cmd-name">drover apply</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Deploy a <code>drover.yaml</code> bundle to one workspace or fan out across multiple targets with canary gating. Destructive <code>Delete</code>/<code>Replace</code> changes, and switching off live rules, default safely to dry-run preview (exit 6) unless <code>--yes</code> or <code>--plan-in</code> is passed.</td>
-              <td data-label="Key flags"><code>--dry-run --yes --diff --redact-ti --redact-kql --skip-existing-enabled --keep-enabled --plan-in --targets-file --canary --concurrency --max-changes --json</code></td>
+              <td data-label="Purpose">Deploy a <code>drover.yaml</code> bundle (Sentinel and Defender XDR custom detections) to one workspace/tenant or fan out across multiple Sentinel targets with canary gating. Destructive <code>Delete</code>/<code>Replace</code> changes, and switching off live rules, default safely to dry-run preview (exit 6) unless <code>--yes</code>, <code>--keep-enabled</code>, or <code>--plan-in</code> is passed.</td>
+              <td data-label="Key flags"><code>--dry-run --yes --diff --disable-rules --redact-ti --redact-kql --skip-existing-enabled --keep-enabled --tenant --graph-token --plan-in --targets-file --canary --concurrency --max-changes --json</code></td>
             </tr>
-            <tr data-surface="cli" data-search="drover import analytic-rules hunting-queries glob arm enable skip json">
-              <td data-label="Command"><span class="cmd-name">drover import analytic-rules</span></td>
+            <tr data-surface="cli" data-search="drover import analytic-rules defender-detections hunting-queries glob arm enable skip json">
+              <td data-label="Command"><span class="cmd-name">drover import analytic-rules / defender-detections</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Manifest-free bulk import of YAML globs, ARM JSON templates, or Content Hub <code>mainTemplate.json</code> into Sentinel.</td>
-              <td data-label="Key flags"><code>--enable --disable --skip-existing-enabled --keep-enabled --check-rbac --dry-run --ado --json</code></td>
+              <td data-label="Purpose">Manifest-free bulk import of Sentinel YAML globs, ARM JSON templates, Content Hub <code>mainTemplate.json</code>, or Defender XDR custom detections (Graph v1.0 JSON/YAML).</td>
+              <td data-label="Key flags"><code>--enable --disable --disable-rules --skip-existing-enabled --keep-enabled --tenant --graph-token --state --prune --check-rbac --dry-run --ado --json</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover export enabled-only analytic-rules-only pull baseline json cloud">
               <td data-label="Command"><span class="cmd-name">drover export</span></td>
@@ -533,11 +533,11 @@
               <td data-label="Purpose">Detect drift between the repo and the workspace. Exit 5 on drift.</td>
               <td data-label="Key flags"><code>--unmanaged --attribute --absorb --junit --summary</code></td>
             </tr>
-            <tr data-surface="cli" data-search="drover backup create list verify restore migrate azure storage">
+            <tr data-surface="cli" data-search="drover backup create list verify restore migrate azure storage defender">
               <td data-label="Command"><span class="cmd-name">drover backup / restore / migrate</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
-              <td data-label="Purpose">Zip backups to a file or Azure Storage; non-destructive restore; workspace-to-workspace migration.</td>
-              <td data-label="Key flags"><code>--storage-account --container --keep --overwrite --disable-rules --dry-run</code></td>
+              <td data-label="Purpose">Zip backups of Sentinel and Defender XDR custom detections to a file or Azure Storage; non-destructive restore; Sentinel workspace-to-workspace migration.</td>
+              <td data-label="Key flags"><code>--storage-account --container --keep --tenant --graph-token --kinds --overwrite --disable-rules --dry-run</code></td>
             </tr>
             <tr data-surface="cli" data-search="drover sources health log source new latency empty columns connector">
               <td data-label="Command"><span class="cmd-name">drover sources health</span></td>

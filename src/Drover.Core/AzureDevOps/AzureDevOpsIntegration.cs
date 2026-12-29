@@ -309,8 +309,9 @@ public static class AzureDevOpsReporter
             .AppendLine(changing ? "This ended after changes had begun, so some may have been made. Anything Drover reported before is out of date." : "There is no plan or result for the latest changes. Anything Drover reported before is out of date.");
         if (!string.IsNullOrWhiteSpace(message))
         {
-            var fence = MarkdownFenceFor(message);
-            sb.AppendLine().AppendLine(fence).AppendLine(message.Trim()).AppendLine(fence);
+            var safeMessage = Services.SecretScrubber.Scrub(message).Trim();
+            var fence = MarkdownFenceFor(safeMessage);
+            sb.AppendLine().AppendLine(fence).AppendLine(safeMessage).AppendLine(fence);
         }
         if (validation is not null) AppendIssues(sb, validation.Issues, sensitiveThreatIntelNames);
         return sb.ToString();

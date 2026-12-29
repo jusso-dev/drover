@@ -1,4 +1,5 @@
 using Drover.Core.Client;
+using Drover.Core.Services;
 
 namespace Drover.Cli;
 
@@ -156,10 +157,10 @@ public static partial class Program
 
     internal static int HandleUnhandledException(Exception ex, bool jsonMode)
     {
-        var (exitCode, category, message, detail) = ex switch
+        var (exitCode, category, rawMessage, detail) = ex switch
         {
-            SentinelApiException api => (1, "sentinel_api", api.Message, (object?)new { statusCode = (int)api.StatusCode, errorCode = api.ErrorCode, method = api.Method, url = api.Url }),
-            DefenderApiException defApi => (1, "defender_api", defApi.Message, new { statusCode = (int)defApi.StatusCode, errorCode = defApi.ErrorCode, method = defApi.Method, url = defApi.Url }),
+            SentinelApiException api => (1, "sentinel_api", api.Message, (object?)new { statusCode = (int)api.StatusCode, errorCode = api.ErrorCode, method = api.Method, url = SecretScrubber.Scrub(api.Url) }),
+            DefenderApiException defApi => (1, "defender_api", defApi.Message, new { statusCode = (int)defApi.StatusCode, errorCode = defApi.ErrorCode, method = defApi.Method, url = SecretScrubber.Scrub(defApi.Url) }),
             ExchangeApiException exApi => (1, "exchange_api", exApi.Message, new { statusCode = (int)exApi.StatusCode }),
             YamlDotNet.Core.YamlException yaml => (2, "yaml_parse", $"YAML parse error at line {yaml.Start.Line}, column {yaml.Start.Column}: {yaml.InnerException?.Message ?? yaml.Message}", new { line = yaml.Start.Line, column = yaml.Start.Column }),
             System.Text.Json.JsonException json => (2, "json_parse", $"JSON parse error{(json.LineNumber.HasValue ? $" at line {json.LineNumber + 1}" : "")}: {json.Message}", new { line = json.LineNumber + 1 }),
@@ -171,6 +172,7 @@ public static partial class Program
             ArgumentException arg => (1, "invalid_argument", arg.Message, null),
             _ => (1, "error", ex.Message, null)
         };
+        var message = SecretScrubber.Scrub(rawMessage);
 
         if (Failure.Value is { } notes) notes.Message ??= message;
         if (jsonMode && !JsonWritten.Value)

@@ -38,6 +38,7 @@ Assign roles to the Entra ID Managed Identity or App Registration backing your A
 | **Hunting Queries, KQL/ASIM Parsers, `--test-query`, `drover schema export`** | **Log Analytics Contributor** (or `Log Analytics Reader` for query/schema only) | `Microsoft.OperationalInsights/workspaces/savedSearches/*`<br>`Microsoft.OperationalInsights/workspaces/query/read` | Required because Sentinel hunting queries and parsers are stored as Log Analytics `savedSearches`. |
 | **Workbooks** | **Workbook Contributor** | `Microsoft.Insights/workbooks/read`, `write`, `delete` | Required only if deploying Workbooks. |
 | **Automation Rules + Playbooks** | **Microsoft Sentinel Automation Contributor** (+ **Logic App Contributor** on playbook RG) | `Microsoft.SecurityInsights/automationRules/*` | Required only if deploying Automation Rules that invoke Logic Apps. |
+| **Defender XDR Custom Detections (CLI)** | Microsoft Graph **`CustomDetection.Read.All`** (plan/backup) or **`CustomDetection.ReadWrite.All`** (deploy/undo/restore) | `GET/POST/PATCH/DELETE /v1.0/security/rules/detectionRules` | Grant as **Application permissions** with admin consent on the WIF app registration. Azure RBAC roles and the Azure CLI first-party app do not grant Graph `CustomDetection.*`. Delegated users also need Defender XDR Unified RBAC **Detection tuning (Manage)**. |
 | **Exchange Online Blocked Domains (TABL)** | **Tenant AllowBlockList Manager** (Exchange RBAC) + **`Exchange.ManageAsApp`** API permission | `New/Get/Remove-TenantAllowBlockListItems` (`https://outlook.office365.com/.default`) | Grant **Office 365 Exchange Online → Application permissions → `Exchange.ManageAsApp`** with admin consent on the WIF service connection app, then assign the Exchange RBAC role `Tenant AllowBlockList Manager` (or `Security Administrator` / `Exchange Administrator`). |
 
 ### Least-Privilege Custom Role (Analytic Rules Only, Strict DevOps)
@@ -286,6 +287,24 @@ Copy [`azure-pipelines/examples/threat-intel-watchlists-exchange.yml`](../azure-
    New-ServicePrincipal -AppId "<APP_CLIENT_ID>" -ObjectId "<ENTERPRISE_APP_OBJECT_ID>" -DisplayName "Drover Exchange TABL"
    New-ManagementRoleAssignment -Role "Tenant AllowBlockList Manager" -App "<APP_CLIENT_ID>"
    ```
+
+### Granting Microsoft Defender XDR Permissions to Your WIF Service Connection
+
+If your `drover.yaml` includes `defenderDetections` (CLI only), grant Microsoft Graph permissions on the same WIF app registration (zero client secrets):
+
+1. Open **Microsoft Entra admin centre → App registrations** and select the app backing your WIF service connection (`sc-sentinel-plan` or `sc-sentinel-deploy`).
+2. Under **API permissions → Add a permission → Microsoft Graph → Application permissions**, add:
+   - `CustomDetection.Read.All` on the read-only PR plan / backup connection.
+   - `CustomDetection.ReadWrite.All` on the approval-gated deploy connection.
+3. Click **Grant admin consent**.
+4. Set `DEFENDER_TENANT_ID` (or `defender.tenantId` in `drover.yaml`). Drover acquires the Graph token directly from the WIF/OIDC identity and never logs or exports access tokens.
+
+## 3c. GitHub Actions Pipelines (OIDC)
+
+Two ready-to-copy GitHub Actions workflows ship in `examples/github-actions/` (using `azure/login@v2` with OIDC federation and verified SHA-256 CLI downloads):
+
+- [`examples/github-actions/sentinel-deploy.yml`](../examples/github-actions/sentinel-deploy.yml): validates `drover.yaml`, publishes a diff plan on PRs (`GITHUB_STEP_SUMMARY` + signed `plan.json` artefact), and deploys to Sentinel + Defender XDR on merges to `main` behind a `sentinel-production` environment approval with `--disable-rules --keep-enabled --check-rbac`.
+- [`examples/github-actions/sentinel-operations.yml`](../examples/github-actions/sentinel-operations.yml): nightly backup to Azure Storage, drift detection, and log source health checks.
 
 ---
 

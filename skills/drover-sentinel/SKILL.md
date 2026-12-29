@@ -299,6 +299,17 @@ enable rules for the user without asking.
 Before any `restore`, `migrate`, `rules set` or `templates upgrade` without `--dry-run`: take a backup, confirm the
 target workspace with the user, and show the dry-run. `migrate` targets the `--to-*` workspace, not `SENTINEL_WORKSPACE_NAME`.
 
+## Troubleshooting and recovery
+
+- **Defender XDR 401/403:** Azure RBAC (`Microsoft Sentinel Contributor`) and the Azure CLI first-party app cannot call Graph `CustomDetection.*`. Use an Entra app registration with `CustomDetection.Read.All` (read) or `CustomDetection.ReadWrite.All` (write) plus admin consent; delegated users also need Defender XDR Unified RBAC **Detection tuning (Manage)**. A permission error always fails loudly and never treats the tenant as empty.
+- **Exit code 6 on `apply`:** Either the plan contains deletions/replacements or disabled pack rules would switch off live enabled rules. Re-run with `--keep-enabled` (update and leave enabled), `--skip-existing-enabled` (leave untouched), `--plan-in <plan.json>`, or `--yes` (confirm).
+- **Sentinel 409 Conflict after undo/delete:** Sentinel reserves a deleted rule's ID for a cooldown period. Disable rules instead of deleting to pause a pack, or assign a new `id` in the YAML.
+- **HTTP 429 Too Many Requests:** Drover retries ARM and Graph requests automatically using `Retry-After`. Lower `--concurrency 2` on busy tenants.
+- **Concurrent run blocked (`Another deployment is using the state file`):** Two runs targeted the same `--state` file at once. Wait for the first run to finish and retry; the `.lock` file clears automatically if a process exits or crashes.
+- **Interrupted or partial deploy:** Succeeded items are saved into `--state` before exit and failed rules are named with their exact error. Fix the cause and re-run the same command to finish the remaining items.
+- **Upgrading from v0.3.0:** Existing v0.3.0 state files upgrade cleanly in place and gain `defenderTenantKey` on the next deploy. Saved v0.3.0 signed plans (without `contentSha256`) are refused; regenerate them with `drover plan --plan-out`.
+- **Secrets in errors:** Drover scrubs Bearer tokens, JWTs, Basic auth headers, OAuth secrets, and SAS signatures from API exception messages, logs, summaries, backup warnings, and PR failure comments.
+
 ## Safety rules
 
 1. Confirm the workspace (`SENTINEL_WORKSPACE_NAME`) with the user before the first live write in a session.

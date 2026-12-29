@@ -52,7 +52,7 @@ public sealed class AzureIdentityTokenProvider : IAccessTokenProvider, IDisposab
             catch (Exception ex)
             {
                 if (!_hasExplicitCredential && await TryAzureCliTokenAsync(scope, _subscriptionId, _tenantId, ct).ConfigureAwait(false) is { } cli) { _cache[scope] = cli; return cli.Token; }
-                throw new InvalidOperationException($"Failed to acquire Azure access token for scope '{scope}'. Connect with Connect-AzAccount / Connect-DroverSentinel, set AZURE_CLIENT_ID/AZURE_TENANT_ID/AZURE_CLIENT_SECRET, or run 'az login'. Inner error: {ex.Message}", ex);
+                throw new InvalidOperationException($"Failed to acquire Azure access token for scope '{scope}'. Connect with Connect-AzAccount / Connect-DroverSentinel, set AZURE_CLIENT_ID/AZURE_TENANT_ID/AZURE_CLIENT_SECRET, or run 'az login'. Inner error: {Services.SecretScrubber.Scrub(ex.Message)}", ex);
             }
         }
         finally { _refreshGate.Release(); }

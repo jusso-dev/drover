@@ -1,0 +1,58 @@
+# Verification Evidence
+
+Short record of automated checks, end-to-end stand-in runs, security scans, and guide verification completed before releasing Drover `v0.4.0`.
+
+## Scope and Commit
+
+- **Target release:** `v0.4.0`
+- **Verified branch / commit:** updated at release commit before tagging (see `git show v0.4.0`)
+- **Test environment:** macOS arm64 (.NET 10 SDK, PowerShell 7.6+, Node.js 20, gitleaks, PSScriptAnalyzer, Pester)
+- **Live tenant calls:** none (all Azure ARM and Microsoft Graph calls ran against stateful local stand-ins)
+
+## Automated Test and Lint Suites
+
+| Check | Result |
+|---|---|
+| .NET Core + CLI unit & integration suite (`dotnet test tests/Drover.Core.Tests`) | 743 / 743 passed (0 failed, 0 skipped), including `DefenderDetectionsTests` and `SecretScrubberTests` |
+| PowerShell Pester suite (3 shards across module + CLI parity + PS 5.1 guards) | 194 / 194 passed (0 failed) |
+| PowerShell ScriptAnalyzer (PS 5.1 compatibility & lint) | Clean (0 errors) |
+| Azure DevOps `DroverSentinel@1` Node20 task tests (`tests/Drover.AdoTask.Tests`) | 15 / 15 passed (including SIGTERM/SIGINT cancellation and `keepEnabled`) |
+| CLI & PowerShell offline smoke checks (`examples/drover.yaml`) | Passed |
+
+## Security and Dependency Scans
+
+| Scan | Result |
+|---|---|
+| NuGet vulnerability scan (`dotnet list Drover.slnx package --vulnerable --include-transitive`) | 0 vulnerable packages across all 4 projects (`Drover.Core`, `Drover.Cli`, `Drover.PowerShell`, `Drover.Core.Tests`) |
+| NuGet deprecation scan (`dotnet list Drover.slnx package --deprecated`) | 0 deprecated packages in shipping projects (`Azure.Identity` upgraded to `1.21.0`, `Azure.Core` to `1.53.0`); only `xunit 2.9.3` (Legacy test framework) remains in `Drover.Core.Tests` |
+| Azure DevOps task npm dependencies (`azure-devops-extension/tasks/DroverSentinelV1/package.json`) | 0 runtime npm dependencies (standard Node.js 20 only) |
+| Git secret scan (`gitleaks git . --log-opts="--first-parent HEAD"`) | 0 leaks across 259 commits (7.09 MB scanned) |
+| Secret redaction tests (`SecretScrubberTests` + PowerShell `Protect-DroverLogText`) | Verified Bearer tokens, raw JWTs, Basic credentials, OAuth secrets, and SAS `sig=` query values are scrubbed from API exceptions, JSON errors, stderr, PR failure summaries, backup warnings, and PowerShell log helpers; signed plans, state files, and backup zips contain zero tokens |
+
+## End-to-End Client Pack and Fault Testing (Stand-Ins)
+
+Tested with the full `sentinel-detections-au` rule pack (180 Sentinel analytic rules, 85 Defender XDR custom detections, 15 hunting queries, 1 watchlist) plus pre-existing client-owned Sentinel and Defender rules:
+
+| Scenario | Result |
+|---|---|
+| New-user CLI binary install (`dist/drover-osx-arm64`) + `validate` + `plan --offline` | Passed (0 errors, 0 warnings across all 281 pack resources) |
+| New-user PowerShell module zip install (`dist/Drover-PowerShell-Module.zip`) + `Import-Module Drover` + `Test-DroverContent` + `Get-DroverPlan -Offline` | Passed (51 exported commands, 196 Sentinel items planned; `defenderDetections` safely skipped with warning) |
+| Signed plan (`--plan-out`) -> deploy switched off (`--plan-in --disable-rules --state pack.json`) | Passed (all 180 Sentinel + 85 Defender deployed disabled; client-owned rules untouched) |
+| Live SOC rule protection (enable 20 Sentinel + 15 Defender, tune 3 each) | Plain re-import blocked with exit code `6` and 0 ARM/Graph writes; `--skip-existing-enabled` preserved tuned rules; `--keep-enabled` updated 20 changed queries while keeping all 35 SOC rules enabled |
+| Missing permission (HTTP `403` on Sentinel and Defender, including Azure CLI token) | Failed loudly with RBAC / `CustomDetection.Read.All` diagnosis; JWT scrubbed; 0 live rules pruned |
+| Request limit (HTTP `429` with `Retry-After` on ARM and Graph) | Retried automatically and completed cleanly with 0 lost updates |
+| Lost connection halfway + resume | Saved all 90 succeeded items into `--state`, reported 191 failures by name; re-running after reconnect finished all 281 items with 0 failures |
+| Two people deploying at once (`StateLock`, both in-process and two OS CLI processes) | Second run blocked immediately with `"Another deployment is using the state file..."` while first completed cleanly |
+| Upgrade from `v0.3.0` saved state (`pack.json` without `defenderTenantKey`) and `v0.3.0` signed plan | Existing 180 Sentinel rules + 5 SOC-enabled rules preserved, 85 Defender rules added, `pack.json` upgraded cleanly; legacy `v0.3.0` signed plan without `contentSha256` refused with upgrade message |
+| Backup -> Undo -> Restore (`backup create`, `apply undo.yaml --prune --yes`, `restore`) | Verified combined zip (182 Sentinel + 87 Defender + 15 hunting + 1 watchlist); undo removed only the 180 Sentinel + 85 Defender pack rules (keeping client's own 4 rules); restore brought all 285 items back |
+| Published GitHub release install check (CLI binary + PowerShell zip + `SHA256SUMS.txt`) | Verified after publishing `v0.4.0` release assets |
+
+## What Still Needs a Real Tenant
+
+The following items cannot be proven against local stand-ins and must be checked against a real client workspace/tenant before enabling detections in production:
+
+1. **Table and column availability:** whether every KQL query in a rule pack compiles against the specific tables and connectors ingested in the client's workspace and Defender XDR tenant (`drover validate --test-query`, `drover lint --upstream`).
+2. **Sentinel deleted-rule ID cooldown:** the exact duration Sentinel returns `409 Conflict` when re-using a recently deleted analytic rule GUID.
+3. **Alert volume and false-positive rate:** expected alert counts per day before switching rules on (`drover backtest`).
+4. **Live Microsoft Graph throttling and tenant quota:** real-world Graph rate limits on busy tenants and the 300 custom-detection tenant ceiling.
+5. **Client Entra app consent and Unified RBAC:** verifying admin consent for `CustomDetection.Read.All` / `CustomDetection.ReadWrite.All` and (for delegated users) Defender XDR Unified RBAC **Detection tuning (Manage)**.

@@ -674,7 +674,7 @@ public sealed class BundleOrchestrator
                     var missing = options.DryRun && reason == SolutionVersions.NotOffered;
                     AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, !missing, missing ? "Failed" : options.DryRun ? "WouldInstall" : "Installed", reason, sw.Elapsed));
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, false, "Failed", ex.Message, sw.Elapsed)); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new("ContentHubSolution", sol.ContentId, sol.DisplayName ?? sol.ContentId, false, "Failed", SecretScrubber.Scrub(ex.Message), sw.Elapsed)); }
             }
 
             async Task DeployBatchAsync<T>(IEnumerable<T> items, string type, Func<T, string> idFn, Func<T, string> nameFn, Func<T, PlanOperation, CancellationToken, Task> exec, Func<T, PlanOperation, string>? okAction = null, Func<T, string, string?>? skipReason = null, Func<T, PlanOperation, string?>? refusal = null) =>
@@ -691,7 +691,7 @@ public sealed class BundleOrchestrator
                         if (!options.DryRun) await exec(item, op, token);
                         AddResult(new(type, id, name, true, okAction?.Invoke(item, op) ?? (options.DryRun ? (op == PlanOperation.Replace ? "WouldReplace" : "WouldUpsert") : (op == PlanOperation.Replace ? "Replaced" : "Upserted")), null, sw.Elapsed));
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(type, id, name, false, "Failed", ex.Message, sw.Elapsed)); }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(type, id, name, false, "Failed", SecretScrubber.Scrub(ex.Message), sw.Elapsed)); }
                 });
 
             await DeployBatchAsync(bundle.Parsers, "KqlParser", p => p.ResolveSearchId(), p => p.FunctionAlias, (p, _, t) => client.UpsertParserAsync(p, t));
@@ -732,7 +732,7 @@ public sealed class BundleOrchestrator
                     else count = await client.UploadThreatIntelIndicatorsAsync(allTi, null, ct);
                     AddResult(new("ThreatIntel", "stix-upload", $"{count} indicator(s)", true, options.DryRun ? "WouldUpload" : "Uploaded", null, sw.Elapsed));
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException) { tiSucceeded = false; AddResult(new("ThreatIntel", "stix-upload", $"{allTi.Count} indicator(s)", false, "Failed", ex.Message, sw.Elapsed)); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { tiSucceeded = false; AddResult(new("ThreatIntel", "stix-upload", $"{allTi.Count} indicator(s)", false, "Failed", SecretScrubber.Scrub(ex.Message), sw.Elapsed)); }
             }
 
             tiFinished = true;
@@ -748,7 +748,7 @@ public sealed class BundleOrchestrator
                         continue;
                     }
                     try { if (!options.DryRun) await DeleteResourceAsync(client, defenderClient, item.ResourceType, item.ResourceId, ct); AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, true, options.DryRun ? "WouldDelete" : "Deleted", item.Reason, sw.Elapsed)); }
-                    catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", ex.Message, sw.Elapsed)); }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { AddResult(new(item.ResourceType, item.ResourceId, item.DisplayName, false, "DeleteFailed", SecretScrubber.Scrub(ex.Message), sw.Elapsed)); }
                 }
 
         }

@@ -24,9 +24,15 @@ function Test-DroverInPipeline { return $env:TF_BUILD -ieq 'true' -or $env:GITHU
 # files, so without this a rule title in a pull request could set variables for the steps that follow.
 function Protect-DroverLogText {
     param([Parameter(Position = 0)][AllowNull()][AllowEmptyString()][string]$Text, [switch]$Json)
-    if ([string]::IsNullOrEmpty($Text) -or -not (Test-DroverInPipeline)) { return $Text }
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    $scrubbed = [regex]::Replace($Text, '(?i)\bBearer\s+[A-Za-z0-9\-._~+/]{16,}=*', 'Bearer [REDACTED]')
+    $scrubbed = [regex]::Replace($scrubbed, '(?i)\bBasic\s+[A-Za-z0-9+/]{12,}={0,2}', 'Basic [REDACTED]')
+    $scrubbed = [regex]::Replace($scrubbed, '\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b', '[REDACTED-JWT]')
+    $scrubbed = [regex]::Replace($scrubbed, '(?i)(client_secret|access_token|refresh_token|id_token|client_assertion|api_key|apikey)(\s*[:=]\s*["'']?)([^"''\s&,;}{]{6,})', '$1$2[REDACTED]')
+    $scrubbed = [regex]::Replace($scrubbed, '(?i)([?&](?:sig|sv_sig)=)([^&\s"'']+)', '$1[REDACTED]')
+    if (-not (Test-DroverInPipeline)) { return $scrubbed }
     # GitHub Actions takes ##[ anywhere in a line, and :: where a line starts
-    $safe = [regex]::Replace($Text, '(?i)##(vso)?\[', $(if ($Json) { '##$1\u005B' } else { '##$1%5B' }))
+    $safe = [regex]::Replace($scrubbed, '(?i)##(vso)?\[', $(if ($Json) { '##$1\u005B' } else { '##$1%5B' }))
     if ($Json) { return $safe }
     return [regex]::Replace($safe, '(?<=^|[\r\n])([^\S\r\n]*)::', '$1:%3A')
 }

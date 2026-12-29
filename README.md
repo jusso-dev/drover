@@ -18,11 +18,11 @@
 
 # Drover
 
-**Bulk Microsoft Sentinel content management in PowerShell & C#.**
+**Bulk Microsoft Sentinel and Defender XDR content management in PowerShell & C#.**
 
-*Drover* brings declarative, GitOps-friendly bulk content management to Microsoft Sentinel, combining a pure native **PowerShell script module** (`Drover`, zero `.NET` build required on Windows PowerShell 5.1 & PowerShell 7+), a fast compiled **.NET 10 / C# core engine & CLI** (`drover`), and a native **Azure DevOps** extension (`DroverSentinel@1`).
+*Drover* brings declarative, GitOps-friendly bulk content management to Microsoft Sentinel and Microsoft Defender XDR, combining a fast compiled **.NET 10 / C# core engine & CLI** (`drover`), a pure native **PowerShell script module** (`Drover`, zero `.NET` build required on Windows PowerShell 5.1 & PowerShell 7+), and a native **Azure DevOps** extension (`DroverSentinel@1`).
 
-Move entire detection packs (like `Azure/Azure-Sentinel` or `ThreatDefence/agentic-attack-detections`), Content Hub solutions, Scheduled / NRT / MSIC analytic rules, Sigma & YARA rules, custom threat hunting queries, STIX 2.1 Threat Intelligence feeds, watchlists, automation rules, workbooks, and KQL parsers into Sentinel cleanly, idempotently, and with `-WhatIf` / `--dry-run` drift planning.
+Move entire detection packs (such as `sentinel-detections-au`, `Azure/Azure-Sentinel`, or `ThreatDefence/agentic-attack-detections`), Microsoft Defender XDR custom detections (CLI), Content Hub solutions, Scheduled / NRT / MSIC analytic rules, Sigma & YARA rules, custom threat hunting queries, STIX 2.1 Threat Intelligence feeds, watchlists, automation rules, workbooks, and KQL parsers cleanly, idempotently, and with `-WhatIf` / `--dry-run` drift planning.
 
 ---
 
@@ -32,13 +32,14 @@ Move entire detection packs (like `Azure/Azure-Sentinel` or `ThreatDefence/agent
 
 | Capability | What Drover does |
 |---|---|
-| **Analytic rules (all kinds and formats)** | Bulk upsert Scheduled, NRT, Microsoft incident-creation and Fusion rules from native YAML, ARM templates (parameters and variables resolved), portal exports and Content Hub `mainTemplate.json`. Keeps portal-only fields with read-merge-write, supports recursive globs, and can pull enabled rules (`--enabled-only`) or leave rules that are already enabled alone (`--skip-existing-enabled`). |
-| **Everything else Sentinel holds** | Hunting queries (YAML, JSON, ARM, `.kql`), watchlists with key-based row sync, automation rules, workbooks, KQL/ASIM parsers, and Content Hub solution installs. |
+| **Analytic rules (all kinds and formats)** | Bulk upsert Scheduled, NRT, Microsoft incident-creation and Fusion rules from native YAML, ARM templates (parameters and variables resolved), portal exports and Content Hub `mainTemplate.json`. Keeps portal-only fields with read-merge-write, supports recursive globs, imports switched off (`--disable-rules`), protects live SOC-enabled rules (`--keep-enabled`, `--skip-existing-enabled`), and can pull enabled rules (`--enabled-only`). |
+| **Defender XDR custom detections (CLI)** | Full Microsoft Graph v1.0 (`/v1.0/security/rules/detectionRules`) lifecycle via `drover`: validate (`DR-DD-*`), plan, deploy switched off (`--disable-rules`), update while keeping SOC-enabled rules on (`--keep-enabled`), skip enabled (`--skip-existing-enabled`), drift-check, back up, undo with shared `--state`, and restore. Diagnoses 401/403 permission gaps from token claims and never treats a permission failure as an empty tenant. *(CLI only; the PowerShell module skips `defenderDetections` with a warning and protects them from pruning.)* |
+| **Everything else Sentinel holds** | Hunting queries (YAML, JSON, ARM, `.kql`), watchlists with key-based row sync, automation rules, workbooks, KQL/ASIM parsers, Exchange Online Tenant Allow/Block List domains, and Content Hub solution installs. |
 | **Sigma and YARA** | Built-in compilers to KQL (Sentinel, Defender XDR and ASIM profiles) that emit explicit conversion warnings (`--strict` exits `2` on warnings) and fail closed on constructs they cannot translate safely (including Sigma 2.0 `correlation:` rules and binary-only YARA conditions). YARA metadata hashes, including repeated and numbered keys, are matched in Defender XDR queries and can feed threat intel. |
 | **Threat intelligence** | STIX 2.1, TAXII 2.1, MISP, CSV and plain-text IOC feeds, with linear-time STIX 2.1 pattern validation, defanged-indicator handling, feed-diff revocation and resumable uploads. |
 | **Validation** | Static KQL/schema checks (and `Microsoft.Azure.Kusto.Language` in the C# engine), plus analytic rule (`DR-AR-*`), watchlist (`DR-WL-*`), STIX 2.1 threat intel (`DR-TI-*`), automation rule (`DR-AU-*`), entity-mapping, RE2 regex and MITRE ATT&CK checks. `--test-query` / `-TestQuery` runs them live. |
-| **Plan and apply** | Terraform-style `plan` / `apply` with field-level and unified KQL diffs (`--diff`), safe dry-run previews by default on destructive `Delete`/`Replace` changes (exit `6` until confirmed with `--yes` or a signed `--plan-in`), opt-in `--prune`, blast-radius limits (`--max-changes`), RBAC preflight, `--json` output, and multi-workspace roll-out with a canary. |
-| **Reports and pipelines** | Accessible Hallmark HTML reports with TLP redaction, JUnit output, Azure DevOps templates and the `DroverSentinel@1` task with workload identity federation. No step fetches or prints an access token. |
+| **Plan and apply** | Terraform-style `plan` / `apply` with field-level and unified KQL diffs (`--diff`), safe dry-run previews by default on destructive `Delete`/`Replace` changes or switching off live rules (exit `6` until confirmed with `--yes`, `--keep-enabled`, `--skip-existing-enabled`, or a signed `--plan-in`), concurrent-deploy state locking (`.lock`), opt-in `--prune`, blast-radius limits (`--max-changes`), RBAC preflight, `--json` output, and multi-workspace roll-out with a canary. |
+| **Reports and pipelines** | Accessible Hallmark HTML reports with TLP redaction, JUnit output, automatic secret scrubbing on error messages and summaries, GitHub Actions OIDC workflows, Azure DevOps templates, and the `DroverSentinel@1` task with workload identity federation. No step fetches or prints an access token. |
 
 ### Operate and keep it healthy
 
@@ -68,16 +69,59 @@ Full guide: [Operations & Health](https://jusso-dev.github.io/drover/operations.
 - **Pure Native PowerShell (Zero `.NET` build needed):** **Windows PowerShell 5.1** (`powershell.exe`) or **[PowerShell 7+](https://github.com/PowerShell/PowerShell)** (`pwsh`) on Windows, macOS, or Linux. No Visual Studio, no `.NET SDK`, and no external PSGallery modules required.
 - **Optional C# CLI:** Download a prebuilt binary from [GitHub Releases](https://github.com/jusso-dev/drover/releases/latest) (`drover-win-x64.exe`, `drover-osx-arm64`, `drover-linux-x64`), or build from source with **[.NET 10 SDK](https://dotnet.microsoft.com/download)**.
 
-### 2. Install or Import the Native PowerShell Module (No Build Needed)
+### 2. Install the Standalone CLI (Recommended for Sentinel + Defender XDR)
 
-**From GitHub Releases (Windows):**
+Download the prebuilt binary and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/jusso-dev/drover/releases/latest), verify the checksum, and put `drover` on your `PATH`:
+
+**macOS (Apple Silicon):**
+
+```bash
+VER=v0.4.0
+curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/drover-osx-arm64"
+curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/SHA256SUMS.txt"
+grep 'drover-osx-arm64$' SHA256SUMS.txt | shasum -a 256 -c -
+chmod +x drover-osx-arm64
+mkdir -p "$HOME/.local/bin" && mv drover-osx-arm64 "$HOME/.local/bin/drover"
+drover --version
+```
+
+**Linux (x64):**
+
+```bash
+VER=v0.4.0
+curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/drover-linux-x64"
+curl -fsSLO "https://github.com/jusso-dev/drover/releases/download/$VER/SHA256SUMS.txt"
+grep 'drover-linux-x64$' SHA256SUMS.txt | sha256sum -c -
+chmod +x drover-linux-x64
+mkdir -p "$HOME/.local/bin" && mv drover-linux-x64 "$HOME/.local/bin/drover"
+drover --version
+```
+
+**Windows (PowerShell):**
 
 ```powershell
-# Download Drover-PowerShell-Module.zip from https://github.com/jusso-dev/drover/releases/latest
-$modFolder = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'WindowsPowerShell\Modules\Drover' } else { 'PowerShell\Modules\Drover' }
-$dest = Join-Path ([Environment]::GetFolderPath('MyDocuments')) $modFolder
+$ver = 'v0.4.0'
+Invoke-WebRequest "https://github.com/jusso-dev/drover/releases/download/$ver/drover-win-x64.exe" -OutFile drover.exe
+Invoke-WebRequest "https://github.com/jusso-dev/drover/releases/download/$ver/SHA256SUMS.txt" -OutFile SHA256SUMS.txt
+$expected = (Select-String -Path SHA256SUMS.txt -Pattern 'drover-win-x64\.exe$').Line.Split()[0]
+if ((Get-FileHash drover.exe -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch!' }
+.\drover.exe --version
+```
+
+### 3. Install or Import the Native PowerShell Module (No Build Needed)
+
+**From GitHub Releases (Windows, macOS, Linux):**
+
+```powershell
+# Download Drover-PowerShell-Module.zip and SHA256SUMS.txt from https://github.com/jusso-dev/drover/releases/latest
+$dest = if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') {
+    $modFolder = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'WindowsPowerShell\Modules\Drover' } else { 'PowerShell\Modules\Drover' }
+    Join-Path ([Environment]::GetFolderPath('MyDocuments')) $modFolder
+} else {
+    Join-Path $HOME '.local/share/powershell/Modules/Drover'
+}
 Expand-Archive -Path .\Drover-PowerShell-Module.zip -DestinationPath $dest -Force
-Get-ChildItem -Path $dest -Recurse -File | Unblock-File
+if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') { Get-ChildItem -Path $dest -Recurse -File | Unblock-File }
 
 Import-Module Drover
 Get-Command -Module Drover
@@ -100,7 +144,7 @@ Get-Command -Module Drover
 ./drover.ps1 plan ./examples/drover.yaml --offline
 ```
 
-### 3. Try It Offline First (No Azure Subscription Needed)
+### 4. Try It Offline First (No Azure Subscription Needed)
 
 ```pwsh
 # Validate KQL, MITRE ATT&CK, Sigma & YARA rules in the sample bundle
@@ -242,7 +286,66 @@ rules:
     reason: TICKET-1234
 ```
 
-Exit codes: `0` ok, `1` failure, `2` validation/lint/health/parse check failed (or `--strict` warnings), `3` RBAC preflight failed, `4` rule selector not found/ambiguous, `5` drift found, `6` destructive changes require `--yes` or `--plan-in` (defaulted safely to dry-run preview).
+### Client Pack Import Step by Step (Sentinel + Defender XDR)
+
+To roll out a combined Sentinel and Defender XDR detection pack (such as `sentinel-detections-au`) to a client safely, keep a state file (`pack.json`) alongside the client's engagement files:
+
+```bash
+export SENTINEL_SUBSCRIPTION_ID=<sub-guid>
+export SENTINEL_RESOURCE_GROUP=<rg>
+export SENTINEL_WORKSPACE_NAME=<log-analytics-workspace>
+export DEFENDER_TENANT_ID=<tenant-guid>
+# Auth: Entra app registration / service principal (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_CLIENT_SECRET)
+# or Azure DevOps / GitHub OIDC, or GRAPH_ACCESS_TOKEN for Microsoft Graph.
+
+# 1. Back up the client's live Sentinel and Defender XDR rules into one verified zip
+drover backup create --out before.zip
+drover backup verify before.zip
+
+# 2. Validate offline, then preview every ARM and Graph change (zero writes)
+drover validate drover.yaml
+drover plan drover.yaml --state pack.json --disable-rules --plan-out plan.json --diff
+
+# 3. Deploy from the reviewed plan (all imported Sentinel and Defender rules arrive switched off)
+drover apply drover.yaml --plan-in plan.json --state pack.json --disable-rules
+
+# 4. Update later: pull in improved queries without switching off rules the SOC has enabled
+drover apply drover.yaml --state pack.json --disable-rules --keep-enabled
+
+# 5. Undo (removes only what pack.json tracks; client-owned rules stay untouched)
+printf 'apiVersion: drover/v1\nname: undo\n' > undo.yaml
+drover apply undo.yaml --state pack.json --prune           # safe preview (exit 6)
+drover apply undo.yaml --state pack.json --prune --yes     # deletes tracked pack rules only
+
+# 6. Recover from backup if needed (non-destructive by default; add --overwrite to replace existing items)
+drover restore before.zip --dry-run
+drover restore before.zip
+```
+
+> **Note:** Sentinel can reject re-creating an analytic rule with the same GUID for several days after deletion (`409 Conflict`). To pause a pack temporarily, disable its rules instead of undoing it.
+
+Exit codes: `0` ok, `1` failure, `2` validation/lint/health/parse check failed (or `--strict` warnings), `3` RBAC preflight failed, `4` rule selector not found/ambiguous, `5` drift found, `6` destructive changes (`Delete`/`Replace`) or switching off live enabled rules require `--yes`, `--keep-enabled`, `--skip-existing-enabled`, or `--plan-in` (defaulted safely to dry-run preview).
+
+---
+
+## Troubleshooting and Known Limits
+
+| Symptom / Code | Cause and Fix |
+|---|---|
+| **Defender XDR `401` / `403`** | Azure RBAC (`Microsoft Sentinel Contributor`) and the Azure CLI first-party app cannot call Graph `CustomDetection.*`. Use an Entra app registration with `CustomDetection.Read.All` (read/plan/backup) or `CustomDetection.ReadWrite.All` (write/undo/restore) plus admin consent; delegated users also need Defender XDR Unified RBAC **Detection tuning (Manage)**. Drover never mistakes a permission error for an empty tenant. |
+| **Exit code `6` on re-import** | The pack has rules marked disabled that are now enabled in the workspace or Defender XDR, or the plan includes deletions/replacements. Use `--keep-enabled` (update and leave on), `--skip-existing-enabled` (leave untouched), or `--yes` (confirm). |
+| **Sentinel `409 Conflict` after undo/delete** | Sentinel reserves a deleted rule's ID for a cooldown period (sometimes days). Disable rules to pause a pack, or assign a new `id` before re-importing. |
+| **`Another deployment is using the state file`** | Two deployments targeted the same `--state` file simultaneously. Wait for the first run to finish and re-run; `.lock` is released automatically even if a process crashes. |
+| **Interrupted or partial deployment** | Drover records every item that succeeded into `--state` before exiting and lists failed rules by name. Fix the cause (or reconnect) and re-run the same command to finish the remaining items cleanly. |
+| **HTTP `429 Too Many Requests`** | Drover retries ARM and Graph requests automatically using `Retry-After`. For very large packs or shared tenants, lower `--concurrency 2`. |
+| **Upgrading from v0.3.0** | Existing v0.3.0 `--state` files upgrade automatically in place and gain `defenderTenantKey` on the next deploy. Saved v0.3.0 signed plans (which lacked a content digest) are refused with a clear message; regenerate the plan with `drover plan --plan-out`. |
+
+**Known limits:**
+- **Defender XDR custom detections are CLI-only (`drover`).** The PowerShell module skips `defenderDetections` with a warning, preserves tracked `DefenderDetection` entries in shared state files, and refuses to restore backups containing Defender detections (directing you to `drover restore`).
+- **Microsoft Defender XDR tenant limits:** up to **300** custom detection rules per tenant; Defender XDR table queries support only `PT0S`, `PT1H`, `PT3H`, `PT12H`, or `P1D`; up to **3** `{{Column}}` placeholders in alert title/description; up to **20** `customDetails` entries.
+- **Sovereign clouds:** Commercial (`AzurePublic`) and GCC use `https://graph.microsoft.com`; GCC High (`AzureUSGovernment` / `GCCHigh`) uses `https://graph.microsoft.us`; DoD (`AzureUSGovernmentDoD`) uses `https://dod-graph.microsoft.us`; China (`AzureChina`) uses `https://microsoftgraph.chinacloudapi.cn`.
+
+Verification evidence (tests run, scans, commit SHA, and what still requires a live tenant): [docs/verification.md](docs/verification.md). Release history: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -267,18 +370,20 @@ No step fetches or prints an access token: `AzureCLI@2` signs in with the servic
 
 Scheduled operations: [`azure-pipelines/examples/sentinel-operations.yml`](azure-pipelines/examples/sentinel-operations.yml) runs a nightly
 backup to Azure Storage (`drover-backup.yml`), a drift check (`drover-drift.yml`, JUnit + run summary, fails on drift) and a
-log source health check (`drover-source-health.yml`, fails on stale/silent/unparsed sources). A GitHub Actions
-equivalent using OIDC is in [`examples/github-actions/sentinel-operations.yml`](examples/github-actions/sentinel-operations.yml).
+log source health check (`drover-source-health.yml`, fails on stale/silent/unparsed sources). GitHub Actions OIDC equivalents are in [`examples/github-actions/sentinel-deploy.yml`](examples/github-actions/sentinel-deploy.yml) (PR plan + approval-gated Sentinel & Defender deploy) and [`examples/github-actions/sentinel-operations.yml`](examples/github-actions/sentinel-operations.yml) (nightly backup + drift).
 
-### Azure RBAC Permissions Required
+### Permissions to Ask a Client For (Azure RBAC & Microsoft Graph)
 
-| Operation / Content Type | Built-in Azure RBAC Role | Exact ARM Actions | Recommended Scope |
+| Operation / Content Type | Role / Permission | Exact Actions / Scopes | Recommended Scope |
 |---|---|---|---|
-| **Plan / PR Drift / Export Enabled Rules** | **Microsoft Sentinel Reader** | `Microsoft.SecurityInsights/alertRules/read`, `Microsoft.OperationalInsights/workspaces/read` | Resource Group or Workspace |
-| **Deploy / Update / Enable / Delete Analytic Rules** | **Microsoft Sentinel Contributor** | `Microsoft.SecurityInsights/alertRules/read`, `write`, `delete` | Resource Group or Workspace |
+| **Sentinel Plan / PR Drift / Export Enabled Rules** | **Microsoft Sentinel Reader** | `Microsoft.SecurityInsights/alertRules/read`, `Microsoft.OperationalInsights/workspaces/read` | Resource Group or Workspace |
+| **Sentinel Deploy / Update / Enable / Delete Analytic Rules** | **Microsoft Sentinel Contributor** | `Microsoft.SecurityInsights/alertRules/read`, `write`, `delete` | Resource Group or Workspace |
+| **Defender XDR Custom Detections (Plan / Backup / Drift)** | Microsoft Graph **`CustomDetection.Read.All`** | `GET /v1.0/security/rules/detectionRules` (Application or Delegated with admin consent) | Tenant (Entra app registration) |
+| **Defender XDR Custom Detections (Deploy / Update / Undo / Restore)** | Microsoft Graph **`CustomDetection.ReadWrite.All`** (+ Defender XDR Unified RBAC **Detection tuning (Manage)** for delegated users) | `GET/POST/PATCH/DELETE /v1.0/security/rules/detectionRules` | Tenant (Entra app registration) |
 | **Hunting Queries, KQL Parsers, `--test-query`, Schema Export** | **Log Analytics Contributor** | `Microsoft.OperationalInsights/workspaces/savedSearches/*`, `workspaces/query/read` | Log Analytics Workspace |
 | **Workbooks** | **Workbook Contributor** | `Microsoft.Insights/workbooks/*` | Resource Group |
 | **Automation Rules + Playbooks** | **Microsoft Sentinel Automation Contributor** | `Microsoft.SecurityInsights/automationRules/*` | Resource Group |
+| **Exchange Online Blocked Domains (TABL)** | **Tenant AllowBlockList Manager** + **`Exchange.ManageAsApp`** | `https://outlook.office365.com/.default` | Tenant (Entra app registration) |
 | **Backups to Azure Storage** | **Storage Blob Data Contributor** (backup, prune) / **Storage Blob Data Reader** (restore) | `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/*` | Backup container |
 | **Rule health / drift attribution** | **Log Analytics Reader** | `Microsoft.OperationalInsights/workspaces/query/read` (SentinelHealth, SecurityAlert, SecurityIncident, AzureActivity) | Log Analytics Workspace |
 | **Azure Repos PR Plan Comments** | `<Project> Build Service` → **Contribute to pull requests: Allow** | Azure DevOps Git PR Thread API (leave `Contribute` / `Force push` **Denied**) | Repository |

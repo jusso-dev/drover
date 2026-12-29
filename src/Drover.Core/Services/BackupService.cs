@@ -177,7 +177,7 @@ public static class BackupService
         await using var s = e.Open(); await s.WriteAsync(data, ct);
     }
 
-    private static string FirstLine(string s) { var i = s.IndexOfAny(['\r', '\n']); var l = i < 0 ? s : s[..i]; return l.Length > 240 ? l[..240] + "..." : l; }
+    private static string FirstLine(string s) { var clean = SecretScrubber.Scrub(s); var i = clean.IndexOfAny(['\r', '\n']); var l = i < 0 ? clean : clean[..i]; return l.Length > 240 ? l[..240] + "..." : l; }
 
     /// <summary>Opens a backup zip and verifies every file against the manifest. Throws on tampering, truncation, unsafe paths, or decompression-bomb limits.</summary>
     public static (BackupManifest Manifest, Dictionary<string, byte[]> Files) Open(byte[] zipBytes) => Open(zipBytes, Limits.Default);

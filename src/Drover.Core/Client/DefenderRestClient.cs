@@ -43,7 +43,10 @@ public sealed class DefenderApiException(HttpStatusCode statusCode, string metho
         if (string.IsNullOrWhiteSpace(summary))
             summary = responseBody.Length <= 800 ? responseBody : responseBody[..800] + "...";
         var codePart = string.IsNullOrWhiteSpace(code) ? "" : $" [{code}]";
-        return $"Microsoft Graph Defender API returned HTTP {(int)statusCode} ({statusCode}){codePart} for {method} {url}: {summary}{(string.IsNullOrWhiteSpace(hint) ? "" : " " + hint)}";
+        var safeUrl = Services.SecretScrubber.Scrub(url);
+        var safeSummary = Services.SecretScrubber.Scrub(summary);
+        var safeHint = string.IsNullOrWhiteSpace(hint) ? "" : " " + Services.SecretScrubber.Scrub(hint);
+        return $"Microsoft Graph Defender API returned HTTP {(int)statusCode} ({statusCode}){codePart} for {method} {safeUrl}: {safeSummary}{safeHint}";
     }
 
     internal static string? TryExtractError(string body, out string? code)

@@ -988,7 +988,9 @@ public sealed class SentinelApiException : Exception
             HttpStatusCode.TooManyRequests => " Hint: ARM/Sentinel throttled requests after retries; lower --concurrency and try again.",
             _ => ""
         };
-        return $"Sentinel API {method} {url} failed with {(int)statusCode} ({statusCode}): {summary}{hint}";
+        var safeUrl = Services.SecretScrubber.Scrub(url);
+        var safeSummary = Services.SecretScrubber.Scrub(summary);
+        return $"Sentinel API {method} {safeUrl} failed with {(int)statusCode} ({statusCode}): {safeSummary}{hint}";
     }
 
     private static string? TryParseArmError(string body, out string? code, out string? detail)

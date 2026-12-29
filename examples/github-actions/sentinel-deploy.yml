@@ -1,0 +1,116 @@
+# GitHub Actions: PR validation/plan + approval-gated Sentinel and Defender XDR deploy using OIDC (no client secrets).
+# Copy to .github/workflows/ in the repo that holds your drover.yaml.
+#
+# Setup:
+#   - Entra app registration with a federated credential for this repo/environment (no client secret).
+#   - Sentinel roles:
+#       * PR plan identity: Microsoft Sentinel Reader on the workspace/RG.
+#       * Deploy identity (gated behind GitHub Environment 'sentinel-production'): Microsoft Sentinel Contributor.
+#   - Defender XDR (optional, if drover.yaml includes defenderDetections):
+#       * PR plan app: Microsoft Graph Application permission CustomDetection.Read.All (admin consent).
+#       * Deploy app: Microsoft Graph Application permission CustomDetection.ReadWrite.All (admin consent).
+#   - Repo variables: AZURE_CLIENT_ID, AZURE_TENANT_ID, SENTINEL_SUBSCRIPTION_ID,
+#     SENTINEL_RESOURCE_GROUP, SENTINEL_WORKSPACE_NAME, optional DEFENDER_TENANT_ID, SENTINEL_CLOUD.
+
+name: Sentinel and Defender content
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # OIDC token for azure/login
+  contents: read
+
+env:
+  DROVER_VERSION: v0.4.0
+  SENTINEL_SUBSCRIPTION_ID: ${{ vars.SENTINEL_SUBSCRIPTION_ID }}
+  SENTINEL_RESOURCE_GROUP: ${{ vars.SENTINEL_RESOURCE_GROUP }}
+  SENTINEL_WORKSPACE_NAME: ${{ vars.SENTINEL_WORKSPACE_NAME }}
+  DEFENDER_TENANT_ID: ${{ vars.DEFENDER_TENANT_ID }}
+  SENTINEL_CLOUD: ${{ vars.SENTINEL_CLOUD }}
+
+jobs:
+  validate-and-plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install verified drover CLI
+        run: |
+          BASE="https://github.com/jusso-dev/drover/releases/download/${DROVER_VERSION}"
+          curl -fsSL "$BASE/drover-linux-x64" -o "$RUNNER_TEMP/drover"
+          curl -fsSL "$BASE/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep 'drover-linux-x64$' SHA256SUMS.txt | sed 's/drover-linux-x64$/drover/' | sha256sum -c -)
+          chmod +x "$RUNNER_TEMP/drover"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.SENTINEL_SUBSCRIPTION_ID }}
+
+      - name: Validate and plan
+        run: |
+          drover validate drover.yaml --junit validation.xml --html validation.html
+          drover plan drover.yaml --keep-enabled --diff --redact-ti \
+            --plan-out plan.json --html plan.html --summary plan.md
+          cat plan.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drover-plan
+          path: |
+            plan.json
+            plan.html
+            plan.md
+            validation.xml
+            validation.html
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: validate-and-plan
+    runs-on: ubuntu-latest
+    environment: sentinel-production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install verified drover CLI
+        run: |
+          BASE="https://github.com/jusso-dev/drover/releases/download/${DROVER_VERSION}"
+          curl -fsSL "$BASE/drover-linux-x64" -o "$RUNNER_TEMP/drover"
+          curl -fsSL "$BASE/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep 'drover-linux-x64$' SHA256SUMS.txt | sed 's/drover-linux-x64$/drover/' | sha256sum -c -)
+          chmod +x "$RUNNER_TEMP/drover"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.SENTINEL_SUBSCRIPTION_ID }}
+
+      - name: Deploy bundle (keep live SOC-enabled rules on)
+        run: |
+          drover apply drover.yaml \
+            --state .drover-state.json \
+            --disable-rules \
+            --keep-enabled \
+            --check-rbac \
+            --html deploy.html \
+            --summary deploy.md
+          cat deploy.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drover-deploy
+          path: |
+            deploy.html
+            deploy.md
+            .drover-state.json

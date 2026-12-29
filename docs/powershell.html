@@ -443,6 +443,10 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
               <td data-label="Protection">Simulates every <code>Import-*</code> and <code>Install-*</code> cmdlet with zero API writes to Sentinel.</td>
             </tr>
             <tr>
+              <td data-label="Switch"><span class="cmd-name">-KeepEnabled</span></td>
+              <td data-label="Protection">Updates analytic rules already enabled in Sentinel while keeping them enabled (instead of blocking with a live-rule guard).</td>
+            </tr>
+            <tr>
               <td data-label="Switch"><span class="cmd-name">-SkipExistingEnabled</span></td>
               <td data-label="Protection">Never overwrites or disables analytic rules already enabled in Sentinel (matched by both GUID and DisplayName).</td>
             </tr>
@@ -485,6 +489,14 @@ $plan | <span class="tok-k">Show-DroverPlan</span>
               <p>Windows marks files extracted from browser-downloaded ZIPs with a Zone.Identifier (Mark of the Web), and may restrict unsigned local scripts.</p>
               <p><strong>Fix:</strong> Unblock the module directory and allow local scripts for your user:</p>
               <p><code>Get-ChildItem "$HOME\Documents\WindowsPowerShell\Modules\Drover","$HOME\Documents\PowerShell\Modules\Drover" -Recurse -ErrorAction SilentlyContinue | Unblock-File</code><br/><code>Set-ExecutionPolicy -Scope CurrentUser RemoteSigned</code></p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Deploying Microsoft Defender XDR custom detections (<code>defenderDetections</code> in <code>drover.yaml</code>)</summary>
+            <div class="faq-item__body">
+              <p>Defender XDR custom detections (Microsoft Graph v1.0 <code>/v1.0/security/rules/detectionRules</code>) are managed by the compiled <code>drover</code> CLI only. The PowerShell module skips <code>defenderDetections</code> with a warning, preserves tracked <code>DefenderDetection</code> entries in shared state files so <code>-Prune</code> never deletes them, and stops with guidance if you try to restore a backup zip that contains Defender detections.</p>
+              <p><strong>Fix:</strong> Use the <code>drover</code> CLI (<code>drover plan</code>, <code>drover apply</code>, <code>drover import defender-detections</code>, <code>drover backup create</code>, <code>drover restore</code>) whenever a pack includes Defender XDR custom detections.</p>
             </div>
           </details>
 
