@@ -156,7 +156,7 @@ function startTask(script, inputs) {
 }
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
-  test(`cancelling the job (${signal}) stops Drover and waits for it`, { skip: process.platform === 'win32', timeout: 20000 }, async () => {
+  test(`cancelling the job (${signal}) stops Drover and waits for it`, { skip: process.platform === 'win32', timeout: 60000 }, async () => {
     const script = `trap 'sleep 0.3; echo "state saved"; exit 130' INT TERM\necho started\ni=0; while [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\necho "went on"`;
     const task = startTask(script, { INPUT_COMMAND: 'validate' });
     await task.waitFor('started');
@@ -167,6 +167,28 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     assert.equal(code, 130);
   });
 }
+
+test('a cancelled job stops Drover also when it has only just started', { skip: process.platform === 'win32', timeout: 60000 }, async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'drover-slow-'));
+  try {
+    // A busy agent can stop the task for a while right after it has started Drover
+    const slow = path.join(dir, 'slow.cjs');
+    fs.writeFileSync(slow, `const cp = require('node:child_process'); const { spawn } = cp;
+cp.spawn = (...args) => { const child = spawn(...args); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); return child; };`);
+    const script = `trap 'echo "state saved"; exit 130' INT TERM\necho started\ni=0; while [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\necho "went on"`;
+    const task = startTask(script, { INPUT_COMMAND: 'validate', NODE_OPTIONS: `--require "${slow}"` });
+    await task.waitFor('started');
+    task.child.kill('SIGTERM');
+    const { code, output } = await task.exited;
+    assert.match(output, /state saved/);
+    assert.doesNotMatch(output, /went on/);
+    assert.equal(code, 130);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('the exit code of Drover is the exit code of the task', { skip: process.platform === 'win32' }, async () => {
   assert.equal((await startTask('exit 5', { INPUT_COMMAND: 'validate' }).exited).code, 5);

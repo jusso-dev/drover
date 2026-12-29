@@ -288,10 +288,18 @@ async function exchangeAzureTokenIfConfigured(endpointId, isExchange, cloudInput
  */
 function runDrover(cmd, args, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: 'inherit', env });
+    let child;
     const forward = (signal) => { child.kill(signal); };
     const signals = ['SIGINT', 'SIGTERM'];
+    // Listen first: on a busy agent Drover can be at work before the next line here runs
     for (const signal of signals) process.on(signal, forward);
+    try {
+      child = spawn(cmd, args, { stdio: 'inherit', env });
+    } catch (err) {
+      for (const signal of signals) process.off(signal, forward);
+      reject(err);
+      return;
+    }
     const finish = (done) => (value) => {
       for (const signal of signals) process.off(signal, forward);
       done(value);
