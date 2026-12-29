@@ -901,11 +901,10 @@ function Load-DroverBundle {
     $hubSols  = [System.Collections.Generic.List[object]]::new()
     $unresolved = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if (Test-DroverManifestKeys -Node $Manifest -Warnings $warnings) { [void]$unresolved.Add('*') }
-    # The PowerShell module does not deploy or prune Defender XDR custom detections; always keep them safe in shared state files.
-    [void]$unresolved.Add('DefenderDetection')
     $defenderEntries = ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('defenderDetections'))
     if ($defenderEntries.Count -gt 0) {
         $warnings.Add("Defender XDR custom detections ('defenderDetections') are supported in the 'drover' CLI, not the PowerShell module. They were skipped here, and deployed Defender detections are not pruned.")
+        [void]$unresolved.Add('DefenderDetection')
     }
     $find = @{ BaseDir = $BaseDir; Warnings = $warnings; Unresolved = $unresolved }
     foreach ($section in 'sigma', 'yara', 'threatIntel', 'watchlists') {
@@ -1355,6 +1354,10 @@ function Build-DroverDeploymentPlan {
         foreach ($prev in $State.Resources) {
             $pk = "$($prev.ResourceType):$($prev.ResourceId)"
             if (-not $desiredKeys.Contains($pk) -and $seenOrphans.Add($pk)) {
+                if ($prev.ResourceType -ieq 'DefenderDetection') {
+                    Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Skip' 'Kept: Defender XDR custom detections are managed by the drover CLI, not the PowerShell module' (Get-DroverDictValue $prev @('SourcePath'))
+                    continue
+                }
                 if ($unresolved -contains '*' -or $unresolved -contains $prev.ResourceType) {
                     Add-PlanItem $prev.ResourceType $prev.ResourceId $prev.DisplayName 'Skip' 'Kept: not in the bundle, but the manifest names content that was not found (see the warnings)' (Get-DroverDictValue $prev @('SourcePath'))
                     continue

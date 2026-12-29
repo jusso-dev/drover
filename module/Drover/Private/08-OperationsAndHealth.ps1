@@ -726,7 +726,7 @@ function Invoke-DroverBackupRestore {
 
     $backupWarnings = Get-DroverDictList $manifest @('warnings')
     $defPaths = @(& $entriesFor 'defenderDetections')
-    $defGap = Get-DroverBackupGaps -Warnings $backupWarnings -Kind 'defenderDetections' | Select-Object -First 1
+    $defGap = Get-DroverBackupGaps -Warnings $backupWarnings -Kind 'defenderDetections' | Select-Object -First 1 -Wait
     if ($defPaths.Count -gt 0 -or $defGap) {
         $detail = if ($defPaths.Count -gt 0) { "Backup contains $($defPaths.Count) Defender XDR custom detection(s). Restore them with 'drover restore' in the CLI; the PowerShell module restores Sentinel content only." } else { "The backup could not read Defender XDR custom detections when it was taken. $defGap" }
         $results.Add((New-DroverItemDeploymentResult 'DefenderDetection' '*' 'defenderDetections' $false 'Failed' $detail))
