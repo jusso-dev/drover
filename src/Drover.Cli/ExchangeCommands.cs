@@ -62,10 +62,10 @@ public static partial class Program
         var desc = opts.GetValueOrDefault("description");
 
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var raw = new List<ThreatIntelIndicator>();
+        var raw = new List<ThreatIntelIndicator>(); var unread = new List<string>();
         foreach (var spec in specs)
         {
-            var files = BundleOrchestrator.ResolveFiles(baseDir, spec, ".json", ".csv", ".txt", ".stix", ".ioc");
+            var files = BundleOrchestrator.ResolveFiles(baseDir, spec, [".json", ".csv", ".txt", ".stix", ".ioc"], unread.Add);
             if (!opts.ContainsKey("json")) Console.WriteLine($"Path '{spec}' matched {files.Count} file(s).");
             if (files.Count == 0) Console.Error.WriteLine($"  warning: no .json/.csv/.txt/.stix/.ioc files matched '{spec}' (relative to '{baseDir}').");
             foreach (var f in files)
@@ -80,10 +80,17 @@ public static partial class Program
                 };
                 var parsed = parser.ParseFile(f, pOpts);
                 raw.AddRange(parsed);
+                if (parsed.Count == 0 && !ThreatIntelParser.IsEmptyFeed(File.ReadAllText(f), f)) unread.Add(f);
                 if (!opts.ContainsKey("json")) Console.WriteLine($"  {rel}: {parsed.Count} indicator(s)");
             }
         }
 
+        if (unread.Count > 0 && opts.ContainsKey("sync-revocations"))
+        {
+            error = $"Nothing was changed, because the list is incomplete and --sync-revocations would revoke what is missing from it. Could not read: {string.Join(", ", unread)}";
+            return bundle;
+        }
+        foreach (var u in unread) Console.Error.WriteLine($"  warning: no indicators could be read from '{u}'.");
         var deduped = ThreatIntelParser.Deduplicate(raw);
         if (!allowFilenames)
         {
@@ -330,7 +337,7 @@ public static partial class Program
         var loaded = new List<ExchangeBlockEntry>(); var unread = new List<string>();
         foreach (var spec in specs)
         {
-            var files = BundleOrchestrator.ResolveFiles(baseDir, spec, ExchangeFileExts);
+            var files = BundleOrchestrator.ResolveFiles(baseDir, spec, ExchangeFileExts, d => { unread.Add(d); Console.Error.WriteLine($"  warning: '{d}' was left out, because it cannot be read or links back to a folder above it."); });
             if (!opts.ContainsKey("json")) Console.WriteLine($"Path '{spec}' matched {files.Count} file(s).");
             if (files.Count == 0) { unread.Add(spec); Console.Error.WriteLine($"  warning: no domain block files matched '{spec}' (relative to '{baseDir}')."); }
             foreach (var f in files)

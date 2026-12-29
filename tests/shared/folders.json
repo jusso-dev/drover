@@ -8,14 +8,16 @@
   "shared/top.yaml": "id: 66666666-1111-1111-1111-111111111111\nname: Top\nseverity: Low\nquery: T\n",
   "shared/team/t.yaml": "id: 77777777-1111-1111-1111-111111111111\nname: Team\nseverity: Low\nquery: T\n",
   "m/a.yaml": "id: 88888888-1111-1111-1111-111111111111\nname: M\nseverity: Low\nquery: T\n",
-  "sol/Package/mainTemplate.json": "{\"resources\": [{\"type\": \"x/contentTemplates\", \"properties\": {\"mainTemplate\": {\"resources\": [{\"type\": \"y/AlertRuleTemplates\", \"name\": \"99999999-1111-1111-1111-111111111111\", \"kind\": \"Scheduled\", \"properties\": {\"displayName\": \"Off\", \"severity\": \"Low\", \"enabled\": false, \"query\": \"T\"}}]}}}]}"
+  "sol/Package/mainTemplate.json": "{\"resources\": [{\"type\": \"x/contentTemplates\", \"properties\": {\"mainTemplate\": {\"resources\": [{\"type\": \"y/AlertRuleTemplates\", \"name\": \"99999999-1111-1111-1111-111111111111\", \"kind\": \"Scheduled\", \"properties\": {\"displayName\": \"Off\", \"severity\": \"Low\", \"enabled\": false, \"query\": \"T\"}}]}}}]}",
+  "q/a.yaml": "id: aaaaaaaa-1111-1111-1111-111111111111\nname: Q\nseverity: Low\nquery: T\n"
  },
  "links": {
   "r/link": "../out",
   "r/loop": ".",
   "linked/team": "../shared/team",
   "shared/team/up": "..",
-  "m/pack": "../missing"
+  "m/pack": "../missing",
+  "q/self": "self"
  },
  "cases": [
   {
@@ -65,6 +67,10 @@
    "spec": "./sol",
    "locked": "sol/Analytic Rules",
    "result": ";AnalyticRule"
+  },
+  {
+   "spec": "./q",
+   "result": "Q;AnalyticRule"
   }
  ]
 }

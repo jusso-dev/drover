@@ -150,11 +150,26 @@ Describe 'Drover PowerShell Module' {
         }
     }
 
+    It 'Keeps deployed automation rules when one lost its title, as its ID may come from there' {
+        InModuleScope Drover -Parameters @{ Dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'untitled')).FullName } {
+            param($Dir)
+            $text = "order: 1`nactions:`n  - order: 1`n    actionType: ModifyProperties`n    severity: High`n"
+            [System.IO.File]::WriteAllText("$Dir/a.yaml", $text)
+            $b = Load-DroverBundle -Manifest @{ automationRules = @('./a.yaml') } -BaseDir $Dir
+            "$($b.AutomationRules[0].DisplayName);$($b.UnresolvedContent -join ',')" | Should -Be 'a;AutomationRule'
+            [System.IO.File]::WriteAllText("$Dir/a.yaml", "displayName: a`n$text")
+            $b = Load-DroverBundle -Manifest @{ automationRules = @('./a.yaml') } -BaseDir $Dir
+            "$($b.AutomationRules[0].DisplayName);$($b.UnresolvedContent -join ',')" | Should -Be 'a;'
+        }
+    }
+
     It 'Discovers a YAML file that holds several rules' {
         $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'several/r') -Force).FullName
         $rule = "name: One`nkind: Scheduled`nseverity: High`nquery: T`n"
         [System.IO.File]::WriteAllText("$dir/a.yaml", "$rule---`n$($rule.Replace('One', 'Two'))")
         [System.IO.File]::WriteAllText("$dir/b.yaml", "$rule---`n- a`n")
+        # As in the CLI, tools keep copies in hidden folders
+        New-Item -ItemType Directory -Path "$dir/.cache" | Out-Null; [System.IO.File]::WriteAllText("$dir/.cache/c.yaml", $rule)
         $found = Find-DroverAnalyticRule -Path (Split-Path $dir)
         $found.TotalRules | Should -Be 1
         $found.Folders[0].Rules[0].DisplayName | Should -Be 'One'
@@ -2714,7 +2729,7 @@ severity: Low`nquery: T`n---`nname: H`ncategory: Hunting Queries`nquery: T`n".Re
                     $b = Load-DroverBundleFromManifest "$at/drover.yaml"
                     if (@((Invoke-DroverValidateBundle -Bundle $b).Issues | Where-Object { $_.Severity -eq 'Error' }).Count -gt 0) { 'stops' }
                     else {
-                        $titles = @(foreach ($group in $b.AnalyticRules, $b.HuntingQueries, $b.Parsers, $b.AutomationRules, $b.Workbooks) { foreach ($item in $group) { $item.DisplayName } })
+                        $titles = @(foreach ($group in $b.AnalyticRules, $b.HuntingQueries, $b.Parsers, $b.AutomationRules, $b.Workbooks) { foreach ($item in $group) { $item.DisplayName } }; foreach ($item in $b.Watchlists) { $item.Alias })
                         "$(@($titles | Sort-Object) -join ',');$(@($b.UnresolvedContent | Sort-Object) -join ',')"
                     }
                 } catch { 'stops' }

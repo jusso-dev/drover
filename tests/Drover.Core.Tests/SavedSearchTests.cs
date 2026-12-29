@@ -251,7 +251,7 @@ public sealed class SavedSearchTests : IDisposable
             {
                 var b = new BundleOrchestrator().LoadBundleFromManifest(Path.Combine(dir, "drover.yaml"));
                 result = new ContentValidator().ValidateBundle(b).Issues.Any(i => i.Severity == ValidationSeverity.Error) ? "stops"
-                    : string.Join(",", b.AnalyticRules.Select(r => r.DisplayName).Concat(b.HuntingQueries.Select(h => h.DisplayName)).Concat(b.Parsers.Select(p => p.DisplayName)).Concat(b.AutomationRules.Select(a => a.DisplayName)).Concat(b.Workbooks.Select(w => w.DisplayName)).Order())
+                    : string.Join(",", b.AnalyticRules.Select(r => r.DisplayName).Concat(b.HuntingQueries.Select(h => h.DisplayName)).Concat(b.Parsers.Select(p => p.DisplayName)).Concat(b.AutomationRules.Select(a => a.DisplayName)).Concat(b.Workbooks.Select(w => w.DisplayName)).Concat(b.Watchlists.Select(w => w.Alias)).Order())
                         + ";" + string.Join(",", b.UnresolvedContent.Order());
             }
             catch (InvalidDataException) { result = "stops"; }
@@ -288,6 +288,22 @@ public sealed class SavedSearchTests : IDisposable
             Assert.Equal((c["spec"]!.ToString(), (string)c["result"]!), (c["spec"]!.ToString(), string.Join(",", b.AnalyticRules.Select(r => r.DisplayName).Order(StringComparer.Ordinal)) + ";" + string.Join(",", b.UnresolvedContent)));
             locked?.Delete();
         }
+    }
+
+    /// <summary>Without the rest of the list, --prune and --sync-revocations would take what is missing for removed.</summary>
+    [Fact]
+    public void AnImport_StopsWhenAFolderCannotBeRead_AndMissingContentWouldBeRemoved()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        File.WriteAllText(Path.Combine(_dir, "a.txt"), "evil.example\n"); var locked = Directory.CreateDirectory(Path.Combine(_dir, "shut"), UnixFileMode.None);
+        try
+        {
+            Drover.Cli.Program.LoadThreatIntelBundle(_dir, ["."], new() { ["json"] = "true", ["sync-revocations"] = "true" }, 75, 90, out _, out var error);
+            Assert.Contains("shut", error);
+            Assert.Single(Drover.Cli.Program.LoadThreatIntelBundle(_dir, ["."], new() { ["json"] = "true" }, 75, 90, out _, out error).ThreatIntelIndicators); Assert.Null(error);
+            Assert.False(Drover.Cli.Program.TryBuildExchangeEntries(_dir, ["."], new() { ["json"] = "true", ["prune"] = "true" }, out _, out _, out error)); Assert.Contains("shut", error);
+        }
+        finally { locked.Delete(); }
     }
 
     /// <summary>Both are saved searches, so deleting the one would delete the other.</summary>

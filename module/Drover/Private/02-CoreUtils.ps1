@@ -407,7 +407,7 @@ function Get-DroverFolderFiles {
         try { $here = $at.Folder.GetFiles(); $folders = if ($Recurse) { $at.Folder.GetDirectories() } else { @() } }
         catch { if ($OnUnreadable) { [void](& $OnUnreadable $at.Folder.FullName) }; continue }
         # A link to nothing, or to a folder that may not be opened, is among the files
-        if ($Recurse -and $OnUnreadable) { foreach ($f in $here) { if (($f.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and -not [System.IO.File]::Exists((Get-DroverRealPlace $f))) { [void](& $OnUnreadable $f.FullName) } } }
+        if ($Recurse -and $OnUnreadable) { foreach ($f in $here) { if (($f.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and ((Get-DroverRealPlace $f) -eq $f.FullName -or -not [System.IO.File]::Exists((Get-DroverRealPlace $f)))) { [void](& $OnUnreadable $f.FullName) } } }
         foreach ($f in $here) { if (-not $f.Name.StartsWith('._') -and ($Extensions.Count -eq 0 -or $Extensions -contains $f.Extension)) { $files.Add($f) } }
         $above = @($at.Above) + $at.Real
         foreach ($next in $folders) {
@@ -429,7 +429,15 @@ function Get-DroverRealPlace {
         try {
             # Windows PowerShell only has Target, which can be a relative path
             $target = if ($Folder.PSObject.Methods['ResolveLinkTarget']) { $link = $Folder.ResolveLinkTarget($true); if ($link) { $link.FullName } }
-                      else { $link = [string]@((Get-Item -LiteralPath $Folder.FullName -Force).Target)[0]; if ($link) { [System.IO.Path]::GetFullPath([System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($Folder.FullName), $link)) } }
+                      else {
+                          $at = $Folder.FullName
+                          for ($n = 0; $n -lt 40; $n++) {
+                              $link = [string]@((Get-Item -LiteralPath $at -Force -ErrorAction Stop).Target)[0]
+                              if (-not $link) { break }
+                              $at = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($at), $link))
+                          }
+                          if ($n -lt 40) { $at }
+                      }
         }
         catch { $target = $null }
     }

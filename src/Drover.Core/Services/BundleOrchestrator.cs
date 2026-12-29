@@ -123,18 +123,18 @@ public sealed class BundleOrchestrator
         var bundle = new DroverBundle { Name = manifest.Name, ContentHubSolutions = [.. manifest.ContentHub] };
         bundle.LoadWarnings.AddRange(manifest.Warnings);
         if (manifest.HasUnknownSection) bundle.UnresolvedContent.Add("*");
-        void Unreadable(string folder, string then, params string[] types)
+        void Unreadable(string folder, string then, string section, params string[] types)
         {
             bundle.LoadWarnings.Add($"'{Path.GetRelativePath(baseDir, folder)}' was left out, because it cannot be read or links back to a folder above it. {then}.");
             bundle.UnresolvedContent.UnionWith(types);
             // It may hold the own files of what a package has switched off
-            if (types.Contains("AnalyticRule")) bundle.UnusedRuleIds.Add("*");
-            if (types.Contains("HuntingQuery")) bundle.UnusedHuntNames.Add("*");
+            if (section == "analyticRules") bundle.UnusedRuleIds.Add("*");
+            if (section == "huntingQueries") bundle.UnusedHuntNames.Add("*");
         }
         // A folder that is there but empty is a choice. A path that leads nowhere is more likely a mistake, and must not look like removed content.
         List<string> Find(string section, string spec, string[] types, params string[] extensions)
         {
-            var files = ResolveFiles(baseDir, spec, extensions, d => Unreadable(d, "Deployed content of this type is not pruned until it can be", types));
+            var files = ResolveFiles(baseDir, spec, extensions, d => Unreadable(d, "Deployed content of this type is not pruned until it can be", section, types));
             if (files.Count == 0 && (string.IsNullOrWhiteSpace(spec) || !Directory.Exists(Path.GetFullPath(Path.IsPathRooted(spec) ? spec : Path.Combine(baseDir, spec)))))
             {
                 bundle.LoadWarnings.Add($"No files matched '{spec}' in '{section}'. Deployed content of this type is not pruned until the path is corrected or the entry is removed.");
@@ -146,7 +146,7 @@ public sealed class BundleOrchestrator
         var nothingIn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void Lost(string type, string file)
         {
-            if (nothingIn.Add($"lost {type}:{file}")) bundle.LoadWarnings.Add($"'{Path.GetRelativePath(baseDir, file)}' holds content without a query. Deployed content of this type is not pruned until it is corrected or removed.");
+            if (nothingIn.Add($"lost {type}:{file}")) bundle.LoadWarnings.Add($"'{Path.GetRelativePath(baseDir, file)}' holds content without a query, or a function. Deployed content of this type is not pruned until it is corrected or removed.");
             bundle.UnresolvedContent.Add(type);
         }
         // A folder can hold other files as well. A file that is named itself and holds nothing is more likely a mistake.
@@ -207,7 +207,8 @@ public sealed class BundleOrchestrator
                     continue;
                 }
                 if (seenHuntingFiles.Add(Path.GetFullPath(f)))
-                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"HuntingQuery:{Path.GetFullPath(x)}"), name => bundle.UnusedHuntNames.Add(name), () => Lost("HuntingQuery", f)));
+                    bundle.HuntingQueries.AddRange(ContentLoaders.LoadDeployableHuntingQueries(f, bundle.LoadWarnings.Add, x => nothingIn.Add($"HuntingQuery:{Path.GetFullPath(x)}"), name => bundle.UnusedHuntNames.Add(name), () => Lost("HuntingQuery", f),
+                        () => bundle.UnresolvedContent.Add("KqlParser"))); // It may be a parser that was moved here
                 if (nothingIn.Contains($"HuntingQuery:{Path.GetFullPath(f)}")) without.Add(f);
             }
             Nothing(p, without, "hunting queries", "HuntingQuery");
@@ -225,7 +226,7 @@ public sealed class BundleOrchestrator
             }
             else
             {
-                var files = ResolveFiles(baseDir, src.Path, [".json", ".csv", ".txt", ".stix", ".ioc"], d => { Unreadable(d, "Nothing its feed sent before is revoked"); bundle.UnavailableThreatFeeds.Add(opts.FeedName); });
+                var files = ResolveFiles(baseDir, src.Path, [".json", ".csv", ".txt", ".stix", ".ioc"], d => { Unreadable(d, "Nothing its feed sent before is revoked", "threatIntel"); bundle.UnavailableThreatFeeds.Add(opts.FeedName); });
                 if (files.Count == 0) { bundle.LoadWarnings.Add($"No threat intelligence files matched '{src.Path}'."); bundle.UnavailableThreatFeeds.Add(opts.FeedName); }
                 foreach (var f in files)
                 {
@@ -242,15 +243,15 @@ public sealed class BundleOrchestrator
             var resolved = hasGlob ? "" : Path.GetFullPath(Path.IsPathRooted(eff) ? eff : Path.Combine(baseDir, eff));
             if (hasGlob || Directory.Exists(resolved))
             {
-                var files = ResolveFiles(baseDir, eff, [".csv", ".json", ".yaml", ".yml"], d => Unreadable(d, "Deployed content of this type is not pruned until it can be", "Watchlist"));
+                var files = ResolveFiles(baseDir, eff, [".csv", ".json", ".yaml", ".yml"], d => Unreadable(d, "Deployed content of this type is not pruned until it can be", "watchlists", "Watchlist"));
                 if (files.Count == 0) { bundle.LoadWarnings.Add($"No watchlist files matched '{eff}'."); bundle.UnresolvedContent.Add("Watchlist"); continue; }
-                bundle.Watchlists.AddRange(ContentLoaders.LoadWatchlistsFromFiles(files, wl, bundle.LoadWarnings.Add));
+                bundle.Watchlists.AddRange(ContentLoaders.LoadWatchlistsFromFiles(files, wl, bundle.LoadWarnings.Add, null, () => bundle.UnresolvedContent.Add("Watchlist")));
             }
             else if (!File.Exists(resolved)) { bundle.LoadWarnings.Add($"Watchlist file not found: {resolved}"); bundle.UnresolvedContent.Add("Watchlist"); continue; }
             else
             {
                 // The file can be the settings for a data file, or have them next to it
-                var found = ContentLoaders.LoadWatchlistsFromFiles([resolved], wl, bundle.LoadWarnings.Add);
+                var found = ContentLoaders.LoadWatchlistsFromFiles([resolved], wl, bundle.LoadWarnings.Add, null, () => bundle.UnresolvedContent.Add("Watchlist"));
                 if (found.Count == 0) { bundle.LoadWarnings.Add($"No watchlist was found in '{resolved}'."); bundle.UnresolvedContent.Add("Watchlist"); }
                 bundle.Watchlists.AddRange(found);
             }
@@ -258,7 +259,7 @@ public sealed class BundleOrchestrator
         foreach (var ex in manifest.ExchangeBlockedDomains)
         {
             var exOpts = new ExchangeDomainParseOptions { ListType = ex.ListType, DefaultNotes = ex.Notes, DefaultExpirationDays = ex.NoExpiration ? null : ex.ExpirationDays, NoExpiration = ex.NoExpiration };
-            var files = ResolveFiles(baseDir, ex.Path, [".txt", ".list", ".domains", ".csv", ".yaml", ".yml", ".json", ".stix"], d => Unreadable(d, "Nothing blocked before is unblocked", "ExchangeBlockDomain"));
+            var files = ResolveFiles(baseDir, ex.Path, [".txt", ".list", ".domains", ".csv", ".yaml", ".yml", ".json", ".stix"], d => Unreadable(d, "Nothing blocked before is unblocked", "exchangeBlockedDomains", "ExchangeBlockDomain"));
             if (files.Count == 0) { bundle.LoadWarnings.Add($"No Exchange block-domain files matched '{ex.Path}'."); bundle.UnresolvedContent.Add("ExchangeBlockDomain"); continue; }
             foreach (var f in files)
             {
@@ -832,7 +833,7 @@ public sealed class BundleOrchestrator
     public static List<string> ResolveFiles(string baseDir, string pathSpec, params string[] extensions) => ResolveFiles(baseDir, pathSpec, extensions, null);
 
     /// <param name="onUnreadable">Called with each folder that cannot be read, because what it holds is missing from the result.</param>
-    internal static List<string> ResolveFiles(string baseDir, string pathSpec, string[] extensions, Action<string>? onUnreadable)
+    public static List<string> ResolveFiles(string baseDir, string pathSpec, string[] extensions, Action<string>? onUnreadable)
     {
         if (string.IsNullOrWhiteSpace(pathSpec)) return [];
         // Skip the '?' in Win32 device prefixes (\\?\C:\..., \\.\...) so it is not treated as a wildcard.
@@ -878,7 +879,7 @@ public sealed class BundleOrchestrator
             try { files = Directory.GetFiles(folder); folders = recurse ? Directory.GetDirectories(folder) : []; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { onUnreadable?.Invoke(folder); return; }
             // A link to nothing, or to a folder that may not be opened, is among the files
-            if (recurse) foreach (var f in files) if (RealPlace(f) is var there && there != f && !File.Exists(there)) onUnreadable?.Invoke(f);
+            if (recurse) foreach (var f in files) if (LeadsNowhere(f)) onUnreadable?.Invoke(f);
             found.AddRange(files.Where(f => !Path.GetFileName(f).StartsWith("._", StringComparison.Ordinal)));
             above = [.. above, real];
             foreach (var next in folders)
@@ -893,6 +894,12 @@ public sealed class BundleOrchestrator
         }
         Read(root, RealPlace(root), []);
         return found;
+    }
+
+    private static bool LeadsNowhere(string file)
+    {
+        try { return File.ResolveLinkTarget(file, true) is { } target && !File.Exists(target.FullName); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; } // Links that lead to each other
     }
 
     private static string RealPlace(string folder)

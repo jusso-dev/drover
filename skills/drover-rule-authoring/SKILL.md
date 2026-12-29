@@ -98,6 +98,7 @@ Fix every error, rerun until it prints `WouldUpsert`. Common codes:
 | DR-WL-001..009 | invalid watchlist alias or `defaultDuration`, missing/duplicate `itemsSearchKey`, blank search key rows, inconsistent columns, or >3.8 MB payload warning |
 | DR-TI-001..008 | invalid STIX 2.1 `pattern` syntax, unsupported observable/property, bad hash length/hex, invalid IP/CIDR/URL/email/domain/MAC, confidence outside 0..100, or `valid_until <= valid_from` |
 | DR-AU-001..008 | automation rule missing name/actions, out-of-range `order`, invalid `triggersOn`/`triggersWhen`, missing playbook `logicAppResourceId`, or invalid `conditions` (`propertyName`/`propertyValues`/`rawJson`, or a `Boolean`/`PropertyArray` condition in short form) |
+| DR-AU-010 | two automation rules in the bundle have the same ID, so only one would stay deployed |
 | DR-AU-009 | condition `conditionType`, `changeType` or `operator`, the list a `PropertyArrayChanged` condition names (`Alerts`, `Comments`, `Labels`, `Tactics`), or action `severity`, `status`, `classification` or `classificationReason`, is not a value Sentinel accepts |
 | DR-HQ-004 | warning: two hunting queries in the bundle have the same name, and each one is deployed, or they have the same ID, and only one of them stays deployed. The copies in a solution package are left out when the files are there too |
 | DR-HQ-001..003 | hunting query without a name (`001`) or query (`002`); warning: its `category` is not used, because Sentinel only shows hunting queries under `Hunting Queries` (`003`) |

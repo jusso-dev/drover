@@ -1013,7 +1013,7 @@ function Load-DroverHuntingQueriesFromFile {
         # As in JSON: a function would be replaced by a hunting query
         if (([string](Get-DroverDictValue $doc @('id') '')).Trim() -and ([string](Get-DroverDictValue $doc @('functionAlias') '')).Trim()) {
             if ($OnWarning) { & $OnWarning ($otherText -f [string](Get-DroverDictValue $doc @('displayName', 'name') ''), $full) }
-            if ($OnLost) { & $OnLost $full }
+            if ($OnLost) { & $OnLost $full $true }
             return , @()
         }
         $q = [string](Get-DroverDictValue $doc @('query') '')
@@ -1025,7 +1025,7 @@ function Load-DroverHuntingQueriesFromFile {
     }
     if ($OnUnused) { foreach ($h in $out) { if ([string]::IsNullOrWhiteSpace($h.Query) -and $ext -notin '.yaml', '.yml' -and -not $h.PSObject.Properties['FromPackage']) { & $OnUnused $h.DisplayName } } }
     if ($OnWarning) { foreach ($name in $other) { & $OnWarning ($otherText -f $name, $full) } }
-    if ($OnLost -and $ext -eq '.json' -and ($other.Count -gt 0 -or @($out | Where-Object { [string]::IsNullOrWhiteSpace($_.Query) }).Count -gt 0)) { & $OnLost $full }
+    if ($OnLost -and $ext -eq '.json' -and ($other.Count -gt 0 -or @($out | Where-Object { [string]::IsNullOrWhiteSpace($_.Query) }).Count -gt 0)) { & $OnLost $full ($other.Count -gt 0) }
     if ($OnNothing -and $ext -eq '.json' -and $out.Count -eq 0 -and $other.Count -eq 0) { & $OnNothing $full }
     $kept = @($out | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Query) -or $ext -in '.yaml', '.yml' })
     if ($OnWarning -and ($kept.Count -lt $out.Count -or $out.Count -eq 0) -and $ext -ne '.json') {
@@ -1114,7 +1114,8 @@ function Load-DroverWatchlists {
     elseif (-not (Test-Path -LiteralPath $full)) { $Warnings.Add("Watchlist file not found: $full"); [void]$Unresolved.Add('Watchlist'); return }
     else { $files = @([System.IO.Path]::GetFullPath($full)) }
 
-    $warn = { param([string]$Text) $Warnings.Add($Text) }
+    # Each of these warnings is about a watchlist that is missing, or that now has its file's name
+    $warn = { param([string]$Text) $Warnings.Add($Text); [void]$Unresolved.Add('Watchlist') }
     $used = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $found = 0
     foreach ($file in @($files | Where-Object { $_ -match '\.ya?ml$' })) {
@@ -1123,7 +1124,9 @@ function Load-DroverWatchlists {
         if ($files.Count -gt 1 -and $beside -ne $file -and ((Test-Path -LiteralPath "$beside.csv") -or (Test-Path -LiteralPath "$beside.json"))) { continue }
         try { $doc = ConvertFrom-DroverYaml -Yaml ([System.IO.File]::ReadAllText($file)) } catch { & $warn "Failed to parse watchlist descriptor '$file': $($_.Exception.Message)"; continue }
         $own = if ($doc -is [System.Collections.IDictionary] -and $doc.Contains('watchlists')) { $doc['watchlists'] } elseif ($doc -is [System.Collections.IDictionary] -and -not (Get-DroverDictValue $doc @('path', 'itemsSearchKey', 'alias'))) { @() } else { $doc }
-        foreach ($one in @($own | Where-Object { $_ -is [System.Collections.IDictionary] })) {
+        $own = @($own | Where-Object { $_ -is [System.Collections.IDictionary] -and $_.Count -gt 0 })
+        if ($own.Count -eq 0 -and $files.Count -gt 1) { & $warn "No watchlist was found in '$file'." }
+        foreach ($one in $own) {
             $config = Merge-DroverWatchlistConfig -Own $one -Given $Entry -SingleFile ($files.Count -eq 1)
             if (-not $config['path'].Trim()) { & $warn "Skipped watchlist descriptor '$file': missing 'path' to CSV/JSON data file."; continue }
             $data = [System.IO.Path]::GetFullPath((Resolve-DroverPath $config['path'] ([System.IO.Path]::GetDirectoryName($file))))
@@ -1325,6 +1328,7 @@ function ConvertTo-DroverAutomationRule {
         Actions      = Get-DroverDictList $src @('actions')
         SourcePath   = $full
     }
+    if ($props -isnot [System.Collections.IDictionary] -and @(@($src.Keys) | Where-Object { $_ -in 'displayName', 'name' }).Count -eq 0) { $rule | Add-Member -NotePropertyName 'NamedByFile' -NotePropertyValue $true }
     return Add-DroverFormerArmId $rule $armId.FormerId 'automation-rule'
 }
 
@@ -1386,7 +1390,8 @@ function Load-DroverWorkbookFromFile {
                 }
             }
         }
-        if ($found) { return }
+        if (-not $found) { throw (Protect-DroverLogText "No workbooks found in ARM template '$full'.") }
+        return
     }
 
     $props = Get-DroverDictValue $doc @('properties')
@@ -1531,7 +1536,7 @@ function Invoke-DroverRuleDiscovery {
     foreach ($file in (Get-DroverFolderFiles $fullRoot $true '.yaml', '.yml')) {
         $relPath = (Get-DroverRelativePath $fullRoot $file.FullName).Replace('\', '/')
         $segs = $relPath.Split('/')
-        if ($segs | Where-Object { $ignoredDirs -contains $_ }) { continue }
+        if ($segs | Select-Object -SkipLast 1 | Where-Object { $ignoredDirs -contains $_ -or $_.StartsWith('.') }) { continue }
 
         $docs = $null
         try { $docs = ConvertFrom-DroverYamlDocuments ([System.IO.File]::ReadAllText($file.FullName)) } catch { $skipped.Add($relPath); continue }

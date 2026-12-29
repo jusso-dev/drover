@@ -201,7 +201,7 @@
    "h/a.yaml": "id: h\nname: H\nquery: T\n",
    "h/p.yaml": "id: p\nname: P\nfunctionAlias: MyParser\nquery: T\n"
   },
-  "result": "H;HuntingQuery"
+  "result": "H;HuntingQuery,KqlParser"
  },
  {
   "name": "a function is named as a hunting query",
@@ -210,7 +210,7 @@
    "h/a.yaml": "id: h\nname: H\nquery: T\n",
    "h/p.yaml": "id: p\nname: P\nfunctionAlias: MyParser\nquery: T\n"
   },
-  "result": "H;HuntingQuery"
+  "result": "H;HuntingQuery,KqlParser"
  },
  {
   "name": "a saved search has no title",
@@ -227,7 +227,7 @@
    "h/a.yaml": "id: h\nname: H\nquery: T\n",
    "h/p.json": "{\"name\": \"abc\", \"properties\": {\"displayName\": \"P\", \"category\": \"Hunting Queries\", \"functionAlias\": \"MyParser\", \"query\": \"T\"}}"
   },
-  "result": "H;HuntingQuery"
+  "result": "H;HuntingQuery,KqlParser"
  },
  {
   "name": "a part of a Sigma file is a list",
@@ -244,5 +244,66 @@
    "s/a.yml": "- title: B\n"
   },
   "result": ";AnalyticRule"
+ },
+ {
+  "name": "the data of a described watchlist is gone",
+  "manifest": "watchlists: [{path: ./w}]\n",
+  "files": {
+   "w/a.yaml": "alias: A\npath: ./gone.csv\nitemsSearchKey: K\n",
+   "w/b.csv": "K\n1\n"
+  },
+  "result": "b;Watchlist"
+ },
+ {
+  "name": "a watchlist description is damaged",
+  "manifest": "watchlists: [{path: ./w}]\n",
+  "files": {
+   "w/a.yaml": "alias: [A\n",
+   "w/b.csv": "K\n1\n"
+  },
+  "result": "b;Watchlist"
+ },
+ {
+  "name": "a watchlist description is empty",
+  "manifest": "watchlists: [{path: ./w}]\n",
+  "files": {
+   "w/a.yaml": "# x\n",
+   "w/b.csv": "K\n1\n"
+  },
+  "result": "b;Watchlist"
+ },
+ {
+  "name": "the settings next to a watchlist are damaged",
+  "manifest": "watchlists: [{path: ./w}]\n",
+  "files": {
+   "w/b.csv": "K\n1\n",
+   "w/b.meta.yaml": "alias: [Vip\n"
+  },
+  "result": "b;Watchlist"
+ },
+ {
+  "name": "a template for workbooks holds none",
+  "manifest": "workbooks: [./w]\n",
+  "files": {
+   "w/a.json": "{\"resources\": [{\"type\": \"x/y\", \"name\": \"n\", \"properties\": {}}]}"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "two automation rules have the same ID",
+  "manifest": "automationRules: [./a]\n",
+  "files": {
+   "a/a.yaml": "id: 11111111-1111-1111-1111-111111111111\ndisplayName: A\norder: 1\nactions:\n  - order: 1\n    actionType: ModifyProperties\n    severity: High\n",
+   "a/b.yaml": "id: 11111111-1111-1111-1111-111111111111\ndisplayName: B\norder: 1\nactions:\n  - order: 1\n    actionType: ModifyProperties\n    severity: High\n"
+  },
+  "result": "stops"
+ },
+ {
+  "name": "an automation rule has a blank title and a name",
+  "manifest": "automationRules: [./a]\n",
+  "files": {
+   "a/a.yaml": "id: 11111111-1111-1111-1111-111111111111\ndisplayName:\norder: 1\nactions:\n  - order: 1\n    actionType: ModifyProperties\n    severity: High\nname: X\n"
+  },
+  "result": "stops"
  }
 ]

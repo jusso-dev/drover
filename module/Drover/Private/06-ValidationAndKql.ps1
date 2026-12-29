@@ -1563,8 +1563,12 @@ function Invoke-DroverValidateBundle {
         Invoke-DroverValidateWatchlist -Watchlist $wl -Report $report -SeenAliases $seenWlAliases
     }
 
+    $seenAutomationIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($a in @($Bundle.AutomationRules)) {
         Invoke-DroverValidateAutomationRule -Rule $a -Report $report
+        if ($null -eq $a) { continue }
+        $aid = Resolve-DroverAutomationRuleId $a
+        if (-not $seenAutomationIds.Add($aid)) { Add-DroverValidationIssue $report 'Error' 'DR-AU-010' 'AutomationRule' $a.DisplayName "Another automation rule has the same ID '$aid', so only one of them would stay deployed." (Get-DroverDictValue $a @('SourcePath')) }
     }
 
     foreach ($wb in (Get-DroverDictList $Bundle @('Workbooks'))) {

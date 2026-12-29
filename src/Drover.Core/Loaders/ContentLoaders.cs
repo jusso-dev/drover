@@ -138,7 +138,7 @@ public static partial class ContentLoaders
     public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip) => LoadDeployableHuntingQueries(filePath, onSkip, null, null, null);
 
     /// <param name="onUnused">Called with the name of each hunting query whose own file is here but cannot be used. In a package it has another ID.</param>
-    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip, Action<string>? onNothing, Action<string>? onUnused, Action? onLost = null)
+    public static List<HuntingQueryDefinition> LoadDeployableHuntingQueries(string filePath, Action<string> onSkip, Action<string>? onNothing, Action<string>? onUnused, Action? onLost = null, Action? onFunction = null)
     {
         var hunts = LoadHuntingQueries(filePath);
         if (hunts.Count == 0) { if (onNothing is null) onSkip($"No hunting queries were found in '{filePath}'."); else onNothing(filePath); }
@@ -147,7 +147,7 @@ public static partial class ContentLoaders
             if (h.IsOther)
             {
                 onSkip($"Left out '{h.DisplayName}' ({filePath}): it is a function or another saved search, which a hunting query would replace.");
-                onLost?.Invoke(); return true;
+                onLost?.Invoke(); onFunction?.Invoke(); return true;
             }
             if (!string.IsNullOrWhiteSpace(h.Query) || Validation.ContentKeys.Check("HuntingQuery", filePath).Count > 0) return false;
             onSkip($"Skipped hunting query '{h.DisplayName}' ({filePath}): no KQL query - retired or placeholder query.");
@@ -866,8 +866,11 @@ public static partial class ContentLoaders
         IEnumerable<string> files,
         WatchlistSourceConfig? defaults = null,
         Action<string>? onWarning = null,
-        Action<string, Exception>? onError = null)
+        Action<string, Exception>? onError = null,
+        Action? onLost = null)
     {
+        // Each of these warnings is about a watchlist that is missing, or that now has its file's name
+        void Lost(string text) { onWarning?.Invoke(text); onLost?.Invoke(); }
         var fileList = files.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var dataFiles = new List<string>();
         var yamlFiles = new List<string>();
@@ -887,19 +890,20 @@ public static partial class ContentLoaders
             var name = Path.GetFileName(yf);
             if (fileList.Count > 1 && IsSidecarFileName(name) && HasSiblingDataFile(yf, dataFileSet)) continue;
             var dir = Path.GetDirectoryName(yf) ?? ".";
-            var specs = ParseWatchlistDescriptorYaml(File.ReadAllText(yf), yf, onWarning);
+            var specs = ParseWatchlistDescriptorYaml(File.ReadAllText(yf), yf, Lost);
+            if (specs.Count == 0 && fileList.Count > 1) Lost($"No watchlist was found in '{yf}'.");
             foreach (var spec in specs)
             {
                 var merged = MergeWatchlistConfig(spec, defaults, singleFile: fileList.Count == 1);
                 if (string.IsNullOrWhiteSpace(merged.Path))
                 {
-                    onWarning?.Invoke($"Skipped watchlist descriptor '{yf}': missing 'path' to CSV/JSON data file.");
+                    Lost($"Skipped watchlist descriptor '{yf}': missing 'path' to CSV/JSON data file.");
                     continue;
                 }
                 var resolved = Path.GetFullPath(Path.IsPathRooted(merged.Path) ? merged.Path : Path.Combine(dir, merged.Path));
                 if (!File.Exists(resolved))
                 {
-                    onWarning?.Invoke($"Watchlist data file not found: '{resolved}' (referenced by '{yf}').");
+                    Lost($"Watchlist data file not found: '{resolved}' (referenced by '{yf}').");
                     continue;
                 }
                 consumedDataFiles.Add(resolved);
@@ -912,7 +916,7 @@ public static partial class ContentLoaders
         foreach (var df in dataFiles)
         {
             if (consumedDataFiles.Contains(df)) continue;
-            var sidecar = TryLoadWatchlistSidecar(df, onWarning);
+            var sidecar = TryLoadWatchlistSidecar(df, Lost);
             var cfg = MergeWatchlistConfig(sidecar, defaults, singleFile: singleData);
             try { results.Add(LoadWatchlist(cfg, df)); }
             catch (Exception ex) when (onError is not null && ex is not OperationCanceledException) { onError(df, ex); }
@@ -1057,7 +1061,7 @@ public static partial class ContentLoaders
             // In an ARM resource 'name' holds the rule's ID, and 'id' its full path
             Id = (props is null ? GetJsonStr(obj["id"], null, null) : ExtractArmResourceLeafName(GetJsonStr(obj["name"], null, null) ?? GetJsonStr(obj["id"], null, null))) ?? "",
             IdFormula = props is null ? null : IdFormula(GetJsonStr(obj["name"], null, null)),
-            DisplayName = GetJsonStr(body["displayName"], null, null) ?? (props is null ? GetJsonStr(obj["name"], null, null) : null) ?? "", Order = Number(body["order"], 1), Etag = props is null ? GetJsonStr(obj["etag"], null, null) : null,
+            DisplayName = GetJsonStr(body.ContainsKey("displayName") || props is not null ? body["displayName"] : obj["name"], null, null) ?? "", Order = Number(body["order"], 1), Etag = props is null ? GetJsonStr(obj["etag"], null, null) : null,
             Enabled = GetJsonBool(logic?["isEnabled"] ?? body["enabled"], true, null, null),
             TriggersOn = GetJsonStr(logic?["triggersOn"] ?? body["triggersOn"], null, null) ?? "Incidents",
             TriggersWhen = GetJsonStr(logic?["triggersWhen"] ?? body["triggersWhen"], null, null) ?? "Created",
@@ -1147,7 +1151,7 @@ public static partial class ContentLoaders
                     found.Add(wb);
                 }
             }
-            if (found.Count > 0) return found;
+            return found.Count > 0 ? found : throw new InvalidDataException($"No workbooks found in ARM template '{filePath}'.");
         }
         if (node["properties"] is JsonObject props && (props.ContainsKey("serializedData") || (GetJsonStr(node["type"], null, null) ?? "").EndsWith("/workbooks", StringComparison.OrdinalIgnoreCase)))
         {

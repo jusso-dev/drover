@@ -99,7 +99,12 @@ public sealed partial class ContentValidator
             if (!string.IsNullOrWhiteSpace(wl.Alias) && !seenWatchlistAliases.Add(wl.Alias))
                 Add(report, ValidationSeverity.Error, "DR-WL-004", "Watchlist", wl.Alias, $"Duplicate watchlist alias '{wl.Alias}' in bundle.", wl.SourcePath);
         }
-        foreach (var a in bundle.AutomationRules) ValidateAutomationRule(a, report);
+        var seenAutomationIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in bundle.AutomationRules)
+        {
+            ValidateAutomationRule(a, report);
+            if (!seenAutomationIds.Add(a.ResolveRuleId())) Add(report, ValidationSeverity.Error, "DR-AU-010", "AutomationRule", a.DisplayName, $"Another automation rule has the same ID '{a.ResolveRuleId()}', so only one of them would stay deployed.", a.SourcePath);
+        }
         foreach (var wb in bundle.Workbooks) ValidateWorkbook(wb, report);
         var seenParserAliases = new HashSet<string>(bundle.Parsers.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var p in bundle.Parsers)

@@ -935,7 +935,7 @@ function Load-DroverBundle {
             if ($seenRuleFiles.Add($f)) {
                 foreach ($r in (Load-DroverAnalyticRulesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'AnalyticRule')) { $without.Add($file); [void]$nothingIn.Add("rules:$file") } else { $emptied.Add('AnalyticRule') } } -OnUnused { param($id) $unusedIds.Add($id) } -OnLost {
                         param($file)
-                        $warnings.Add("'$(Get-DroverRelativePath $BaseDir $file)' holds content without a query. Deployed content of this type is not pruned until it is corrected or removed.")
+                        $warnings.Add("'$(Get-DroverRelativePath $BaseDir $file)' holds content without a query, or a function. Deployed content of this type is not pruned until it is corrected or removed.")
                         [void]$unresolved.Add('AnalyticRule')
                     })) { $rules.Add($r) }
             }
@@ -996,9 +996,10 @@ function Load-DroverBundle {
             if (-not $seenHuntFiles.Add($f)) { continue }
             if ($f -like '*.kql' -and (Test-DroverEmptiedFile @find -Path $f -Type 'HuntingQuery')) { $emptied.Add('HuntingQuery'); continue }
             foreach ($h in (Load-DroverHuntingQueriesFromFile -FilePath $f -OnWarning { param($w) $warnings.Add($w) } -OnNothing { param($file) if (-not (Test-DroverEmptiedFile @find -Path $file -Type 'HuntingQuery')) { $without.Add($file); [void]$nothingIn.Add("hunts:$file") } else { $emptied.Add('HuntingQuery') } } -OnUnused { param($name) $unusedNames.Add($name) } -OnLost {
-                        param($file)
-                        $warnings.Add("'$(Get-DroverRelativePath $BaseDir $file)' holds content without a query. Deployed content of this type is not pruned until it is corrected or removed.")
+                        param($file, $function)
+                        $warnings.Add("'$(Get-DroverRelativePath $BaseDir $file)' holds content without a query, or a function. Deployed content of this type is not pruned until it is corrected or removed.")
                         [void]$unresolved.Add('HuntingQuery')
+                        if ($function) { [void]$unresolved.Add('KqlParser') } # It may be a parser that was moved here
                     })) { $hunts.Add($h) }
         }
         Add-DroverNothingFound @find -Spec $p -Files $without -What 'hunting queries' -Type 'HuntingQuery'
@@ -1046,7 +1047,12 @@ function Load-DroverBundle {
 
     foreach ($p in (ConvertTo-DroverStringList (Get-DroverDictValue $Manifest @('automationRules')))) {
         foreach ($f in (Find-DroverManifestFiles @find -Section 'automationRules' -Spec $p -Types 'AutomationRule' -Extensions '.yaml', '.yml', '.json')) {
-            foreach ($auto in (Load-DroverAutomationRuleFromFile -FilePath $f)) { $autos.Add($auto) }
+            foreach ($auto in (Load-DroverAutomationRuleFromFile -FilePath $f)) {
+                $autos.Add($auto)
+                if (-not $auto.PSObject.Properties['NamedByFile']) { continue }
+                $warnings.Add("The automation rule in '$(Get-DroverRelativePath $BaseDir $f)' has no displayName, so it is named after its file. Deployed automation rules are not pruned until it has one, because the ID can come from the name.")
+                [void]$unresolved.Add('AutomationRule')
+            }
         }
     }
 
