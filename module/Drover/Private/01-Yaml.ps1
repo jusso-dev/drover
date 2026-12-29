@@ -97,7 +97,7 @@ function ConvertFrom-DroverYaml {
     # Read as one, several documents would run into each other
     if ($Yaml -match '(?m)^---(\s|$)') {
         $docs = ConvertFrom-DroverYamlDocuments -Yaml $Yaml
-        if ($docs.Count -gt 1) { throw [System.FormatException]::new("This YAML holds $($docs.Count) documents, separated by '---'. Put each in a file of its own.") }
+        if ($docs.Count -gt 1) { throw [System.FormatException]::new((Protect-DroverLogText "This YAML holds $($docs.Count) documents, separated by '---'. Put each in a file of its own.")) }
     }
     $script:DroverYamlAsText = [bool]$AsText; $script:DroverYamlRepeated = $null
     try {

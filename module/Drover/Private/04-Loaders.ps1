@@ -1294,7 +1294,8 @@ function ConvertTo-DroverAutomationRule {
     $rule = [PSCustomObject]@{
         PSTypeName   = 'Drover.AutomationRule'
         Id           = $armId.Id
-        DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') '')
+        # In a resource as the API gives it, the title is there or lost
+        DisplayName  = [string](Get-DroverDictValue $src @('displayName', 'name') $(if ($props -is [System.Collections.IDictionary]) { '' } else { [System.IO.Path]::GetFileNameWithoutExtension($full) }))
         Order        = $order
         Enabled      = if (([string]$enabledRaw).TrimStart().StartsWith('[')) { $true } else { Read-DroverFlag $enabledRaw 'enabled' $true }
         TriggersOn   = $triggersOn
