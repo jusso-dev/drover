@@ -106,6 +106,8 @@ Invoke-WebRequest "https://github.com/jusso-dev/drover/releases/download/$ver/SH
 $expected = (Select-String -Path SHA256SUMS.txt -Pattern 'drover-win-x64\.exe$').Line.Split()[0]
 if ((Get-FileHash drover.exe -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch!' }
 .\drover.exe --version
+# So that "drover" works in this window, as the commands below expect
+$env:Path = "$PWD;$env:Path"
 ```
 
 ### 3. Install or Import the Native PowerShell Module (No Build Needed)
@@ -347,7 +349,8 @@ Exit codes: `0` ok, `1` failure, `2` validation/lint/health/parse check failed (
 | **Upgrading from v0.3.0** | Existing v0.3.0 `--state` files upgrade automatically in place and gain `defenderTenantKey` on the next deploy. Saved v0.3.0 signed plans (which lacked a content digest) are refused with a clear message; regenerate the plan with `drover plan --plan-out`. |
 
 **Known limits:**
-- **Two people, one workspace.** A `--state` file lists everything in its own pack, including rules another person's pack also has, and it does not record who changed a rule. Undo with one person's state file deletes the shared rules too. Before `--yes`, compare the listed rules with the other pack. Where both packs hold a rule with different settings, the last deployment wins.
+- **Two people, one workspace.** A `--state` file lists everything in its own pack, including rules another person's pack also has, and it does not record who changed a rule. Undo with one person's state file deletes the shared rules too. Before `--yes`, compare the listed rules with the other pack. Where both packs hold a rule with different settings, the last deployment that writes it wins: `--skip-existing-enabled` does not write a rule that is switched on, and `--keep-enabled` does not switch one off.
+- **Control characters in a state file.** Before deleting, the CLI also refuses a resource ID holding the control characters U+007F to U+009F. The module does not. Drover does not write such IDs, so this needs a state file edited by hand.
 - **Defender XDR custom detections are CLI-only (`drover`).** The PowerShell module skips `defenderDetections` with a warning and preserves tracked `DefenderDetection` entries in shared state files so `-Prune` never deletes them. In `Restore-DroverWorkspace`, Defender detections are reported as a failed item pointing to `drover restore` while Sentinel collections still restore; use `drover restore` for combined Sentinel and Defender backups.
 - **Microsoft Defender XDR tenant limits:** up to **300** custom detection rules per tenant; Defender XDR table queries support only `PT0S`, `PT1H`, `PT3H`, `PT12H`, or `P1D`; up to **3** `{{Column}}` placeholders in alert title/description; up to **20** `customDetails` entries.
 - **Sovereign clouds:** Commercial (`AzurePublic`) and GCC use `https://graph.microsoft.com`; GCC High (`AzureUSGovernment` / `GCCHigh`) uses `https://graph.microsoft.us`; DoD (`AzureUSGovernmentDoD`) uses `https://dod-graph.microsoft.us`; China (`AzureChina`) uses `https://microsoftgraph.chinacloudapi.cn`.

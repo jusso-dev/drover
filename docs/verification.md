@@ -70,7 +70,7 @@ Started against the published `v0.4.1` binary and the published `v0.4.0` binary 
 | Old `v0.4.0` signed plan applied with `v0.4.1` after that interrupted run | Held: accepted while the workspace still matched the pack; refused, with nothing written, once rules had been switched on since the review |
 | Import run again after rules were switched on | Held: exit `6` and a list of the rules that would be switched off |
 | New YAML size limits against legitimate files (by reading the code, not run) | Held: the largest block list Exchange allows stays under them |
-| Resource ID checks before deletion, CLI compared with the module (by reading the code) | Held: the same characters are refused by both |
+| Resource ID checks before deletion, CLI compared with the module (by reading the code) | Held for path and query characters. One difference stays open: the CLI also refuses control characters U+007F to U+009F, and the module does not |
 | README followed by someone who only downloaded the release | Fault fixed: the CLI examples called a source build, and did not say that `examples/` needs a clone |
 
 **Not run in this round**, so nothing is claimed about them: two people importing overlapping packs at the same time (the stand-in failed before Drover was exercised); a first-time user with a messy export who restores a backup into a different workspace; secrets in output, reports and backup archives, and permissions of written files; a server or feed that sends very large, highly compressed or endless answers; file names, branch names and pipeline variables controlled by a pull request author; spreadsheet formulas in exported CSV files; two runs racing on one state file, and state or lock files left by a crash beyond what round 1 covered.
