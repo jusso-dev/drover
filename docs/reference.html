@@ -404,6 +404,60 @@
               <td data-label="Purpose">Flag rules and automation that change behaviour in the Defender portal.</td>
               <td data-label="Key flags"><code>-ManifestPath</code></td>
             </tr>
+            <tr data-surface="ps" data-search="test-drovercutoverreadiness defender portal cutover collision officeactivity azurediagnostics upn">
+              <td data-label="Command"><span class="cmd-name">Test-DroverCutoverReadiness</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Full 31 March 2027 Sentinel-to-Defender cutover preflight: connector/rule collisions, XDR table classification, OfficeActivity/AzureDiagnostics parity, and Logic App UPN audit.</td>
+              <td data-label="Key flags"><code>-ManifestPath -TenantId -GraphAccessToken -Cloud -SummaryPath</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="export-drovercutoverrefactor automation playbook scaffold defender custom detection whatif">
+              <td data-label="Command"><span class="cmd-name">Export-DroverCutoverRefactor</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Non-destructive cutover auto-refactorer: writes rewritten Automation Rules, patched Logic App playbooks, and disabled Graph v1.0 Defender Custom Detection scaffolds to disk.</td>
+              <td data-label="Key flags"><code>-OutputDirectory -ManifestPath -WhatIf</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="get-droverfinopsreport data lake cost commitment tier e5 grant xdr uningest">
+              <td data-label="Command"><span class="cmd-name">Get-DroverFinOpsReport</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Sentinel &amp; Data Lake FinOps report: Defender XDR double-ingestion advisor, Data Lake tier moves with KQL promotion templates, M365 E5 data grants, and Commitment Tier cliff warnings.</td>
+              <td data-label="Key flags"><code>-Sample -Days -Region -Currency -E5Users -CommitmentGbPerDay -AnalyticsPricePerGb -DataLakePricePerGb -FetchPrices -NoWorkbooks -SummaryPath</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="test-droverdcrtransform dcr ingestion kql simulator dropped columns cost">
+              <td data-label="Command"><span class="cmd-name">Test-DroverDcrTransform</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Offline Azure Monitor DCR ingestion-time KQL validator and row-by-row simulator with active-rule dropped-column checks and byte/dollar savings projection.</td>
+              <td data-label="Key flags"><code>-DcrPath -TransformKql -TableName -SamplePath -ManifestPath -GbPerDay -PricePerGb</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="get-droverrbacexplanation rbac azure entra defender urbac gdap lighthouse">
+              <td data-label="Command"><span class="cmd-name">Get-DroverRbacExplanation</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Explain effective Sentinel &amp; Defender capabilities for a user, group, or service principal across Azure RBAC, Entra ID, Defender URBAC, Graph, and Lighthouse.</td>
+              <td data-label="Key flags"><code>-Principal -SnapshotPath -TenantId -GraphAccessToken -Cloud</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="test-droverurbacreadiness urbac lighthouse gdap service principal dual plane">
+              <td data-label="Command"><span class="cmd-name">Test-DroverUrbacReadiness</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Pre-migration audit before enabling Sentinel in Defender Unified RBAC: flags Lighthouse SPNs, broad GDAP roles, dual-plane lockouts, and missing Automation Contributor.</td>
+              <td data-label="Key flags"><code>-SnapshotPath -TenantId -GraphAccessToken -Cloud</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="get-droverrbacpersona least privilege blueprint tier1 tier2 detection engineer">
+              <td data-label="Command"><span class="cmd-name">Get-DroverRbacPersona</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Return least-privilege cross-plane role blueprints across Azure RBAC, Defender URBAC, Entra, and Microsoft Graph.</td>
+              <td data-label="Key flags"><code>-Role</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="test-droverdefenderexclusion intune defender asr indicator exclusion drift export">
+              <td data-label="Command"><span class="cmd-name">Test-DroverDefenderExclusion</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Audit and risk-score Defender &amp; Intune exclusions, ASR rules, indicators, TABL, and alert tuning rules; export canonical YAML and check drift against a Git baseline.</td>
+              <td data-label="Key flags"><code>-InputPath -ExportDirectory -BaselinePath -TenantId -GraphAccessToken -Cloud -WhatIf</code></td>
+            </tr>
+            <tr data-surface="ps" data-search="test-droverattackdisruptionreadiness attack disruption blast radius breakglass tier0 vip">
+              <td data-label="Command"><span class="cmd-name">Test-DroverAttackDisruptionReadiness</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
+              <td data-label="Purpose">Evaluate Automatic Attack Disruption blast radius across break-glass accounts, Tier-0 servers, privileged service identities, and VIPs, with an emergency rollback checklist.</td>
+              <td data-label="Key flags"><code>-InputPath -VipPath -TenantId -GraphAccessToken -Cloud</code></td>
+            </tr>
             <tr data-surface="ps" data-search="export-drovercoverage mitre att&ck navigator coverage">
               <td data-label="Command"><span class="cmd-name">Export-DroverCoverage</span></td>
               <td data-label="Surface"><span class="surface-tag surface-tag--ps">PowerShell</span></td>
@@ -598,6 +652,36 @@
               <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
               <td data-label="Purpose">MITRE ATT&amp;CK coverage report and Navigator layer.</td>
               <td data-label="Key flags"><code>--navigator --summary --enabled-only</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover cutover preflight refactor defender portal migration automation playbook scaffold">
+              <td data-label="Command"><span class="cmd-name">drover cutover</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">31 March 2027 Defender-portal cutover preflight (connector/rule collisions, OfficeActivity/AzureDiagnostics parity, UPN playbook audit) and non-destructive auto-refactorer writing rewritten automation rules, playbooks, and disabled custom detection scaffolds to <code>--out</code>.</td>
+              <td data-label="Key flags"><code>preflight | refactor --out --dry-run --tenant --graph-token --summary --json</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover finops analyze cost data lake commitment tier e5 grant xdr uningest">
+              <td data-label="Command"><span class="cmd-name">drover finops</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Sentinel and Data Lake FinOps analyser: Defender XDR double-ingestion advisor, Data Lake tier moves with KQL promotion templates, M365 E5 data grants, and Commitment Tier cliff warnings.</td>
+              <td data-label="Key flags"><code>analyze --sample --days --region --currency --e5-users --commitment-gb --analytics-price --datalake-price --fetch-prices --no-workbooks --summary --json</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover dcr simulate transform kql ingestion cost dropped columns">
+              <td data-label="Command"><span class="cmd-name">drover dcr</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Offline Azure Monitor DCR ingestion-time KQL transformation validator and row-by-row simulator with active-rule dropped-column safety checks and byte/dollar savings projection.</td>
+              <td data-label="Key flags"><code>simulate --dcr --kql --table --sample --manifest --schema --gb-per-day --price-per-gb --json</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover rbac explain urbac-check personas azure entra defender gdap lighthouse">
+              <td data-label="Command"><span class="cmd-name">drover rbac</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Cross-plane RBAC debugger across Azure RBAC, Entra ID, Defender Unified RBAC, Graph App Permissions, Lighthouse, and GDAP; URBAC pre-migration check and least-privilege persona blueprints.</td>
+              <td data-label="Key flags"><code>explain | urbac-check | personas --snapshot --role --tenant --graph-token --summary --json</code></td>
+            </tr>
+            <tr data-surface="cli" data-search="drover defender exclusions audit disruption-check intune asr indicators blast radius">
+              <td data-label="Command"><span class="cmd-name">drover defender</span></td>
+              <td data-label="Surface"><span class="surface-tag surface-tag--cli">CLI</span></td>
+              <td data-label="Purpose">Unified Defender &amp; Intune exclusions/ASR/indicator risk auditor with canonical YAML export and drift diff (exit 5), plus Automatic Attack Disruption blast-radius readiness check.</td>
+              <td data-label="Key flags"><code>exclusions audit | disruption-check --input --export --diff --vip-file --dry-run --tenant --graph-token --summary --json</code></td>
             </tr>
             <tr data-surface="ado" data-search="droversentinel@1 azure devops extension task wif oidc service principal cloud confirmdestructive">
               <td data-label="Command"><span class="cmd-name">DroverSentinel@1</span></td>

@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     $script:RepoRoot = Resolve-Path (Join-Path $PSScriptRoot '../..')
     $script:ModuleManifest = Join-Path $script:RepoRoot 'module/Drover/Drover.psd1'
     $script:ExamplesDir = Join-Path $script:RepoRoot 'examples'
@@ -947,7 +947,7 @@ public class DroverTestHandler : HttpMessageHandler {
         $text = [System.IO.File]::ReadAllText($cli)
         foreach ($m in [regex]::Matches($text, "Usage: \./drover\.ps1 (?<c>[a-z]+)(?<rest>[^']*)'")) {
             $line = [regex]::Match($text, "(?m)^    $($m.Groups['c'].Value)\s+= (?<f>.*)$").Groups['f'].Value + " 'help', 'json', 'subscription', 'rg', 'workspace', 'location', 'token', 'cloud'"
-            foreach ($o in [regex]::Matches($m.Groups['rest'].Value, '--(?<o>[a-z-]+)')) { $line | Should -Match "'$($o.Groups['o'].Value)'" -Because "$($m.Groups['c'].Value) --$($o.Groups['o'].Value)" }
+            foreach ($o in [regex]::Matches($m.Groups['rest'].Value, '--(?<o>[a-z0-9-]+)')) { $line | Should -Match "'$($o.Groups['o'].Value)'" -Because "$($m.Groups['c'].Value) --$($o.Groups['o'].Value)" }
         }
     }
 
@@ -6250,5 +6250,169 @@ a"
         foreach ($cliArgs in @('validate', $manifest, '--redact-ti', '--json'), @('plan', $manifest, '--offline', '--redact-ti', '--json'), @('plan', $manifest, '--offline', '--redact-ti')) {
             (& $cli @cliArgs *>&1 | Out-String -Width 400) | Should -Not -Match 'secret-' -Because ($cliArgs -join ' ')
         }
+    }
+
+    It 'Runs native PowerShell cutover preflight and non-destructive refactor (including -WhatIf)' {
+        $mock = New-DroverMockClient -WorkspaceName 'ws-cutover-ps'
+        $rMsic = New-DroverAnalyticRule -Id '11111111-1111-1111-1111-111111111111' -DisplayName 'Create MDE Incidents' -Query 'SecurityAlert'
+        $rMsic.Kind = 'MicrosoftSecurityIncidentCreation'; $rMsic.Query = ''
+        $rPs = New-DroverAnalyticRule -Id '22222222-2222-2222-2222-222222222222' -DisplayName 'Suspicious PowerShell' -Severity 'High' -Query "DeviceProcessEvents | where FileName =~ 'powershell.exe'" -Tactics @('Execution') -Techniques @('T1059')
+        $rOff = New-DroverAnalyticRule -Id '33333333-3333-3333-3333-333333333333' -DisplayName 'Office Audit Watch' -Query "OfficeActivity | where Operation == 'Add-MailboxPermission'"
+        $rAz = New-DroverAnalyticRule -Id '44444444-4444-4444-4444-444444444444' -DisplayName 'Legacy Gateway Audit' -Query "AzureDiagnostics | where Category == 'ApplicationGatewayFirewallLog'"
+        $mock.AnalyticRules.Add($rMsic); $mock.AnalyticRules.Add($rPs); $mock.AnalyticRules.Add($rOff); $mock.AnalyticRules.Add($rAz)
+        $mock.RawResources['dataConnectors'] = @(@{ name = 'mde'; kind = 'MicrosoftThreatProtection' })
+        $mock.RawResources['graph:/v1.0/security/rules/detectionRules'] = @(@{ id = 'def-1'; displayName = 'Suspicious PowerShell'; status = 'enabled' })
+
+        $pbId = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-mock/providers/Microsoft.Logic/workflows/pb-upn'
+        $mock.AutomationRules.Add([PSCustomObject]@{
+            Id = 'auto-1'; DisplayName = 'Triage PowerShell'; Order = 1; Enabled = $true; TriggersOn = 'Incidents'; TriggersWhen = 'Created'; SourcePath = $null
+            Conditions = @(
+                [PSCustomObject]@{ PropertyName = 'IncidentTitle'; Operator = 'Equals'; PropertyValues = @('Suspicious PowerShell'); RawJson = $null }
+                [PSCustomObject]@{ PropertyName = 'IncidentDescription'; Operator = 'Contains'; PropertyValues = @('alert'); RawJson = $null }
+                [PSCustomObject]@{ PropertyName = 'IncidentUpdatedBySource'; Operator = 'Equals'; PropertyValues = @('Microsoft 365 Defender'); RawJson = $null }
+            )
+            Actions = @([PSCustomObject]@{ ActionType = 'RunPlaybook'; LogicAppResourceId = $pbId })
+        })
+        $mock.RawResources[$pbId] = @{
+            properties = @{
+                state      = 'Enabled'
+                definition = @{
+                    triggers = @{
+                        Incident_dans_Microsoft_Sentinel = @{
+                            inputs = @{ host = @{ connection = @{ name = "@parameters('`$connections')['azuresentinel']['connectionId']" } }; path = '/incident-creation' }
+                        }
+                    }
+                    actions  = @{
+                        CheckUser = @{ expression = "@equals(triggerBody()?['AccountName'], variables('UserPrincipalName'))"; note = "@triggerBody()?['IncidentDescription']" }
+                    }
+                }
+            }
+        }
+        Set-DroverTestClient -Client $mock
+
+        $pre = Test-DroverCutoverReadiness
+        $pre.ReadyForCutover | Should -BeFalse
+        @($pre.Findings | Where-Object Code -eq 'DR-CUT-001').Count | Should -Be 1
+        @($pre.Findings | Where-Object Code -eq 'DR-CUT-003').Count | Should -Be 1
+        @($pre.Findings | Where-Object Code -eq 'DR-CUT-005').Count | Should -Be 1
+        @($pre.Findings | Where-Object Code -eq 'DR-CUT-006').Count | Should -Be 1
+        @($pre.Findings | Where-Object Code -eq 'DR-CUT-010').Count | Should -Be 1
+        @($pre.Findings | Where-Object Code -eq 'DR-CUT-011').Count | Should -Be 1
+
+        $outDir = Join-Path $TestDrive 'cutover-ps-out'
+        $dryRes = Export-DroverCutoverRefactor -OutputDirectory $outDir -WhatIf
+        $dryRes.FilesWritten.Count | Should -Be 0
+        Test-Path -LiteralPath $outDir | Should -BeFalse
+
+        $res = Export-DroverCutoverRefactor -OutputDirectory $outDir
+        $res.AutomationRewrites.Count | Should -Be 1
+        $res.PlaybookRewrites.Count | Should -Be 1
+        $res.CustomDetectionScaffolds.Count | Should -Be 1
+        $res.CustomDetectionScaffolds[0].GraphDetectionPayload.status | Should -Be 'disabled'
+        $res.CustomDetectionScaffolds[0].GraphDetectionPayload.schedule.frequency | Should -Be 'PT1H'
+        Test-Path -LiteralPath (Join-Path $outDir 'cutover-summary.md') | Should -BeTrue
+        $pbText = [System.IO.File]::ReadAllText((Join-Path $outDir 'playbooks/pb-upn.json'))
+        $pbText | Should -Match 'Microsoft_Sentinel_incident'
+        $pbText | Should -Match 'toLower\(split\('
+    }
+
+    It 'Runs native PowerShell FinOps report and offline DCR KQL simulator (plus drover.ps1)' {
+        $fin = Get-DroverFinOpsReport -Sample -E5Users 1000 -CommitmentGbPerDay 150
+        $fin.TotalPotentialMonthlySavings | Should -BeGreaterThan 0
+        $fin.Commitment.CommitmentCliffRisk | Should -BeTrue
+        @($fin.Tables | Where-Object { $_.Table -eq 'DeviceProcessEvents' -and $_.RecommendedAction -eq 'UnIngestToDefenderXdr' }).Count | Should -Be 1
+        @($fin.Tables | Where-Object { $_.Table -eq 'AzureDiagnostics' -and $_.RecommendedAction -eq 'MoveToDataLake' }).Count | Should -Be 1
+
+        $dir = Join-Path $TestDrive 'dcr-ps'
+        [void][System.IO.Directory]::CreateDirectory($dir)
+        $dcrPath = Join-Path $dir 'dcr.json'
+        $samplePath = Join-Path $dir 'events.jsonl'
+        [System.IO.File]::WriteAllText($dcrPath, '{"properties":{"dataFlows":[{"outputStream":"Microsoft-CommonSecurityLog","transformKql":"source | where DeviceAction != ''Allow'' | extend VendorLower = tolower(DeviceVendor) | project-away RawPadding"}]}}')
+        [System.IO.File]::WriteAllText($samplePath, "{""TimeGenerated"":""2027-01-01T00:00:00Z"",""DeviceVendor"":""PaloAlto"",""DeviceAction"":""Allow"",""RawPadding"":""aaaaaaaaaaaaaaaaaaaaaaaa""}`n{""TimeGenerated"":""2027-01-01T00:01:00Z"",""DeviceVendor"":""PaloAlto"",""DeviceAction"":""Deny"",""RawPadding"":""bbbbbbbbbbbbbbbbbbbbbbbb""}`n")
+
+        $sim = Test-DroverDcrTransform -DcrPath $dcrPath -SamplePath $samplePath -GbPerDay 100 -PricePerGb 5.0
+        $sim.IsValid | Should -BeTrue
+        $sim.Flows[0].OutputRows | Should -Be 1
+        $sim.Flows[0].ByteReductionPercent | Should -BeGreaterThan 50
+        $sim.Flows[0].ProjectedMonthlySavings | Should -BeGreaterThan 7000
+        $sim.Flows[0].SampleOutputRows[0].VendorLower | Should -Be 'paloalto'
+
+        # Disallowed summarize/join fails validation
+        $badSim = Test-DroverDcrTransform -TransformKql 'source | summarize count() by DeviceAction' -TableName 'CommonSecurityLog' -SamplePath $samplePath
+        $badSim.IsValid | Should -BeFalse
+        @($badSim.Flows[0].Issues | Where-Object Code -eq 'DR-DCR-003').Count | Should -Be 1
+
+        # drover.ps1 CLI parity for finops & dcr
+        $cli = Join-Path $script:RepoRoot 'drover.ps1'
+        $finJson = (& $cli finops analyze --sample --commitment-gb 100 --json) -join "`n" | ConvertFrom-Json
+        $finJson.WorkspaceName | Should -Be 'sample-workspace'
+        $finJson.Commitment.CommitmentCliffRisk | Should -BeTrue
+
+        $dcrJson = (& $cli dcr simulate --dcr $dcrPath --sample $samplePath --gb-per-day 20 --json) -join "`n" | ConvertFrom-Json
+        $dcrJson.IsValid | Should -BeTrue
+        $dcrJson.Flows[0].OutputRows | Should -Be 1
+    }
+
+    It 'Runs native PowerShell cross-plane RBAC debugger and Defender posture/disruption checks' {
+        $personas = @(Get-DroverRbacPersona -Role 'ci-spn')
+        $personas.Count | Should -Be 1
+        $personas[0].Id | Should -Be 'ci-spn'
+
+        $mock = New-DroverMockClient -WorkspaceName 'ws-rbac-ps'
+        $wsScope = $mock.Target.WorkspaceResourcePath
+        $rgScope = "/subscriptions/$($mock.Target.SubscriptionId)/resourceGroups/$($mock.Target.ResourceGroupName)"
+        $mock.RawResources["arm:$wsScope/providers/Microsoft.Authorization/roleAssignments"] = @(
+            @{ properties = @{ principalId = 'u-1'; principalType = 'User'; roleDefinitionId = '/providers/Microsoft.Authorization/roleDefinitions/3e150937-b8fe-4cfb-8069-0eaf05ecd056'; scope = $wsScope } }
+        )
+        $mock.RawResources["arm:$rgScope/providers/Microsoft.ManagedServices/registrationAssignments"] = @(
+            @{ id = 'lh-1'; properties = @{ registrationDefinition = @{ properties = @{ managedByTenantId = 'mssp-9'; authorizations = @(@{ principalId = 'mssp-spn'; principalIdDisplayName = 'MSSP Ops'; roleDefinitionId = 'ab8e14d6-4a74-4a29-9ba8-549422addade' }) } } } }
+        )
+        $mock.RawResources['graph:/v1.0/tenantRelationships/delegatedAdminRelationships'] = @(
+            @{ id = 'gdap-1'; displayName = 'Partner SOC'; status = 'active'; accessDetails = @{ unifiedRoles = @(@{ roleDefinitionId = '194ae4cb-b126-40b2-bd5b-6091b380977d' }) } }
+        )
+        Set-DroverTestClient -Client $mock
+
+        $urbac = Test-DroverUrbacReadiness
+        $urbac.SafeToActivateUrbac | Should -BeFalse
+        @($urbac.Findings | Where-Object Code -eq 'DR-RBAC-001').Count | Should -Be 1
+        @($urbac.Findings | Where-Object Code -eq 'DR-RBAC-003').Count | Should -Be 1
+        @($urbac.Findings | Where-Object Code -eq 'DR-RBAC-004').Count | Should -Be 1
+
+        $exp = Get-DroverRbacExplanation -Principal 'mssp-spn'
+        @($exp.Capabilities | Where-Object { $_.CapabilityId -eq 'sentinel.rules.write' -and $_.Status -eq 'Allowed' }).Count | Should -Be 1
+        @($exp.Capabilities | Where-Object { $_.CapabilityId -eq 'defender.detections.write' -and $_.Status -eq 'Denied' }).Count | Should -Be 1
+
+        # Defender exclusions audit + export + drift
+        $dir = Join-Path $TestDrive 'def-ps'
+        [void][System.IO.Directory]::CreateDirectory($dir)
+        $exclPath = Join-Path $dir 'excl.json'
+        $baseDir = Join-Path $dir 'baseline'
+        [System.IO.File]::WriteAllText($exclPath, '{"tenantId":"t1","entries":[{"id":"1","source":"MDE-AV","category":"Path","value":"C:\\*","policyName":"Legacy","action":"Exclude"},{"id":"2","source":"MDE-AV","category":"Process","value":"powershell.exe","policyName":"Dev","action":"Exclude","owner":"secops"},{"id":"3","source":"MDE-ASR","category":"AsrRule","value":"block-lsass","policyName":"ASR","action":"Audit"}]}')
+
+        $aud = Test-DroverDefenderExclusion -InputPath $exclPath -ExportDirectory $baseDir -WhatIf
+        @($aud.Findings | Where-Object Code -eq 'DR-EXCL-001').Count | Should -Be 1
+        @($aud.Findings | Where-Object Code -eq 'DR-EXCL-002').Count | Should -Be 1
+        @($aud.Findings | Where-Object Code -eq 'DR-EXCL-003').Count | Should -Be 1
+        Test-Path -LiteralPath $baseDir | Should -BeFalse
+
+        [void](Test-DroverDefenderExclusion -InputPath $exclPath -ExportDirectory $baseDir)
+        Test-Path -LiteralPath (Join-Path $baseDir 'mde-av.yaml') | Should -BeTrue
+        $noDrift = Test-DroverDefenderExclusion -InputPath $exclPath -BaselinePath $baseDir
+        $noDrift.HasDrift | Should -BeFalse
+
+        # Attack disruption check
+        $disrPath = Join-Path $dir 'posture.json'
+        [System.IO.File]::WriteAllText($disrPath, '{"tenantId":"t1","identities":[{"id":"bg1","displayName":"BG1","kind":"BreakGlass","excludedFromDisruption":false},{"id":"svc1","displayName":"svc-ci","kind":"ServiceAccount","isPrivileged":true,"usesLegacyOrInteractiveAuth":true}],"assets":[{"id":"dc1","name":"SYD-DC01","role":"DomainController","criticality":"Normal","excludedFromIsolation":false}]}')
+        $disr = Test-DroverAttackDisruptionReadiness -InputPath $disrPath
+        $disr.SafeToEnable | Should -BeFalse
+        $disr.Status | Should -Be 'HighBlastRadius'
+        @($disr.Findings | Where-Object Code -eq 'DR-DISR-001').Count | Should -BeGreaterThan 0
+        @($disr.Findings | Where-Object Code -eq 'DR-DISR-002').Count | Should -BeGreaterThan 0
+        @($disr.Findings | Where-Object Code -eq 'DR-DISR-003').Count | Should -Be 1
+
+        # Verify drover.ps1 rbac personas & defender disruption-check
+        $cli = Join-Path $script:RepoRoot 'drover.ps1'
+        $pJson = (& $cli rbac personas --role tier1 --json) -join "`n" | ConvertFrom-Json
+        $pJson.Id | Should -Be 'tier1'
     }
 }

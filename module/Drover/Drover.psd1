@@ -62,6 +62,15 @@
         'Get-DroverExchangeBlockedDomain'
         'Import-DroverExchangeBlockedDomain'
         'Remove-DroverExchangeBlockedDomain'
+        'Test-DroverCutoverReadiness'
+        'Export-DroverCutoverRefactor'
+        'Get-DroverFinOpsReport'
+        'Test-DroverDcrTransform'
+        'Get-DroverRbacExplanation'
+        'Test-DroverUrbacReadiness'
+        'Get-DroverRbacPersona'
+        'Test-DroverDefenderExclusion'
+        'Test-DroverAttackDisruptionReadiness'
     )
     AliasesToExport      = @()
     PrivateData          = @{
