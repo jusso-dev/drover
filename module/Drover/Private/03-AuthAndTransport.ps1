@@ -1769,3 +1769,90 @@ function Invoke-DroverClient {
         }
     }
 }
+
+function Resolve-DroverGraphEndpoint {
+    param([string]$Cloud = 'AzurePublic')
+    $c = if ([string]::IsNullOrWhiteSpace($Cloud)) { 'azurepublic' } else { $Cloud.Trim().ToLowerInvariant() }
+    switch ($c) {
+        'azureusgovernment'    { return 'https://graph.microsoft.us' }
+        'usgov'                { return 'https://graph.microsoft.us' }
+        'gcchigh'              { return 'https://graph.microsoft.us' }
+        'azureusgovernmentdod' { return 'https://dod-graph.microsoft.us' }
+        'dod'                  { return 'https://dod-graph.microsoft.us' }
+        'azurechina'           { return 'https://microsoftgraph.chinacloudapi.cn' }
+        'china'                { return 'https://microsoftgraph.chinacloudapi.cn' }
+        default                { return 'https://graph.microsoft.com' }
+    }
+}
+
+function Invoke-DroverGraphGetPaged {
+    <#
+    Read-only Microsoft Graph paged GET helper (PS 5.1 & 7+ compatible).
+    When a Mock client is supplied, reads from $Client.RawResources["graph:<path>"] (and falls back to path without query string).
+    #>
+    param(
+        [string]$RelativePath,
+        [object]$Client = $null,
+        [string]$TenantId = $null,
+        [string]$GraphAccessToken = $null,
+        [string]$Cloud = 'AzurePublic'
+    )
+    $cleanPath = if ($RelativePath.StartsWith('/')) { $RelativePath } else { "/$RelativePath" }
+    if ($Client -and $Client.Kind -eq 'Mock') {
+        $k1 = "graph:$($cleanPath.TrimEnd('/'))"
+        if ($Client.RawResources.ContainsKey($k1)) { return @($Client.RawResources[$k1]) }
+        $qIdx = $cleanPath.IndexOf('?')
+        if ($qIdx -gt 0) {
+            $k2 = "graph:$($cleanPath.Substring(0, $qIdx).TrimEnd('/'))"
+            if ($Client.RawResources.ContainsKey($k2)) { return @($Client.RawResources[$k2]) }
+        }
+        return @()
+    }
+
+    $endpoint = Resolve-DroverGraphEndpoint -Cloud $Cloud
+    $tok = if (-not [string]::IsNullOrWhiteSpace($GraphAccessToken)) { $GraphAccessToken }
+           elseif (-not [string]::IsNullOrWhiteSpace($env:GRAPH_ACCESS_TOKEN)) { $env:GRAPH_ACCESS_TOKEN }
+           else {
+               $tc = New-DroverTokenCache -TenantId $TenantId -AuthorityHost (Resolve-DroverAuthorityHost $endpoint)
+               Get-DroverAccessToken -TokenCache $tc -Scope "$endpoint/.default"
+           }
+
+    $http = New-DroverNoRedirectHttpClient -TimeoutSeconds 60
+    try {
+        $items = [System.Collections.Generic.List[object]]::new()
+        $visited = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $nextUrl = "$endpoint$cleanPath"
+        $page = 0
+        while (-not [string]::IsNullOrWhiteSpace($nextUrl)) {
+            $page++
+            if ($page -gt 500) { throw (Protect-DroverLogText "Too many Graph pages when reading '$cleanPath'.") }
+            Test-DroverAllowedEndpoint -Url $nextUrl -ExpectedEndpoint $endpoint
+            if (-not $visited.Add($nextUrl)) { throw (Protect-DroverLogText "Repeated Graph page URL when reading '$cleanPath'.") }
+
+            $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $nextUrl)
+            $req.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $tok)
+            $req.Headers.Accept.Add([System.Net.Http.Headers.MediaTypeWithQualityHeaderValue]::new('application/json'))
+            $resp = $http.SendAsync($req).GetAwaiter().GetResult()
+            $req.Dispose()
+            try {
+                $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                if (-not $resp.IsSuccessStatusCode) {
+                    throw (Protect-DroverLogText "Microsoft Graph GET '$cleanPath' returned HTTP $([int]$resp.StatusCode): $body")
+                }
+                if ([string]::IsNullOrWhiteSpace($body)) { break }
+                $doc = ConvertFrom-DroverJson $body
+                if ($doc -is [System.Collections.IDictionary]) {
+                    $val = Get-DroverDictValue $doc @('value')
+                    if ($val -is [System.Collections.IList]) {
+                        foreach ($v in $val) { $items.Add($v) }
+                    }
+                    $nextUrl = [string](Get-DroverDictValue $doc @('@odata.nextLink') '')
+                }
+                else { break }
+            }
+            finally { $resp.Dispose() }
+        }
+        return $items.ToArray()
+    }
+    finally { $http.Dispose() }
+}

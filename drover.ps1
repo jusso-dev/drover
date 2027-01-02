@@ -24,13 +24,17 @@ $script:DroverBoolFlags = [System.Collections.Generic.HashSet[string]]::new([str
     'help', 'json', 'dry-run', 'offline', 'prune', 'yes', 'auto-approve', 'diff', 'add', 'discover',
     'skip-existing-enabled', 'force-target', 'force', 'sync-revocations', 'skip-validation',
     'redact-ti', 'redact-kql', 'unmanaged', 'absorb',
-    'attribute', 'enabled-only', 'analytic-rules-only', 'overwrite', 'disable-rules', 'defender-portal'
+    'attribute', 'enabled-only', 'analytic-rules-only', 'overwrite', 'disable-rules', 'defender-portal',
+    'sample', 'fetch-prices', 'no-workbooks'
 ), [StringComparer]::OrdinalIgnoreCase)
 
 $script:DroverValueFlags = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
     'subscription', 'rg', 'workspace', 'location', 'token', 'cloud',
     'junit', 'html', 'schema', 'state', 'plan-out', 'plan-in', 'max-changes',
-    'out', 'storage-account', 'container', 'prefix', 'keep', 'kinds', 'navigator'
+    'out', 'storage-account', 'container', 'prefix', 'keep', 'kinds', 'navigator',
+    'tenant', 'graph-token', 'summary', 'days', 'region', 'currency', 'e5-users',
+    'commitment-gb', 'analytics-price', 'datalake-price', 'dcr', 'kql', 'table',
+    'manifest', 'gb-per-day', 'price-per-gb', 'snapshot', 'role', 'input', 'export', 'vip-file'
 ), [StringComparer]::OrdinalIgnoreCase)
 
 # Private to the module: see Protect-DroverLogText
@@ -63,7 +67,13 @@ function Parse-CliFlags {
             else {
                 $name = $a.Substring(2).ToLowerInvariant()
                 if ($script:DroverBoolFlags.Contains($name)) {
-                    $flags[$name] = $true
+                    # --sample and --diff can take an optional path value (dcr simulate --sample <file>, defender exclusions audit --diff <dir>)
+                    if ($name -in 'sample', 'diff' -and ($i + 1) -lt $ArgsList.Count -and -not $ArgsList[$i + 1].StartsWith('-')) {
+                        $flags[$name] = $ArgsList[$i + 1]
+                        $i++
+                    } else {
+                        $flags[$name] = $true
+                    }
                 }
                 elseif ($script:DroverValueFlags.Contains($name)) {
                     if ($i + 1 -ge $ArgsList.Count -or ($ArgsList[$i + 1].StartsWith('--') -and $ArgsList[$i + 1].Length -gt 2)) {
@@ -101,6 +111,11 @@ $script:DroverCommandFlags = @{
     coverage = 'navigator', 'enabled-only'
     lint     = @('defender-portal')
     tuning   = 'out', 'dry-run', 'force'
+    cutover  = 'tenant', 'graph-token', 'summary', 'out', 'dry-run'
+    finops   = 'sample', 'days', 'region', 'currency', 'e5-users', 'commitment-gb', 'analytics-price', 'datalake-price', 'fetch-prices', 'no-workbooks', 'summary'
+    dcr      = 'dcr', 'kql', 'table', 'sample', 'manifest', 'gb-per-day', 'price-per-gb'
+    rbac     = 'snapshot', 'role', 'tenant', 'graph-token'
+    defender = 'input', 'export', 'diff', 'vip-file', 'dry-run', 'tenant', 'graph-token'
 }
 
 function Assert-CliArguments {
@@ -116,7 +131,7 @@ function Assert-CliArguments {
     foreach ($p in $Positional) {
         if ($p.StartsWith('-')) { throw "Unknown argument '$p' for '$CommandName': options start with two dashes. Nothing was done." }
     }
-    $most = switch ($CommandName) { 'version' { 0 } 'tuning' { 0 } default { 1 } }
+    $most = switch ($CommandName) { 'version' { 0 } 'tuning' { 0 } 'cutover' { 2 } 'rbac' { 2 } 'defender' { 2 } default { 1 } }
     if ($Positional.Count -gt $most) { throw "Unexpected argument '$($Positional[$most])' for '$CommandName'. Nothing was done." }
 }
 
@@ -135,9 +150,14 @@ function Show-DroverPsHelp {
         'coverage' { Write-Output 'Usage: ./drover.ps1 coverage [drover.yaml] [--navigator <layer.json>] [--enabled-only] [--json]' }
         'lint'     { Write-Output 'Usage: ./drover.ps1 lint [drover.yaml] [--json]' }
         'tuning'   { Write-Output 'Usage: ./drover.ps1 tuning [--out <overlays.yaml>] [--force] [--dry-run] [--json]' }
+        'cutover'  { Write-Output 'Usage: ./drover.ps1 cutover <preflight|refactor> [drover.yaml] [--out <dir>] [--dry-run] [--summary <file.md>] [--json]' }
+        'finops'   { Write-Output 'Usage: ./drover.ps1 finops analyze [--sample] [--days 30] [--region australiaeast] [--e5-users <n>] [--commitment-gb <n>] [--fetch-prices] [--json]' }
+        'dcr'      { Write-Output 'Usage: ./drover.ps1 dcr simulate --dcr <dcr.json> --sample <events.jsonl> [--manifest <drover.yaml>] [--gb-per-day <n>] [--json]' }
+        'rbac'     { Write-Output 'Usage: ./drover.ps1 rbac <explain <principal>|urbac-check|personas> [--snapshot <rbac.json>] [--role <name>] [--json]' }
+        'defender' { Write-Output 'Usage: ./drover.ps1 defender <exclusions audit|disruption-check> [--input <file>] [--export <dir>] [--diff <dir>] [--vip-file <file>] [--dry-run] [--json]' }
         default {
             Write-Output 'Drover (Pure Native PowerShell CLI - zero .NET build required)'
-            Write-Output 'Commands: init, discover, validate, plan, apply, export, drift, backup, restore, coverage, lint, tuning, version'
+            Write-Output 'Commands: init, discover, validate, plan, apply, export, drift, backup, restore, coverage, lint, tuning, cutover, finops, dcr, rbac, defender, version'
             Write-Output 'Run "./drover.ps1 <command> --help" for command options.'
             Write-Output 'Exit codes: 0 ok, 1 failure, 2 validation/lint failed, 5 drift found, 6 destructive-change confirmation required.'
         }
@@ -367,6 +387,111 @@ try {
             $entries = Get-DroverFalsePositiveFix -ExportPath:($f['out']) -Force:([bool]$f['force']) -WhatIf:([bool]$f['dry-run'])
             if ($f['json']) { $entries | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $entries | Format-Table Id, Rule, CheckedVersion | Write-DroverText }
             exit 0
+        }
+        'cutover' {
+            $sub = if ($pos.Count -gt 0) { $pos[0].ToLowerInvariant() } else { '' }
+            $mp = if ($pos.Count -gt 1) { $pos[1] } else { $null }
+            if (-not $mp) { Connect-FromCliFlags $f }
+            if ($sub -eq 'preflight') {
+                $cp = @{}
+                if ($mp) { $cp['ManifestPath'] = $mp }
+                if ($f['tenant']) { $cp['TenantId'] = [string]$f['tenant'] }
+                if ($f['graph-token']) { $cp['GraphAccessToken'] = [string]$f['graph-token'] }
+                if ($f['summary']) { $cp['SummaryPath'] = [string]$f['summary'] }
+                $rep = Test-DroverCutoverReadiness @cp
+                if ($f['json']) { $rep | ConvertTo-Json -Depth 12 | Write-DroverJson } else { $rep.Findings | Format-Table Severity, Code, Area, Subject, Message | Write-DroverText }
+                exit $(if ($rep.ReadyForCutover) { 0 } else { 2 })
+            }
+            elseif ($sub -eq 'refactor') {
+                if (-not $f['out']) { throw 'Provide --out <dir> for cutover refactor.' }
+                $rp = @{ OutputDirectory = [string]$f['out']; WhatIf = [bool]$f['dry-run'] }
+                if ($mp) { $rp['ManifestPath'] = $mp }
+                $res = Export-DroverCutoverRefactor @rp
+                if ($f['json']) { $res | ConvertTo-Json -Depth 12 | Write-DroverJson } else { $res | Format-List TargetName, OutputDirectory, FilesWritten | Write-DroverText }
+                exit 0
+            }
+            Show-DroverPsHelp 'cutover'; exit 1
+        }
+        'finops' {
+            if ($pos.Count -eq 0 -or $pos[0].ToLowerInvariant() -ne 'analyze') { Show-DroverPsHelp 'finops'; exit 1 }
+            if (-not $f['sample']) { Connect-FromCliFlags $f }
+            $fp = @{ Sample = [bool]$f['sample']; FetchPrices = [bool]$f['fetch-prices']; NoWorkbooks = [bool]$f['no-workbooks'] }
+            if ($f['days']) { $fp['Days'] = [int]$f['days'] }
+            if ($f['region']) { $fp['Region'] = [string]$f['region'] }
+            if ($f['currency']) { $fp['Currency'] = [string]$f['currency'] }
+            if ($f['e5-users']) { $fp['E5Users'] = [int]$f['e5-users'] }
+            if ($f['commitment-gb']) { $fp['CommitmentGbPerDay'] = [int]$f['commitment-gb'] }
+            if ($f['analytics-price']) { $fp['AnalyticsPricePerGb'] = [double]$f['analytics-price'] }
+            if ($f['datalake-price']) { $fp['DataLakePricePerGb'] = [double]$f['datalake-price'] }
+            if ($f['summary']) { $fp['SummaryPath'] = [string]$f['summary'] }
+            $rep = Get-DroverFinOpsReport @fp
+            if ($f['json']) { $rep | ConvertTo-Json -Depth 12 | Write-DroverJson } else { $rep.Tables | Format-Table Table, GbPerDay, RecommendedAction, CurrentMonthlyCost, MonthlySavings | Write-DroverText }
+            exit 0
+        }
+        'dcr' {
+            if ($pos.Count -eq 0 -or $pos[0].ToLowerInvariant() -ne 'simulate') { Show-DroverPsHelp 'dcr'; exit 1 }
+            $sampleArg = $f['sample']
+            if (-not $sampleArg -or $sampleArg -is [bool]) { throw 'Provide --sample <events.jsonl|json> for dcr simulate.' }
+            $dp = @{ SamplePath = [string]$sampleArg }
+            if ($f['dcr']) { $dp['DcrPath'] = [string]$f['dcr'] }
+            elseif ($f['kql']) { $dp['TransformKql'] = [string]$f['kql']; if ($f['table']) { $dp['TableName'] = [string]$f['table'] } }
+            else { throw 'Provide --dcr <dcr.json> or --kql <file|kql>.' }
+            if ($f['manifest']) { $dp['ManifestPath'] = [string]$f['manifest'] }
+            if ($f['gb-per-day']) { $dp['GbPerDay'] = [double]$f['gb-per-day'] }
+            if ($f['price-per-gb']) { $dp['PricePerGb'] = [double]$f['price-per-gb'] }
+            $rep = Test-DroverDcrTransform @dp
+            if ($f['json']) { $rep | ConvertTo-Json -Depth 12 | Write-DroverJson } else { $rep.Flows | Format-Table FlowName, TargetTable, InputRows, OutputRows, ByteReductionPercent, IsValid | Write-DroverText }
+            exit $(if ($rep.IsValid) { 0 } else { 2 })
+        }
+        'rbac' {
+            $sub = if ($pos.Count -gt 0) { $pos[0].ToLowerInvariant() } else { '' }
+            if ($sub -eq 'personas') {
+                $pp = @{}
+                if ($f['role']) { $pp['Role'] = [string]$f['role'] }
+                $res = @(Get-DroverRbacPersona @pp)
+                if ($f['json']) { $res | ConvertTo-Json -Depth 10 | Write-DroverJson } else { $res | Format-Table Id, Name, AzureRbacRoles | Write-DroverText }
+                exit 0
+            }
+            if (-not $f['snapshot']) { Connect-FromCliFlags $f }
+            $rp = @{}
+            if ($f['snapshot']) { $rp['SnapshotPath'] = [string]$f['snapshot'] }
+            if ($f['tenant']) { $rp['TenantId'] = [string]$f['tenant'] }
+            if ($f['graph-token']) { $rp['GraphAccessToken'] = [string]$f['graph-token'] }
+            if ($sub -eq 'explain') {
+                if ($pos.Count -lt 2) { Show-DroverPsHelp 'rbac'; exit 1 }
+                $rp['Principal'] = $pos[1]
+                $rep = Get-DroverRbacExplanation @rp
+                if ($f['json']) { $rep | ConvertTo-Json -Depth 12 | Write-DroverJson } else { $rep.Capabilities | Format-Table CapabilityName, Status, Explanation | Write-DroverText }
+                exit 0
+            }
+            elseif ($sub -eq 'urbac-check') {
+                $rep = Test-DroverUrbacReadiness @rp
+                if ($f['json']) { $rep | ConvertTo-Json -Depth 12 | Write-DroverJson } else { $rep.Findings | Format-Table Severity, Code, Plane, Subject, Message | Write-DroverText }
+                exit $(if ($rep.SafeToActivateUrbac) { 0 } else { 2 })
+            }
+            Show-DroverPsHelp 'rbac'; exit 1
+        }
+        'defender' {
+            $sub = if ($pos.Count -gt 0) { $pos[0].ToLowerInvariant() } else { '' }
+            $dp = @{}
+            if ($f['input']) { $dp['InputPath'] = [string]$f['input'] }
+            if ($f['tenant']) { $dp['TenantId'] = [string]$f['tenant'] }
+            if ($f['graph-token']) { $dp['GraphAccessToken'] = [string]$f['graph-token'] }
+            if ($sub -eq 'exclusions' -and $pos.Count -gt 1 -and $pos[1].ToLowerInvariant() -eq 'audit') {
+                if ($f['export']) { $dp['ExportDirectory'] = [string]$f['export'] }
+                if ($f['diff'] -and $f['diff'] -isnot [bool]) { $dp['BaselinePath'] = [string]$f['diff'] }
+                $dp['WhatIf'] = [bool]$f['dry-run']
+                $rep = Test-DroverDefenderExclusion @dp
+                if ($f['json']) { $rep | ConvertTo-Json -Depth 12 | Write-DroverJson } else { $rep.Findings | Format-Table Severity, Code, Source, Value, Message | Write-DroverText }
+                exit $(if ($rep.CriticalOrErrorCount -gt 0) { 2 } elseif ($rep.HasDrift) { 5 } else { 0 })
+            }
+            elseif ($sub -eq 'disruption-check') {
+                if ($f['vip-file']) { $dp['VipPath'] = [string]$f['vip-file'] }
+                $rep = Test-DroverAttackDisruptionReadiness @dp
+                if ($f['json']) { $rep | ConvertTo-Json -Depth 12 | Write-DroverJson } else { $rep.Findings | Format-Table Severity, Code, Category, Subject, Message | Write-DroverText }
+                exit $(if ($rep.ErrorCount -gt 0) { 2 } else { 0 })
+            }
+            Show-DroverPsHelp 'defender'; exit 1
         }
         default {
             $msg = "Unknown command '$Command'. Run './drover.ps1 --help' for usage."
