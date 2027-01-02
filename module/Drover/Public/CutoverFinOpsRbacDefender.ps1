@@ -157,7 +157,11 @@ function Test-DroverDcrTransform {
         }
     }
     else {
-        $kqlText = if (Test-Path -LiteralPath $TransformKql -PathType Leaf) { [System.IO.File]::ReadAllText((Resolve-DroverPath $TransformKql)) } else { $TransformKql }
+        $isKqlFile = $false
+        if (-not [string]::IsNullOrWhiteSpace($TransformKql) -and -not $TransformKql.Contains('|') -and -not $TransformKql.Contains("`n") -and -not $TransformKql.Contains("`r")) {
+            try { $isKqlFile = [bool](Test-Path -LiteralPath $TransformKql -PathType Leaf -ErrorAction Stop) } catch { $isKqlFile = $false }
+        }
+        $kqlText = if ($isKqlFile) { [System.IO.File]::ReadAllText((Resolve-DroverPath $TransformKql)) } else { $TransformKql }
         $flows.Add((Invoke-DroverDcrFlowSimulation -FlowName 'inline' -OutputStream "Microsoft-$TableName" -TargetTable $TableName -TransformKql $kqlText -SampleEvents $events -PricePerGb $PricePerGb -AssumedGbPerDay $GbPerDay -Bundle $bundle))
     }
 
