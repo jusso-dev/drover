@@ -292,6 +292,27 @@ drover adopt drover.yaml --dry-run --json               # WRITES repo files with
 drover promote <rule> --to-workspace <ws> --dry-run --json   # WRITES the target workspace without --dry-run; replaces a rule that is there, and `message` says which settings change
 ```
 
+### Unified Defender Portal Cutover, FinOps, DCR Sandbox, Cross-Plane RBAC & Defender Posture (all read-only against tenants)
+
+```bash
+# 1. Sentinel-to-Defender cutover preflight & non-destructive auto-refactorer (writes proposed files to --out only)
+drover cutover preflight [drover.yaml] [--tenant <id>] [--summary cutover.md] [--json]
+drover cutover refactor  [drover.yaml] --out ./cutover-out [--dry-run] [--json]
+
+# 2. Sentinel Data Lake FinOps & local ingestion-time DCR KQL simulator
+drover finops analyze [--sample] [--days 30] [--region australiaeast] [--e5-users 500] [--commitment-gb 100] [--fetch-prices] [--summary finops.md] [--json]
+drover dcr simulate --dcr ./dcr.json --sample ./events.jsonl [--manifest drover.yaml] [--gb-per-day 50] [--json]
+
+# 3. Cross-plane RBAC debugger (Azure RBAC + Entra + Defender URBAC + GDAP + Lighthouse)
+drover rbac explain <principal-id|upn|name> [--snapshot rbac.json] [--tenant <id>] [--summary rbac.md] [--json]
+drover rbac urbac-check [--snapshot rbac.json] [--tenant <id>] [--summary urbac.md] [--json]
+drover rbac personas [--role tier1|tier2|detection-engineer|hunter|mssp-readonly|ci-spn] [--json]
+
+# 4. Unified Defender policy, exclusion & Automatic Attack Disruption control plane
+drover defender exclusions audit [--input exclusions.json|dir] [--export ./exclusions-git] [--diff ./exclusions-git] [--dry-run] [--json]
+drover defender disruption-check [--input posture.json] [--vip-file vips.txt] [--summary disruption.md] [--json]
+```
+
 A new log source is healthy when: not `stale`, no `latency`/`future-timestamps`, no `parse-failure` or `empty-columns` on columns
 rules read, and `EnabledRules` is non-empty (or `AvailableTemplates` lists rules to enable). Report flags with the fix, do not
 enable rules for the user without asking.

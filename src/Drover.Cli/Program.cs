@@ -166,6 +166,9 @@ public static partial class Program
                     "tables" => await RunTablesAsync(args[1..], cts.Token), "migrate-tables" => await RunMigrateTablesAsync(args[1..], cts.Token),
                     "backtest" => await RunBacktestAsync(args[1..], cts.Token), "tuning" => await RunTuningAsync(args[1..], cts.Token),
                     "adopt" => await RunAdoptAsync(args[1..], cts.Token), "promote" => await RunPromoteAsync(args[1..], cts.Token),
+                    "cutover" => await RunCutoverAsync(args[1..], cts.Token), "finops" => await RunFinOpsAsync(args[1..], cts.Token),
+                    "dcr" => RunDcr(args[1..]), "rbac" => await RunRbacAsync(args[1..], cts.Token),
+                    "defender" => await RunDefenderPostureAsync(args[1..], cts.Token),
                     var u => Err($"Unknown command '{u}'. Run 'drover --help' for usage.")
                 };
             }
@@ -1584,6 +1587,13 @@ public static partial class Program
           drover tuning   show <drover.yaml> | catalog list|export|match   (overlays; community false-positive fixes)
           drover adopt    <drover.yaml> [--into <dir>]         (portal-created rules -> repo YAML)
           drover promote  <rule...> --to-workspace <ws> [--overlays <f>]   (dev -> prod with per-workspace overlays)
+
+        Unified Portal Cutover, FinOps, RBAC & Defender Posture:
+          drover cutover  preflight | refactor [<drover.yaml>] [--out <dir>] [--dry-run] [--json]   (31 Mar 2027 cutover preflight & auto-refactorer)
+          drover finops   analyze [--sample] [--e5-users <N>] [--commitment-gb <N>] [--fetch-prices] [--json]  (Data Lake FinOps & XDR un-ingest advisor)
+          drover dcr      simulate (--dcr <dcr.json>|--kql <f> --table <T>) --sample <events.jsonl> [--manifest <drover.yaml>] [--json]
+          drover rbac     explain <principal> | urbac-check | personas [--snapshot <rbac.json>] [--json]  (cross-plane Azure/Entra/URBAC/GDAP/Lighthouse)
+          drover defender exclusions audit | disruption-check [--input <f>] [--export <dir>] [--diff <dir>] [--json]
 
         Exit codes: 0 ok, 1 failure, 2 validation/lint/parse failed, 3 RBAC preflight failed, 4 rule selector not found/ambiguous, 5 drift found, 6 destructive-change confirmation required.
         Agents: most commands accept --json and --dry-run; see skills/drover-sentinel/SKILL.md.

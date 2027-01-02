@@ -142,6 +142,11 @@ public static partial class Program
             Usage: drover promote <rule selector...> --to-workspace <ws> [--to-rg <rg>] [--to-subscription <id>] [--to-cloud AzurePublic|AzureUSGovernment|AzureChina] [--overlays <file.yaml>] [--disabled] [--all-matches] [--no-gate] [--dry-run] [--json]
               Promote analytic rules between workspaces while preserving rule IDs, applying target overlays and checking target schema.
             """,
+        "cutover" => CutoverUsage,
+        "finops" => FinOpsUsage,
+        "dcr" => DcrUsage,
+        "rbac" => RbacUsage,
+        "defender" => DefenderPostureUsage,
         _ => null
     };
 

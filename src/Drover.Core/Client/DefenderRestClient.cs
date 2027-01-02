@@ -23,6 +23,10 @@ public interface IDefenderClient
     Task<List<JsonObject>> ListRawDetectionRulesAsync(CancellationToken ct = default);
     /// <summary>Creates or updates a raw Graph v1.0 detection rule object for backup restore.</summary>
     Task PutRawDetectionRuleAsync(string id, JsonObject rawRule, bool exists, CancellationToken ct = default);
+    /// <summary>Lists a paged Microsoft Graph collection (v1.0 or beta relative path) using the Graph token.</summary>
+    Task<List<JsonObject>> ListGraphCollectionAsync(string relativePath, CancellationToken ct = default) => Task.FromResult(new List<JsonObject>());
+    /// <summary>Gets a single Microsoft Graph JSON object (v1.0 or beta relative path), returning null on 404.</summary>
+    Task<JsonObject?> GetGraphObjectAsync(string relativePath, CancellationToken ct = default) => Task.FromResult<JsonObject?>(null);
 }
 
 public sealed class DefenderApiException(HttpStatusCode statusCode, string method, string url, string responseBody, string? errorCode = null, string? hint = null)
@@ -254,6 +258,50 @@ public sealed class DefenderRestClient : IDefenderClient, IDisposable
             await UpdateDetectionRuleAsync(id, def, live: null, ct).ConfigureAwait(false);
         else
             await CreateDetectionRuleAsync(def, ct).ConfigureAwait(false);
+    }
+
+    public async Task<List<JsonObject>> ListGraphCollectionAsync(string relativePath, CancellationToken ct = default)
+    {
+        var items = new List<JsonObject>();
+        var visitedPages = new HashSet<string>(StringComparer.Ordinal);
+        string? nextUrl = relativePath.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? relativePath
+            : $"{Target.GraphEndpoint}{(relativePath.StartsWith('/') ? relativePath : "/" + relativePath)}";
+
+        for (var page = 0; !string.IsNullOrWhiteSpace(nextUrl); page++)
+        {
+            if (page >= DroverInternal.MaxPages) throw DroverInternal.TooManyPages($"Microsoft Graph '{relativePath}'");
+            var resolved = nextUrl.StartsWith('/') && !nextUrl.StartsWith("//", StringComparison.Ordinal)
+                ? (Uri.TryCreate(_graphUri, nextUrl, out var rel) ? rel.AbsoluteUri : nextUrl)
+                : nextUrl;
+            DroverInternal.EnsureAllowedEndpoint(_graphUri, resolved, "Microsoft Graph pagination");
+            if (!visitedPages.Add(resolved)) throw DroverInternal.RepeatedPage($"Microsoft Graph '{relativePath}'");
+
+            var doc = await SendJsonAsync(HttpMethod.Get, resolved, null, isWrite: false, ct).ConfigureAwait(false);
+            if (doc["value"] is JsonArray arr)
+            {
+                foreach (var node in arr)
+                    if (node is JsonObject obj) items.Add((JsonObject)obj.DeepClone());
+            }
+            nextUrl = DefenderDetectionDefinition.GetString(doc, "@odata.nextLink");
+        }
+        return items;
+    }
+
+    public async Task<JsonObject?> GetGraphObjectAsync(string relativePath, CancellationToken ct = default)
+    {
+        var url = relativePath.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? relativePath
+            : $"{Target.GraphEndpoint}{(relativePath.StartsWith('/') ? relativePath : "/" + relativePath)}";
+        DroverInternal.EnsureAllowedEndpoint(_graphUri, url, "Microsoft Graph request");
+        try
+        {
+            return await SendJsonAsync(HttpMethod.Get, url, null, isWrite: false, ct).ConfigureAwait(false);
+        }
+        catch (DefenderApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
     }
 
     private async Task<JsonObject> SendJsonAsync(HttpMethod method, string url, JsonObject? body, bool isWrite, CancellationToken ct)

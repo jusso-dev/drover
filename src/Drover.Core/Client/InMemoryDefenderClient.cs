@@ -107,6 +107,34 @@ public sealed class InMemoryDefenderClient : IDefenderClient
         }
     }
 
+    public Dictionary<string, List<JsonObject>> GraphCollections { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, JsonObject> GraphObjects { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public Task<List<JsonObject>> ListGraphCollectionAsync(string relativePath, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            ThrowIfListBlocked();
+            var key = relativePath.TrimEnd('/');
+            if (GraphCollections.TryGetValue(key, out var items))
+                return Task.FromResult(items.Select(o => (JsonObject)o.DeepClone()).ToList());
+            var qIdx = key.IndexOf('?');
+            if (qIdx > 0 && GraphCollections.TryGetValue(key[..qIdx], out var baseItems))
+                return Task.FromResult(baseItems.Select(o => (JsonObject)o.DeepClone()).ToList());
+            return Task.FromResult(new List<JsonObject>());
+        }
+    }
+
+    public Task<JsonObject?> GetGraphObjectAsync(string relativePath, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            ThrowIfListBlocked();
+            var key = relativePath.TrimEnd('/');
+            return Task.FromResult(GraphObjects.TryGetValue(key, out var obj) ? (JsonObject?)obj.DeepClone() : null);
+        }
+    }
+
     public async Task PutRawDetectionRuleAsync(string id, JsonObject rawRule, bool exists, CancellationToken ct = default)
     {
         var def = DefenderDetectionLoader.FromLiveGraphObject(rawRule);
